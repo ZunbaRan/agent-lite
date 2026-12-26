@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent Lite Relay</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 280px; margin: 0; padding: 16px; font: 13px/1.45 system-ui, sans-serif; }
+  h1 { margin: 0 0 4px; font-size: 15px; }
+  p { margin: 0 0 12px; opacity: .75; }
+  label { display: block; margin: 0 0 10px; font-weight: 600; }
+  input { box-sizing: border-box; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit; font-variant-numeric: tabular-nums; border: 1px solid #8886; border-radius: 7px; }
+  button { width: 100%; padding: 8px; font: inherit; font-weight: 600; border: 0; border-radius: 7px; background: #2f6f4f; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.quiet { background: #8883; color: inherit; }
+  code { font-size: 11px; word-break: break-all; user-select: all; }
+  #message { min-height: 1.45em; margin: 10px 0 0; opacity: 1; }
+  #message.error { color: #c43d3d; }
+  footer { margin-top: 12px; font-size: 11px; opacity: .7; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <h1>Agent Lite Relay</h1>
+  <p id="state" role="status">Checking…</p>
+  <form id="pair" hidden>
+    <label>Port <input id="port" inputmode="numeric" autocomplete="off" maxlength="5" required></label>
+    <label>Pairing code <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="6 digits" required></label>
+    <button id="submit">Pair</button>
+  </form>
+  <button id="forget" class="quiet" type="button" hidden>Disconnect and forget</button>
+  <p id="message" role="alert"></p>
+  <footer>Extension ID<br><code id="id"></code></footer>
+  <script src="popup.js"></script>
+</body>
+</html>

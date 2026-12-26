@@ -19,6 +19,7 @@ type CalendarEvent struct {
 	StartAt           time.Time `json:"start_at"`
 	EndAt             time.Time `json:"end_at"`
 	AllDay            bool      `json:"all_day,omitempty"`
+	Completed         bool      `json:"completed,omitempty"`
 	Category          string    `json:"category,omitempty"` // "meeting" | "milestone" | "focus" | "deadline" | "personal"
 	ProjectID         string    `json:"project_id,omitempty"`
 	Location          string    `json:"location,omitempty"`
@@ -26,6 +27,8 @@ type CalendarEvent struct {
 	Seed              string    `json:"seed,omitempty"` // V6 HCT seed name
 	LinkedTodoIDs     []string  `json:"linked_todo_ids,omitempty"`
 	LinkedReminderIDs []string  `json:"linked_reminder_ids,omitempty"`
+	RemindBeforeMins  []int     `json:"remind_before_mins,omitempty"`
+	AutoReminderIDs   []string  `json:"auto_reminder_ids,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -36,6 +39,7 @@ type NewCalendarEvent struct {
 	StartAt           time.Time
 	EndAt             time.Time
 	AllDay            bool
+	Completed         bool
 	Category          string
 	ProjectID         string
 	Location          string
@@ -43,6 +47,14 @@ type NewCalendarEvent struct {
 	Seed              string
 	LinkedTodoIDs     []string
 	LinkedReminderIDs []string
+	RemindBeforeMins  []int
+}
+
+// CalendarConflict describes a visual time overlap between two active timed CalendarEvents.
+type CalendarConflict struct {
+	EventA      CalendarEvent
+	EventB      CalendarEvent
+	OverlapMins int
 }
 
 // GanttItem is a unified horizontal timeline row combining Calendar events,
@@ -124,12 +136,14 @@ func (c *CalendarEvents) Add(in NewCalendarEvent) (CalendarEvent, error) {
 		}
 	}
 	now := c.d.Now()
+	offsets := NormalizeRemindOffsets(in.RemindBeforeMins)
 	ev := CalendarEvent{
 		ID:                NewID("ev"),
 		Title:             title,
 		StartAt:           in.StartAt,
 		EndAt:             end,
 		AllDay:            in.AllDay,
+		Completed:         in.Completed,
 		Category:          cat,
 		ProjectID:         strings.TrimSpace(in.ProjectID),
 		Location:          strings.TrimSpace(in.Location),
@@ -137,8 +151,14 @@ func (c *CalendarEvents) Add(in NewCalendarEvent) (CalendarEvent, error) {
 		Seed:              seed,
 		LinkedTodoIDs:     dedupStrings(in.LinkedTodoIDs),
 		LinkedReminderIDs: dedupStrings(in.LinkedReminderIDs),
+		RemindBeforeMins:  offsets,
 		CreatedAt:         now,
 		UpdatedAt:         now,
+	}
+	if len(offsets) > 0 && !ev.Completed {
+		autoIDs := c.createAdvanceReminders(ev)
+		ev.AutoReminderIDs = autoIDs
+		ev.LinkedReminderIDs = dedupStrings(append(ev.LinkedReminderIDs, autoIDs...))
 	}
 	c.mu.Lock()
 	c.items = append(c.items, ev)
@@ -151,33 +171,80 @@ func (c *CalendarEvents) Add(in NewCalendarEvent) (CalendarEvent, error) {
 	return ev, nil
 }
 
-// Update modifies fields on an existing calendar event.
+// Update modifies fields on an existing calendar event and re-syncs auto-managed reminders.
 func (c *CalendarEvents) Update(id string, mutate func(*CalendarEvent)) (CalendarEvent, error) {
 	c.mu.Lock()
-	var found *CalendarEvent
+	foundIdx := -1
+	var prev CalendarEvent
 	for i := range c.items {
 		if c.items[i].ID == id {
+			prev = c.items[i]
 			mutate(&c.items[i])
 			if c.items[i].EndAt.Before(c.items[i].StartAt) {
 				c.items[i].EndAt = c.items[i].StartAt.Add(time.Hour)
 			}
+			c.items[i].RemindBeforeMins = NormalizeRemindOffsets(c.items[i].RemindBeforeMins)
 			c.items[i].UpdatedAt = c.d.Now()
-			cp := c.items[i]
-			found = &cp
+			foundIdx = i
 			break
 		}
 	}
-	if found == nil {
+	if foundIdx < 0 {
 		c.mu.Unlock()
 		return CalendarEvent{}, fmt.Errorf("calendar event %q not found", id)
 	}
+	cur := c.items[foundIdx]
+	c.mu.Unlock()
+
+	if !prev.StartAt.Equal(cur.StartAt) || prev.Title != cur.Title || prev.Completed != cur.Completed || !slices.Equal(prev.RemindBeforeMins, cur.RemindBeforeMins) {
+		c.cancelUnfiredAutoReminders(prev.AutoReminderIDs)
+		removedSet := map[string]bool{}
+		for _, rid := range prev.AutoReminderIDs {
+			removedSet[rid] = true
+		}
+		var keptManual []string
+		for _, rid := range cur.LinkedReminderIDs {
+			if !removedSet[rid] {
+				keptManual = append(keptManual, rid)
+			}
+		}
+		var newAuto []string
+		if len(cur.RemindBeforeMins) > 0 && !cur.Completed {
+			newAuto = c.createAdvanceReminders(cur)
+		}
+		c.mu.Lock()
+		for i := range c.items {
+			if c.items[i].ID == id {
+				c.items[i].AutoReminderIDs = newAuto
+				c.items[i].LinkedReminderIDs = dedupStrings(append(keptManual, newAuto...))
+				cur = c.items[i]
+				break
+			}
+		}
+		err := c.saveLocked()
+		c.mu.Unlock()
+		if err != nil {
+			return CalendarEvent{}, err
+		}
+		c.d.changed("calendar")
+		return cur, nil
+	}
+
+	c.mu.Lock()
 	err := c.saveLocked()
 	c.mu.Unlock()
 	if err != nil {
 		return CalendarEvent{}, err
 	}
 	c.d.changed("calendar")
-	return *found, nil
+	return cur, nil
+}
+
+// SetCompleted toggles a calendar event's completed status (cancelling unfired auto-reminders when completed).
+func (c *CalendarEvents) SetCompleted(id string, completed bool) (CalendarEvent, error) {
+	return c.Update(id, func(ev *CalendarEvent) {
+		ev.Completed = completed
+	})
 }
 
 // Delete removes one or more calendar events by ID.
@@ -194,10 +261,168 @@ func (c *CalendarEvents) Delete(ids []string) ([]CalendarEvent, error) {
 	c.items = kept
 	err := c.saveLocked()
 	c.mu.Unlock()
+	for _, ev := range removed {
+		c.cancelUnfiredAutoReminders(ev.AutoReminderIDs)
+	}
 	if len(removed) > 0 {
 		c.d.changed("calendar")
 	}
 	return removed, err
+}
+
+// NormalizeRemindOffsets deduplicates and sorts reminder offsets descending (e.g. [1440, 60, 0]).
+func NormalizeRemindOffsets(in []int) []int {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, m := range in {
+		if m < 0 || m > 60*24*30 || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b int) int { return b - a })
+	return out
+}
+
+// FormatRemindOffsets formats reminder offsets into a crisp summary string ("提前 1 天 · 提前 30 分钟 · 准点提醒").
+func FormatRemindOffsets(offsets []int, zh bool) string {
+	norm := NormalizeRemindOffsets(offsets)
+	if len(norm) == 0 {
+		if zh {
+			return "未设置提醒"
+		}
+		return "No reminders"
+	}
+	var parts []string
+	for _, m := range norm {
+		switch {
+		case m == 0:
+			if zh {
+				parts = append(parts, "准点提醒")
+			} else {
+				parts = append(parts, "On time")
+			}
+		case m%1440 == 0:
+			d := m / 1440
+			if zh {
+				parts = append(parts, fmt.Sprintf("提前 %d 天", d))
+			} else {
+				parts = append(parts, fmt.Sprintf("%dd before", d))
+			}
+		case m%60 == 0:
+			h := m / 60
+			if zh {
+				parts = append(parts, fmt.Sprintf("提前 %d 小时", h))
+			} else {
+				parts = append(parts, fmt.Sprintf("%dh before", h))
+			}
+		default:
+			if zh {
+				parts = append(parts, fmt.Sprintf("提前 %d 分钟", m))
+			} else {
+				parts = append(parts, fmt.Sprintf("%dm before", m))
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatAdvanceReminderText(offsetMin int, title string) string {
+	switch {
+	case offsetMin <= 0:
+		return "日程开始：" + title
+	case offsetMin%1440 == 0:
+		return fmt.Sprintf("日程提前 %d 天提醒：%s", offsetMin/1440, title)
+	case offsetMin%60 == 0:
+		return fmt.Sprintf("日程提前 %d 小时提醒：%s", offsetMin/60, title)
+	default:
+		return fmt.Sprintf("日程提前 %d 分钟提醒：%s", offsetMin, title)
+	}
+}
+
+func (c *CalendarEvents) createAdvanceReminders(ev CalendarEvent) []string {
+	if c.d == nil || c.d.Reminders == nil {
+		return nil
+	}
+	now := c.d.Now()
+	var ids []string
+	for _, mins := range ev.RemindBeforeMins {
+		at := ev.StartAt.Add(-time.Duration(mins) * time.Minute)
+		if at.Before(now) {
+			continue
+		}
+		rem, _, err := c.d.Reminders.SetLinked(formatAdvanceReminderText(mins, ev.Title), at, ev.ProjectID, "", ev.ID)
+		if err == nil && rem.ID != "" {
+			ids = append(ids, rem.ID)
+		}
+	}
+	return ids
+}
+
+func (c *CalendarEvents) cancelUnfiredAutoReminders(ids []string) {
+	if len(ids) == 0 || c.d == nil || c.d.Reminders == nil {
+		return
+	}
+	var toCancel []string
+	for _, id := range ids {
+		if rm, ok := c.d.Reminders.Get(id); ok && !rm.Fired {
+			toCancel = append(toCancel, id)
+		}
+	}
+	if len(toCancel) > 0 {
+		_, _, _ = c.d.Reminders.Cancel(toCancel)
+	}
+}
+
+// DetectCalendarConflicts returns all overlapping pairs of non-completed, non-all-day timed events.
+func DetectCalendarConflicts(events []CalendarEvent) []CalendarConflict {
+	var timed []CalendarEvent
+	for _, ev := range events {
+		if ev.AllDay || ev.Completed || !ev.EndAt.After(ev.StartAt) {
+			continue
+		}
+		timed = append(timed, ev)
+	}
+	slices.SortFunc(timed, func(a, b CalendarEvent) int {
+		if cmp := a.StartAt.Compare(b.StartAt); cmp != 0 {
+			return cmp
+		}
+		return a.EndAt.Compare(b.EndAt)
+	})
+	var out []CalendarConflict
+	for i := 0; i < len(timed); i++ {
+		a := timed[i]
+		for j := i + 1; j < len(timed); j++ {
+			b := timed[j]
+			if !b.StartAt.Before(a.EndAt) {
+				break
+			}
+			ovStart := b.StartAt
+			if a.StartAt.After(ovStart) {
+				ovStart = a.StartAt
+			}
+			ovEnd := a.EndAt
+			if b.EndAt.Before(ovEnd) {
+				ovEnd = b.EndAt
+			}
+			if ovEnd.After(ovStart) {
+				mins := int(ovEnd.Sub(ovStart).Minutes() + 0.5)
+				if mins < 1 {
+					mins = 1
+				}
+				out = append(out, CalendarConflict{
+					EventA:      a,
+					EventB:      b,
+					OverlapMins: mins,
+				})
+			}
+		}
+	}
+	return out
 }
 
 // Get returns a single calendar event by ID.

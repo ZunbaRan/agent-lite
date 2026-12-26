@@ -1228,7 +1228,7 @@ func (s *Shell) renderKoiPondPage() {
 	}
 
 	// Board Page mode: consoleModulePageView() already provides the page header
-	// ("金鱼池塘" + "← 返回扩展"), so render directly inside a clean Quiet M3E card.
+	// ("金鱼池塘" + "← 返回模块"), so render directly inside a clean Quiet M3E card.
 	s.consoleCard("koi-pond-main-card", renderBody)
 }
 

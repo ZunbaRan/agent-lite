@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,5 +97,119 @@ func TestAutoWikiEngine_AutoRecall_WatermarkDream_And_ProjectSourceWatch(t *test
 		!strings.Contains(recall, "[CONFLICT]") ||
 		!strings.Contains(recall, "[UNPROMOTED SIDE DRAFT]") {
 		t.Fatalf("expected personal wiki, project wiki [CONFLICT], and side draft advisory in auto_recall, got:\n%s", recall)
+	}
+}
+
+func TestAutoDreamBatchesAndResumesAfterFailure(t *testing.T) {
+	tmp := t.TempDir()
+	store := Open(tmp)
+	sdb, err := OpenSessionDB(filepath.Join(tmp, "state.db"))
+	if err != nil {
+		t.Fatalf("OpenSessionDB: %v", err)
+	}
+	defer sdb.Close()
+	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local)
+	eng := NewAutoWikiEngine(store, sdb, AutoWikiConfig{MinUncompiledMsgs: 2, TailProtectMsgs: 1, DreamCooldown: time.Minute})
+	eng.SetClock(func() time.Time { return now })
+
+	// Five ~10 KB messages: batches of [1,2] [3,4] [5]; a sixth stays hot.
+	var ids []int64
+	for i := 1; i <= 6; i++ {
+		id, err := sdb.RecordMessage(SessionLogEntry{
+			SessionID: "main", Role: "user",
+			Content:   fmt.Sprintf("batchmsg%d %s", i, strings.Repeat("x", 10000)),
+			CreatedAt: now.Add(-time.Hour + time.Duration(i)*time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+
+	var prompts []string
+	failOn := 2 // the second Analyzer call of the first run fails
+	llm := func(ctx context.Context, sys, user string, maxTokens int) (string, error) {
+		if !strings.Contains(sys, "Knowledge-Wiki Analyzer") {
+			return `{"merges":[],"conflicts":[],"changes":[]}`, nil
+		}
+		prompts = append(prompts, user)
+		n := len(prompts)
+		if n == failOn {
+			return "", errors.New("model offline")
+		}
+		return fmt.Sprintf(`{"summary":"part %d","pages":[{"slug":"topic-%d","domain":"D","description":"d","facts":["- fact %d (source: main_session_delta.txt)"]}]}`, n, n, n), nil
+	}
+
+	ran, _, err := eng.MaybeAutoDream(context.Background(), llm)
+	if !ran || err == nil {
+		t.Fatalf("first run: ran=%v err=%v, want a failure on batch 2", ran, err)
+	}
+	eng.mu.Lock()
+	got := eng.state.LastDreamMsgID
+	eng.mu.Unlock()
+	if got != ids[1] {
+		t.Fatalf("after failing batch 2, LastDreamMsgID = %d, want %d (end of batch 1)", got, ids[1])
+	}
+	// The saved state survives a restart.
+	if reopened := NewAutoWikiEngine(store, sdb, AutoWikiConfig{}); reopened.state.LastDreamMsgID != ids[1] {
+		t.Fatalf("state on disk = %d, want %d", reopened.state.LastDreamMsgID, ids[1])
+	}
+
+	failOn = -1
+	prompts = nil
+	ran, rep, err := eng.MaybeAutoDream(context.Background(), llm)
+	if !ran || err != nil {
+		t.Fatalf("second run: ran=%v err=%v", ran, err)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("second run made %d analyzer calls, want 2 (batches [3,4] and [5])", len(prompts))
+	}
+	if strings.Contains(prompts[0], "batchmsg1 ") || strings.Contains(prompts[0], "batchmsg2 ") || !strings.Contains(prompts[0], "batchmsg3 ") {
+		t.Fatalf("second run did not resume at message 3")
+	}
+	for i, p := range prompts {
+		if strings.Contains(p, "batchmsg6 ") {
+			t.Fatalf("prompt %d includes the protected tail message", i)
+		}
+	}
+	eng.mu.Lock()
+	got = eng.state.LastDreamMsgID
+	eng.mu.Unlock()
+	if got != ids[4] {
+		t.Fatalf("LastDreamMsgID = %d, want %d", got, ids[4])
+	}
+	if rep.BatchesRun != 2 || len(rep.PagesTouched) == 0 {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
+func TestCompileWikiPropagatesFactWriteErrors(t *testing.T) {
+	w := OpenWiki(filepath.Join(t.TempDir(), "w"), "w", "test")
+	llm := func(ctx context.Context, sys, user string, maxTokens int) (string, error) {
+		if strings.Contains(sys, "Knowledge-Wiki Analyzer") {
+			return `{"summary":"s","pages":[{"slug":"open-page","facts":["- token ghp_1234567890abcdefghij123456 seen"]},{"slug":"locked-page","facts":["- a real fact"]}]}`, nil
+		}
+		return `{}`, nil
+	}
+	w.SetEditing("locked-page", true)
+	_, err := CompileWiki(context.Background(), w, llm, CompileInput{Kind: CompileKindTranscript, Sources: map[string]string{"t.txt": "hello"}})
+	if !errors.Is(err, ErrEditingLocked) {
+		t.Fatalf("err = %v, want ErrEditingLocked", err)
+	}
+
+	// A refused secret is skipped, not fatal.
+	w.SetEditing("locked-page", false)
+	rep, err := CompileWiki(context.Background(), w, llm, CompileInput{Kind: CompileKindTranscript, Sources: map[string]string{"t.txt": "hello"}})
+	if err != nil {
+		t.Fatalf("CompileWiki: %v", err)
+	}
+	for _, sl := range rep.PagesTouched {
+		if sl == "open-page" {
+			t.Fatalf("a page with only a refused secret fact was reported as touched: %v", rep.PagesTouched)
+		}
+	}
+	page, err := w.ReadPage("locked-page")
+	if err != nil || !strings.Contains(page.Body, "a real fact") {
+		t.Fatalf("locked-page = %+v, %v", page, err)
 	}
 }

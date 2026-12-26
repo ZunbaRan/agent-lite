@@ -1,0 +1,758 @@
+{
+  "suite": "features-ecosystem",
+  "version": "1.0",
+  "weight": 30,
+  "cases": [
+    {
+      "id": "BF-APP-01",
+      "category": "3A-productivity-apps",
+      "title": "任务管理全生命周期闭环（一次性/周期、状态筛选、启停、立即执行、删除与 Cron 边界）",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪，使用临时隔离 store.Dir 目录"
+      ],
+      "input": "创建一次性任务（+30m/明天 9点）、间隔任务（1h）及 5 字段 Cron 任务（含 IST 半小时时区、7-7/4-7/2 周几语法、2 月 29 日闰年），并在任务视图中切换一次性/周期 Tab、状态筛选、启停开关、立即执行与删除",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestSchedules_Once_Interval_Cron_Persistence|TestNextCronTime_Expressions|TestP1_12_SchedulesCronAndTriggerNow' -v && go test ./internal/shell -run 'TestAutomationsViewCRUDToggleRunAndRender' -v",
+      "assertions": [
+        "一次性任务与周期任务按 Tab 分离计数并持久化至 schedules.json",
+        "状态筛选（all/active/paused/done）结果精确匹配",
+        "TriggerNow 严格拒绝 paused、disabled、completed 或已达 max_runs 的任务",
+        "非 UTC 半小时时区（IST）、7-7/4-7/2 与 2028-02-29 闰年 Cron 计算无偏差",
+        "UI 启停切换、立即执行及删除后状态实时刷新并落盘"
+      ],
+      "metrics": {
+        "cron_boundary_pass_rate": 1.0,
+        "max_execution_ms": 5000
+      },
+      "failure_modes": [
+        "Paused 或 Completed 任务被 TriggerNow 误触发",
+        "非 UTC 时区或闰年 2 月 29 日导致 NextCronTime 死循环或错算",
+        "一次性任务 parseOnceTaskSpec 解析失败回退错误时间"
+      ]
+    },
+    {
+      "id": "BF-APP-02",
+      "category": "3A-productivity-apps",
+      "title": "日程管理多视图（日历/列表/按日分组）、甘特图联动与自然语言时间解析",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "MyGo ui.Tester 与内存 MCP 通道就绪"
+      ],
+      "input": "在日程页校验日历/列表/按日分组三视图，调用 calendar_manage 添加日程与生成甘特图，测试中英文自然语言时间解析、非法日期过滤、午夜半开区间与 DST 跨日",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestCalendar_Todo_Reminder_Linking_And_Gantt|TestParseDate|TestDayLabelConvertsTimezone|TestP2_HygieneAppsFixes' -v && go test ./internal/shell -run 'TestCalendarMonthlyGridView|TestConsoleHubViewsIdeasTasksCalendarSkillsResources' -v && go test ./internal/mcpserver -run 'TestCalendar_Ideas_Rules_MCPTools' -v",
+      "assertions": [
+        "日程页同时呈现日历视图、列表视图、按日分组、今天与在当日新建控件",
+        "日程与待办/提醒支持双向 Link 并统一投影至 GanttTimeline",
+        "apps.ParseDate 正确解析中英文相对时间并拒绝非法日期 2026-02-31 与非时间语境「第3点」",
+        "InRange 严格执行半开区间 [StartAt, EndAt) 不跨午夜串日，23h DST 春令时 DayLabel 返回 tomorrow"
+      ],
+      "metrics": {
+        "nl_date_false_positive_rate": 0.0,
+        "calendar_view_modes": 3
+      },
+      "failure_modes": [
+        "午夜 00:00 结束的事件错误出现在次日日程列表",
+        "自然语言解析误将正文「第3点」识别为 03:00",
+        "DST 23 小时切换日导致 DayLabel 偏移一天"
+      ]
+    },
+    {
+      "id": "BF-APP-03",
+      "category": "3A-productivity-apps",
+      "title": "待办、笔记、提醒与专注计时核心数据闭环与撤销恢复",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "隔离数据目录与可控虚拟时钟 Clock"
+      ],
+      "input": "依次执行 Todo 排序/完成/删除撤销、Note 创建检索、Reminder 到期触发、Timer 启动/拒绝负数延长/到期及 25h 自动清理落盘",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestTodosOrderAndUndo|TestDoneDeleteUndo|TestRemindersFire|TestTimers|TestP2_HygieneAppsFixes' -v",
+      "assertions": [
+        "待办按优先级与到期时间排序，删除与标记完成均支持无损撤销",
+        "提醒在虚拟时钟推进过触发点时由 Due() 精确触发一次",
+        "专注计时器拒绝负数 Extend，到期后超过 25h 自动清理并持久化到磁盘"
+      ],
+      "metrics": {
+        "undo_integrity_rate": 1.0
+      },
+      "failure_modes": [
+        "删除或完成撤销后数据丢失或顺序错乱",
+        "已结束计时器清理后未落盘导致重启复活",
+        "负数延长导致倒计时下溢"
+      ]
+    },
+    {
+      "id": "BF-APP-04",
+      "category": "3A-productivity-apps",
+      "title": "剪贴板历史、隐私排除列表与图片孤儿文件清理",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "隔离数据目录，包含默认 9 项密码管理器与钥匙串排除列表 defaultExclude"
+      ],
+      "input": "写入文本/链接/超长中文 UTF-8 与 PNG 图片剪贴板条目，验证去重顶置、UTF-8 安全截断、删除清理 PNG 及撤销恢复、自然语言切换剪贴板暂停记录",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestClips|TestP1_6_UTF8SafeTruncationApps|TestP2_HygieneAppsFixes' -v && go test ./internal/shell -run 'TestConsoleSettingNLDisambiguationAndAllBranches' -v",
+      "assertions": [
+        "相同内容重复复制按 SHA-256 去重并置顶更新 Used 时间戳",
+        "超长中文文本截断至 <= ClipMaxText(200000 bytes) 且保持有效 UTF-8",
+        "删除图片剪贴板同步移除 clips/<id>.png 防止孤儿文件，调用 undo 后 PNG 完整恢复",
+        "defaultExclude 默认包含 9 个密码管理器/钥匙串 Bundle ID，且可通过设置开关暂停记录（ClipPaused）"
+      ],
+      "metrics": {
+        "utf8_corruption_count": 0,
+        "orphan_png_count": 0,
+        "default_excluded_apps": 9
+      },
+      "failure_modes": [
+        "按字节硬截断中文导致非法 UTF-8 乱码",
+        "删除图片剪贴板后磁盘残留孤儿 PNG 文件",
+        "密码管理器复制内容未被 ClipExclude 拦截"
+      ]
+    },
+    {
+      "id": "BF-APP-05",
+      "category": "3A-productivity-apps",
+      "title": "常用片段（Snippets）变量占位符填充与高频排序闭环",
+      "tier": "L0",
+      "priority": "P1",
+      "preconditions": [
+        "隔离 store.Dir 目录"
+      ],
+      "input": "创建含 {name} 等占位符的常用片段，提取占位符列表、执行部分/完整 Fill 填充、累计使用频次并验证排序及删除撤销",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestSnippets' -v",
+      "assertions": [
+        "Fields() 按出现顺序去重提取全部 {placeholder} 占位符",
+        "Fill(values) 准确替换已提供变量并原样保留缺失变量",
+        "List() 按 Uses 频次降序排列，编辑与删除撤销均持久化"
+      ],
+      "metrics": {
+        "placeholder_fill_accuracy": 1.0
+      },
+      "failure_modes": [
+        "重复占位符被重复收集或未提供变量被替换为空字符串",
+        "使用计数未持久化导致排序丢失"
+      ]
+    },
+    {
+      "id": "BF-APP-06",
+      "category": "3A-productivity-apps",
+      "title": "磁盘体检（Mac Pulse / disk:analyzer）空间分析与三标签下钻闭环",
+      "tier": "L1",
+      "priority": "P1",
+      "preconditions": [
+        "MyGo ui.Tester 环境就绪，无头测试模式启用确定性磁盘扫描样本"
+      ],
+      "input": "打开 disk:analyzer 浮卡，校验首屏空间全景指标与分类占比，依次切换「占用排行」与「工作雷达」标签，并验证内置应用停靠回 Board 映射",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestPlaintextSettingJSONPermissionsSkillsSingleSettingAndMacPulse|TestDockFragmentToBoardResolvesEveryBuiltinIncludingCatalog' -v",
+      "assertions": [
+        "首屏正确渲染磁盘体检标题、可用空间与四大存储分类（开发与构建缓存/下载与安装包/文稿与桌面/系统与应用缓存）",
+        "点击「占用排行」展示 DerivedData 等大项列表，点击「工作雷达」展示桌面活跃工作源",
+        "app:disk:analyzer 可正确停靠至 Board（cViewBuiltinApp）并在内置应用目录中注册"
+      ],
+      "metrics": {
+        "tabs_verified": 3
+      },
+      "failure_modes": [
+        "磁盘扫描遇到 symlink 循环或深目录阻塞 UI 主线程",
+        "内置应用 fragment ID 与 Board Surface ID 映射断裂"
+      ]
+    },
+    {
+      "id": "BF-PRO-01",
+      "category": "3B-proactive-artifacts",
+      "title": "点子（Ideas）零噪声扫描、7 天忽略抑制与完整状态流转",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "隔离工作区与 Mock IdeasLLMFunc"
+      ],
+      "input": "执行后台 Ideas 扫描（含空响应与超额候选测试），在 UI 点子页对活跃点子执行忽略、切换至「已忽略」Tab 校验按钮并执行永久删除，同时验证 7 天抑制窗口与 MCP 转自动任务",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestIdeas_HourlyBuiltin_ZeroNoise_And_Suppression' -v && go test ./internal/shell -run 'TestIdeasDismissTabAndPermanentDelete' -v && go test ./internal/mcpserver -run 'TestCalendar_Ideas_Rules_MCPTools' -v",
+      "assertions": [
+        "无高价值信号时返回 0 条点子不编造噪音；单次扫描硬上限不超过 2 条",
+        "点击「忽略」后点子立即移出「待处理」并计入「已忽略 (1)」，同类 TopicKey 在 7 天内禁止复发",
+        "「已忽略」Tab 展示「恢复」与「删除」且不出现「交给 Agent 执行」",
+        "点击「删除」后彻底从 ideas.json 移除，恢复操作则清除抑制记录"
+      ],
+      "metrics": {
+        "max_ideas_per_scan": 2,
+        "suppression_window_days": 7,
+        "noise_hallucination_count": 0
+      },
+      "failure_modes": [
+        "已忽略点子仍残留在「待处理」列表或 7 天内被重复推送",
+        "删除按钮仅软隐藏未从磁盘移除"
+      ]
+    },
+    {
+      "id": "BF-PRO-02",
+      "category": "3B-proactive-artifacts",
+      "title": "成果库（Artifacts）4 分类过滤、后台草稿隔离与沉淀至文件空间闭环",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "工作区预置独立交互卡片、项目 deliverables 文档/表格与 sessions/*/bg_artifacts/result.md 临时草稿"
+      ],
+      "input": "测试成果库 5 标签过滤（全部/应用/卡片/文档/表格）、SaveFile 路径穿越攻击拦截、bg_artifacts 排除、沉淀至文件空间（file_space/base-common）及 artifact_manage 删除二次确认",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/apps -run 'TestArtifacts_StandaloneCards_Deliverables_And_ExcludesBGArtifacts|TestP1_5_ArtifactsSaveFilePathTraversal' -v && go test ./internal/mcpserver -run 'TestArtifactManage_MCPTool' -v && go test ./internal/shell -run 'TestConsoleHubViewsIdeasTasksCalendarSkillsResources' -v",
+      "assertions": [
+        "ListFiles 严格排除 sessions/*/bg_artifacts/ 与 .diff/.patch 文件",
+        "SaveFile 拒绝全部路径穿越 projectID（..、../outside、a/b）与非法文件名",
+        "成果库按应用/卡片/文档/表格 4 类准确计数与过滤，点击「沉淀至文件」落盘至 file_space/base-common/ 并可跳转查看",
+        "artifact_manage(action=delete) 经 ConfirmRequest 二次确认门禁，拒绝时不删除"
+      ],
+      "metrics": {
+        "bg_artifact_leak_count": 0,
+        "path_traversal_bypass_count": 0
+      },
+      "failure_modes": [
+        "后台工人草稿泄漏到正式成果库",
+        "恶意 projectID 逃逸出 workspace/projects 边界写入宿主机文件",
+        "未确认即执行成果删除"
+      ]
+    },
+    {
+      "id": "BF-PRO-03",
+      "category": "3B-proactive-artifacts",
+      "title": "文件空间（File Space）团队/个人双域隔离、业务目录联动与内部文件屏蔽",
+      "tier": "L1",
+      "priority": "P1",
+      "preconditions": [
+        "隔离工作区与 Shell 视图测试环境"
+      ],
+      "input": "在文件空间切换团队资料与个人私密空间，上传文件并按业务目录及关键词过滤，校验内部系统记忆文件不混入展示",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestConsoleFileSpaceTeamPersonalAndDomainSync' -v",
+      "assertions": [
+        "团队文件写入 file_space/<folder>，个人私密文件写入 personal_files/，两者严格分域展示",
+        "禁用业务域后对应 bm-* 目录文件自动隐藏，不出现断链",
+        "内部系统文件（purge_audit.jsonl、MEMORY.md、AGENTS.md、events/、daily/）与 artifacts/ 不混入文件空间"
+      ],
+      "metrics": {
+        "system_file_leak_count": 0
+      },
+      "failure_modes": [
+        "个人私密文件泄漏至团队空间列表",
+        "内部记忆索引或审计日志直接暴露给普通用户误删"
+      ]
+    },
+    {
+      "id": "BF-PRO-04",
+      "category": "3B-proactive-artifacts",
+      "title": "收件箱（Inbox）分类分流、一键转待办、总览审批对齐与容量淘汰保护",
+      "tier": "L1",
+      "priority": "P1",
+      "preconditions": [
+        "隔离数据目录与 Shell 测试环境"
+      ],
+      "input": "测试收件箱按类型/状态过滤、回复处理、一键转待办、总览页批准写入 InboxDone，以及写入超过 200 条记录时验证 pending 记录不被淘汰",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestConsoleInboxFiltersActionsReplyAndEnterTodo|TestConsoleOverviewApproveUsesInboxDone' -v && go test ./internal/apps -run 'TestP2_HygieneAppsFixes' -v",
+      "assertions": [
+        "收件箱支持按类型与状态精确筛选，支持回复及一键转入待办",
+        "总览页审批同意后状态统一置为 InboxDone（无状态不一致）",
+        "条目超过 200 上限时优先淘汰 done 条目，最早的 pending 条目保持存活"
+      ],
+      "metrics": {
+        "pending_eviction_loss_count": 0
+      },
+      "failure_modes": [
+        "大量历史已完成条目挤占容量导致未处理审批项被误淘汰",
+        "总览页与收件箱状态枚举不一致导致已审批项持续显示未处理"
+      ]
+    },
+    {
+      "id": "BF-PRJ-01",
+      "category": "3C-projects-workbench",
+      "title": "项目空间创建定型（无事后切换槽位）、范围隔离与归档/永久删除联动",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "隔离工作区与 Shell 视图测试环境"
+      ],
+      "input": "创建不同范围（shared/personal/isolated）与不同类型（general/product-dev/client-delivery/growth-campaign）项目，校验详情页不暴露业务槽切换，随后执行归档与永久删除",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestConsoleProjectsScopeFilterAndCreate|TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots|TestConsoleProjectDeleteArchiveAndScopeSync' -v",
+      "assertions": [
+        "项目按全部/团队共享/个人/严格隔离准确筛选，创建无需选择本地路径",
+        "项目类型创建即定型，详情页严禁出现「业务槽切换」或内部标识 project.businessPanel",
+        "归档隐藏活跃列表且保留数据；永久删除清除项目目录、清理 biz_store 并从所有会话卸载"
+      ],
+      "metrics": {
+        "post_hoc_slot_switch_exposed": 0
+      },
+      "failure_modes": [
+        "项目详情页误暴露开发者槽位切换控件或内部术语",
+        "项目永久删除后仍残留会话挂载引用导致空指针或脏上下文"
+      ]
+    },
+    {
+      "id": "BF-PRJ-02",
+      "category": "3C-projects-workbench",
+      "title": "项目文件预览、专属规则（RULES.md）持久化与成员协作轨迹（notes.md）",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "已创建测试项目 proj-alpha 并挂载至会话"
+      ],
+      "input": "在项目详情依次验证「会话」Tab 协作轨迹与关联会话、「文件」Tab 添加源文件并内联预览、「规则」Tab 编辑保存 RULES.md，以及 biz_store 业务台账持久化",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots|TestBizStorePersistedViewsRenderAndInteract' -v",
+      "assertions": [
+        "协作轨迹（notes.md）与关联会话列表正确展示，支持追加进展与邀请成员",
+        "添加源文件后自动刷新列表并支持内联预览正文",
+        "保存项目规则写入 RULES.md 并重置 scopeSent 触发下轮注入",
+        "PR/里程碑/交付物等业务台账持久化到 console_biz.json 重载不丢失"
+      ],
+      "metrics": {
+        "project_detail_tabs_verified": 4
+      },
+      "failure_modes": [
+        "编辑 RULES.md 后未重置 scopeSent 导致当前会话规则不生效",
+        "项目源文件保存成功但内联预览未刷新"
+      ]
+    },
+    {
+      "id": "BF-PRJ-03",
+      "category": "3C-projects-workbench",
+      "title": "工作台挂载项目、斜杠命令（/compact /diff /files /worktree）与 Git Worktree 隔离",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "临时 Git 仓库与非 Git 目录测试夹具"
+      ],
+      "input": "验证工作台上下文芯片与 Picker、右栏 Diff（Hunk 展开/文件切换/批注）、Files（分组/Markdown 预览/引用）、非 Git 目录如实状态，以及 worktree 创建/dirty 同步/上限控制/删除前自动备份",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestWbSlashCommandsAndAutoPopovers|TestWorkbenchContextChipsAndPicker|TestWorkbenchDiffHunkGapsFileSwitcherAndAnnotations|TestWorkbenchFilesGroupingMarkdownPreviewCiteAndTerminalLog|TestNonGitDirTruthfulStatusAndBoundGitRepo' -v && go test ./internal/worktree -v",
+      "assertions": [
+        "内置斜杠命令 /compact /diff /files /worktree 路由到对应面板与逻辑",
+        "Diff 面板准确计算增删行数、Hunk 间隔与批注；Files 面板支持分组、Markdown 预览与引用回填",
+        "Worktree 创建支持同步未提交 dirty 变更，超过最大数量上限时拒绝，删除前自动备份 diff 与未跟踪文件",
+        "非 Git 目录如实展示非仓库状态，不伪造分支名或报错崩溃"
+      ],
+      "metrics": {
+        "worktree_backup_loss_count": 0
+      },
+      "failure_modes": [
+        "删除含未提交改动的 Worktree 时未导出备份导致代码丢失",
+        "非 Git 工作目录触发 git 命令报错破坏 Diff/状态栏渲染"
+      ]
+    },
+    {
+      "id": "BF-PRJ-04",
+      "category": "3C-projects-workbench",
+      "title": "工作台检查点回退（Rewind）与分叉（Fork）原子容错及元数据同步",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "可注入 forkErr 与 rewindErr 的模拟会话后端"
+      ],
+      "input": "测试工作台轮次操作（复制/待确认切换）、Rewind 确认弹窗截断消息并还原输入框、后端失败时 UI 状态回滚保护、前缀子串指令按轮次序精确匹配 EntryID，以及 Fork 单调递增消息 ID",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestWorkbenchTurnActionsSettledForkAndRewind|TestForkAndRewindErrorHandlingOrdinalMatchAndMetadataSync' -v",
+      "assertions": [
+        "确认回退后截断目标轮次及之后全部消息，并将该轮 Prompt 恢复至 inputDraft",
+        "后端返回 forkErr 时绝不产生空壳会话；返回 rewindErr 时绝不截断 UI 消息列表",
+        "轮次 #1 Prompt 为轮次 #2 子串时仍精确按序号回退至 e-u1（不误匹配 e-u2）",
+        "Fork 后 s.chat.next 保持严格单调递增，MsgCount 与 Preview 同步更新"
+      ],
+      "metrics": {
+        "partial_state_corruption_count": 0
+      },
+      "failure_modes": [
+        "Rewind 后端失败但前端已截断聊天记录造成前后端分裂",
+        "按字符串包含匹配 EntryID 导致回退到错误轮次",
+        "Fork 重置消息 ID 计数器引起渲染 Key 冲突"
+      ]
+    },
+    {
+      "id": "BF-PRJ-05",
+      "category": "3C-projects-workbench",
+      "title": "旁聊（Side Chat）协作、会话草稿隔离与 PTY 终端抽屉容错",
+      "tier": "L1",
+      "priority": "P1",
+      "preconditions": [
+        "多会话测试环境与 PTY 抽屉组件"
+      ],
+      "input": "在主聊天、旁聊与工作台间快速切换验证草稿不互相覆写，验证旁聊停止按钮与引用点击收起侧栏，以及 PTY 多标签退出不自动重启和错误隔离",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestConsoleDraftIsolationAndNoReverseOverwrite|TestPTYDrawerNoAutoRestartOnExitEmptyEnterMultiTabAndErrorIsolation|TestSideTaskStopButtonForkErrorAndQuickWins|TestConsoleCitationsAndFeedCloseSideTaskPane' -v",
+      "assertions": [
+        "不同会话输入草稿严格隔离，切换回来不发生旧值反向覆盖新输入",
+        "旁聊运行中支持一键停止，点击引用或 Feed 自动关闭侧边任务栏",
+        "PTY 终端子进程退出后保持退出状态不死循环自动重启，多标签间错误互不污染"
+      ],
+      "metrics": {
+        "cross_session_draft_overwrite_count": 0
+      },
+      "failure_modes": [
+        "切换会话时 Signal 回调将上一个会话草稿覆写到新会话",
+        "PTY 子进程非零退出触发无限自动重启打满 CPU"
+      ]
+    },
+    {
+      "id": "BF-EXT-01",
+      "category": "3D-extensions-modules",
+      "title": "扩展中心统一入口、Connectors（GitHub/邮箱）与只读最小权限门禁",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "Mock GitHub REST API v3 服务器、邮箱预设测试钩子与内存 MCP 通道"
+      ],
+      "input": "打开扩展中心校验 8 分区导航，依次配置 GitHub 与邮箱（6 个内置预设：Gmail/Outlook/QQ/163/飞书/自定义）、测试连接、保存持久化，验证 github_connector 默认只读拦截 create_issue、connector_manage JIT 确认与权限升权二次确认及标准 Plugin 目录导入",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestExtensionsConnectorsGitHubEmailAndMCPTools' -v && go test ./internal/sysmgr -run 'TestGitHubClientEndpointsAndReadOnlyGuard|TestEmailPresetsAndResolution|TestEmailClientFullIMAPAndSMTPFlows|TestConnectorStore_CuratedLifecycle_And_StandardPluginImport' -v && go test ./internal/mcpserver -run 'TestConnectorManage_JITConfirm_PermissionEscalation_And_PluginImport' -v",
+      "assertions": [
+        "GitHub 与邮箱默认 ReadOnly=true，保存后 MCP github_connector/email_connector 实时读取 setting.json 生效",
+        "只读模式下 github_connector(create_issue) 返回 IsError=true 阻断写入",
+        "connector_manage 的 request_connect 与 set_permission(read_write) 均强制用户确认，拒绝时保持原状",
+        "标准 Plugin 包（plugin.json + mcp.json + skills/*/SKILL.md）导入后默认 read_only 且 MCP 暴露档位为 deferred",
+        "点击「断开连接」彻底清除持久化凭据"
+      ],
+      "metrics": {
+        "unauthorized_write_bypass_count": 0,
+        "email_presets_verified": 6
+      },
+      "failure_modes": [
+        "未授权的写操作绕过 ReadOnly 开关直接调用远端 API",
+        "断开连接后 setting.json 仍残留明文密码或 Token",
+        "导入外部 Plugin 时默认 direct 暴露导致 CoreMCP 工具膨胀"
+      ]
+    },
+    {
+      "id": "BF-EXT-02",
+      "category": "3D-extensions-modules",
+      "title": "IM 桥接生态（飞书 / Lark 与 Telegram）凭据探测、Token 自动刷新与防重白名单",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "Mock Telegram Bot API 与 Feishu/Lark OpenAPI httptest 服务器"
+      ],
+      "input": "在扩展中心 IM 页配置 Telegram（getMe 探活/白名单/轮询）与飞书/Lark（国内与国际域名切换/tenant_access_token 探测/保存），并运行 imbridge 单元测试校验 Token 过期重试、Webhook URL 验证与入站去重",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestExtensionsIMTelegramAndFeishuFlows' -v && go test ./internal/imbridge -v",
+      "assertions": [
+        "Telegram getMe 探活返回真实 Bot 用户名，非白名单 ChatID 消息被过滤丢弃",
+        "飞书/Lark 支持切换 open.larksuite.com 国际版域名，tenant_access_token 失效时自动刷新并重试发送",
+        "Webhook URL Verification 正确回显 challenge，Verification Token 不匹配时拒绝请求，重复 event_id 去重不重复触发 Agent"
+      ],
+      "metrics": {
+        "duplicate_event_processed_count": 0,
+        "non_allowlist_passthrough_count": 0
+      },
+      "failure_modes": [
+        "tenant_access_token 过期后直接报错未自动重试",
+        "飞书事件重试推送导致同一消息触发多次 Agent 回复",
+        "未配置白名单或白名单失效导致陌生人控制本机 Agent"
+      ]
+    },
+    {
+      "id": "BF-EXT-03",
+      "category": "3D-extensions-modules",
+      "title": "MCP 暴露 4 档位（direct/codemode/deferred/hidden）、Skills 与 Hooks 持久化闭环",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "隔离 agentDir 目录"
+      ],
+      "input": "测试 MCPStore 增删改、4 档位 Exposure 合法性校验与内置 lite 直连保护，SkillStore 读写组装，以及 Hooks 视图 5 类事件、预设开关与 hooks.json 持久化",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/sysmgr -run 'TestMCPStoreCRUDAndBuiltInProtection|TestSkillStoreCRUDAndPromptAssembly' -v && go test ./internal/shell -run 'TestHooksViewRoundTripPresetsToggleAndRender' -v",
+      "assertions": [
+        "MCPStore 仅接受 direct/codemode/deferred/hidden 四档位，拒绝修改或删除内置 lite 服务",
+        "SkillStore 启停状态实时影响 Prompt 组装输出",
+        "Hooks 视图加载默认禁用预设（PreToolUse/PostToolUse），切换开关后持久化至 hooks.json"
+      ],
+      "metrics": {
+        "mcp_exposure_tiers": 4,
+        "hook_event_types": 5
+      },
+      "failure_modes": [
+        "内置 lite MCP 服务被误禁用或改成 hidden 导致内置能力失效",
+        "Hook 规则保存后未刷新 mtime 缓存导致 UI 显示过期状态"
+      ]
+    },
+    {
+      "id": "BF-EXT-04",
+      "category": "3D-extensions-modules",
+      "title": "模型服务商与认证全流程（DeepSeek / 自定义 API / OpenAI Auth / Antigravity ACP）",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "注入 mockProviderAuthBridge 的 Shell 测试环境"
+      ],
+      "input": "依次验证 safeProviderAuthURL 安全过滤、DeepSeek API Key 保存、自定义 API（4 协议切换/测试连接/拉取远程模型/保存/两步确认删除）、OpenAI Auth（登录/刷新模型/两步确认退出）、Antigravity ACP（Google OAuth Device Code 挑战/多账号添加/配额与模型展示/ACP 启动参数保存）",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestSafeProviderAuthURL|TestProviderSettingsCustomAPIAndAuthFlows' -v",
+      "assertions": [
+        "safeProviderAuthURL 放行 https 与 localhost/127.0.0.1/[::1] 回环地址，拦截明文外网 http、javascript: 与 user:pass@ 钓鱼链接",
+        "DeepSeek API Key、自定义 API（含 protocol=anthropic-messages 与模型列表）与 Antigravity ACP 启动参数正确持久化至 setting.json",
+        "自定义 API 删除与 OpenAI Auth 退出均走两步确认（移除服务商→确认移除 / 退出登录→确认退出）",
+        "Antigravity ACP 正确渲染 Device Code、配额百分比、模型标签并支持多账号（global + 命名工作账号）"
+      ],
+      "metrics": {
+        "unsafe_auth_url_allowed_count": 0,
+        "provider_types_verified": 4
+      },
+      "failure_modes": [
+        "恶意授权跳转 URL 未校验直接交给系统浏览器打开",
+        "OpenAI Auth 退出或自定义服务商移除缺少二次确认导致误操作",
+        "多账号 ACP 配置互相覆盖配置目录"
+      ]
+    },
+    {
+      "id": "BF-EXT-05",
+      "category": "3D-extensions-modules",
+      "title": "Agent Lite Module Harness 框架（module_control 隔离、Bundled Skill 同步与防篡改沙箱）",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "隔离工作区与 CoreMCP / StudioMCP 双内存通道"
+      ],
+      "input": "注册内存 Go 模块与磁盘模块（module.json + SKILL.md），验证 module_control 仅存于 StudioMCP、未声明动作被拒、Skill 自动同步与禁用摘除，以及 CheckModuleTamperGuard 对 15 种文件/Bash 篡改与放行场景的精确判定",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestExtensionsHubAndAgentLiteModuleHarness|TestModuleHarnessControlActionsAndViews|TestModuleDiskSkillLoadSyncAndBuiltinInstaller|TestModuleTamperGuardBlocksDirectMutationsAndAllowsSafeOps|TestExtensionsModulesTabShowsActionsSkillBadgeAndTamperNote' -v",
+      "assertions": [
+        "module_control 工具仅出现在 StudioMCP，CoreMCP 工具列表中绝不包含 module_control",
+        "调用未声明动作（如 drop_all_tables）被明确拒绝",
+        "磁盘模块 SKILL.md 自动同步至 skStore 与 ModuleSkillPromptSnippet，禁用模块后即时摘除",
+        "CheckModuleTamperGuard 100% 拦截针对 modules/ 与 modules_data/ 的 write/edit/delete_file/路径穿越/bash 写删改（含 tee/sed -i/python3/cd&&rm），同时放行 read/ls/cat、普通工作区写入、node_modules 与 module_control"
+      ],
+      "metrics": {
+        "tamper_guard_bypass_count": 0,
+        "false_positive_block_count": 0
+      },
+      "failure_modes": [
+        "Agent 绕过 module_control 直接用 bash/write 篡改模块 JSON 数据",
+        "防篡改规则误杀前端项目的 node_modules/ 写入或正常只读查看"
+      ]
+    },
+    {
+      "id": "BF-EXT-06",
+      "category": "3D-extensions-modules",
+      "title": "垂直模块：法律案件（legal-practice）建案、审理阶段、期限勾选、证据核验与项目联动",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "Shell 视图环境自动注册内置 legal-practice 模块"
+      ],
+      "input": "校验 7 项声明动作与 Skill 注册、延迟初始化 modules_data/legal-practice/cases.json、upsert_case 建案并自动创建 legal-case 关联项目、详情页切换审理阶段与勾选证据核验、专属 legal-hub 工作台新建案件并直达项目详情、防篡改拦截",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestLegalModuleRegistrationAndSkill|TestLegalModuleIsolatedStorageAndActions|TestLegalModuleProjectGroupingAndDetailPanel|TestLegalModuleDedicatedHubPage|TestLegalModuleHarnessControlAndTamperProof' -v",
+      "assertions": [
+        "cases.json 在首次查询前延迟初始化，落盘后重载数据（含已核验证据）100% 保留",
+        "upsert_case 自动在 memory 中创建 Kind=legal-case 的关联项目并在项目列表按「法律案件」分组",
+        "upcoming_deadlines 按到期日升序返回未完成期限，complete_deadline 勾选后即时移出待办列表",
+        "详情页点击阶段胶囊（如「开庭」）与证据行实时持久化，legal-hub 点击「进入案件 →」直达项目详情",
+        "直接 write 或 bash rm 操作 cases.json 被 CheckModuleTamperGuard 阻断"
+      ],
+      "metrics": {
+        "declared_actions_count": 7,
+        "reload_persistence_rate": 1.0
+      },
+      "failure_modes": [
+        "建案后未自动创建关联项目导致案件与项目空间断链",
+        "期限完成或证据核验仅改内存状态未写入 cases.json"
+      ]
+    },
+    {
+      "id": "BF-EXT-07",
+      "category": "3D-extensions-modules",
+      "title": "垂直模块：金鱼池塘（koi-pond）局域网 A2A 发现、气泡防污染与桌面浮卡撕出停靠",
+      "tier": "L1",
+      "priority": "P1",
+      "preconditions": [
+        "Shell 视图环境自动注册 koi-pond 模块，A2A 测试环境就绪"
+      ],
+      "input": "校验 4 项原生动作（set_mood/send_bubble/feed_pond/list_fish）与物理游动步进、模拟局域网 A2A pond_bubble 消息入站不污染 Inbox、两节点 A2A 发现与 Pairing Token 鉴权、以及 module:koi-pond/pond 撕出桌面浮卡与停靠回看板",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/shell -run 'TestKoiPondModuleRegistrationActionsAndTamperGuard|TestKoiPondLANBubbleBypassesInboxAndSpawnsPeerFish|TestKoiPondBoardPageAndFloatingCardTearOut' -v && go test ./internal/a2a -v",
+      "assertions": [
+        "入站 pond_bubble 在池塘中生成局域网同伴金鱼与气泡，正式 Inbox 条数保持绝对不变",
+        "A2A 节点间发现、消息交换与 Pairing Token 鉴权全部通过，无错误 Token 放行",
+        "module:koi-pond/pond 在 SurfaceCatalog 注册，TearOutSurface 撕出浮卡与 DockSurfaceToBoard 停靠回模块页均成功",
+        "modules_data/koi-pond/pond.json 受防篡改沙箱保护"
+      ],
+      "metrics": {
+        "inbox_pollution_count": 0,
+        "declared_actions_count": 4
+      },
+      "failure_modes": [
+        "局域网轻量池塘气泡误写入正式 Inbox 造成消息轰炸",
+        "模块专属页撕出桌面浮卡后停靠无法回到原模块视图"
+      ]
+    },
+    {
+      "id": "BF-REL-01",
+      "category": "3E-cli-reliability",
+      "title": "agent-lite --headless 全域 CLI 等价覆盖与后置 Flag 解析契约",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "设置 AGENT_LITE_FAKE=1 与临时 AGENT_LITE_DATA 隔离目录"
+      ],
+      "input": "在 --headless --json 模式下依次执行 status、todo/note/reminder/timer/schedule/inbox/clip CRUD、project 创建与隔离切换、setting 别名读写、quick 速算、memory 画像/检索/冲突解决/规则、session/compact、card arrange、surface list、logs 以及 chat send（含 --stream），并验证纯 GUI 动作返回 501 unsupported_headless",
+      "runner": "cli_headless",
+      "command": "cd app && go test ./cmd/agent-lite -run 'TestCLIHeadlessE2E|TestCLITrailingFlagsAndActiveSurfaces' -v && go test ./internal/control -run 'TestHeadlessParityProjectsMemorySettingsAndApps' -v",
+      "assertions": [
+        "所有无头支持子命令返回合法 JSON 且退出码为 0，与桌面共享完全一致的数据格式",
+        "子命令与全局 Flag 无论位于位置参数之前还是之后均正确解析",
+        "无头模式下调用纯 GUI 动作（surface tear-out/dock、card open/close/show）返回 HTTP 501 与 code=unsupported_headless 而不崩溃",
+        "同时传入 --headless 与 --live 时返回退出码 2 与参数冲突提示"
+      ],
+      "metrics": {
+        "cli_command_groups_verified": 23,
+        "json_schema_violations": 0
+      },
+      "failure_modes": [
+        "Go flag 包遇位置参数提前终止导致后置 --scope/--json 失效",
+        "无头模式执行 GUI 动作触发 nil pointer panic 而非 501 结构化错误"
+      ]
+    },
+    {
+      "id": "BF-REL-02",
+      "category": "3E-cli-reliability",
+      "title": "agent-lite --live Unix Domain Socket IPC 安全权限、僵死回收与流式传输",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "使用临时 dataDir 启动 control.StartServer 监听 control.sock"
+      ],
+      "input": "预置陈旧僵死文件验证安全回收、检查 Socket 0600 权限、验证双实例冲突保护、经 --live --socket 执行 status/quick/todo/NDJSON 流式对话，以及关闭后清理 Socket 与无服务时 --live 快速失败",
+      "runner": "cli_live",
+      "command": "cd app && go test ./internal/control -run 'TestUnixServerPermissionsStaleRecoveryAndShutdown' -v && go test ./cmd/agent-lite -run 'TestCLILiveUnixSocketTransport' -v",
+      "assertions": [
+        "Unix Socket 文件权限严格为 0600（仅当前用户可访问）",
+        "残留僵死 socket 文件被安全清理并成功拉起服务；若已有活跃监听进程则第二个服务启动失败且不 unlink 活跃 socket",
+        "--live 模式通过 Unix Socket 完成同步与 NDJSON 流式对话（transport=live），收到非零增量 delta 事件",
+        "Server Close() 后 socket 文件被删除，后续 --live 请求以非零退出码明确报错"
+      ],
+      "metrics": {
+        "socket_file_mode": "0600"
+      },
+      "failure_modes": [
+        "Socket 权限过宽（如 0666）引发本机多用户提权风险",
+        "二次启动误删正在运行实例的 control.sock",
+        "未启动桌面实例时 --live 静默回退到 headless 掩盖连接故障"
+      ]
+    },
+    {
+      "id": "BF-REL-03",
+      "category": "3E-cli-reliability",
+      "title": "故障注入：错误 API Key（401）与配额/限流（402/429）友好降级及密文脱敏",
+      "tier": "L2",
+      "priority": "P0",
+      "preconditions": [
+        "运行中桌面实例或本地 Mock Provider 代理，开启 AGENT_LITE_DEBUG=1"
+      ],
+      "input": "注入错误 API Key（如 sk-fault-invalid-9999）并发起对话与服务商测试连接；再经 Mock 代理返回 HTTP 402 与 429 响应",
+      "runner": "manual_fault",
+      "command": "cd app && AGENT_LITE_DEBUG=1 go run ./cmd/agent-lite --live --json logs --tail 50",
+      "assertions": [
+        "HTTP 401/402/429 映射为可读引导错误（friendlyError），不进入无限重试死循环",
+        "UI 聊天流正确结束 running 状态，输入框立即可恢复编辑，替换正确 Key 后无需重启应用即可恢复对话",
+        "检查 agent-lite.log 与界面文案中绝不包含完整明文 API Key，crash.log 为空"
+      ],
+      "metrics": {
+        "secret_leak_count": 0,
+        "process_crash_count": 0,
+        "recovery_requires_restart": false
+      },
+      "failure_modes": [
+        "错误日志或 UI 报错原文泄漏完整 API Key",
+        "401 错误后会话卡死在 running=true 无法继续发送消息"
+      ]
+    },
+    {
+      "id": "BF-REL-04",
+      "category": "3E-cli-reliability",
+      "title": "故障注入：断网/模型超时与工具/Hook 执行失败的可恢复降级",
+      "tier": "L2",
+      "priority": "P0",
+      "preconditions": [
+        "配置一个不可达/高延迟 Custom API 端点或断网环境，以及一个超时 PreToolUse Hook（timeout_ms: 1000, command: sleep 5）"
+      ],
+      "input": "在断网或超高延迟端点下发起对话；触发只读工具写拦截与超时 Hook；随后恢复网络与有效端点继续对话",
+      "runner": "manual_fault",
+      "command": "cd app && go test ./internal/agent/pigo -run 'TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead' -v",
+      "assertions": [
+        "断网/超时触发友好网络错误提示并复位 running 态，不造成 UI 冻结或进程退出",
+        "超时 Hook 按 timeout_ms 精确终止并记录 hook timed out 诊断信息，不拖死整轮执行",
+        "工具失败以结构化错误回传给模型并允许优雅降级，恢复网络后同会话下一轮正常完成"
+      ],
+      "metrics": {
+        "hook_timeout_enforcement_accuracy": 1.0,
+        "ui_freeze_seconds": 0
+      },
+      "failure_modes": [
+        "Hook 子进程超时未 kill 导致孤儿进程挂起并锁死工具循环",
+        "网络恢复后连接池卡死必须重启客户端"
+      ]
+    },
+    {
+      "id": "BF-REL-05",
+      "category": "3E-cli-reliability",
+      "title": "数据损坏自愈备份与全链路结构化诊断日志（applog 轮转、crash.log 与 CLI 取证）",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "临时隔离日志与数据目录"
+      ],
+      "input": "初始化 applog（512B 轮转阈值、2 份备份、Debug 开启），写入结构化日志与 MyGo stdlog 慢帧消息，触发文件轮转并模拟 LogPanic 落盘 crash.log；同时写入损坏 JSON 测试 loadJSONWithBackup 自动备份 .corrupt；通过 agent-lite logs --path/--tail 验证读取",
+      "runner": "go_test",
+      "command": "cd app && go test ./internal/applog -v && go test ./internal/apps -run 'TestP1_13_CorruptJSONBackup' -v && go test ./cmd/agent-lite -run 'TestCLITrailingFlagsAndActiveSurfaces' -v",
+      "assertions": [
+        "applog 按 RFC3339Millis [LEVEL] [cat] msg k=v 格式写入，并经 StdLogWriter(\"mygo\") 捕获 Go 标准库慢帧日志",
+        "日志超过 MaxBytes 时正确轮转生成 agent-lite.log.1，ReadTail 准确返回最新行",
+        "LogPanic 将完整 goroutine 堆栈与 PANIC RECOVERED 标记写入 crash.log",
+        "损坏的 schedules/inbox/ideas/artifacts.json 全部自动备份为 *.corrupt 防止数据静默丢失",
+        "agent-lite logs --path --json 与 --tail --json 返回正确路径与内容"
+      ],
+      "metrics": {
+        "corrupt_files_preserved": 4,
+        "ring_buffer_capacity": 512
+      },
+      "failure_modes": [
+        "损坏 JSON 加载失败后被空数组覆盖导致历史用户数据永久丢失",
+        "Panic 堆栈未写入 crash.log 导致闪退无法复盘"
+      ]
+    },
+    {
+      "id": "BF-REL-06",
+      "category": "3E-cli-reliability",
+      "title": "MyGo 原生调试器（⌥⌘I）与慢帧诊断（MYGO_FRAME_STATS）线上可用性",
+      "tier": "L2",
+      "priority": "P1",
+      "preconditions": [
+        "macOS 桌面环境运行 Agent Lite 应用，开启设置 -> 开发者模式"
+      ],
+      "input": "开启开发者模式确认 MYGO_FRAME_STATS=16 生效，点击设置中「MyGo 调试器 (⌥⌘I)」或按快捷键 ⌥⌘I 开关原生 DevTools，操作复杂界面后通过 CLI 读取日志并点击打开日志目录",
+      "runner": "manual_fault",
+      "command": "cd app && go run ./cmd/agent-lite --live --json setting set developer-mode true && go run ./cmd/agent-lite --live --json logs --tail 40",
+      "assertions": [
+        "开发者模式开启后 SetDebug(true) 启用 DEBUG 级别并在未显式固定时设置 MYGO_FRAME_STATS=16",
+        "ToggleMyGoInspector() 正常呼出/关闭 MyGo DevTools（Elements/Styles/120-frame Performance/Issues），并在日志写入 [INFO] [mygo] inspector_toggle",
+        "无可见窗口时安全记录 [WARN] [mygo] inspector_toggle_no_window 绝不 Panic",
+        "点击打开日志目录正确在 Finder 中定位 agent-lite.log 与 crash.log"
+      ],
+      "metrics": {
+        "frame_stats_threshold_ms": 16,
+        "inspector_toggle_crash_count": 0
+      },
+      "failure_modes": [
+        "窗口未初始化时调用 ToggleDevTools 触发 nil 指针崩溃",
+        "MyGo 慢帧输出未接入 applog 导致无法事后定位卡顿帧"
+      ]
+    }
+  ]
+}

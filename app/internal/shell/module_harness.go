@@ -1486,8 +1486,8 @@ func (s *Shell) consoleModulePageView() {
 	s.consolePage("c-mod-page-"+mod.ID+"-"+page.ID, page.Title,
 		fmt.Sprintf("%s · %s", mod.Name, page.Subtitle),
 		func() {
-			s.consoleQuietBtn("mod-pg-back", s.tr("← 返回扩展", "← Extensions"), func() {
-				s.consoleSwitchView(cViewExtensions)
+			s.consoleQuietBtn("mod-pg-back", s.tr("← 返回模块", "← Modules"), func() {
+				s.openExtensionsTab("modules")
 			})
 		},
 		func() {

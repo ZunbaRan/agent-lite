@@ -1,0 +1,315 @@
+package shell
+
+// The replies a finished turn suggests when no model wrote them (offline,
+// or no provider configured): what the agent offered to do next, read out
+// of its last message and turned into what the person would send back
+// ("需要的话我可以把…" → "把…", "Want me to push it?" → "Push it").
+//
+// Ported from Alma (MIT), desktop-native/internal/herdr/replies.go and
+// server-go/internal/afterturn/suggestions.go (looksLikeCode). It is the
+// ONLY local fallback: there are no canned template replies. A sentence
+// that merely holds an opener ("这一步不需要我们手动处理") offers nothing,
+// and a reply that reads as code is dropped.
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// RepliesLimit is how many reply pills a turn shows at most: a row, not a
+// list.
+const RepliesLimit = 3
+
+// replyOffersMaxRunes keeps a fallback reply a quick reply: the pill row
+// holds short ones, and a long clause is the agent's sentence, not the
+// person's answer.
+const replyOffersMaxRunes = 48
+
+// OfferReplies is ReplyOffers as the pills take them: without the ones
+// that read as code or run too long to be a quick reply.
+func OfferReplies(reply string) []string {
+	var out []string
+	for _, o := range ReplyOffers(reply) {
+		if looksLikeCode(o) || utf8.RuneCountInString(o) > replyOffersMaxRunes {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
+// ReplyOffers is what the agent offered to do next in text, as the person
+// would ask for it.
+func ReplyOffers(text string) []string {
+	var out []string
+	for _, s := range replySentences(stripReplyMarkup(text)) {
+		o, ok := replyOffer(s)
+		if !ok {
+			continue
+		}
+		dup := false
+		for _, e := range out {
+			dup = dup || e == o
+		}
+		if !dup {
+			out = append(out, o)
+		}
+		if len(out) == RepliesLimit {
+			break
+		}
+	}
+	return out
+}
+
+var (
+	replyFence  = regexp.MustCompile("```[\\s\\S]*?```")
+	replyTick   = regexp.MustCompile("`([^`\n]*)`")
+	replyLink   = regexp.MustCompile(`\[([^\]\n]*)\]\([^)\n]*\)`)
+	replyStrong = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~`)
+	replyEm     = regexp.MustCompile(`(^|[^\w*])\*([^\s*][^*\n]*?)\*`)
+	replyLead   = regexp.MustCompile(`^[-*•>\s]+|^\d+[.)、]\s*`)
+)
+
+// stripReplyMarkup: code says nothing about offers, and its "?" ends no
+// sentence. A chip is plain text, sent as typed: **bold**, ~~strike~~ and
+// [links](…) are their words alone.
+func stripReplyMarkup(t string) string {
+	t = replyFence.ReplaceAllString(t, "\n")
+	t = replyTick.ReplaceAllString(t, "$1")
+	t = replyLink.ReplaceAllString(t, "$1")
+	t = replyStrong.ReplaceAllString(t, "$1$2$3")
+	return replyEm.ReplaceAllString(t, "$1$2")
+}
+
+func replySentences(text string) []string {
+	var out []string
+	var cur []rune
+	flush := func() { out = append(out, string(cur)); cur = cur[:0] }
+	for _, ch := range text {
+		switch {
+		case ch == '\n' || ch == '。' || ch == '！' || ch == '？' || ch == '?' || ch == '!':
+			if ch == '？' || ch == '?' {
+				cur = append(cur, '?')
+			}
+			flush()
+		case ch == '.' && (len(cur) == 0 || !unicode.IsDigit(cur[len(cur)-1])):
+			// "0.4.1444" stays one word; ". " ends an English sentence.
+			flush()
+		default:
+			cur = append(cur, ch)
+		}
+	}
+	flush()
+	var kept []string
+	for _, s := range out {
+		s = replyLead.ReplaceAllString(strings.TrimSpace(s), "")
+		if s != "" {
+			kept = append(kept, s)
+		}
+	}
+	return kept
+}
+
+// Chinese openers, longest first: what follows is the offer.
+var zhReplyTriggers = []string{"需要的话我可以", "如果需要我可以", "我也可以", "我还可以", "我可以再", "要不要我", "需要我", "我可以", "要我", "要不要"}
+
+// zhAskOnly openers offer only in a question: "要不要" alone is as often
+// "要不要紧" or "要不要改由你决定".
+var zhAskOnly = map[string]bool{"要不要我": true, "需要我": true, "要我": true, "要不要": true}
+
+// zhReplyAfter: an opener starts a clause after these too ("需要的话，
+// 我可以…" is caught by the comma; "你愿意的话我可以…" by 的话).
+var zhReplyAfter = []string{"的话", "愿意", "如果", "要是", "另外", "然后", "接下来", "下一步", "此外", "或者", "所以", "现在", "之后", "你"}
+
+var zhReplyLeads = []string{"再帮你", "帮你", "顺手", "顺便", "再", "直接", "接着", "继续"}
+
+// "我可以确认…" reports, it doesn't offer.
+var zhNonOffers = []string{"确认", "肯定", "保证", "看到", "看出", "想到", "推测", "判断", "说明", "告诉你", "理解", "说"}
+
+var (
+	zhReplyTail = regexp.MustCompile(`(吗|呢|吧|嘛)?\??$`)
+	zhReplyAsk  = regexp.MustCompile(`[，,]\s*(你看|你觉得|要不要|如何|怎么样|可以吗|好吗).*$`)
+)
+
+func zhClauseStart(before string) bool {
+	if before == "" {
+		return true
+	}
+	r, _ := utf8.DecodeLastRuneInString(before)
+	if strings.ContainsRune("，,：:；;、（( ", r) {
+		return true
+	}
+	for _, a := range zhReplyAfter {
+		if strings.HasSuffix(before, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// zhOffer: found is whether the sentence holds a Chinese opener at all; a
+// sentence with one is never read as English.
+func zhOffer(s string) (offer string, found bool) {
+	asks := strings.HasSuffix(s, "?")
+	for i := range s {
+		for _, t := range zhReplyTriggers {
+			if !strings.HasPrefix(s[i:], t) || !zhClauseStart(s[:i]) {
+				continue
+			}
+			rest := s[i+len(t):]
+			// "不需要我们手动处理" is no offer, nor is "需要我们…".
+			if strings.HasPrefix(rest, "们") || (zhAskOnly[t] && !asks) {
+				continue
+			}
+			for _, l := range zhReplyLeads {
+				if strings.HasPrefix(rest, l) && utf8.RuneCountInString(rest) > utf8.RuneCountInString(l)+3 {
+					rest = rest[len(l):]
+					break
+				}
+			}
+			for _, n := range zhNonOffers {
+				if strings.HasPrefix(rest, n) {
+					return "", true
+				}
+			}
+			rest = zhReplyTail.ReplaceAllString(rest, "")
+			rest = zhReplyAsk.ReplaceAllString(rest, "")
+			o, ok := tidyReply(rest, true)
+			if !ok {
+				return "", true
+			}
+			return o, true
+		}
+	}
+	return "", false
+}
+
+// English openers, matched case-insensitively at a word's start.
+var enReplyTriggers = []string{"would you like me to ", "do you want me to ", "let me know if you'd like me to ", "let me know if you want me to ",
+	"if you'd like, i can ", "if you want, i can ", "if you like, i can ", "want me to ", "should i ", "shall i ",
+	"i can also ", "i could also ", "i can ", "i could "}
+
+// enClauseOnly openers offer only as a clause's start: "This means I can
+// drop it" offers nothing.
+var enClauseOnly = map[string]bool{"i can also ": true, "i could also ": true, "i can ": true, "i could ": true}
+
+var enNonOffers = []string{"confirm", "see ", "tell ", "say ", "understand", "not ", "only ", "think", "imagine", "guess", "also see"}
+
+var (
+	enReplyTail = regexp.MustCompile(`\s*\??$`)
+	enReplyPad  = regexp.MustCompile(`(?i)\s+(if you (like|want|'d like)|too|as well|next|for you|instead)\s*$`)
+	enReplyLet  = regexp.MustCompile(`(?i)\s*[,—–-]\s*(just )?let me know.*$`)
+)
+
+func enOffer(s string) (string, bool) {
+	rs := []rune(s)
+	lower := make([]rune, len(rs))
+	for i, r := range rs {
+		if r == '’' {
+			r = '\''
+		}
+		lower[i] = unicode.ToLower(r)
+	}
+	ls := string(lower)
+	for _, t := range enReplyTriggers {
+		for from := 0; ; {
+			k := strings.Index(ls[from:], t)
+			if k < 0 {
+				break
+			}
+			at := from + k
+			from = at + 1
+			before := strings.TrimRight(ls[:at], " ")
+			if at > 0 {
+				last, _ := utf8.DecodeLastRuneInString(ls[:at])
+				if enClauseOnly[t] {
+					b, _ := utf8.DecodeLastRuneInString(before)
+					if before != "" && !strings.ContainsRune(",;:(—–", b) {
+						continue
+					}
+				} else if last != ' ' && last != ',' && last != '(' {
+					continue
+				}
+			}
+			start := utf8.RuneCountInString(ls[:at]) + utf8.RuneCountInString(t)
+			rest := string(rs[start:])
+			rl := strings.ToLower(rest)
+			for _, n := range enNonOffers {
+				if strings.HasPrefix(rl, n) {
+					return "", false
+				}
+			}
+			rest = enReplyTail.ReplaceAllString(rest, "")
+			rest = enReplyPad.ReplaceAllString(rest, "")
+			rest = enReplyLet.ReplaceAllString(rest, "")
+			return tidyReply(rest, false)
+		}
+	}
+	return "", false
+}
+
+func replyOffer(s string) (string, bool) {
+	if o, found := zhOffer(s); found {
+		return o, o != ""
+	}
+	return enOffer(s)
+}
+
+func tidyReply(s string, zh bool) (string, bool) {
+	t := strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("，,：:；;", r) })
+	n := utf8.RuneCountInString(t)
+	min := 4
+	if zh {
+		min = 2
+	}
+	if n < min || n > 120 {
+		return "", false
+	}
+	if !zh {
+		r, size := utf8.DecodeRuneInString(t)
+		t = string(unicode.ToUpper(r)) + t[size:]
+	}
+	return t, true
+}
+
+var replyCommandWords = []string{"npm", "yarn", "pnpm", "git", "cd", "ls", "cat", "rm", "mkdir", "curl", "wget"}
+
+// looksLikeCode reports whether a reply reads as code or a shell command
+// rather than something a person says: brackets, a path, a command word,
+// a backtick.
+func looksLikeCode(text string) bool {
+	if strings.ContainsAny(text, "{}()[]<>") {
+		first, _ := utf8.DecodeRuneInString(text)
+		if !strings.ContainsRune("（）【】「」", first) {
+			return true
+		}
+	}
+	if strings.HasPrefix(text, "/") || strings.HasPrefix(text, `\`) {
+		return true
+	}
+	isSlash := func(b byte) bool { return b == '/' || b == '\\' }
+	for i := 0; i+1 < len(text); i++ {
+		if isSlash(text[i]) && isSlash(text[i+1]) {
+			return true
+		}
+		if text[i] == '.' && text[i+1] == '.' {
+			j := i
+			for j < len(text) && text[j] == '.' {
+				j++
+			}
+			if j < len(text) && isSlash(text[j]) {
+				return true
+			}
+		}
+	}
+	for _, w := range replyCommandWords {
+		if strings.HasPrefix(text, w) {
+			if r, size := utf8.DecodeRuneInString(text[len(w):]); size > 0 && unicode.IsSpace(r) {
+				return true
+			}
+		}
+	}
+	return strings.Contains(text, "`")
+}

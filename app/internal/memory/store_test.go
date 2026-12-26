@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -363,5 +364,41 @@ func TestL0KeyEntitiesAndRichPreview(t *testing.T) {
 		if got := SanitizeSlug(tc.in); got != tc.want {
 			t.Errorf("SanitizeSlug(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestStaticUserPromptKeepsNewestFactsPastLineCap(t *testing.T) {
+	root := t.TempDir()
+	st := Open(root)
+	var b strings.Builder
+	b.WriteString("# 用户画像\n")
+	for i := 2; i <= 49; i++ {
+		fmt.Fprintf(&b, "- 偏好第 %d 条\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(root, "USER.md"), []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Append("user", "", "最新事实：周报改用英文"); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	got := st.StaticUserPrompt()
+	if !strings.Contains(got, "最新事实：周报改用英文") {
+		t.Fatalf("the fact appended as line 50 is missing from the prompt:\n%s", got)
+	}
+	if !strings.Contains(got, "# 用户画像") {
+		t.Fatalf("the profile's title was dropped:\n%s", got)
+	}
+	if n := strings.Count(got, "\n") + 1; n > MaxUserLines {
+		t.Fatalf("prompt has %d lines, cap is %d", n, MaxUserLines)
+	}
+	if !strings.Contains(got, "earlier lines omitted") {
+		t.Fatalf("no marker for the omitted lines:\n%s", got)
+	}
+
+	// Under the cap nothing is cut or marked.
+	short := "# 用户画像\n- a\n- b"
+	if out := boundUserProfile(short, MaxUserLines); out != short {
+		t.Fatalf("boundUserProfile changed a short profile: %q", out)
 	}
 }

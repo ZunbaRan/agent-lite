@@ -4,6 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -276,5 +282,158 @@ func TestHubRealtimeGameTicksCursorsAndAgentTrajectories(t *testing.T) {
 	}
 	if !foundAgentAct {
 		t.Fatal("did not receive broadcast agent_act trajectory frame on browser-2 WebSocket")
+	}
+}
+
+func TestServeWSRequiresShareTokenWhenUnverified(t *testing.T) {
+	hub := NewHub()
+	defer hub.Close()
+	rm, err := hub.CreateRoom(RoomSpec{RoomID: "tok-room", ModuleID: "m", Kind: "collab", Name: "Token Room"}, false)
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	port, err := hub.EnsureLANListener()
+	if err != nil {
+		t.Fatalf("EnsureLANListener: %v", err)
+	}
+	base := "ws://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + "/rooms/tok-room/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	for name, rawURL := range map[string]string{
+		"no token":    base + "?peer_id=x",
+		"empty token": base + "?token=&peer_id=x",
+		"blank token": base + "?token=%20%20&peer_id=x",
+		"wrong token": base + "?token=" + url.QueryEscape(rm.ShareToken()+"x"),
+		"prefix":      base + "?token=" + url.QueryEscape(rm.ShareToken()[:4]),
+	} {
+		ws, err := DialWS(ctx, rawURL, nil)
+		if err == nil {
+			ws.Close()
+			t.Fatalf("%s: unverified websocket joined the room", name)
+		}
+		if !strings.Contains(err.Error(), "403") {
+			t.Fatalf("%s: dial error = %v, want HTTP 403", name, err)
+		}
+	}
+	if n := len(rm.Peers()); n != 0 {
+		t.Fatalf("rejected dials left %d peers in the room", n)
+	}
+
+	ws, err := DialWS(ctx, base+"?token="+url.QueryEscape(rm.ShareToken())+"&peer_id=ok", nil)
+	if err != nil {
+		t.Fatalf("dial with valid token: %v", err)
+	}
+	defer ws.Close()
+	raw, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("read hello: %v", err)
+	}
+	if !strings.Contains(string(raw), `"hello"`) {
+		t.Fatalf("expected hello frame, got %s", raw)
+	}
+
+	// A foreign web page can't open the socket even with the token (originguard).
+	if _, err := DialWS(ctx, base+"?token="+url.QueryEscape(rm.ShareToken()), map[string]string{"Origin": "https://attacker.example"}); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("foreign-origin websocket dial err = %v, want HTTP 403", err)
+	}
+}
+
+func TestRoomsListingStripsTokensForUnauthenticatedCallers(t *testing.T) {
+	hub := NewHub()
+	defer hub.Close()
+	rm, err := hub.CreateRoom(RoomSpec{RoomID: "list-room", ModuleID: "mod-a", Kind: "collab", Name: "Listed"}, false)
+	if err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	other, err := hub.CreateRoom(RoomSpec{RoomID: "other-room", ModuleID: "mod-a", Kind: "collab", Name: "Other"}, false)
+	if err != nil {
+		t.Fatalf("CreateRoom other: %v", err)
+	}
+	if _, err := hub.EnsureLANListener(); err != nil {
+		t.Fatalf("EnsureLANListener: %v", err)
+	}
+	tok := rm.ShareToken()
+	if full := rm.Summary(); !strings.Contains(full.WSURL, tok) || !strings.Contains(full.InviteURL, tok) {
+		t.Fatalf("Summary() should keep tokenized URLs for in-process callers: %+v", full)
+	}
+	h := hub.Handler()
+
+	get := func(target, remote string, hdr map[string]string) (int, string) {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "192.168.1.5:7000"
+		req.RemoteAddr = remote
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	// LAN caller without credentials: rooms are listed, tokens are not.
+	code, body := get("/rooms", "192.168.1.77:50000", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /rooms = %d", code)
+	}
+	if strings.Contains(body, tok) || strings.Contains(body, other.ShareToken()) || strings.Contains(body, "token=") {
+		t.Fatalf("unauthenticated GET /rooms leaked a share token: %s", body)
+	}
+	var listed struct {
+		Rooms []RoomSummary `json:"rooms"`
+	}
+	if err := json.Unmarshal([]byte(body), &listed); err != nil || len(listed.Rooms) != 2 {
+		t.Fatalf("decode rooms: %v (%s)", err, body)
+	}
+	for _, sum := range listed.Rooms {
+		if sum.WSURL != "" && !strings.Contains(sum.WSURL, "/rooms/"+sum.RoomID+"/ws") {
+			t.Fatalf("stripped WSURL lost its shape: %q", sum.WSURL)
+		}
+	}
+	code, body = get("/rooms/list-room/info", "192.168.1.77:50000", nil)
+	if code != http.StatusOK || strings.Contains(body, tok) {
+		t.Fatalf("unauthenticated GET /rooms/<id>/info = %d leaked token: %s", code, body)
+	}
+	// A wrong token earns nothing.
+	if _, body = get("/rooms?token=nope", "192.168.1.77:50000", nil); strings.Contains(body, tok) {
+		t.Fatalf("wrong token leaked share token: %s", body)
+	}
+
+	// Presenting one room's token reveals that room's token only.
+	_, body = get("/rooms/list-room/info?token="+url.QueryEscape(tok), "192.168.1.77:50000", nil)
+	if !strings.Contains(body, tok) {
+		t.Fatalf("invite URL holder should see the tokenized room: %s", body)
+	}
+	_, body = get("/rooms", "192.168.1.77:50000", map[string]string{"Authorization": "Bearer " + tok})
+	if !strings.Contains(body, tok) || strings.Contains(body, other.ShareToken()) {
+		t.Fatalf("bearer token should reveal only its own room: %s", body)
+	}
+
+	// The host machine itself (loopback) sees full summaries.
+	_, body = get("/rooms", "127.0.0.1:50000", nil)
+	if !strings.Contains(body, tok) || !strings.Contains(body, other.ShareToken()) {
+		t.Fatalf("loopback caller should see tokenized URLs: %s", body)
+	}
+
+	// No wildcard CORS; foreign origins are refused outright.
+	code, _ = get("/rooms", "192.168.1.77:50000", map[string]string{"Origin": "https://attacker.example"})
+	if code != http.StatusForbidden {
+		t.Fatalf("foreign-origin GET /rooms = %d, want 403", code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/rooms", nil)
+	req.Host = "192.168.1.5:7000"
+	req.RemoteAddr = "192.168.1.77:50000"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("Access-Control-Allow-Origin = %q, want none without Origin", got)
+	}
+	// DNS rebinding Host is refused.
+	req = httptest.NewRequest(http.MethodGet, "/rooms", nil)
+	req.Host = "rooms.attacker.example"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("rebinding Host GET /rooms = %d, want 403", rec.Code)
 	}
 }

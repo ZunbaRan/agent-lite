@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,12 @@ type SessionLogEntry struct {
 	Role          string    `json:"role"` // "user" | "assistant"
 	Content       string    `json:"content"`
 	CreatedAt     time.Time `json:"created_at"`
+	// EntryID is the backend's session entry identifier for this turn, when the
+	// caller has one; it is stored as given and never invented.
+	EntryID string `json:"entry_id,omitempty"`
+	// TZ is the time zone the message was written in. Left empty, RecordMessage
+	// fills in the machine's zone at record time.
+	TZ string `json:"tz,omitempty"`
 }
 
 // SessionSearchOpts filters FTS5 session_search queries.
@@ -108,7 +115,9 @@ CREATE TABLE IF NOT EXISTS session_messages (
 	role TEXT NOT NULL,
 	content TEXT NOT NULL,
 	search_text TEXT NOT NULL,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	tz TEXT NOT NULL DEFAULT '',
+	entry_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sm_session_id ON session_messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_sm_kind ON session_messages(session_kind);
@@ -129,8 +138,137 @@ CREATE TRIGGER IF NOT EXISTS sm_au AFTER UPDATE ON session_messages BEGIN
 	INSERT INTO session_messages_fts(rowid, search_text) VALUES (new.id, new.search_text);
 END;
 `
-	_, err := s.db.Exec(ddl)
-	return err
+	if _, err := s.db.Exec(ddl); err != nil {
+		return err
+	}
+	if err := s.migrateColumns(); err != nil {
+		return err
+	}
+	return s.migrateSearchText()
+}
+
+// sessionDBAddedColumns are columns added to session_messages after its first
+// release. CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so
+// they are added to older databases here.
+var sessionDBAddedColumns = []struct{ name, ddl string }{
+	{"tz", `ALTER TABLE session_messages ADD COLUMN tz TEXT NOT NULL DEFAULT ''`},
+	{"entry_id", `ALTER TABLE session_messages ADD COLUMN entry_id TEXT NOT NULL DEFAULT ''`},
+}
+
+// migrateColumns adds every column of sessionDBAddedColumns that an existing
+// session_messages table lacks.
+func (s *SessionDB) migrateColumns() error {
+	have, err := s.tableColumns("session_messages")
+	if err != nil {
+		return err
+	}
+	for _, c := range sessionDBAddedColumns {
+		if have[c.name] {
+			continue
+		}
+		if _, err := s.db.Exec(c.ddl); err != nil {
+			// Another process opening the same state.db may have added it
+			// between the check and the ALTER.
+			now, cerr := s.tableColumns("session_messages")
+			if cerr == nil && now[c.name] {
+				continue
+			}
+			return fmt.Errorf("memory: add column session_messages.%s: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *SessionDB) tableColumns(table string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return nil, fmt.Errorf("memory: read columns of %s: %w", table, err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(name)] = true
+	}
+	return out, rows.Err()
+}
+
+// sessionDBSearchVersion is stored in PRAGMA user_version. It changes when
+// buildFTSText changes, so rows indexed by an older version are re-indexed
+// once on open. Version 1 separates Latin words glued to Han characters.
+const sessionDBSearchVersion = 1
+
+// migrateSearchText rebuilds search_text (and, through the sm_au trigger, the
+// FTS index) for rows written before the current sessionDBSearchVersion.
+func (s *SessionDB) migrateSearchText() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("memory: read state.db version: %w", err)
+	}
+	if version >= sessionDBSearchVersion {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := reindexSearchText(tx); err != nil {
+		if rerr := tx.Rollback(); rerr != nil {
+			return fmt.Errorf("memory: re-index state.db: %w (rollback: %v)", err, rerr)
+		}
+		return fmt.Errorf("memory: re-index state.db: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, sessionDBSearchVersion)); err != nil {
+		if rerr := tx.Rollback(); rerr != nil {
+			return fmt.Errorf("memory: set state.db version: %w (rollback: %v)", err, rerr)
+		}
+		return fmt.Errorf("memory: set state.db version: %w", err)
+	}
+	return tx.Commit()
+}
+
+// reindexSearchText rewrites search_text from content in batches of ids, so
+// no SELECT is open while the same table is updated.
+func reindexSearchText(tx *sql.Tx) error {
+	type row struct {
+		id      int64
+		content string
+	}
+	var after int64
+	for {
+		rows, err := tx.Query(`SELECT id, content FROM session_messages WHERE id > ? ORDER BY id LIMIT 500`, after)
+		if err != nil {
+			return err
+		}
+		var batch []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.content); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, r)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, r := range batch {
+			if _, err := tx.Exec(`UPDATE session_messages SET search_text = ? WHERE id = ?`, buildFTSText(r.content), r.id); err != nil {
+				return err
+			}
+			after = r.id
+		}
+	}
 }
 
 // RecordMessage inserts one verbatim turn into SQLite FTS5.
@@ -138,8 +276,10 @@ func (s *SessionDB) RecordMessage(e SessionLogEntry) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
 	}
-	content := strings.TrimSpace(e.Content)
-	if content == "" || secretPattern.MatchString(content) {
+	// Secrets are cut out of the turn rather than dropping the whole turn, so
+	// the archive keeps the conversation but never the credential.
+	content := strings.TrimSpace(redactSecrets(e.Content))
+	if content == "" {
 		return 0, nil
 	}
 	if e.SessionID == "" {
@@ -161,18 +301,71 @@ func (s *SessionDB) RecordMessage(e SessionLogEntry) (int64, error) {
 	}
 	bound := joinProjects(e.BoundProjects)
 	searchText := buildFTSText(content)
+	tz := strings.TrimSpace(e.TZ)
+	if tz == "" {
+		tz = zoneName(e.CreatedAt)
+	}
+	title := strings.TrimSpace(redactSecrets(e.SessionTitle))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(
-		`INSERT INTO session_messages (session_id, session_kind, session_title, bound_projects, promoted, role, content, search_text, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.SessionID, e.SessionKind, strings.TrimSpace(e.SessionTitle), bound, promoted, e.Role, content, searchText, e.CreatedAt.Unix(),
+		`INSERT INTO session_messages (session_id, session_kind, session_title, bound_projects, promoted, role, content, search_text, created_at, tz, entry_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.SessionID, e.SessionKind, title, bound, promoted, e.Role, content, searchText, e.CreatedAt.Unix(), tz, strings.TrimSpace(e.EntryID),
 	)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// RedactedSecret replaces every credential-looking span in recorded turns.
+const RedactedSecret = "[REDACTED_SECRET]"
+
+// pemPrivateKeyBlock matches a whole PEM private key, up to its END line (or
+// the end of the text when the END line is missing), so the key body never
+// survives redaction of the BEGIN line alone.
+var pemPrivateKeyBlock = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
+
+// redactSecrets replaces each secretPattern match (and whole PEM private key
+// blocks) with RedactedSecret.
+func redactSecrets(text string) string {
+	if !secretPattern.MatchString(text) {
+		return text
+	}
+	text = pemPrivateKeyBlock.ReplaceAllString(text, RedactedSecret)
+	return secretPattern.ReplaceAllString(text, RedactedSecret)
+}
+
+// zoneName names the time zone of t. time.Local reports itself as "Local",
+// which says nothing once read back, so for it the IANA name is taken from the
+// TZ variable or the /etc/localtime link, and failing both the zone's
+// abbreviation and offset (e.g. "CST+08:00") are stored.
+func zoneName(t time.Time) string {
+	loc := t.Location()
+	if loc != time.Local {
+		if name := loc.String(); name != "" && name != "Local" {
+			return name
+		}
+		// A nameless fixed zone (a time decoded from JSON): its offset is
+		// all there is, and it need not be the machine's.
+		return t.Format("-07:00")
+	}
+	if name := time.Now().Location().String(); name != "" && name != "Local" {
+		return name
+	}
+	if tz := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TZ")), ":"); tz != "" && !filepath.IsAbs(tz) {
+		return tz
+	}
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.LastIndex(target, "zoneinfo/"); i >= 0 {
+			if name := target[i+len("zoneinfo/"):]; name != "" {
+				return name
+			}
+		}
+	}
+	return t.Format("MST-07:00")
 }
 
 // MarkSessionPromoted marks all messages in a side chat as promoted (e.g. after
@@ -462,7 +655,7 @@ func (s *SessionDB) UncompiledMainMessages(afterID int64, keepTail int) (transcr
 	settled := all[:len(all)-keepTail]
 	var sb strings.Builder
 	for _, r := range settled {
-		fmt.Fprintf(&sb, "[%s] %s: %s\n", time.Unix(r.ts, 0).Format("2006-01-02 15:04"), r.role, r.content)
+		sb.WriteString(transcriptLine(r.ts, r.role, r.content))
 		maxID = r.id
 		msgCount++
 		charCount += len(r.content)
@@ -470,12 +663,152 @@ func (s *SessionDB) UncompiledMainMessages(afterID int64, keepTail int) (transcr
 	return sb.String(), maxID, msgCount, charCount, nil
 }
 
-// buildFTSText emits original words plus space-delimited CJK bigrams so
-// SQLite's unicode61 tokenizer matches both English words and Chinese phrases.
+// TranscriptBatch is a run of whole settled main-session messages, formatted
+// as a transcript, that fits one Auto-Dream compile.
+type TranscriptBatch struct {
+	Text     string // "[time] role: content" lines
+	FirstID  int64  // id of the first message in the batch
+	MaxID    int64  // id of the last message in the batch
+	Messages int
+	// Truncated is set when the batch holds a single message longer than the
+	// batch limit, cut short so it still fits.
+	Truncated bool
+}
+
+// UncompiledMainBatches returns the same settled messages as
+// UncompiledMainMessages, split on message boundaries into batches of at most
+// maxBytes bytes each. A message whose line alone exceeds maxBytes gets a batch
+// of its own, its content cut to fit with a "[truncated N bytes]" marker.
+// msgCount and charCount cover every settled message.
+func (s *SessionDB) UncompiledMainBatches(afterID int64, keepTail, maxBytes int) (batches []TranscriptBatch, msgCount int, charCount int, err error) {
+	if s == nil || s.db == nil {
+		return nil, 0, 0, nil
+	}
+	if keepTail < 0 {
+		keepTail = 0
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxCompileBatchBytes
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(
+		`SELECT id, role, content, created_at FROM session_messages WHERE session_id = 'main' AND id > ? ORDER BY id ASC`,
+		afterID,
+	)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	type row struct {
+		id      int64
+		role    string
+		content string
+		ts      int64
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.role, &r.content, &r.ts); err != nil {
+			rows.Close()
+			return nil, 0, 0, err
+		}
+		all = append(all, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, 0, 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, 0, 0, err
+	}
+	if len(all) <= keepTail {
+		return nil, 0, 0, nil
+	}
+	var cur TranscriptBatch
+	var sb strings.Builder
+	flush := func() {
+		if cur.Messages == 0 {
+			return
+		}
+		cur.Text = sb.String()
+		batches = append(batches, cur)
+		cur = TranscriptBatch{}
+		sb.Reset()
+	}
+	for _, r := range all[:len(all)-keepTail] {
+		msgCount++
+		charCount += len(r.content)
+		line := transcriptLine(r.ts, r.role, r.content)
+		if len(line) > maxBytes {
+			// Too long for any batch: alone in its own, cut to fit.
+			flush()
+			prefix := strings.TrimSuffix(transcriptLine(r.ts, r.role, ""), "\n")
+			marker := fmt.Sprintf(" …[truncated %d bytes]\n", len(r.content))
+			room := maxBytes - len(prefix) - len(marker)
+			if room < 0 {
+				room = 0
+			}
+			sb.WriteString(prefix + truncateUTF8Bytes(r.content, room) + marker)
+			cur = TranscriptBatch{FirstID: r.id, MaxID: r.id, Messages: 1, Truncated: true}
+			flush()
+			continue
+		}
+		if sb.Len()+len(line) > maxBytes {
+			flush()
+		}
+		if cur.Messages == 0 {
+			cur.FirstID = r.id
+		}
+		sb.WriteString(line)
+		cur.MaxID = r.id
+		cur.Messages++
+	}
+	flush()
+	return batches, msgCount, charCount, nil
+}
+
+func transcriptLine(ts int64, role, content string) string {
+	return fmt.Sprintf("[%s] %s: %s\n", time.Unix(ts, 0).Format("2006-01-02 15:04"), role, content)
+}
+
+// isFTSWordRune reports whether r belongs to a Latin/ASCII-style word for
+// search: a letter or number that is not a Han character, or '_' / '-'.
+// buildFTSText and buildFTSQuery split text into words with the same rule.
+func isFTSWordRune(r rune) bool {
+	if unicode.Is(unicode.Han, r) {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '-'
+}
+
+// buildFTSText emits original words plus space-delimited CJK chars and bigrams
+// so SQLite's unicode61 tokenizer matches both English words and Chinese
+// phrases. unicode61 counts Han characters as word characters, so a Latin
+// word glued to them ("我用Go写") would only exist inside one long token
+// ("我用go写"); such words are emitted again on their own so "Go" finds it.
 func buildFTSText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) * 2)
 	b.WriteString(s)
+
+	runes := []rune(s)
+	for i := 0; i < len(runes); {
+		if !isFTSWordRune(runes[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(runes) && isFTSWordRune(runes[j]) {
+			j++
+		}
+		glued := (i > 0 && unicode.Is(unicode.Han, runes[i-1])) || (j < len(runes) && unicode.Is(unicode.Han, runes[j]))
+		if glued {
+			b.WriteByte(' ')
+			b.WriteString(string(runes[i:j]))
+		}
+		i = j
+	}
+
 	var cjk []rune
 	flush := func() {
 		for _, r := range cjk {
@@ -491,7 +824,7 @@ func buildFTSText(s string) string {
 		}
 		cjk = cjk[:0]
 	}
-	for _, r := range s {
+	for _, r := range runes {
 		if unicode.Is(unicode.Han, r) {
 			cjk = append(cjk, r)
 		} else {
@@ -549,7 +882,9 @@ func buildFTSQuery(q string, useOR bool) string {
 			} else {
 				cjk = append(cjk, r)
 			}
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-':
+		case isFTSWordRune(r):
+			// A word ends where Han text starts ("Go写" -> "go", "写"),
+			// matching the separate words buildFTSText indexes.
 			flushCJK()
 			word = append(word, r)
 		default:

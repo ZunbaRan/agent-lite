@@ -175,3 +175,63 @@ func TestLayer1AndLayer2SmartSuggestionsAndToggle(t *testing.T) {
 		t.Fatalf("expected no Layer 2 ghost when SmartSuggest=false, got %q", e.s.sug.draftGhost)
 	}
 }
+
+// madeNone is a suggester whose model answered that nothing follows.
+type madeNone struct{ fakeSuggester }
+
+func (f *madeNone) SuggestNextMade(ctx context.Context, sctx agent.SuggestContext) (agent.NextSuggestions, bool, error) {
+	res, err := f.fakeSuggester.SuggestNext(ctx, sctx)
+	return res, true, err
+}
+
+// A model that answered with no replies said nothing follows: the panel
+// shows no follow-ups either, never the static templates. Without that
+// answer (an older suggester, a failed call) the panel keeps its own.
+func TestLayer1MadeWithNoItemsShowsNoStaticFollowUps(t *testing.T) {
+	followUps := func(e *env) []string {
+		var out []string
+		e.s.contextualFollowUps(func(sg suggestion) { out = append(out, sg.label) })
+		return out
+	}
+	turn := func(e *env) {
+		e.fake.Reply = func(string) []agent.Event {
+			return []agent.Event{{Kind: agent.TextDelta, Text: "提醒已经设好了。"}}
+		}
+		e.s.send("提醒我明天下午三点开会", "typed")
+		e.pump(t)
+	}
+
+	e := newEnv(t)
+	fs := &madeNone{}
+	e.s.suggester = fs
+	turn(e)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !e.s.sug.nextMade {
+		e.s.runQueued()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !e.s.sug.nextMade || len(e.s.sug.nextItems) != 0 {
+		t.Fatalf("an empty model answer must be recorded as made with no items (made=%v items=%d)", e.s.sug.nextMade, len(e.s.sug.nextItems))
+	}
+	if e.s.panelPendingNextSugs() {
+		t.Fatalf("a made answer ends the hold window: nothing more is coming")
+	}
+	if got := followUps(e); len(got) != 0 {
+		t.Fatalf("Made with 0 items must give no follow-ups, got %q", got)
+	}
+	// A new turn starts from not-made again.
+	e.s.clearSmartSuggestions(true)
+	if e.s.sug.nextMade {
+		t.Fatalf("clearing the suggestions must forget the answer")
+	}
+
+	// No suggester at all: the panel's own follow-ups are still there.
+	e2 := newEnv(t)
+	turn(e2)
+	if e2.s.sug.nextMade {
+		t.Fatalf("no model, nothing made")
+	}
+	if got := followUps(e2); len(got) == 0 {
+		t.Fatalf("without a model's answer the panel keeps its local follow-ups")
+	}
+}

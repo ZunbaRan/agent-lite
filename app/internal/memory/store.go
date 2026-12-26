@@ -1026,7 +1026,33 @@ func (s *Store) StaticUserPrompt() string {
 	if u == "" {
 		return ""
 	}
-	return truncateLines(u, MaxUserLines)
+	return boundUserProfile(u, MaxUserLines)
+}
+
+// boundUserProfile keeps USER.md within maxLines for the prompt without
+// losing what was appended last. Facts are appended at the bottom, so cutting
+// the tail (as truncateLines does) would hide exactly the newest ones. Over
+// the limit it keeps the top of the file (the title and first, foundational
+// lines), a marker saying how many lines were left out, and the newest lines.
+func boundUserProfile(u string, maxLines int) string {
+	lines := strings.Split(u, "\n")
+	if maxLines <= 0 || len(lines) <= maxLines {
+		return u
+	}
+	if maxLines < 3 {
+		return strings.Join(lines[len(lines)-maxLines:], "\n")
+	}
+	head := maxLines / 4
+	if head < 1 {
+		head = 1
+	}
+	tail := maxLines - head - 1 // one line for the marker
+	omitted := len(lines) - head - tail
+	out := make([]string, 0, maxLines)
+	out = append(out, lines[:head]...)
+	out = append(out, fmt.Sprintf("… %d earlier lines omitted (full profile in USER.md) …", omitted))
+	out = append(out, lines[len(lines)-tail:]...)
+	return strings.Join(out, "\n")
 }
 
 // ActiveIndexDigest returns a compact L0 list of up to maxItems active events

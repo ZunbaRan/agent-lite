@@ -145,9 +145,22 @@ func TestP0_11_SecretPatternCoversAll8Formats(t *testing.T) {
 		if _, err := st.PersonalWiki().AppendFact("sec-test", WikiFrontmatter{Name: "sec-test"}, tc.val); !errors.Is(err, ErrSecretRejected) {
 			t.Errorf("secret %s (%q) was NOT rejected by WikiStore.AppendFact (err=%v)", tc.name, tc.val, err)
 		}
+		// The transcript keeps the turn but never the credential itself.
 		id, err := sdb.RecordMessage(SessionLogEntry{SessionID: "main", Role: "user", Content: tc.val})
-		if err != nil || id != 0 {
-			t.Errorf("secret %s (%q) was NOT skipped by SessionDB.RecordMessage (id=%d err=%v)", tc.name, tc.val, id, err)
+		if err != nil || id == 0 {
+			t.Errorf("turn with secret %s (%q) was not recorded redacted (id=%d err=%v)", tc.name, tc.val, id, err)
+			continue
+		}
+		var stored, searchText string
+		if err := sdb.db.QueryRow(`SELECT content, search_text FROM session_messages WHERE id = ?`, id).Scan(&stored, &searchText); err != nil {
+			t.Fatalf("read back %s: %v", tc.name, err)
+		}
+		secret := secretPattern.FindString(tc.val)
+		if secret == "" || strings.Contains(stored, secret) || strings.Contains(searchText, secret) || secretPattern.MatchString(stored) {
+			t.Errorf("secret %s leaked into state.db: content=%q", tc.name, stored)
+		}
+		if !strings.Contains(stored, RedactedSecret) {
+			t.Errorf("secret %s: want %s in stored content, got %q", tc.name, RedactedSecret, stored)
 		}
 	}
 

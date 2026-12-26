@@ -2,14 +2,20 @@ package pigo
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/builtins"
 	"pi-go/pkg/ai/deepseek"
 
 	"agentlite/internal/agent"
@@ -21,27 +27,58 @@ type draftCacheEntry struct {
 	expires time.Time
 }
 
-// Suggester implements agent.Suggester on top of pi-go's DeepSeek Flash driver
-// with Reasoning=ThinkingOff for sub-second, low-token prompt suggestions.
-type Suggester struct {
-	mu         sync.RWMutex
-	apiKey     string
-	reg        *ai.Registry
-	model      ai.Model
-	hasMdl     bool
-	baseURL    string // optional test override
-	draftCache map[string]draftCacheEntry
+// SuggestConfig is where the Suggester finds a model: any provider the
+// user configured, not DeepSeek alone.
+type SuggestConfig struct {
+	// AgentDir holds auth.json (API keys and OAuth sign-ins: OpenAI/Codex,
+	// Claude Subscription, GitHub Copilot) and models.json (Custom API
+	// providers and pinned models).
+	AgentDir string
+	// Model is the chat's active model: "deepseek-v4-flash", or
+	// "provider/model" for another provider. Its provider is preferred.
+	Model string
+	// AuxModel is Settings' fast auxiliary slot, tried first when set.
+	AuxModel string
+	// Keys are the API keys Settings holds, by pi-go provider ID
+	// (deepseek, anthropic, google, openrouter).
+	Keys map[string]string
 }
 
-// NewSuggester builds a lightweight DeepSeek V4 Flash suggester.
+// streamFunc is Registry.Stream, replaceable in tests.
+type streamFunc func(ctx context.Context, model ai.Model, tx ai.TranscriptContext, opts ai.StreamOptions) *ai.EventStream
+
+// errNoSuggestModel says no configured provider can answer: the caller
+// falls back to its local, model-free suggestions.
+var errNoSuggestModel = errors.New("suggester unavailable: no configured provider or model")
+
+// Suggester implements agent.Suggester on pi-go's registry of every
+// built-in provider plus the user's auth.json and models.json. It picks a
+// fast model of whichever provider is configured (see candidates) and
+// runs it with Reasoning=ThinkingOff for sub-second, low-token prompt
+// suggestions.
+type Suggester struct {
+	mu         sync.RWMutex
+	apiKey     string // the DeepSeek key of the first-run setup
+	reg        *ai.Registry
+	cfg        SuggestConfig
+	loadedDir  string // the AgentDir whose auth.json and models.json are loaded
+	stream     streamFunc
+	baseURL    string // optional test override
+	draftCache map[string]draftCacheEntry
+
+	replies replyCache
+}
+
+// NewSuggester builds a suggester over every built-in provider. apiKey is
+// the DeepSeek key, when there is one; ConfigureSuggest tells it of the
+// rest.
 func NewSuggester(apiKey string) *Suggester {
-	reg := deepseek.NewDefaultRegistry()
-	mdl, ok := reg.ResolveModel("deepseek", "deepseek-v4-flash")
+	reg := ai.NewRegistry()
+	builtins.Register(reg)
 	return &Suggester{
 		apiKey: apiKey,
 		reg:    reg,
-		model:  mdl,
-		hasMdl: ok,
+		stream: reg.Stream,
 	}
 }
 
@@ -52,36 +89,267 @@ func (s *Suggester) SetAPIKey(key string) {
 	s.mu.Unlock()
 }
 
-// CallModel exposes the lightweight DeepSeek Flash runner for Knowledge-Wiki
+// ConfigureSuggest points the suggester at the user's providers: the
+// agent folder's auth.json and models.json, the active and auxiliary
+// models, and Settings' API keys. It is cheap to call before every
+// suggestion: the files are loaded again only when the folder changes,
+// and auth.json is re-read as each key is resolved.
+func (s *Suggester) ConfigureSuggest(agentDir, model, auxModel string, keys map[string]string) {
+	s.Configure(SuggestConfig{AgentDir: agentDir, Model: model, AuxModel: auxModel, Keys: keys})
+}
+
+// Configure is ConfigureSuggest with the config as one value.
+func (s *Suggester) Configure(cfg SuggestConfig) {
+	cfg.AgentDir = strings.TrimSpace(cfg.AgentDir)
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	cfg.AuxModel = strings.TrimSpace(cfg.AuxModel)
+	keys := make(map[string]string, len(cfg.Keys))
+	for id, k := range cfg.Keys {
+		if id, k = strings.TrimSpace(id), strings.TrimSpace(k); id != "" && k != "" {
+			keys[id] = k
+		}
+	}
+	cfg.Keys = keys
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg = cfg
+	if cfg.AgentDir == "" {
+		return
+	}
+	// models.json may have changed (a Custom API provider added in
+	// Settings): load it each time. It is a small local file.
+	_ = s.reg.LoadModelsJSON(filepath.Join(cfg.AgentDir, "models.json"))
+	if s.loadedDir == cfg.AgentDir && s.reg.AuthStorage() != nil {
+		return
+	}
+	if store, err := ai.LoadAuthStorage(filepath.Join(cfg.AgentDir, "auth.json")); err == nil {
+		s.reg.SetAuthStorage(store)
+		s.loadedDir = cfg.AgentDir
+	}
+}
+
+// fastScore ranks a model ID by how likely it is the provider's small,
+// fast one: suggestions want an answer in a second, not the best prose.
+func fastScore(id string) int {
+	id = strings.ToLower(id)
+	score := 0
+	for _, w := range []string{"flash-lite", "nano"} {
+		if strings.Contains(id, w) {
+			score += 6
+		}
+	}
+	for _, w := range []string{"flash", "haiku", "mini", "lite", "small", "fast", "instant", "spark"} {
+		if strings.Contains(id, w) {
+			score += 4
+		}
+	}
+	for _, w := range []string{"pro", "opus", "max", "ultra", "reasoner", "thinking", "deep-research", "image", "audio", "embed", "tts"} {
+		if strings.Contains(id, w) {
+			score -= 5
+		}
+	}
+	return score
+}
+
+// fastModelOf is the provider's fastest-looking model, if any looks fast.
+func fastModelOf(models []ai.Model, provider string) (ai.Model, bool) {
+	var best ai.Model
+	bestScore := 0
+	for _, m := range models {
+		if m.Provider != provider {
+			continue
+		}
+		if sc := fastScore(m.ID); sc > bestScore {
+			best, bestScore = m, sc
+		}
+	}
+	return best, bestScore > 0
+}
+
+// keyFor is the credential to send to provider: Settings' key, else what
+// auth.json holds (an API key, or an OAuth token, refreshed when it has
+// expired), else models.json's.
+func (s *Suggester) keyFor(ctx context.Context, cfg SuggestConfig, legacyKey, provider string) string {
+	if k := cfg.Keys[provider]; k != "" {
+		return k
+	}
+	if provider == deepseek.ProviderID && strings.TrimSpace(legacyKey) != "" {
+		return legacyKey
+	}
+	if store := s.reg.AuthStorage(); store != nil {
+		_ = store.Reload()
+		if k, ok, err := store.ResolveOrRefreshKey(ctx, provider, nil); err == nil && ok && k != "" {
+			return k
+		}
+		if k, ok := store.ResolveKey(provider, nil); ok && k != "" {
+			return k
+		}
+	}
+	return s.reg.ResolveAPIKey(provider, "", map[string]string{})
+}
+
+type suggestCandidate struct {
+	model ai.Model
+	key   string
+}
+
+// candidates are the models to try, best first:
+//  1. Settings' auxiliary model, as given;
+//  2. the active provider's fast model, then the active model itself;
+//  3. DeepSeek Flash, with the setup's key;
+//  4. the fast model (else the first) of every other provider that has a
+//     credential: OpenAI/Codex OAuth, Anthropic, Claude Subscription,
+//     Google Gemini, OpenRouter, GitHub Copilot, a Custom API.
+//
+// Only models whose provider has a credential are returned.
+func (s *Suggester) candidates(ctx context.Context) []suggestCandidate {
+	s.mu.RLock()
+	cfg, legacyKey := s.cfg, s.apiKey
+	s.mu.RUnlock()
+
+	all := s.reg.AllModels()
+	var out []suggestCandidate
+	seen := map[string]bool{}
+	keys := map[string]string{}
+	keyOf := func(provider string) string {
+		k, ok := keys[provider]
+		if !ok {
+			k = s.keyFor(ctx, cfg, legacyKey, provider)
+			keys[provider] = k
+		}
+		return k
+	}
+	add := func(m ai.Model, ok bool) {
+		id := m.Provider + "/" + m.ID
+		if !ok || seen[id] {
+			return
+		}
+		k := keyOf(m.Provider)
+		if k == "" {
+			return
+		}
+		seen[id] = true
+		out = append(out, suggestCandidate{model: m, key: k})
+	}
+	// named are the models a Settings model name means: "provider/model"
+	// of a registered provider, else every provider's model of that ID
+	// (Settings keeps a bare ID for whichever provider is signed in).
+	named := func(name string) []ai.Model {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil
+		}
+		if p, id, ok := strings.Cut(name, "/"); ok && p != "" && id != "" {
+			if _, has := s.reg.Provider(p); has {
+				if m, ok := s.reg.ResolveModel(p, id); ok {
+					return []ai.Model{m}
+				}
+				return nil
+			}
+		}
+		var out []ai.Model
+		for _, m := range all {
+			if strings.EqualFold(m.ID, name) {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	for _, m := range named(cfg.AuxModel) {
+		add(m, true)
+	}
+	active := named(cfg.Model)
+	for _, m := range active {
+		if keyOf(m.Provider) != "" {
+			add(fastModelOf(all, m.Provider))
+		}
+	}
+	for _, m := range active {
+		add(m, true)
+	}
+	add(s.reg.ResolveModel(deepseek.ProviderID, "deepseek-v4-flash"))
+	var providers []string
+	first := map[string]ai.Model{}
+	for _, m := range all {
+		if _, ok := first[m.Provider]; !ok {
+			first[m.Provider] = m
+			providers = append(providers, m.Provider)
+		}
+	}
+	for _, p := range providers {
+		if fm, ok := fastModelOf(all, p); ok {
+			add(fm, true)
+		} else {
+			add(first[p], true)
+		}
+	}
+	return out
+}
+
+// Available reports whether some configured provider can answer.
+func (s *Suggester) Available() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return len(s.candidates(ctx)) > 0
+}
+
+// CallModel exposes the lightweight fast-model runner for Knowledge-Wiki
 // Analyzer->Organizer compilation and Dreaming passes.
 func (s *Suggester) CallModel(ctx context.Context, sysPrompt, userPrompt string, maxTokens int) (string, error) {
 	return s.call(ctx, sysPrompt, userPrompt, maxTokens)
 }
 
-func (s *Suggester) call(ctx context.Context, sysPrompt, userPrompt string, maxTokens int) (string, error) {
-	s.mu.RLock()
-	key := s.apiKey
-	mdl := s.model
-	ok := s.hasMdl
-	base := s.baseURL
-	s.mu.RUnlock()
+// suggestAttempts is how many providers one call tries: the preferred
+// one, and one more when it fails (a signed-out OAuth, a plan without the
+// model). A provider that failed is not asked again with another model.
+const suggestAttempts = 2
 
-	if !ok || strings.TrimSpace(key) == "" {
-		return "", errors.New("suggester unavailable: missing model or api key")
+func (s *Suggester) call(ctx context.Context, sysPrompt, userPrompt string, maxTokens int) (string, error) {
+	cands := s.candidates(ctx)
+	if len(cands) == 0 {
+		return "", errNoSuggestModel
 	}
+	var lastErr error
+	failed := map[string]bool{}
+	for _, c := range cands {
+		if len(failed) >= suggestAttempts || ctx.Err() != nil {
+			break
+		}
+		if failed[c.model.Provider] {
+			continue
+		}
+		out, err := s.callModel(ctx, c, sysPrompt, userPrompt, maxTokens)
+		if err == nil {
+			return out, nil
+		}
+		failed[c.model.Provider] = true
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = ctx.Err()
+	}
+	return "", lastErr
+}
+
+func (s *Suggester) callModel(ctx context.Context, c suggestCandidate, sysPrompt, userPrompt string, maxTokens int) (string, error) {
+	s.mu.RLock()
+	base, stream := s.baseURL, s.stream
+	s.mu.RUnlock()
+	mdl := c.model
 	if base != "" {
 		mdl.BaseURL = base
 	}
 	tx := ai.NormalizeContext(sysPrompt, nil, []ai.Message{
 		ai.NewUserTextMessage(userPrompt),
 	})
-	stream := s.reg.Stream(ctx, mdl, tx, ai.StreamOptions{
-		APIKey:    key,
+	events := stream(ctx, mdl, tx, ai.StreamOptions{
+		APIKey:    c.key,
 		Reasoning: ai.ThinkingOff,
 		MaxTokens: maxTokens,
 	})
 	var sb strings.Builder
-	for ev := range stream.Events() {
+	for ev := range events.Events() {
 		switch ev.Type {
 		case ai.AssistantEventTextDelta:
 			sb.WriteString(ev.Delta)
@@ -93,6 +361,116 @@ func (s *Suggester) call(ctx context.Context, sysPrompt, userPrompt string, maxT
 		}
 	}
 	return strings.TrimSpace(sb.String()), nil
+}
+
+// ==================== One answer per turn: single-flight + LRU ====================
+
+// repliesCacheSize is how many turns' suggestions are kept: a reopened
+// chat, or the panel and the Console asking of the same turn, costs
+// nothing.
+const repliesCacheSize = 256
+
+type replyCall struct {
+	done chan struct{}
+	res  agent.NextSuggestions
+	err  error
+}
+
+// replyCache keeps a turn's suggestions by the turn's text, and has a
+// second asker of a turn still being written wait for the first.
+type replyCache struct {
+	mu       sync.Mutex
+	cache    map[string]agent.NextSuggestions
+	order    []string // least recently used first
+	inflight map[string]*replyCall
+}
+
+// replyKey names a turn: SHA-1 of what the user asked and what the agent
+// answered.
+func replyKey(ask, reply string) string {
+	sum := sha1.Sum([]byte(strings.TrimSpace(ask) + "\x00" + strings.TrimSpace(reply)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *replyCache) get(key string) (agent.NextSuggestions, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res, ok := c.cache[key]
+	if ok {
+		c.touch(key)
+	}
+	return res, ok
+}
+
+// touch makes key the most recently used.
+func (c *replyCache) touch(key string) {
+	for i, k := range c.order {
+		if k == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
+	c.order = append(c.order, key)
+}
+
+func (c *replyCache) put(key string, res agent.NextSuggestions) {
+	if c.cache == nil {
+		c.cache = map[string]agent.NextSuggestions{}
+	}
+	c.cache[key] = res
+	c.touch(key)
+	for len(c.order) > repliesCacheSize {
+		delete(c.cache, c.order[0])
+		c.order = c.order[1:]
+	}
+}
+
+// do returns key's kept answer, or waits for the call already writing it,
+// or runs write. Only an answer the model made is kept.
+func (c *replyCache) do(ctx context.Context, key string, write func() (agent.NextSuggestions, error)) (agent.NextSuggestions, error) {
+	if res, ok := c.get(key); ok {
+		return res, nil
+	}
+	c.mu.Lock()
+	if call, ok := c.inflight[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return agent.NextSuggestions{}, ctx.Err()
+		}
+	}
+	if c.inflight == nil {
+		c.inflight = map[string]*replyCall{}
+	}
+	call := &replyCall{done: make(chan struct{})}
+	c.inflight[key] = call
+	c.mu.Unlock()
+
+	call.res, call.err = write()
+
+	c.mu.Lock()
+	delete(c.inflight, key)
+	if call.err == nil {
+		c.put(key, call.res)
+	}
+	c.mu.Unlock()
+	close(call.done)
+	return call.res, call.err
+}
+
+// turnOf is the turn a context ends with: what the user last asked and
+// what the agent answered.
+func turnOf(sctx agent.SuggestContext) (ask, reply string) {
+	n := len(sctx.RecentTurns)
+	switch {
+	case n >= 2:
+		return sctx.RecentTurns[n-2], sctx.RecentTurns[n-1]
+	case n == 1:
+		return "", sctx.RecentTurns[0]
+	}
+	return "", ""
 }
 
 func formatSuggestContext(sctx agent.SuggestContext) string {
@@ -128,41 +506,127 @@ func formatSuggestContext(sctx agent.SuggestContext) string {
 	return b.String()
 }
 
-const nextPromptSystem = `You power two subtle, high-signal UI helpers for Agent Lite after an assistant reply:
-1. Context-aware next reply suggestions (with optional bold lead + muted tail and at most one recommended pick).
-2. An optional Amp-style highlighter quote ("highlight_quote") that highlights the ONE sentence in the latest assistant reply requiring the user's decision or action.
+const nextPromptSystem = `You suggest what the user of Agent Lite is most likely to send next. Your suggestions appear as tap-to-send reply pills above the message box after the assistant finishes its turn, with an optional highlighter quote ("highlight_quote") marking the ONE sentence in the latest assistant reply that needs the user's decision.
 
 Return ONLY valid JSON matching:
-{"ghost":"<1 concise next prompt>","highlight_quote":"<exact verbatim substring from latest assistant reply, or empty string>","items":[{"prompt":"<full concrete prompt>","lead":"<bold core choice>","tail":"<optional quieter continuation>","recommended":false,"tag":"<2-4 char label>","app":"<todo|note|reminder|timer|today|agent>"}]}
+{"ghost":"<optional 1 concise next prompt, or empty>","highlight_quote":"<exact verbatim substring from latest assistant reply, or empty string>","items":[{"prompt":"<the full reply>","lead":"<bold core choice>","tail":"<optional quieter continuation>","recommended":false}]}
 
-Rules:
-- Match the user's language (Chinese if recent conversation is Chinese or language hint is zh; otherwise English).
-- "highlight_quote":
-  * ONLY populate when the latest assistant reply genuinely asks the user to make a decision, confirm a next step, choose between options, or manually perform an action (e.g. clicking a button/authorization/testing step buried in a long reply).
-  * MUST be an EXACT verbatim substring (8 to 110 chars, single sentence or clause, no newlines) copied character-for-character from the latest assistant reply. NEVER paraphrase or invent text!
-  * Leave "" for routine informational answers, completed summaries, or casual replies with no blocking user decision/action.
-- "items": 2 to 3 distinct, concrete, actionable next replies referencing actual topics/options in context (NO generic filler like "summarize" unless genuinely relevant).
-  * When the assistant offered a choice or asked a question, make "items" the direct user replies (e.g. Option A vs Option B).
-  * Split each item cleanly into "lead" (bold core stance/action) + "tail" (optional quieter detail; lead + tail should equal prompt, or leave tail empty for short prompts).
-  * Mark AT MOST ONE item with "recommended": true, and ONLY when there is a clear recommended answer or obvious primary next step (especially when "highlight_quote" is non-empty).
-- "ghost" is a concise inline prompt (<= 22 Chinese chars or <= 55 English chars) offering a DISTINCT angle from "items" — NEVER rephrase or duplicate "items[0]"!
+"items": write 0 to 3 replies. Each is a complete message the user could send as is, in the user's own voice, addressed to the assistant — for example "Run the tests", "Push it and open a PR", "Why did the first approach fail?", "好，提交吧", "改成用环境变量配置".
+- Ground every reply in the assistant's last message: answer the question it asked, accept what it offered to do, pick one of the options it listed, or ask for the obvious next step.
+- When the assistant asked a question or listed options, the replies answer it: one reply per option, the most likely first.
+- Never copy a sentence or clause of the assistant's message as a reply. A reply is what the user says back, not what the assistant said.
+- Ultra-short: at most 12 English words (about 20 characters in Chinese or Japanese). Plain text, no markdown, no quotes, no trailing period.
+- No filler: no thanks, praise, "OK", "summarize", "tell me more", or bare "continue" — unless the assistant stopped mid-task and is waiting for the go-ahead.
+- When the turn is complete and nothing naturally follows (the assistant answered and asked or offered nothing), return "items": []. Zero replies is a good answer; never pad.
+- Write in the language the user writes in (their last message); if it is missing, the language of the assistant's message.
+- Split each reply into "lead" (the bold core stance or action) + "tail" (an optional quieter detail); lead + tail must equal prompt exactly, or leave tail empty for a short reply.
+- Mark AT MOST ONE item "recommended": true, and ONLY when a genuine user choice or decision exists and one answer is clearly the recommended one (especially when "highlight_quote" is non-empty).
+
+"highlight_quote":
+- ONLY populate when the latest assistant reply genuinely asks the user to make a decision, confirm a next step, choose between options, or manually perform an action (e.g. a button, an authorization or a testing step buried in a long reply).
+- MUST be an EXACT verbatim substring (8 to 110 chars, a single sentence or clause, no newlines) copied character-for-character from the latest assistant reply. NEVER paraphrase or invent text!
+- Leave "" for routine informational answers, completed summaries, or casual replies with no blocking user decision or action.
+
+"ghost": an optional concise inline prompt (<= 22 Chinese chars or <= 55 English chars) offering a DISTINCT angle from "items". Leave "" when "items" is empty.
+
 - NEVER suggest repeating an action ALREADY listed under "Already completed in the latest turn".
 - NEVER suggest switching to a theme/setting ALREADY active (check "Current appearance theme").
 - Never invent private info. Output raw JSON only, no markdown fences.`
 
-// SuggestNext generates Layer 1 empty-box ghost prompt, optional highlight_quote,
-// and 2-3 contextual next steps.
+// SuggestNext generates Layer 1 reply suggestions for the turn a context
+// ends with: 0 to 3 ultra-short replies in the user's voice, an optional
+// highlight_quote, and an optional ghost prompt. A turn is answered once:
+// its suggestions are kept by the turn's text (a 256-entry LRU), and
+// askers of a turn still being written share the one call.
+//
+// A nil error means the model answered, even with no items: nothing
+// follows naturally, and the caller shows none. An error means no model
+// could answer (none configured, or the call failed): only then may a
+// caller fall back to its local, model-free suggestions.
 func (s *Suggester) SuggestNext(ctx context.Context, sctx agent.SuggestContext) (agent.NextSuggestions, error) {
-	lang := "English"
-	if sctx.Chinese {
-		lang = "Chinese"
+	res, _, err := s.SuggestNextMade(ctx, sctx)
+	return res, err
+}
+
+// SuggestNextMade is SuggestNext, saying outright whether the model
+// answered (made): true with zero items is "show nothing", false is "no
+// model: fall back".
+func (s *Suggester) SuggestNextMade(ctx context.Context, sctx agent.SuggestContext) (res agent.NextSuggestions, made bool, err error) {
+	ask, reply := turnOf(sctx)
+	write := func() (agent.NextSuggestions, error) {
+		lang := "English"
+		if sctx.Chinese {
+			lang = "Chinese"
+		}
+		userMsg := fmt.Sprintf("Preferred language: %s\n%s\nThe user's likely next replies (0 to 3) and optional highlight_quote, as JSON:", lang, formatSuggestContext(sctx))
+		raw, err := s.call(ctx, nextPromptSystem, userMsg, 280)
+		if err != nil {
+			return agent.NextSuggestions{}, err
+		}
+		return parseNextSuggestions(raw)
 	}
-	userMsg := fmt.Sprintf("Preferred language: %s\n%s\nPredict the best next prompts and optional highlight_quote as JSON.", lang, formatSuggestContext(sctx))
-	raw, err := s.call(ctx, nextPromptSystem, userMsg, 280)
+	if strings.TrimSpace(reply) == "" {
+		res, err = write()
+	} else {
+		res, err = s.replies.do(ctx, replyKey(ask, reply), write)
+	}
 	if err != nil {
-		return agent.NextSuggestions{}, err
+		return agent.NextSuggestions{}, false, err
 	}
-	return parseNextSuggestions(raw)
+	// The cache hands out one value to many askers: give each its own items.
+	res.Items = append([]agent.NextStep(nil), res.Items...)
+	return res, true, nil
+}
+
+// Reply pills are ultra-short: at most about 12 English words, or about
+// 20 Chinese characters. A longer one is the assistant's sentence, not the
+// user's answer, and is dropped rather than cut mid-thought.
+const (
+	replyMaxWords    = 14 // 12, with a little grace for articles
+	replyMaxCJKRunes = 26 // ~20, with a little grace for punctuation
+	replyMaxRunes    = 72
+)
+
+var (
+	replyMdLink = regexp.MustCompile(`\[([^\]\n]*)\]\([^)\n]*\)`)
+	replyMdMark = regexp.MustCompile("\\*\\*(.+?)\\*\\*|__(.+?)__|~~(.+?)~~|`([^`\n]*)`")
+	replyLead   = regexp.MustCompile(`^(?:[-*•>]\s*|\d+[.)、]\s*)`)
+)
+
+const replyQuotes = "\"'“”‘’「」『』"
+
+// cleanReply is one line of plain text, without the quotes, list mark,
+// markdown or trailing period a model may add.
+func cleanReply(t string) string {
+	t = strings.Join(strings.Fields(t), " ")
+	// Markup first: "**Run it**" is bold, not a list item starting with "*".
+	t = replyMdLink.ReplaceAllString(t, "$1")
+	t = replyMdMark.ReplaceAllString(t, "$1$2$3$4")
+	t = replyLead.ReplaceAllString(t, "")
+	t = strings.Trim(t, replyQuotes+" ")
+	t = strings.TrimRight(t, ".。")
+	return strings.TrimSpace(t)
+}
+
+func hasCJK(s string) bool {
+	for _, r := range s {
+		if (r >= 0x3040 && r <= 0x30FF) || (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0xAC00 && r <= 0xD7AF) {
+			return true
+		}
+	}
+	return false
+}
+
+// replyTooLong reports whether a reply is longer than a quick reply.
+func replyTooLong(p string) bool {
+	n := utf8.RuneCountInString(p)
+	if n > replyMaxRunes {
+		return true
+	}
+	if hasCJK(p) {
+		return n > replyMaxCJKRunes
+	}
+	return len(strings.Fields(p)) > replyMaxWords
 }
 
 func parseNextSuggestions(raw string) (agent.NextSuggestions, error) {
@@ -191,13 +655,13 @@ func parseNextSuggestions(raw string) (agent.NextSuggestions, error) {
 	seen := map[string]bool{}
 	hasRec := false
 	for _, it := range out.Items {
-		p := sanitizeLine(it.Prompt, 72)
+		p := cleanReply(it.Prompt)
 		lead := sanitizeLine(it.Lead, 48)
 		tail := sanitizeLine(it.Tail, 48)
 		if p == "" && lead != "" {
-			p = strings.TrimSpace(lead + tail)
+			p = cleanReply(lead + tail)
 		}
-		if p == "" || seen[strings.ToLower(p)] {
+		if utf8.RuneCountInString(p) < 2 || replyTooLong(p) || seen[strings.ToLower(p)] {
 			continue
 		}
 		seen[strings.ToLower(p)] = true

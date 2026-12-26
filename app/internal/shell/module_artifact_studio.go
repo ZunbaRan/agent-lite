@@ -101,6 +101,8 @@ func studioTypeShortBadge(typ string) string {
 		return "表格"
 	case oabridge.TypeWhiteboard:
 		return "白板"
+	case oabridge.TypeCanvas:
+		return "画布"
 	case oabridge.TypeVerify:
 		return "验收"
 	default:
@@ -913,6 +915,7 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 				{oabridge.TypeDesignSystem, "+ Design System"},
 				{oabridge.TypeSlides, "+ Slides 演示"},
 				{oabridge.TypeSheets, "+ Sheets 表格"},
+				{oabridge.TypeCanvas, "+ Canvas 自由画布"},
 				{oabridge.TypeWhiteboard, "+ Whiteboard 白板"},
 				{oabridge.TypeVerify, "+ Verify 验收"},
 			}

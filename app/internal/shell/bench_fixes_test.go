@@ -73,16 +73,24 @@ func TestBenchFixes_BM_IA_05_SettingsSearchInlineMCPExposureAndReset(t *testing.
 	e.s.invalidate()
 	settle(ct)
 
-	txt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"MCP · figma-dev", "Direct · 直连", "Code · 脚本", "Defer · 按需", "Hide · 隐藏"} {
-		if !strings.Contains(txt, want) {
-			t.Fatalf("Settings MCP search result missing inline exposure pill %q; got: %s", want, txt)
-		}
+	// The sidebar's results replace the nav list while there is a query.
+	if _, ok := ct.Find("权限与隐私"); ok {
+		t.Fatalf("nav rows must give way to search results; got: %s", strings.Join(ct.Texts(), " | "))
 	}
-
-	// Step 3: Click inline "Defer · 按需" directly inside search results (<= 3 steps total!).
+	// Step 3: the hit opens the MCP 服务器 page with the server ringed …
+	if err := ct.Click("MCP · figma-dev"); err != nil {
+		t.Fatalf("click the MCP server search hit: %v", err)
+	}
+	settle(ct)
+	if got := viewsExt(e.s).settingsTab; got != "mcp" || !e.s.isSettingHighlighted("mcp-figma-dev") {
+		t.Fatalf("search hit should open settings/mcp on figma-dev, got tab=%q highlight=%q", got, iaExt(e.s).highlightSettingID)
+	}
+	if _, ok := ct.Find("权限与隐私"); !ok {
+		t.Fatal("opening a hit should clear the query and bring the nav list back")
+	}
+	// … where its exposure strip is one click away.
 	if err := ct.Click("figma-dev Defer · 按需"); err != nil {
-		t.Fatalf("click inline Defer exposure pill on MCP search hit: %v", err)
+		t.Fatalf("click Defer on the server's exposure strip: %v", err)
 	}
 	settle(ct)
 
@@ -114,7 +122,7 @@ func TestBenchFixes_BM_IA_05_SettingsSearchInlineMCPExposureAndReset(t *testing.
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
 	reenterTxt := strings.Join(ct.Texts(), " | ")
-	if strings.Contains(reenterTxt, "跨分类匹配到") {
+	if strings.Contains(reenterTxt, "匹配到") {
 		t.Fatalf("re-entering Settings should not retain previous search filter; got: %s", reenterTxt)
 	}
 }

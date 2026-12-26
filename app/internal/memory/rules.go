@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"agentlite/internal/store"
 )
 
 // RuleItem describes one rule document in the 3-tier Rules governance hierarchy
@@ -73,12 +75,63 @@ func (s *Store) ensureRulesLocked() error {
 	return nil
 }
 
-func (s *Store) readEnabledOptionalLocked() map[string]bool {
+// readEnabledOptionalLocked reads org/_enabled.json. A missing file means no
+// optional rule is on. Any other read error, or JSON that does not parse, is
+// returned (with the original copied aside when it could be read) so callers
+// never save a fresh, nearly empty map over the user's toggles.
+func (s *Store) readEnabledOptionalLocked() (map[string]bool, error) {
 	out := map[string]bool{}
-	if b, err := os.ReadFile(s.orgEnabledPath()); err == nil {
-		_ = json.Unmarshal(b, &out)
+	p := s.orgEnabledPath()
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("memory: read %s (left untouched): %w", p, err)
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, corruptFileError(p, s.currentTime(), fmt.Errorf("memory: %s is not valid JSON: %w", p, err))
+	}
+	if out == nil {
+		out = map[string]bool{}
+	}
+	return out, nil
+}
+
+// peekEnabledOptionalLocked reads org/_enabled.json for display and prompt
+// assembly, which write nothing: an unreadable or malformed file shows every
+// optional rule as off, and the file stays as it is for the next write to
+// refuse.
+func (s *Store) peekEnabledOptionalLocked() map[string]bool {
+	out := map[string]bool{}
+	b, err := os.ReadFile(s.orgEnabledPath())
+	if err != nil {
+		return out
+	}
+	if json.Unmarshal(b, &out) != nil || out == nil {
+		return map[string]bool{}
 	}
 	return out
+}
+
+// corruptFileError copies the file at p, which could not be used because of
+// cause, to <p>.corrupt-<time> and returns an error that tells the caller not
+// to write over it. The original is left as it is.
+func corruptFileError(p string, at time.Time, cause error) error {
+	backup, err := preserveCorruptFile(p, at)
+	if err != nil {
+		return fmt.Errorf("%w (left untouched; backup failed: %v)", cause, err)
+	}
+	return fmt.Errorf("%w (left untouched; a copy was kept at %s)", cause, backup)
+}
+
+// preserveCorruptFile copies the file at path aside via store.PreserveCorrupt (one copy
+// per distinct corrupt content, never one per failed load).
+func preserveCorruptFile(path string, at time.Time) (string, error) {
+	return store.PreserveCorrupt(path, at)
 }
 
 func (s *Store) saveEnabledOptionalLocked(m map[string]bool) error {
@@ -134,7 +187,7 @@ func (s *Store) ListRules() RulesSnapshot {
 	}
 
 	// Tier 2: Optional (org/rules/*.md)
-	enabled := s.readEnabledOptionalLocked()
+	enabled := s.peekEnabledOptionalLocked()
 	if entries, err := os.ReadDir(s.orgRulesDir()); err == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
@@ -214,6 +267,10 @@ func (s *Store) SetOptionalRule(slug, title, content string, enabled bool) (Rule
 	if err := s.ensureRulesLocked(); err != nil {
 		return RuleItem{}, err
 	}
+	en, err := s.readEnabledOptionalLocked()
+	if err != nil {
+		return RuleItem{}, err
+	}
 	body := strings.TrimSpace(content)
 	if title != "" && !strings.HasPrefix(body, "# ") {
 		body = "# " + strings.TrimSpace(title) + "\n\n" + body
@@ -223,7 +280,6 @@ func (s *Store) SetOptionalRule(slug, title, content string, enabled bool) (Rule
 	if err := writeFileAtomic(p, []byte(body)); err != nil {
 		return RuleItem{}, err
 	}
-	en := s.readEnabledOptionalLocked()
 	en[sl] = enabled
 	if err := s.saveEnabledOptionalLocked(en); err != nil {
 		return RuleItem{}, err
@@ -252,7 +308,10 @@ func (s *Store) ToggleOptionalRule(slug string, enabled bool) (RuleItem, error) 
 	if err != nil {
 		return RuleItem{}, fmt.Errorf("optional rule %q not found", sl)
 	}
-	en := s.readEnabledOptionalLocked()
+	en, err := s.readEnabledOptionalLocked()
+	if err != nil {
+		return RuleItem{}, err
+	}
 	en[sl] = enabled
 	if err := s.saveEnabledOptionalLocked(en); err != nil {
 		return RuleItem{}, err
@@ -277,11 +336,14 @@ func (s *Store) DeleteOptionalRule(slug string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	en, err := s.readEnabledOptionalLocked()
+	if err != nil {
+		return err
+	}
 	p := filepath.Join(s.orgRulesDir(), sl+".md")
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	en := s.readEnabledOptionalLocked()
 	delete(en, sl)
 	return s.saveEnabledOptionalLocked(en)
 }
@@ -302,7 +364,12 @@ func (s *Store) AppendMandatoryRule(ruleLine string) (string, error) {
 		return "", err
 	}
 	p := filepath.Join(s.orgDir(), "AGENTS.md")
-	cur, _ := os.ReadFile(p)
+	cur, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Appending to what could not be read would replace the locked rules
+		// with this one line.
+		return "", fmt.Errorf("memory: read %s (left untouched): %w", p, err)
+	}
 	if !strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "#") {
 		line = "- " + line
 	}

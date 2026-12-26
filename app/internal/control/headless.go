@@ -30,6 +30,7 @@ import (
 	"agentlite/internal/pbhost"
 	"agentlite/internal/project"
 	"agentlite/internal/quick"
+	"agentlite/internal/refs"
 	"agentlite/internal/scriptcheck"
 	"agentlite/internal/store"
 	"agentlite/internal/sysmgr"
@@ -83,11 +84,12 @@ type Headless struct {
 	team         *TeamDevice
 	threadAnchor func(threadID string) (string, bool)
 
-	dir     *store.Dir
-	data    *apps.Data
-	mem     *memory.Store
-	sessDB  *memory.SessionDB
-	mcpSt   *sysmgr.MCPStore
+	dir       *store.Dir
+	data      *apps.Data
+	mem       *memory.Store
+	sessDB    *memory.SessionDB
+	refGraph  *refs.Graph
+	mcpSt     *sysmgr.MCPStore
 	skSt    *sysmgr.SkillStore
 	connSt  *sysmgr.ConnectorStore
 	reg       *capability.Registry
@@ -99,8 +101,9 @@ type Headless struct {
 
 	mu         sync.Mutex
 	settingsMu sync.Mutex
-	sessMu     sync.Mutex
-	chatMu       sync.Mutex
+	sessMu      sync.Mutex
+	sessLoadErr error
+	chatMu      sync.Mutex
 	backend      agent.Backend
 	sessBackends map[string]agent.Backend
 	backendErr   error
@@ -180,6 +183,10 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	h.team.AttachHooks(h.headlessDeviceHooks())
 	h.team.AttachWorkspace(mem, h.headlessTeamHooks())
 	h.mcpSrv = mcpserver.New(data, reg, &headlessUI{})
+	if rg, rerr := refs.Open(filepath.Join(workspaceDir, "refs.db")); rerr == nil {
+		h.refGraph = rg
+		h.mcpSrv.RegisterRefTools(rg)
+	}
 	if artSvc, aerr := artifact.Open(filepath.Join(dataDir, "artifacts")); aerr == nil {
 		h.artifacts = artSvc
 		h.mcpSrv.SetArtifactService(artSvc)
@@ -252,6 +259,10 @@ func (h *Headless) Close() error {
 	}
 	if h.sessDB != nil {
 		_ = h.sessDB.Close()
+	}
+	if h.refGraph != nil {
+		_ = h.refGraph.Close()
+		h.refGraph = nil
 	}
 	if h.botSvc != nil {
 		_ = h.botSvc.Close()
@@ -407,7 +418,11 @@ func (h *Headless) effectiveAPIKey(m map[string]any) string {
 func (h *Headless) loadSessionsLocked() headlessSessionsDisk {
 	var disk headlessSessionsDisk
 	if h.dir != nil {
-		_ = h.dir.Load("sessions.json", &disk)
+		if err := h.dir.Load("sessions.json", &disk); err != nil {
+			h.sessLoadErr = err
+		} else {
+			h.sessLoadErr = nil
+		}
 	}
 	now := h.data.Now()
 	mainIdx := slices.IndexFunc(disk.Sessions, func(r SessionSummary) bool { return r.ID == "main" })
@@ -429,6 +444,9 @@ func (h *Headless) loadSessionsLocked() headlessSessionsDisk {
 func (h *Headless) saveSessionsLocked(disk headlessSessionsDisk) error {
 	if h.dir == nil {
 		return nil
+	}
+	if h.sessLoadErr != nil {
+		return fmt.Errorf("refusing to overwrite unreadable sessions.json: %w", h.sessLoadErr)
 	}
 	return h.dir.Save("sessions.json", disk)
 }

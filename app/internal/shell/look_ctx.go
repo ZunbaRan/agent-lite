@@ -142,6 +142,10 @@ func lookDynamic(fn func()) {
 	if hasFrame {
 		captured = lookStack[len(lookStack)-1]
 	}
+	if inSettingsKit() { // a later re-render keeps the Settings kit on
+		inner := fn
+		fn = func() { withSettingsKit(inner) }
+	}
 	ui.Dynamic(func() {
 		if !hasFrame {
 			fn()
@@ -307,6 +311,9 @@ func (s *Shell) resolveLook(host SurfaceHost, seed string) theme.Look {
 func tileChrome(lk theme.Look, depth int) (bg style.Color, borderW float32, borderC style.Color, radius, padV, padH float32, flat bool) {
 	if depth >= 1 {
 		return style.Transparent, 0, style.Transparent, 0, 12, 0, true
+	}
+	if inSettingsKit() { // Alma sgCard: radius 12, 1px border, padding 12×14
+		return theme.SurfaceLowest, sgRule, theme.Line, sgRadius, sgCardPadY, sgCardPadX, false
 	}
 	return lk.Tile, lk.TileBorderW, lk.TileBorder, lk.ROuter, lk.PadTileV, lk.PadTileH, false
 }
@@ -485,8 +492,14 @@ func (s *Shell) consoleSegmented(key string, opts []string, active int, onSelect
 // accessibility labels per option (falling back to opts[i] when empty).
 func (s *Shell) consoleSegmentedLabeled(key string, opts, labels []string, active int, onSelect func(int)) {
 	lk := curLook()
+	trackR, itemR := float32(999), float32(999)
+	itemPad := style.Padding(5, 13)
+	if inSettingsKit() { // Alma tab strip: radius 7 track, radius 6 tabs
+		trackR, itemR = sgTabsRadius, sgTabRadius
+		itemPad = style.Padding(4.5, 11)
+	}
 	ui.Row().Key(key).Style(
-		style.Padding(3), style.Gap(2), style.Radius(999),
+		style.Padding(3), style.Gap(2), style.Radius(trackR),
 		style.Background(lk.Track), style.Align(style.Center), style.NoShrink(true),
 	).Role(ui.RoleTabList).Children(func() {
 		for i, lbl := range opts {
@@ -498,9 +511,12 @@ func (s *Shell) consoleSegmentedLabeled(key string, opts, labels []string, activ
 			isAct := i == active
 			fg, fw := theme.Ink2, style.Weight(500)
 			st := style.Of(
-				style.Padding(5, 13), style.Radius(999), style.Cursor(style.CursorPointer), style.NoShrink(true),
+				itemPad, style.Radius(itemR), style.Cursor(style.CursorPointer), style.NoShrink(true),
 			)
-			if isAct {
+			if isAct && inSettingsKit() {
+				fg = theme.Ink
+				st = style.Of(st, style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line))
+			} else if isAct {
 				fg, fw = lk.SelFg, style.Weight(600)
 				st = style.Of(st, style.Background(lk.SelBg))
 			} else {
@@ -537,8 +553,12 @@ func (s *Shell) consoleFilterChips(key string, opts []string, active int, onSele
 			if isAct {
 				hoverBg = bg
 			}
+			chipR := float32(999)
+			if inSettingsKit() {
+				chipR = mgBtnRadius
+			}
 			chip := ui.Box().Key(fmt.Sprintf("%s-%d", key, i)).Style(
-				style.Padding(4, 10), style.Radius(999), style.Background(bg),
+				style.Padding(4, 10), style.Radius(chipR), style.Background(bg),
 				style.Hover(style.Background(hoverBg)),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
 			).Role(ui.RoleButton).Label(lbl).Children(func() {

@@ -224,7 +224,7 @@ func viewsExt(s *Shell) *viewsExtState {
 	}
 	st = &viewsExtState{
 		domainEnabled:         domainEnabled,
-		newProjScope:          "shared",
+		newProjScope:          "my",
 		projectScopes:         projectScopes,
 		projectDomainOverride: projectDomainOverride,
 		projectMembers:        projectMembers,
@@ -306,6 +306,19 @@ func (ve *viewsExtState) projectScope(p memory.ProjectMeta) string {
 	return string(scope)
 }
 
+// projectBucket sorts a project into one of the three kinds the app shows:
+// "team" (it lives on the team server), "isolated" (it never leaves this Mac)
+// or "my". A local project once marked shared but never published is "my".
+func (ve *viewsExtState) projectBucket(p memory.ProjectMeta) string {
+	switch {
+	case project.TeamProjectID(p.ID):
+		return "team"
+	case ve.projectScope(p) == "isolated":
+		return "isolated"
+	}
+	return "my"
+}
+
 func (ve *viewsExtState) projectDomain(p memory.ProjectMeta) consoleDomainModule {
 	if ov, ok := ve.projectDomainOverride[p.ID]; ok && ov != "" {
 		return findConsoleDomain(ov)
@@ -317,28 +330,27 @@ func (ve *viewsExtState) membersFor(p memory.ProjectMeta) []string {
 	if ms, ok := ve.projectMembers[p.ID]; ok && len(ms) > 0 {
 		return ms
 	}
-	switch ve.projectScope(p) {
-	case "personal", "isolated":
-		return []string{"我"}
-	default:
-		return []string{"林", "陈", "周"}
-	}
+	return []string{"我"} // a Team Project's real members come from the server
 }
 
-func (s *Shell) scopeLabel(scope string) string {
-	switch scope {
-	case "personal":
-		return s.tr("个人", "Personal")
+// bucketLabel names a projectBucket.
+func (s *Shell) bucketLabel(bucket string) string {
+	switch bucket {
+	case "team":
+		return s.tr("团队项目", "Team Project")
 	case "isolated":
-		return s.tr("严格隔离", "Isolated")
-	default:
-		return s.tr("团队共享", "Team Shared")
+		return s.tr("仅本机隔离", "Local Vault")
 	}
+	return s.tr("我的项目", "My Project")
 }
 
 // ==================== SHARED QUIET M3E PAGE WRAPPER & HELPERS ====================
 
 func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), body func()) {
+	if inSettingsKit() {
+		s.settingsInlinePage(key, subtitle, rightActions, body)
+		return
+	}
 	ve := viewsExt(s)
 	lk := curLook()
 	floating := s.currentSurfaceHost() == HostFloatingCard
@@ -360,7 +372,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 				ui.Row().Style(style.Align(style.End), style.Gap(12)).Children(func() {
 					ui.Column().Style(style.Gap(4), style.Grow(1), style.MinWidth(0)).Children(func() {
 						ui.Row().Style(style.Gap(9), style.Align(style.Center)).Children(func() {
-							ui.Box().Key(key + "-id-dot").Style(
+							ui.Box().Key(key+"-id-dot").Style(
 								style.Width(7), style.Height(7), style.Radius(3.5),
 								style.Background(lk.Identity.Primary), style.NoShrink(true),
 							)
@@ -440,6 +452,9 @@ func (s *Shell) consoleFilledCard(key string, body func()) ui.Element {
 
 // consolePrimaryBtn renders an adaptive Filled button (lk.Accent.Primary + pill radius).
 func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgPrimary, false, onClick)
+	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
@@ -452,6 +467,9 @@ func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element 
 
 // consoleTintedBtn renders an adaptive Tonal button (soft Accent.Container + OnContainer + pill radius).
 func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgOutline, false, onClick)
+	}
 	lk := curLook()
 	bg := lk.Accent.Container.Over(lk.Tile)
 	fg := lk.Accent.OnContainer
@@ -467,6 +485,9 @@ func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
 
 // consoleQuietBtn renders an adaptive Outlined button (transparent + calm/expressive border).
 func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgOutline, false, onClick)
+	}
 	lk := curLook()
 	bdCol := theme.Outline
 	fg := theme.Ink2
@@ -486,6 +507,9 @@ func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
 
 // consoleGhostBtn renders an adaptive Text button (transparent + lk.Accent.Primary text).
 func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgGhost, true, onClick)
+	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
@@ -499,6 +523,13 @@ func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
 // consoleMutedGhostBtn renders a low-emphasis ghost button for dismissive or
 // destructive row actions (e.g. 忽略 / 删除) so they never out-compete the row CTA.
 func (s *Shell) consoleMutedGhostBtn(key, label string, danger bool, onClick func()) ui.Element {
+	if inSettingsKit() {
+		v := mgGhost
+		if danger {
+			v = mgDanger
+		}
+		return mgBtn(key, label, v, true, onClick)
+	}
 	lk := curLook()
 	hoverBg := lk.RowHover
 	if danger {
@@ -515,6 +546,10 @@ func (s *Shell) consoleMutedGhostBtn(key, label string, danger bool, onClick fun
 
 // consoleToggleSwitch renders a genuine MD3 36x20 toggle switch using curLook().Accent.
 func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func()) {
+	if inSettingsKit() { // Alma neutral 32×19 switch
+		sgSwitch(key, label, on, onToggle)
+		return
+	}
 	lk := curLook()
 	trackSt := style.Of(
 		style.Width(36), style.Height(20), style.Padding(3), style.Radius(999),
@@ -538,6 +573,10 @@ func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func())
 }
 
 func (s *Shell) consolePill(label string, bg, fg style.Color) {
+	if inSettingsKit() {
+		sgChip(label, bg, fg)
+		return
+	}
 	lk := curLook()
 	ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
@@ -596,6 +635,9 @@ func (s *Shell) consoleAvatarStack(members []string) {
 }
 
 func (s *Shell) consoleInputStyle() style.Attr {
+	if inSettingsKit() { // Alma 27px 1px-bordered field
+		return sgInputStyle()
+	}
 	lk := curLook()
 	return style.Of(
 		style.Height(34), style.Padding(0, 12), style.Radius(lk.RField),
@@ -615,30 +657,34 @@ func (s *Shell) consoleProjectsView() {
 		allProjects = s.mem.ListProjects(false)
 	}
 
-	cntAll, cntShared, cntPersonal, cntIsolated := len(allProjects), 0, 0, 0
+	count := map[string]int{"all": len(allProjects)}
 	for _, p := range allProjects {
-		switch ve.projectScope(p) {
-		case "personal":
-			cntPersonal++
-		case "isolated":
-			cntIsolated++
-		default:
-			cntShared++
-		}
+		count[ve.projectBucket(p)]++
 	}
-
+	// Without a server and without team projects there is nothing "team" to
+	// show, so the tab is not there either.
+	filters := []string{"all", "my", "isolated"}
+	if teamOn || count["team"] > 0 {
+		filters = []string{"all", "my", "team", "isolated"}
+	}
 	filter := s.console.projectFilter
-	if filter == "" {
+	switch filter { // values of earlier versions
+	case "shared":
+		filter = "team"
+	case "personal":
+		filter = "my"
+	}
+	if !slices.Contains(filters, filter) {
 		filter = "all"
 	}
 	var projects []memory.ProjectMeta
 	for _, p := range allProjects {
-		if filter == "all" || ve.projectScope(p) == filter {
+		if filter == "all" || ve.projectBucket(p) == filter {
 			projects = append(projects, p)
 		}
 	}
 
-	projSub := s.tr("按项目类型呈现专属工作区，支持个人、团队共享与严格隔离。", "Project workspaces organized by type for personal, shared, and isolated work.")
+	projSub := s.tr("按项目类型呈现专属工作区：我的项目、团队项目与仅本机隔离。", "Project workspaces: your own, your team's, and ones that never leave this Mac.")
 	if s.console.xrayMode {
 		projSub = s.tr("统一通用项目底座，按开发者预置的业务扩展槽（project.businessPanel）呈现专属工作区。", "Universal project base with developer-owned project.businessPanel extension slots.")
 	}
@@ -646,21 +692,16 @@ func (s *Shell) consoleProjectsView() {
 		projSub,
 		func() {
 			// Adaptive Scope Filter Segmented Control
-			projFilterIDs := []string{"all", "shared", "personal", "isolated"}
-			projFilterIdx := 0
-			for i, id := range projFilterIDs {
-				if filter == id {
-					projFilterIdx = i
-					break
+			labels := make([]string, 0, len(filters))
+			for _, id := range filters {
+				name := s.tr("全部", "All")
+				if id != "all" {
+					name = s.bucketLabel(id)
 				}
+				labels = append(labels, fmt.Sprintf("%s (%d)", name, count[id]))
 			}
-			s.consoleSegmented("c-proj-filter-bar", []string{
-				fmt.Sprintf("%s (%d)", s.tr("全部", "All"), cntAll),
-				fmt.Sprintf("%s (%d)", s.tr("团队共享", "Team Shared"), cntShared),
-				fmt.Sprintf("%s (%d)", s.tr("个人", "Personal"), cntPersonal),
-				fmt.Sprintf("%s (%d)", s.tr("严格隔离", "Isolated"), cntIsolated),
-			}, projFilterIdx, func(i int) {
-				s.console.projectFilter = projFilterIDs[i]
+			s.consoleSegmented("c-proj-filter-bar", labels, slices.Index(filters, filter), func(i int) {
+				s.console.projectFilter = filters[i]
 				s.invalidate()
 			})
 			s.consolePrimaryBtn("c-new-proj-btn", s.tr("+ 新建项目", "+ New Project"), func() {
@@ -686,34 +727,38 @@ func (s *Shell) consoleProjectsView() {
 							Placeholder(s.tr("一句话目标说明（可选）", "Short summary (optional)")).
 							Key("np-desc-in").Style(style.Grow(1), s.consoleInputStyle())
 					})
-					// Scope Selector: 团队共享 / 个人项目 / 严格隔离
+					// Scope selector: 我的项目 / 团队项目 (connected only) / 仅本机隔离
+					scopes := []string{"my", "isolated"}
+					if teamOn {
+						scopes = []string{"my", "team", "isolated"}
+					}
+					if !slices.Contains(scopes, ve.newProjScope) {
+						ve.newProjScope = "my"
+					}
 					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 						ui.Text(s.tr("可见与隔离范围：", "Scope:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						for _, sc := range []struct{ id, lbl string }{
-							{"shared", s.tr("团队共享", "Team Shared")},
-							{"personal", s.tr("个人项目", "Personal")},
-							{"isolated", s.tr("严格隔离", "Strict Isolation")},
-						} {
-							sc := sc
-							active := ve.newProjScope == sc.id
+						for _, id := range scopes {
+							id, lbl := id, s.bucketLabel(id)
+							active := ve.newProjScope == id
 							bg, fg := theme.Paper2, theme.Ink2
 							if active {
 								bg, fg = accent.Container, accent.OnContainer
 							}
-							ui.Box().Key("npsc-"+sc.id).Style(
+							ui.Box().Key("npsc-"+id).Style(
 								style.Padding(4, 10), style.Radius(8), style.Background(bg),
 								style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(sc.lbl).Children(func() {
-								ui.Text(sc.lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+							).Role(ui.RoleButton).Label(lbl).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
 							}).OnClick(func() {
-								ve.newProjScope = sc.id
+								ve.newProjScope = id
 								s.invalidate()
 							})
 						}
+						if !teamOn {
+							ui.Text(s.tr("连接服务器后可创建多人团队项目", "Connect a server to create team projects")).
+								Style(style.FontSize(11), style.TextColor(theme.Ink3))
+						}
 					})
-					if teamOn && ve.newProjScope == "shared" {
-						s.teamCreateNowToggle()
-					}
 					// Project Type Selector (fixed at creation; includes developer-installed Module categories)
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
@@ -758,8 +803,8 @@ func (s *Shell) consoleProjectsView() {
 								s.viewsSetNotice(s.tr("记忆工作区尚未初始化", "Memory workspace unavailable"))
 								return
 							}
-							// "团队共享" with a server connected is created there, unless
-							// the user asked for a local draft.
+							// A team project is created on the server; there is no
+							// local stand-in for one.
 							meta, onServer, err := s.teamCreateShared(ve.newProjScope, title, s.console.newProjKind, desc)
 							if err != nil {
 								s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + s.teamErrText(err))
@@ -772,14 +817,22 @@ func (s *Shell) consoleProjectsView() {
 									s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
 									return
 								}
-								ve.projectScopes[meta.ID] = ve.newProjScope
-								_ = s.bizSetProjectScope(meta.ID, ve.newProjScope)
+								scope := "personal"
+								if ve.newProjScope == "isolated" {
+									scope = "isolated"
+								}
+								ve.projectScopes[meta.ID] = scope
+								_ = s.bizSetProjectScope(meta.ID, scope)
 							}
 							s.setStr("console:newproj:name", &s.console.newProjName, "")
 							s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
 							s.console.newProjOpen = false
 							s.console.activeProjectID = meta.ID
-							s.console.projectDetailTab = "business"
+							if s.console.newProjKind == "" || s.console.newProjKind == "general" {
+								s.console.projectDetailTab = "cockpit"
+							} else {
+								s.console.projectDetailTab = "business"
+							}
 							ve.projDeleteConfirmID = ""
 							s.consoleSwitchView(cViewProjectDetail)
 						})
@@ -787,7 +840,7 @@ func (s *Shell) consoleProjectsView() {
 				})
 			}
 
-			if filter == "all" || filter == "shared" {
+			if filter == "all" || filter == "team" {
 				s.teamJoinableSection()
 			}
 
@@ -844,14 +897,12 @@ func (s *Shell) consoleProjectsView() {
 								// Row 1: Monogram + Scope & Type badges + file count
 								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 									s.consoleMonogramGlyph(glyph, projSeed)
-									scBg, scFg := lk.Accent.Container.Over(lk.Tile), lk.Accent.OnContainer
-									if sc == "personal" || sc == "isolated" {
-										scBg, scFg = theme.SurfaceContainer, theme.Ink2
+									bucket := ve.projectBucket(p)
+									scBg, scFg := theme.SurfaceContainer, theme.Ink2
+									if bucket == "team" {
+										scBg, scFg = lk.Accent.Container.Over(lk.Tile), lk.Accent.OnContainer
 									}
-									s.consolePill(s.scopeLabel(sc), scBg, scFg)
-									if sc == "shared" && p.Origin == nil && teamOn {
-										s.consolePill(s.tr("未发布", "Not Published"), theme.WaitBg, theme.WaitFg)
-									}
+									s.consolePill(s.bucketLabel(bucket), scBg, scFg)
 									if badgeLabel != "" && (dm.ID != "general" || badgeLabel != dm.Badge) {
 										s.consolePill(badgeLabel, theme.SurfaceContainer, theme.Ink2)
 									}
@@ -873,12 +924,28 @@ func (s *Shell) consoleProjectsView() {
 								ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider))
 								ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0, 0, 0)).Children(func() {
 									ui.Text(s.tr("更新于 ", "Updated ")+p.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
+									if cpCfg := s.GetClaudeProjectConfig(p.ID); len(cpCfg.Threads) > 0 {
+										wCnt, rCnt := 0, 0
+										for _, th := range cpCfg.Threads {
+											switch th.Status {
+											case ProjThreadWaiting:
+												wCnt++
+											case ProjThreadWorking:
+												rCnt++
+											}
+										}
+										if wCnt > 0 {
+											s.consolePill(fmt.Sprintf(s.tr("● %d 待拍板", "● %d waiting"), wCnt), theme.WaitBg, theme.WaitFg)
+										} else if rCnt > 0 {
+											s.consolePill(fmt.Sprintf(s.tr("◌ %d 运行中", "◌ %d working"), rCnt), theme.RunBg, theme.RunFg)
+										}
+									}
 									ui.Spacer()
 									s.consoleAvatarStack(members)
 								})
 							}).OnClick(func() {
 								s.console.activeProjectID = p.ID
-								s.console.projectDetailTab = "business"
+								s.console.projectDetailTab = "cockpit"
 								s.consoleSwitchView(cViewProjectDetail)
 							})
 						},
@@ -982,9 +1049,13 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 		s.consoleSwitchView(cViewChat)
 	}
 
-	projSub := s.scopeLabel(sc)
+	projSub := s.bucketLabel(ve.projectBucket(p))
 	if projLabel != "" && (dm.ID != "general" || projLabel != dm.Badge) {
-		projSub = fmt.Sprintf("%s · %s", s.scopeLabel(sc), projLabel)
+		projSub = fmt.Sprintf("%s · %s", projSub, projLabel)
+	}
+	if (s.console.projectDetailTab == "" || s.console.projectDetailTab == "cockpit") && s.currentSurfaceHost() != HostFloatingCard {
+		s.consoleClaudeProjectCockpit(p, dm, rc)
+		return
 	}
 	s.consolePage("c-proj-detail", p.Title,
 		projSub,
@@ -992,6 +1063,9 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 			s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
 				ve.projDeleteConfirmID = ""
 				s.consoleSwitchView(cViewProjects)
+			})
+			s.consoleQuietBtn("pd-proj-set", s.tr("项目设置", "Settings"), func() {
+				s.openClaudeProjectSettings(p)
 			})
 			s.consoleQuietBtn("pd-delete", s.tr("删除 / 归档", "Delete / Archive"), func() {
 				if ve.projDeleteConfirmID == p.ID {
@@ -1074,7 +1148,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 					} else if sc == "personal" {
 						scBg, scFg = theme.SurfaceContainer, theme.Ink2
 					}
-					s.consolePill(s.scopeLabel(sc), scBg, scFg)
+					s.consolePill(s.bucketLabel(ve.projectBucket(p)), scBg, scFg)
 					if projLabel != "" && (dm.ID != "general" || projLabel != dm.Badge) {
 						s.consolePill(projLabel, theme.SurfaceContainer, theme.Ink2)
 					}
@@ -1128,9 +1202,9 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 				}
 			})
 
-			// Inline 4-Tab Segmented Control (tight-wrapped, not full-width)
-			pdTabIDs := []string{"business", "collab", "files", "rules"}
-			pdTabIdx := 0
+			// Inline 5-Tab Segmented Control (Cockpit + Overview + Threads + Files + Rules)
+			pdTabIDs := []string{"cockpit", "business", "collab", "files", "rules"}
+			pdTabIdx := 1
 			for i, id := range pdTabIDs {
 				if s.console.projectDetailTab == id {
 					pdTabIdx = i
@@ -1139,6 +1213,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 			}
 			ui.Row().Style(style.AlignSelf(style.Start)).Children(func() {
 				s.consoleSegmented("pd-tabs", []string{
+					s.tr("指挥舱", "Cockpit"),
 					s.tr("概览", "Overview"),
 					s.tr("会话", "Threads"),
 					s.tr("文件", "Files"),
@@ -1158,6 +1233,9 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 				s.consoleProjectRulesTab(p)
 			default:
 				s.consoleRenderBusinessSlot(p, dm, rc)
+			}
+			if cpUI(s).settingsOpen {
+				s.renderClaudeProjectSettingsModal(p, s.GetClaudeProjectConfig(p.ID))
 			}
 		},
 	)
@@ -1605,7 +1683,7 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 		{
 			Label: s.tr("待推进项", "Open Items"),
 			Value: fmt.Sprint(openTodos),
-			Meta:  s.scopeLabel(ve.projectScope(p)),
+			Meta:  s.bucketLabel(ve.projectBucket(p)),
 		},
 		{
 			Label: s.tr("协作人数", "Members"),
@@ -2916,392 +2994,6 @@ func (s *Shell) consoleTasksView() {
 	)
 }
 
-func (s *Shell) consoleCalendarView() {
-	accent := s.consoleAccent()
-	ve := viewsExt(s)
-	var events []apps.CalendarEvent
-	if s.data != nil && s.data.Calendar != nil {
-		events = s.data.Calendar.List()
-	}
-	now := time.Now()
-	if s.data != nil {
-		now = s.data.Now()
-	}
-	if ve.calViewMode == "" {
-		ve.calViewMode = "grid"
-	}
-	if ve.calMonth.IsZero() {
-		ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	}
-	if ve.calSelectedDay == "" {
-		ve.calSelectedDay = now.Format("2006-01-02")
-	}
-	if ve.calDate == "" {
-		ve.calDate = now.Format("2006-01-02")
-	}
-	if ve.calTime == "" {
-		ve.calTime = now.Add(time.Hour).Format("15:00")
-	}
-
-	s.consolePage("c-cal", s.tr("日程", "Calendar"),
-		s.tr("查看项目里程碑、专注时段与会议安排。", "Milestones, focus blocks, and meetings."),
-		func() {
-			// View mode toggle: Calendar Grid / List / By Day
-			calModes := []string{"grid", "list", "day"}
-			calIdx := 0
-			for i, m := range calModes {
-				if ve.calViewMode == m {
-					calIdx = i
-					break
-				}
-			}
-			s.consoleSegmented("cal-vm-seg", []string{
-				s.tr("日历视图", "Calendar"),
-				s.tr("列表视图", "List"),
-				s.tr("按日分组", "By Day"),
-			}, calIdx, func(i int) {
-				ve.calViewMode = calModes[i]
-				s.invalidate()
-			})
-			s.consolePrimaryBtn("cal-new-btn", s.tr("+ 新建日程", "+ New Event"), func() {
-				ve.calAddOpen = !ve.calAddOpen
-				s.invalidate()
-			})
-		},
-		func() {
-			// Adaptive Calendar Summary Metrics
-			todayStr := now.Format("2006-01-02")
-			monthPrefix := ve.calMonth.Format("2006-01")
-			todayCnt, monthCnt, meetingCnt, milestoneCnt := 0, 0, 0, 0
-			for _, ev := range events {
-				dk := ev.StartAt.Format("2006-01-02")
-				if dk == todayStr {
-					todayCnt++
-				}
-				if strings.HasPrefix(dk, monthPrefix) {
-					monthCnt++
-				}
-				switch strings.ToLower(ev.Category) {
-				case "meeting":
-					meetingCnt++
-				case "milestone", "deadline":
-					milestoneCnt++
-				}
-			}
-			s.consoleMetrics("cal-summary-metrics", []metricItem{
-				{
-					Label:  s.tr("今日日程", "Today"),
-					Value:  fmt.Sprint(todayCnt),
-					Meta:   now.Format("01-02 Mon"),
-					Active: ve.calSelectedDay == todayStr,
-					OnClick: func() {
-						ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-						ve.calSelectedDay = todayStr
-						s.invalidate()
-					},
-				},
-				{
-					Label: s.tr("本月日程", "This Month"),
-					Value: fmt.Sprint(monthCnt),
-					Meta:  ve.calMonth.Format("2006-01"),
-				},
-				{
-					Label: s.tr("会议安排", "Meetings"),
-					Value: fmt.Sprint(meetingCnt),
-					Meta:  fmt.Sprintf(s.tr("全部 %d 项", "%d total"), len(events)),
-				},
-				{
-					Label: s.tr("里程碑 / 截止", "Milestones"),
-					Value: fmt.Sprint(milestoneCnt),
-					Meta:  s.tr("关键节点跟踪", "Key checkpoints"),
-				},
-			})
-
-			if ve.calAddOpen {
-				s.consoleCard("c-cal-form", func() {
-					ui.Text(s.tr("新建日程安排", "Create Calendar Event")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Row().Style(style.Gap(8)).Children(func() {
-						s.bindInput("console:cal:title", &ve.calTitle, nil).
-							Placeholder(s.tr("日程名称（如：产品评审会）", "Event title")).
-							Key("cal-in-t").Style(style.Grow(1), s.consoleInputStyle())
-						s.bindInput("console:cal:date", &ve.calDate, nil).
-							Placeholder("YYYY-MM-DD").
-							Key("cal-in-d").Style(style.Width(120), s.consoleInputStyle())
-						s.bindInput("console:cal:time", &ve.calTime, nil).
-							Placeholder("15:00").
-							Key("cal-in-tm").Style(style.Width(84), s.consoleInputStyle())
-					})
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("分类：", "Category:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						for _, cat := range []struct{ id, lbl string }{
-							{"meeting", s.tr("会议", "Meeting")},
-							{"milestone", s.tr("里程碑", "Milestone")},
-							{"focus", s.tr("专注", "Focus")},
-							{"deadline", s.tr("截止", "Deadline")},
-							{"personal", s.tr("个人", "Personal")},
-						} {
-							cat := cat
-							act := ve.calCat == cat.id
-							bg, fg := theme.Paper2, theme.Ink2
-							if act {
-								bg, fg = accent.Container, accent.OnContainer
-							}
-							ui.Box().Key("cal-cat-"+cat.id).Style(style.Padding(4, 9), style.Radius(7), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(cat.lbl).Children(func() {
-								ui.Text(cat.lbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(fg))
-							}).OnClick(func() {
-								ve.calCat = cat.id
-								s.invalidate()
-							})
-						}
-						ui.Spacer()
-						s.consoleQuietBtn("cal-cancel", s.tr("取消", "Cancel"), func() {
-							ve.calAddOpen = false
-							s.invalidate()
-						})
-						s.consolePrimaryBtn("cal-save-btn", s.tr("保存日程", "Save"), func() {
-							title := strings.TrimSpace(s.strSig("console:cal:title", &ve.calTitle).Peek())
-							dStr := strings.TrimSpace(s.strSig("console:cal:date", &ve.calDate).Peek())
-							tStr := strings.TrimSpace(s.strSig("console:cal:time", &ve.calTime).Peek())
-							if title == "" || s.data == nil || s.data.Calendar == nil {
-								return
-							}
-							startAt, err := time.ParseInLocation("2006-01-02 15:04", dStr+" "+tStr, now.Location())
-							if err != nil {
-								startAt = now.Add(time.Hour).Truncate(time.Minute)
-							}
-							if _, err := s.data.Calendar.Add(apps.NewCalendarEvent{
-								Title:    title,
-								StartAt:  startAt,
-								EndAt:    startAt.Add(time.Hour),
-								Category: ve.calCat,
-							}); err != nil {
-								s.viewsSetNotice(err.Error())
-								return
-							}
-							s.setStr("console:cal:title", &ve.calTitle, "")
-							ve.calAddOpen = false
-							s.viewsSetNotice(s.tr("已添加日程：", "Added event: ") + title)
-						})
-					})
-				})
-			}
-
-			renderEventRow := func(ev apps.CalendarEvent) {
-				lk := curLook()
-				catBg, catFg := lk.TonalBg, theme.Ink2
-				switch ev.Category {
-				case "deadline":
-					catBg, catFg = theme.ErrBg, theme.ErrFg
-				case "milestone":
-					catBg, catFg = theme.WaitBg, theme.WaitFg
-				case "focus":
-					catBg, catFg = theme.OkBg, theme.OkFg
-				case "meeting":
-					catBg, catFg = lk.Accent.Container, lk.Accent.OnContainer
-				}
-				s.consoleRow("cev-"+ev.ID, nil, func() {
-					ui.Column().Style(style.Gap(2), style.Grow(1), style.MinWidth(0)).Children(func() {
-						ui.Text(ev.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(ev.StartAt.Format("01-02 15:04")+" – "+ev.EndAt.Format("15:04")).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3))
-					})
-					if ev.Category != "" {
-						catLbl := ev.Category
-						switch strings.ToLower(ev.Category) {
-						case "meeting":
-							catLbl = s.tr("会议", "Meeting")
-						case "deadline":
-							catLbl = s.tr("截止", "Deadline")
-						case "milestone":
-							catLbl = s.tr("里程碑", "Milestone")
-						case "focus":
-							catLbl = s.tr("专注", "Focus")
-						case "personal":
-							catLbl = s.tr("个人", "Personal")
-						}
-						s.consolePill(catLbl, catBg, catFg)
-					}
-					s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
-						_, _ = s.data.Calendar.Delete([]string{ev.ID})
-						s.invalidate()
-					})
-				})
-			}
-
-			if ve.calViewMode == "grid" {
-				// Index events by YYYY-MM-DD
-				byDay := map[string][]apps.CalendarEvent{}
-				for _, ev := range events {
-					dk := ev.StartAt.Format("2006-01-02")
-					byDay[dk] = append(byDay[dk], ev)
-				}
-				firstDay := time.Date(ve.calMonth.Year(), ve.calMonth.Month(), 1, 0, 0, 0, 0, now.Location())
-				// Monday = 0 ... Sunday = 6
-				offset := (int(firstDay.Weekday()) + 6) % 7
-				gridStart := firstDay.AddDate(0, 0, -offset)
-				todayKey := now.Format("2006-01-02")
-
-				s.consoleCard("c-cal-grid", func() {
-					// Month header bar
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						s.consoleQuietBtn("cal-prev-m", "‹", func() {
-							ve.calMonth = firstDay.AddDate(0, -1, 0)
-							s.invalidate()
-						})
-						ui.Text(fmt.Sprintf(s.tr("%d 年 %d 月", "%s %d"), firstDay.Year(), int(firstDay.Month()))).Style(
-							style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink),
-						)
-						s.consoleQuietBtn("cal-next-m", "›", func() {
-							ve.calMonth = firstDay.AddDate(0, 1, 0)
-							s.invalidate()
-						})
-						s.consoleQuietBtn("cal-today", s.tr("今天", "Today"), func() {
-							ve.calMonth = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-							ve.calSelectedDay = todayKey
-							s.invalidate()
-						})
-						ui.Spacer()
-						ui.Text(fmt.Sprintf(s.tr("已选中：%s", "Selected: %s"), ve.calSelectedDay)).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					})
-
-					// Weekday header row
-					wds := []string{
-						s.tr("一", "Mon"), s.tr("二", "Tue"), s.tr("三", "Wed"),
-						s.tr("四", "Thu"), s.tr("五", "Fri"), s.tr("六", "Sat"), s.tr("日", "Sun"),
-					}
-					ui.Row().Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
-						for _, wd := range wds {
-							ui.Box().Style(style.Grow(1), style.MinWidth(0), style.Padding(4, 0), style.Align(style.Center)).Children(func() {
-								ui.Text(wd).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
-							})
-						}
-					})
-
-					// 6-week monthly grid
-					for w := 0; w < 6; w++ {
-						weekStart := gridStart.AddDate(0, 0, w*7)
-						if w == 5 && weekStart.Month() != firstDay.Month() {
-							break
-						}
-						ui.Row().Key(fmt.Sprintf("cal-wk-%d", w)).Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
-							for d := 0; d < 7; d++ {
-								day := weekStart.AddDate(0, 0, d)
-								dk := day.Format("2006-01-02")
-								inMonth := day.Month() == firstDay.Month()
-								isToday := dk == todayKey
-								isSel := dk == ve.calSelectedDay
-								dayEvs := byDay[dk]
-
-								cellBg := theme.SurfaceLow
-								cellBorder := theme.Line
-								if !inMonth {
-									cellBg = theme.Surface
-								}
-								if isSel {
-									cellBg = theme.SurfaceLowest
-									cellBorder = accent.Primary
-								}
-								numFg := theme.Ink
-								if !inMonth {
-									numFg = theme.Ink3
-								}
-								ui.Column().Key("cal-cell-"+dk).Style(
-									style.Grow(1), style.MinWidth(0), style.Height(78),
-									style.Padding(6, 7), style.Radius(10), style.Gap(3),
-									style.Background(cellBg), style.BorderWidth(1), style.BorderColor(cellBorder),
-									style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-									style.Overflow(style.Clip),
-								).Role(ui.RoleButton).Label(dk).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(4)).Children(func() {
-										if isToday {
-											ui.Box().Style(
-												style.Width(20), style.Height(20), style.Radius(10),
-												style.Background(accent.Primary),
-											).Children(func() {
-												ui.Text(fmt.Sprint(day.Day())).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
-											})
-										} else {
-											ui.Text(fmt.Sprint(day.Day())).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(numFg))
-										}
-										ui.Spacer()
-										if len(dayEvs) > 0 {
-											ui.Text(fmt.Sprint(len(dayEvs))).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(accent.Primary))
-										}
-									})
-									maxShow := min(len(dayEvs), 2)
-									for _, ev := range dayEvs[:maxShow] {
-										ui.Box().Style(
-											style.Width(style.Fill), style.Padding(1, 5), style.Radius(5),
-											style.Background(accent.Container),
-										).Children(func() {
-											ui.Text(oneLine(ev.Title, 10)).Style(style.FontSize(10), style.FontWeight(500), style.TextColor(accent.OnContainer), style.SingleLine(true))
-										})
-									}
-								}).OnClick(func() {
-									ve.calSelectedDay = dk
-									ve.calDate = dk
-									s.setStr("console:cal:date", &ve.calDate, dk)
-									s.invalidate()
-								})
-							}
-						})
-					}
-				})
-
-				// Selected day agenda below the monthly grid
-				selEvs := byDay[ve.calSelectedDay]
-				s.consoleCard("c-cal-day-agenda", func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(fmt.Sprintf(s.tr("%s 日程（%d）", "%s Events (%d)"), ve.calSelectedDay, len(selEvs))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Spacer()
-						s.consoleQuietBtn("cal-add-sel", s.tr("+ 在当日新建", "+ Add on day"), func() {
-							ve.calDate = ve.calSelectedDay
-							s.setStr("console:cal:date", &ve.calDate, ve.calSelectedDay)
-							ve.calAddOpen = true
-							s.invalidate()
-						})
-					})
-					if len(selEvs) == 0 {
-						ui.Text(s.tr("当天暂无日程安排。", "No events scheduled on this day.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					} else {
-						for _, ev := range selEvs {
-							renderEventRow(ev)
-						}
-					}
-				})
-				return
-			}
-
-			s.consoleCard("c-cal-list", func() {
-				if len(events) == 0 {
-					ui.Text(s.tr("近期暂无日程安排，点击右上角「+ 新建日程」或在主聊天中直接说「帮我约明天下午 3 点产品评审」。", "No upcoming calendar events yet.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-					return
-				}
-				if ve.calViewMode == "day" {
-					var dayOrder []string
-					grouped := map[string][]apps.CalendarEvent{}
-					for _, ev := range events {
-						dk := ev.StartAt.Format("2006-01-02 (Mon)")
-						if _, ok := grouped[dk]; !ok {
-							dayOrder = append(dayOrder, dk)
-						}
-						grouped[dk] = append(grouped[dk], ev)
-					}
-					for _, dk := range dayOrder {
-						ui.Text(dk).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.Primary), style.Padding(6, 2, 2, 2))
-						for _, ev := range grouped[dk] {
-							renderEventRow(ev)
-						}
-					}
-				} else {
-					for _, ev := range events {
-						renderEventRow(ev)
-					}
-				}
-			})
-		},
-	)
-}
-
 func inferSkillDomain(sk sysmgr.Skill) consoleDomainModule {
 	hay := strings.ToLower(sk.ID + " " + sk.Name + " " + sk.Description)
 	switch {
@@ -3875,194 +3567,10 @@ func (s *Shell) locateArtifactFile(f apps.FileArtifact) {
 	s.consoleToast(s.tr("已跳转至文件视图", "Opened Files"))
 }
 
-// ==================== VIEW 7: SETTINGS (FULL 4-TAB LAYOUT) ====================
-
-func (s *Shell) consoleSettingsView() {
-	accent := s.consoleAccent()
-	ve := viewsExt(s)
-	ia := iaExt(s)
-	if ve.settingsTab == "" {
-		ve.settingsTab = "models"
-	}
-
-	// Full-height left-right split layout inside the white content pane (zero vertical divider!)
-	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-		// Left full-height fixed 1D Settings Navigation Rail (212px, MD3 SecContainer capsule indicator)
-		ui.ScrollView().Key("c-set-nav-scroll").Style(style.Width(212), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
-			ui.Column().Key("c-set-nav").Style(
-				style.Width(style.Fill), style.Padding(20, 12), style.Gap(3),
-				style.Background(theme.SurfaceLowest),
-			).Children(func() {
-				ui.Text(s.tr("设置", "Settings")).Style(
-					style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600),
-					style.TextColor(theme.Ink), style.Padding(0, 12, 10, 12),
-				)
-				navItem := func(id, lbl string, ico *ui.SVG) {
-					act := ve.settingsTab == id && strings.TrimSpace(ia.settingsQuery) == ""
-					bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-					if act {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					hoverBg := theme.SurfaceHigh
-					if act {
-						hoverBg = bg
-					}
-					st := style.Of(
-						style.Height(36), style.Padding(0, 12), style.Radius(999), style.Gap(8), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(hoverBg)), style.Cursor(style.CursorPointer),
-					)
-					ui.Row().Key("settab-"+id).Style(st).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Icon(ico).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
-						ui.Text(lbl).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						ve.settingsTab = id
-						ia.highlightSettingID = ""
-						ia.lastBreadcrumbItem = ""
-						ia.settingsQuery = ""
-						s.setStr("console:set:query", &ia.settingsQuery, "")
-						s.invalidate()
-					})
-				}
-				// Fixed 1D canonical order — predictable muscle memory, never reorders
-				navItem("models", s.tr("模型", "Models"), lucide.Cpu())
-				navItem("appearance", s.tr("通用", "General"), lucide.Sun())
-				navItem("shortcuts", s.tr("快捷键", "Shortcuts"), lucide.Keyboard())
-				navItem("connectors", s.tr("连接器", "Connectors"), lucide.Plug())
-				navItem("privacy", s.tr("权限与隐私", "Permissions & Privacy"), lucide.ShieldCheck())
-				ui.Box().Key("settab-div").Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
-				navItem("bots", "Bots", lucide.Bot())
-				navItem("channels", s.tr("消息渠道", "Channels"), lucide.Cable())
-				navItem("team", s.tr("团队", "Team"), lucide.Users())
-				navItem("rules", s.tr("规则", "Rules"), iconRule)
-			})
-		})
-
-		// Right column: Sticky Header (Back + Breadcrumb + Filter) + Independent ScrollView
-		ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-			s.consoleSettingsStickyHeader()
-			maxBodyW := settingsTabMaxWidth(ve.settingsTab)
-			bodyGap := float32(14)
-			if ve.settingsTab == "connectors" || ve.settingsTab == "rules" {
-				bodyGap = 18
-			}
-			ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-				ui.Column().Key("c-set-body").Style(
-					style.MaxWidth(maxBodyW), style.Width(style.Fill),
-					style.Padding(14, 28, 44, 28), style.Gap(bodyGap),
-				).Children(func() {
-					s.consoleSettingsTopControls()
-
-					if ve.notice != "" {
-						ui.Row().Key("cv-notice").Style(
-							style.Padding(9, 14), style.Radius(12), style.Gap(8), style.Align(style.Center),
-							style.Background(accent.Container),
-						).Children(func() {
-							ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(accent.OnContainer), style.Grow(1))
-							ui.Box().Key("cv-notice-x").Style(
-								style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-								ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(accent.OnContainer))
-							}).OnClick(func() {
-								ve.notice = ""
-								s.invalidate()
-							})
-						})
-					}
-					_ = accent
-
-					if strings.TrimSpace(ia.settingsQuery) != "" {
-						return
-					}
-
-					switch ve.settingsTab {
-					case "models":
-						s.consoleSettingsModelsTab()
-					case "appearance":
-						s.consoleSettingsAppearanceTab()
-					case "shortcuts":
-						s.consoleSettingsShortcutsTab()
-					case "privacy":
-						s.consoleSettingsPrivacyTab()
-					case "channels":
-						s.consoleSettingsChannelsDreamsTab()
-					case "team":
-						s.consoleSettingsTeamTab()
-					case "rules":
-						s.consoleSettingsRulesTab()
-					case "connectors":
-						s.consoleSettingsConnectorsTab()
-					case "bots":
-						s.consoleSettingsBotsTab()
-					case "domains":
-						s.consoleSettingsDomainsTab()
-					default:
-						s.consoleSettingsModelsTab()
-					}
-				})
-			})
-		})
-	})
-}
-
-func (s *Shell) consoleSettingsAppearanceTab() {
-	host := s.currentSurfaceHost()
-	s.renderSettingItem("theme-skin", host)
-	s.renderSettingItem("language", host)
-	s.renderSettingItem("make-room", host)
-	s.renderSettingItem("floating-ball", host)
-	s.renderSettingItem("update-alerts", host)
-	s.renderSettingItem("developer-mode", host)
-}
-
-func (s *Shell) consoleSettingsDomainsTab() {
-	host := s.currentSurfaceHost()
-	s.renderSettingItem("domain-modules", host)
-
-	// Developer-Owned Extension Slot Registry (clean fixed-width left column + X-Ray toggle)
-	s.consoleCard("c-set-slots", func() {
-		lk := curLook()
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-				ui.Text(s.tr("开发者扩展边界", "Developer Extension Slots")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Text(s.tr("仅供研发对照的槽位注册表与页面透视开关。", "Slot registry & X-Ray inspector for developers.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
-			})
-			xrayBg, xrayFg := lk.Track, theme.Ink2
-			xrayLbl := s.tr("扩展边界透视", "X-Ray Slot Highlight")
-			if s.console.xrayMode {
-				xrayBg, xrayFg = lk.Accent.Container.Over(lk.Tile), lk.Accent.OnContainer
-			}
-			ui.Row().Key("set-xray-toggle").Style(
-				style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
-				style.Background(xrayBg), style.Hover(style.Background(lk.RowHover.Over(xrayBg))), style.Cursor(style.CursorPointer), style.NoShrink(true),
-			).Role(ui.RoleButton).Label(xrayLbl).Children(func() {
-				ui.Icon(lucide.ScanEye()).Style(style.FontSize(13), style.TextColor(xrayFg))
-				ui.Text(xrayLbl).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(xrayFg))
-			}).OnClick(func() {
-				s.console.xrayMode = !s.console.xrayMode
-				if s.console.xrayMode {
-					s.consoleToast(s.tr("已开启架构透视 · 虚线标出业务扩展槽位", "X-Ray enabled · extension slots highlighted"))
-				} else {
-					s.consoleToast(s.tr("已关闭架构透视", "X-Ray disabled"))
-				}
-				s.invalidate()
-			})
-		})
-		slots := []struct{ id, desc string }{
-			{"project.businessPanel", s.tr("项目详情业务面板槽（产品研发 / 客户交付 / 增长与内容 / 通用底座）", "Domain-specific Project Detail panel")},
-			{"files.businessFolders", s.tr("文件空间业务指引目录槽（给人看的上传指引 + 给 Agent 看的调用约束）", "Guided folders in File Space")},
-			{"workbench.artifactViewer", s.tr("工作台右侧分屏产物与 Diff 预览槽", "Workbench right split-pane viewer")},
-			{"chat.actionCard", s.tr("高风险动作确认卡槽（串联审批门）", "High-risk action confirmation gate")},
-			{"domain.registry", s.tr("业务模块注册与启停边界（控制项目与文件空间的挂载可见性）", "Domain module enable/disable registry")},
-		}
-		s.consoleList("set-slots-list", len(slots), func(i int) {
-			sl := slots[i]
-			s.consoleRow("sl-"+sl.id, nil, func() {
-				ui.Text(sl.id).Style(style.Width(196), style.Font(mono), style.FontSize(lk.Type.Caption+0.5), style.FontWeight(600), style.TextColor(theme.Ink), style.NoShrink(true))
-				ui.Text(sl.desc).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0))
-			})
-		})
-	})
-}
+// ==================== VIEW 7: SETTINGS ====================
+//
+// The Settings shell (sidebar, header, page dispatch) is settings_alma_shell.go;
+// its pages are settings_alma_pages.go.
 
 func (s *Shell) consoleSettingsTeamTab() {
 	ve := viewsExt(s)
@@ -4074,6 +3582,9 @@ func (s *Shell) consoleSettingsTeamTab() {
 
 	// Local Agent Identity + LAN A2A Status Card (unified setting item renderer)
 	s.renderSettingItem("a2a-name", s.currentSurfaceHost())
+
+	// LAN A2A pairing token: beside the identity it protects and the peers it admits
+	s.consoleA2APairingCard(s.ensureChannelsDreamsLoaded())
 
 	// Peers Discovery & Directory Card
 	s.consoleCard("c-set-peers", func() {
@@ -4792,43 +4303,3 @@ func (s *Shell) consoleSettingsRulesTab() {
 	})
 }
 
-func (s *Shell) consoleSettingsConnectorsTab() {
-	ia := iaExt(s)
-	host := s.currentSurfaceHost()
-	sub := ia.connSubTab
-	if sub == "" {
-		sub = "all"
-	}
-
-	// Persistent sub-view filter chips
-	connSubIDs := []string{"all", "conns", "mcp"}
-	connSubIdx := 0
-	for i, id := range connSubIDs {
-		if sub == id {
-			connSubIdx = i
-			break
-		}
-	}
-	s.consoleFilterChips("cset-conn-sub", []string{
-		s.tr("全部", "All"),
-		s.tr("连接器", "Connectors"),
-		"MCP",
-	}, connSubIdx, func(i int) {
-		ia.connSubTab = connSubIDs[i]
-		ia.highlightSettingID = ""
-		ia.lastBreadcrumbItem = ""
-		s.invalidate()
-	})
-
-	if sub == "mcp" {
-		s.renderSettingItem("mcp-list", host)
-		return
-	}
-
-	s.renderSettingItem("conn-feishu", host)
-
-	// Unified External MCP Servers section directly inside Settings -> Connectors
-	if sub == "all" {
-		s.renderSettingItem("mcp-list", host)
-	}
-}

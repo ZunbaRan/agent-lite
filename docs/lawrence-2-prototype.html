@@ -1,0 +1,4125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lawrence 2.0 — WiseLaw</title>
+<style>
+  :root {
+    /* WiseLaw Official Visual Identity × Muse Desktop Tokens */
+    --brand-purple: #4338CA;       /* 品牌紫 · 主识别色 (RGB 67, 56, 202) */
+    --brand-purple-tint: #EEF2FF;  /* 淡紫品牌底 */
+    --brand-gradient: linear-gradient(135deg, #4338CA 0%, #3730A3 48%, #1D4ED8 100%);
+
+    --tech-blue: #1D4ED8;          /* 科技蓝 · 功能强调色 (RGB 29, 78, 216) */
+    --tech-blue-hover: #1E40AF;
+    --tech-blue-tint: #EFF6FF;     /* 淡蓝提示底 */
+
+    --user-bubble: #EFF6FF;        /* 科技蓝极轻淡底 · 用户气泡 */
+    --user-bubble-border: rgba(29, 78, 216, 0.12);
+    --ai-bubble: #F1F5F9;          /* 官方浅灰白 · Personal Agent 气泡 */
+
+    --bg: #FFFFFF;                 /* 纯白主画布 (50%-65%) */
+    --surface-soft: #F8FAFC;       /* 浅灰白 1 · 卡片/摘要/分区底 */
+    --surface-subtle: #F1F5F9;     /* 浅灰白 2 · 次级按钮/胶囊/轨道 */
+    --surface-hover: #E2E8F0;
+    --surface-active: #EEF2FF;     /* 导航激活 · 品牌淡紫锚点 */
+    --hairline: #E2E8F0;           /* 冷静岩灰 1px 细边框 */
+    --hairline-soft: #F1F5F9;
+
+    --ink: #172033;                /* 官方正文深色 */
+    --ink-secondary: #475569;
+    --ink-muted: #64748B;          /* 官方辅助灰 */
+    --ink-faint: #94A3B8;
+
+    /* Exception-only subtle signals (redline / risk / confirmation) */
+    --red-ink: #C81E1E;
+    --red-tint: #FEF2F2;
+    --green-ink: #15803D;
+    --green-tint: #F0FDF4;
+
+    --radius-win: 16px;
+    --radius-card: 14px;
+    --radius-inner: 11px;
+    --radius-pill: 999px;
+
+    --shadow-win: 0 28px 80px rgba(23, 32, 51, 0.20), 0 4px 16px rgba(23, 32, 51, 0.08);
+    --shadow-card: 0 1px 3px rgba(23, 32, 51, 0.04), 0 0 0 1px #E2E8F0;
+    --shadow-float: 0 6px 22px rgba(23, 32, 51, 0.07), 0 1px 3px rgba(23, 32, 51, 0.04);
+    --shadow-modal: 0 24px 64px rgba(23, 32, 51, 0.18);
+
+    --font-sans: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    --font-serif: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+  *:hover::-webkit-scrollbar-thumb { background: rgba(23, 32, 51, 0.14); }
+  html, body {
+    width: 100%; height: 100%;
+    font-family: var(--font-sans);
+    background: #CBD5E1;
+    color: var(--ink);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    font-size: 14px;
+    line-height: 1.65;
+  }
+  button, input, select, textarea { font-family: inherit; }
+
+  /* ==================== macOS DESKTOP STAGE (WiseLaw Calm Indigo-Slate Mist) ==================== */
+  .macos-desktop {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    background:
+      radial-gradient(ellipse 74% 64% at 12% 14%, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0) 62%),
+      radial-gradient(ellipse 66% 60% at 86% 18%, rgba(67, 56, 202, 0.16) 0%, rgba(67, 56, 202, 0) 64%),
+      radial-gradient(ellipse 72% 70% at 82% 88%, rgba(29, 78, 216, 0.18) 0%, rgba(29, 78, 216, 0) 66%),
+      linear-gradient(135deg, #EEF2F9 0%, #DCE4F2 50%, #C7D4E8 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  /* macOS Top Menu Bar (28px frosted glass) */
+  .menubar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 28px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(255, 255, 255, 0.56);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-bottom: 1px solid rgba(23, 32, 51, 0.06);
+    font-size: 12.5px;
+    color: var(--ink);
+    z-index: 70;
+    user-select: none;
+  }
+  .menubar-left, .menubar-right { display: flex; align-items: center; gap: 2px; }
+  .menubar-btn {
+    border: none;
+    background: transparent;
+    padding: 2px 9px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    color: var(--ink);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .menubar-btn:hover, .menubar-btn.open { background: rgba(23, 32, 51, 0.08); }
+  .menubar-btn.bold { font-weight: 700; }
+  .menubar-status-txt {
+    padding: 0 7px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    font-weight: 500;
+  }
+  .menubar-dropdown {
+    position: fixed;
+    top: 30px;
+    min-width: 216px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border: 1px solid rgba(23, 32, 51, 0.1);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+    z-index: 80;
+    display: none;
+    flex-direction: column;
+  }
+  .menubar-dropdown.open { display: flex; }
+  .menu-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    border: none; background: transparent;
+    padding: 6px 10px; border-radius: 6px;
+    font-size: 12.5px; color: var(--ink); cursor: pointer; text-align: left;
+  }
+  .menu-item:hover { background: var(--tech-blue); color: #FFFFFF; }
+  .menu-item:hover .menu-kbd { color: rgba(255, 255, 255, 0.82); }
+  .menu-kbd { font-size: 11px; color: var(--ink-muted); }
+  .menu-sep { height: 1px; background: var(--hairline); margin: 4px 6px; }
+
+  /* Subtle Frosted Client Mode Switcher (Top-Right below Menu Bar) */
+  .client-mode-bar {
+    position: fixed;
+    top: 32px; right: 16px;
+    display: flex; align-items: center; gap: 2px;
+    z-index: 65;
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    padding: 2.5px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  }
+  .macos-desktop.fullscreen-mode .client-mode-bar {
+    top: 34px; right: 18px;
+    background: rgba(245, 246, 248, 0.92);
+    border-color: var(--hairline);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  }
+  .mode-pill {
+    border: none; background: transparent;
+    padding: 3.5px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 500; color: var(--ink-secondary);
+    cursor: pointer; transition: background 0.14s, color 0.14s;
+  }
+  .mode-pill:hover:not(.active) { background: rgba(23, 32, 51, 0.06); color: var(--ink); }
+  .mode-pill.active { background: var(--ink); color: #FFFFFF; font-weight: 600; }
+
+  /* ==================== MAIN DESKTOP CLIENT WINDOW ==================== */
+  .app-shell {
+    position: relative;
+    display: flex;
+    width: min(1140px, 92vw);
+    height: min(690px, calc(100vh - 152px));
+    margin-top: 46px;
+    margin-bottom: 48px;
+    background: var(--bg);
+    border-radius: var(--radius-win);
+    border: 1px solid rgba(255, 255, 255, 0.82);
+    box-shadow: var(--shadow-win);
+    overflow: hidden;
+    z-index: 10;
+    transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+                height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+                margin 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+                border-radius 0.22s ease,
+                opacity 0.18s ease,
+                transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .app-shell.hidden {
+    display: none;
+  }
+  .macos-desktop.fullscreen-mode .app-shell {
+    width: 100vw;
+    height: calc(100vh - 28px);
+    margin-top: 28px;
+    margin-bottom: 0;
+    border-radius: 0;
+    border: none;
+    box-shadow: none;
+  }
+
+  /* macOS Traffic Lights inside Left Rail */
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 6.5px;
+    margin: 2px 0 10px;
+    padding: 0 2px;
+    flex-shrink: 0;
+  }
+  .left-rail.expanded .traffic-lights {
+    padding-left: 8px;
+  }
+  .tl {
+    width: 11px; height: 11px;
+    border-radius: 50%;
+    border: 0.5px solid rgba(0, 0, 0, 0.14);
+    cursor: pointer;
+    transition: filter 0.12s, transform 0.12s;
+  }
+  .tl:hover { filter: brightness(0.9); transform: scale(1.06); }
+  .tl.red { background: #FF5F57; }
+  .tl.yellow { background: #FEBC2E; }
+  .tl.green { background: #28C840; }
+
+  /* ==================== COMPANION OVERLAY MODE (Contract Side-by-Side) ==================== */
+  .companion-stage {
+    display: none;
+    position: relative;
+    width: min(1040px, 91vw);
+    height: min(660px, calc(100vh - 152px));
+    margin-top: 46px;
+    margin-bottom: 48px;
+    z-index: 12;
+    align-items: center;
+    justify-content: center;
+  }
+  .companion-stage.active { display: flex; }
+
+  .doc-host-win {
+    width: 100%; height: 100%;
+    background: #FFFFFF;
+    border-radius: var(--radius-win);
+    border: 1px solid rgba(255, 255, 255, 0.8);
+    box-shadow: var(--shadow-win);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .doc-host-bar {
+    height: 40px;
+    padding: 0 16px;
+    background: var(--surface-soft);
+    border-bottom: 1px solid var(--hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .doc-host-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .doc-host-left .traffic-lights { margin: 0; padding: 0; }
+  .doc-host-title {
+    font-size: 12.5px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .doc-host-meta { font-size: 11.5px; color: var(--ink-muted); white-space: nowrap; }
+  .doc-canvas {
+    flex: 1;
+    overflow-y: auto;
+    background: var(--surface-subtle);
+    padding: 28px 36px 40px;
+    display: flex;
+    justify-content: flex-start;
+  }
+  .doc-paper {
+    width: min(620px, 66%);
+    background: #FFFFFF;
+    border-radius: 6px;
+    box-shadow: 0 2px 14px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.05);
+    padding: 36px 44px 48px;
+    font-family: var(--font-serif);
+    color: var(--ink);
+    line-height: 1.9;
+  }
+  .doc-paper h2 {
+    text-align: center; font-size: 19px; font-weight: 700;
+    letter-spacing: 0.04em; margin-bottom: 4px;
+  }
+  .doc-paper .doc-sub {
+    text-align: center; font-size: 12.5px; color: var(--ink-muted);
+    font-family: var(--font-sans); margin-bottom: 24px;
+  }
+  .doc-clause {
+    margin-bottom: 16px;
+    font-size: 13.5px;
+    color: #273245;
+  }
+  .doc-clause-focus {
+    background: var(--brand-purple-tint);
+    border-radius: 10px;
+    padding: 12px 15px;
+    margin: 14px -12px;
+    transition: background 0.25s ease;
+  }
+  .doc-clause-focus.applied {
+    background: #F4FBF6;
+  }
+  .doc-clause-label {
+    font-family: var(--font-sans);
+    font-size: 11px; font-weight: 600;
+    color: var(--brand-purple);
+    margin-bottom: 4px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .doc-clause-focus.applied .doc-clause-label { color: var(--green-ink); }
+
+  /* Floating Lawrence Companion Window */
+  .companion-card {
+    position: absolute;
+    right: 22px; bottom: 22px;
+    width: 354px;
+    height: min(510px, calc(100% - 76px));
+    background: rgba(255, 255, 255, 0.97);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-radius: 20px;
+    border: 1px solid rgba(226, 232, 240, 0.92);
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.24), 0 4px 16px rgba(15, 23, 42, 0.1);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    z-index: 20;
+  }
+  .comp-head {
+    padding: 13px 14px 11px;
+    border-bottom: 1px solid var(--hairline-soft);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-shrink: 0;
+  }
+  .comp-head-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .comp-head-title { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.25; }
+  .comp-head-sub { font-size: 11.5px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .comp-icon-btn {
+    width: 26px; height: 26px; border-radius: 50%;
+    border: none; background: transparent; color: var(--ink-muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background 0.14s, color 0.14s;
+  }
+  .comp-icon-btn:hover { background: var(--surface-soft); color: var(--ink); }
+  .comp-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .comp-msg-user {
+    align-self: flex-end;
+    background: var(--user-bubble);
+    border: 1px solid var(--user-bubble-border);
+    color: var(--ink);
+    padding: 8px 12px;
+    border-radius: 16px 16px 5px 16px;
+    font-size: 13px;
+    line-height: 1.55;
+    max-width: 86%;
+  }
+  .comp-msg-ai {
+    align-self: flex-start;
+    background: var(--ai-bubble);
+    color: var(--ink);
+    padding: 9px 13px;
+    border-radius: 16px 16px 16px 5px;
+    font-size: 13px;
+    line-height: 1.58;
+    max-width: 88%;
+    user-select: text;
+  }
+  .comp-quick-row {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    padding: 0 14px 6px;
+  }
+  .comp-chip {
+    border: none;
+    background: var(--surface-soft);
+    color: var(--ink-secondary);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+  .comp-chip:hover { background: var(--surface-hover); color: var(--ink); }
+  .comp-composer {
+    margin: 6px 12px 12px;
+    height: 40px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: #FFFFFF;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    display: flex; align-items: center;
+    padding: 0 6px 0 14px; gap: 6px;
+    flex-shrink: 0;
+  }
+  .comp-composer input {
+    flex: 1; border: none; outline: none; background: transparent;
+    font-size: 13px; color: var(--ink);
+  }
+  .comp-composer input::placeholder { color: var(--ink-faint); }
+  .comp-send {
+    width: 28px; height: 28px; border-radius: 50%;
+    border: none; background: var(--tech-blue); color: #FFFFFF;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; flex-shrink: 0;
+  }
+  .comp-send:hover { background: var(--tech-blue-hover); }
+
+  /* ==================== macOS FROSTED GLASS DOCK ==================== */
+  .macos-dock {
+    position: fixed;
+    bottom: 10px; left: 50%;
+    transform: translateX(-50%);
+    height: 54px;
+    padding: 6px 10px;
+    border-radius: 17px;
+    background: rgba(255, 255, 255, 0.48);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    z-index: 60;
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  .macos-desktop.fullscreen-mode .macos-dock {
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-50%) translateY(20px);
+  }
+  .dock-app {
+    position: relative;
+    width: 40px; height: 40px;
+    border-radius: 10px;
+    border: none;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+    background: #FFFFFF;
+    color: var(--ink-secondary);
+  }
+  .dock-app:hover { transform: translateY(-5px) scale(1.07); }
+  .dock-app.lawrence {
+    background: #FFFFFF;
+    border: 1px solid rgba(67, 56, 202, 0.14);
+  }
+  .dock-app.finder { background: linear-gradient(180deg, #F8FAFC 0%, #E2E8F0 100%); color: #334155; }
+  .dock-app.word { background: linear-gradient(180deg, #2563EB 0%, #1D4ED8 100%); color: #FFFFFF; font-weight: 700; font-size: 16px; }
+  .dock-app.mail { background: linear-gradient(180deg, #38BDF8 0%, #0284C7 100%); color: #FFFFFF; }
+  .dock-app.feishu { background: linear-gradient(180deg, #14B8A6 0%, #0D9488 100%); color: #FFFFFF; }
+  .dock-app.active-dot::after {
+    content: "";
+    position: absolute;
+    bottom: -5px;
+    width: 4px; height: 4px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+  .dock-app[data-tip]:hover::before {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: 50px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(23, 32, 51, 0.9);
+    color: #FFFFFF;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 7px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .dock-sep {
+    width: 1px; height: 28px;
+    background: rgba(23, 32, 51, 0.14);
+    margin: 0 2px;
+  }
+
+  /* Minimized Empty Hint */
+  .dock-restore-hint {
+    display: none;
+    position: fixed;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    box-shadow: 0 14px 40px rgba(15, 23, 42, 0.12);
+    border-radius: 16px;
+    padding: 18px 24px;
+    text-align: center;
+    z-index: 8;
+  }
+  .dock-restore-hint.show { display: block; }
+
+  /* ==================== LEFT ICON RAIL (Pure White Muse Style, Default 60px) ==================== */
+  .left-rail {
+    width: 60px;
+    flex-shrink: 0;
+    background: var(--bg);
+    border-right: 1px solid var(--hairline-soft);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 10px 12px;
+    transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    overflow: visible;
+    z-index: 30;
+  }
+  .left-rail.expanded {
+    width: 204px;
+    align-items: stretch;
+    overflow: hidden;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    height: 32px;
+    margin-bottom: 8px;
+    padding: 0 4px;
+    cursor: pointer;
+    border-radius: 10px;
+  }
+  .left-rail.expanded .brand-row { justify-content: flex-start; padding: 0 8px; }
+  .brand-mark {
+    width: 26px; height: 26px;
+    border-radius: 8px;
+    background: var(--brand-gradient);
+    color: #FFFFFF;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 12.5px; letter-spacing: -0.02em;
+    flex-shrink: 0;
+  }
+  .brand-name {
+    display: none;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .left-rail.expanded .brand-name { display: inline; }
+
+  .rail-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+  }
+  .left-rail.expanded .rail-group { align-items: stretch; }
+
+  .rail-divider {
+    width: 22px; height: 1px;
+    background: var(--hairline);
+    margin: 7px auto;
+  }
+  .left-rail.expanded .rail-divider { width: 100%; }
+
+  .rail-btn {
+    position: relative;
+    width: 34px; height: 33px;
+    border: none;
+    background: transparent;
+    border-radius: 9px;
+    display: flex; align-items: center; justify-content: center;
+    gap: 10px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+    flex-shrink: 0;
+  }
+  .left-rail.expanded .rail-btn {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 0 10px;
+  }
+  .rail-btn:hover { background: var(--surface-subtle); color: var(--ink); }
+  .rail-btn.active {
+    background: var(--surface-active);
+    color: var(--brand-purple);
+    font-weight: 600;
+  }
+  .rail-btn.active svg { color: var(--brand-purple); }
+  .rail-btn svg { width: 18px; height: 18px; flex-shrink: 0; stroke-width: 1.75; }
+  .rail-label {
+    display: none;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .left-rail.expanded .rail-label { display: inline; }
+
+  /* Subtle notification dot (collapsed) / soft count (expanded) */
+  .rail-dot {
+    position: absolute;
+    top: 7px; right: 7px;
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--brand-purple);
+  }
+  .rail-dot.zero { display: none; }
+  .rail-count {
+    display: none;
+    margin-left: auto;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  .left-rail.expanded .rail-dot { display: none; }
+  .left-rail.expanded .rail-count { display: inline; }
+  .left-rail.expanded .rail-count.zero { display: none; }
+
+  /* Ultra-clean monochrome space indicators (clear recognition, zero color noise) */
+  .space-mono {
+    width: 22px; height: 22px;
+    border-radius: 7px;
+    background: var(--surface-subtle);
+    color: var(--ink-secondary);
+    font-size: 11.5px;
+    font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .rail-btn.active .space-mono { background: var(--brand-purple); color: #FFFFFF; }
+
+  .rail-spacer { flex: 1; }
+
+  /* Collapsed Tooltip (anchored cleanly to icon inside floating window) */
+  .left-rail:not(.expanded) .rail-btn[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 48px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: var(--ink);
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 10px;
+    border-radius: 7px;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.2);
+    z-index: 100;
+  }
+
+  /* ==================== MAIN STAGE ==================== */
+  .main-stage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  /* Serene Minimal Window Titlebar (48px, crisp native desktop feel) */
+  .top-bar {
+    height: 48px;
+    flex-shrink: 0;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--hairline-soft);
+  }
+  .top-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .top-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .top-sub {
+    font-size: 12.5px;
+    color: var(--ink-faint);
+    white-space: nowrap;
+  }
+  .top-right { display: flex; align-items: center; gap: 6px; }
+
+  .ghost-action {
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    height: 32px;
+    padding: 0 11px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer;
+    transition: background 0.14s, color 0.14s;
+  }
+  .ghost-action:hover { background: var(--surface-soft); color: var(--ink); }
+  .ghost-action.active { background: var(--surface-soft); color: var(--ink); font-weight: 600; }
+  .ghost-action svg { width: 15px; height: 15px; stroke-width: 1.8; }
+
+  /* Unified Muse Pill Buttons (1 solid blue + soft gray secondaries) */
+  .pill-btn {
+    border: none;
+    height: 34px;
+    padding: 0 16px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 0.14s, opacity 0.14s;
+    white-space: nowrap;
+  }
+  .pill-btn.primary { background: var(--tech-blue); color: #FFFFFF; }
+  .pill-btn.primary:hover { background: var(--tech-blue-hover); }
+  .pill-btn.secondary { background: var(--surface-subtle); color: var(--ink); }
+  .pill-btn.secondary:hover { background: var(--surface-hover); }
+  .pill-btn.subtle { background: transparent; color: var(--ink-muted); padding: 0 10px; font-weight: 500; }
+  .pill-btn.subtle:hover { background: var(--surface-subtle); color: var(--ink); }
+  .pill-btn.danger { background: var(--red-tint); color: var(--red-ink); }
+  .pill-btn.danger:hover { opacity: 0.88; }
+  .pill-btn.sm { height: 30px; padding: 0 13px; font-size: 12.5px; }
+
+  .text-link {
+    border: none; background: transparent;
+    color: var(--tech-blue);
+    font-size: 13px; font-weight: 500;
+    cursor: pointer; padding: 2px 4px;
+  }
+  .text-link:hover { text-decoration: underline; }
+
+  /* Views */
+  .view-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .view-panel { display: none; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
+  .view-panel.active { display: flex; }
+
+  /* ==================== CHAT CANVAS (Generous Pure White Breathing Room) ==================== */
+  .chat-column {
+    flex: 1; min-width: 0;
+    display: flex; flex-direction: column;
+    background: var(--bg);
+  }
+  .chat-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 32px 28px;
+  }
+  .chat-inner {
+    width: 100%;
+    max-width: 680px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .msg { display: flex; flex-direction: column; gap: 8px; }
+  .msg.user { align-items: flex-end; }
+  .msg.ai { align-items: flex-start; }
+
+  .msg-time {
+    font-size: 11.5px;
+    color: var(--ink-faint);
+    padding: 0 4px;
+  }
+
+  .user-bubble {
+    background: var(--user-bubble);
+    border: 1px solid var(--user-bubble-border);
+    color: var(--ink);
+    padding: 11px 16px;
+    border-radius: 18px 18px 6px 18px;
+    max-width: 72%;
+    font-size: 14px;
+    line-height: 1.62;
+    user-select: text;
+  }
+
+  /* Personal Agent chat bubble (Meta Muse style: soft gray left-aligned bubble) */
+  .ai-prose {
+    background: var(--ai-bubble);
+    color: var(--ink);
+    padding: 11px 16px;
+    border-radius: 18px 18px 18px 6px;
+    max-width: 76%;
+    font-size: 14px;
+    line-height: 1.65;
+    user-select: text;
+  }
+  .ai-prose strong { font-weight: 600; }
+
+  /* Serene Muse-style Inline Action Card (ZERO 4px stripes, ZERO colored pills) */
+  .action-card {
+    width: 100%;
+    background: var(--bg);
+    border-radius: var(--radius-card);
+    padding: 16px 18px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ac-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .ac-title-wrap { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .ac-icon {
+    width: 28px; height: 28px;
+    border-radius: 8px;
+    background: var(--surface-soft);
+    color: var(--ink-secondary);
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .ac-icon.purple { background: var(--brand-purple-tint); color: var(--brand-purple); }
+  .ac-icon.red { background: var(--red-tint); color: var(--red-ink); }
+  .ac-icon svg { width: 15px; height: 15px; stroke-width: 1.85; }
+  .ac-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+  .ac-status { font-size: 12px; color: var(--ink-muted); white-space: nowrap; }
+
+  /* Crisp Legal Summary & Serif Clause Block (WiseLaw #F8FAFC + 1px hairline) */
+  .summary-box {
+    background: var(--surface-soft);
+    border: 1px solid var(--hairline-soft);
+    border-radius: var(--radius-inner);
+    padding: 12px 15px;
+    font-size: 13.5px;
+    line-height: 1.7;
+    color: var(--ink-secondary);
+  }
+  .summary-box.serif {
+    background: #F8FAFF;
+    border: 1px solid #E0E7FF;
+    font-family: var(--font-serif);
+    color: var(--ink);
+    font-size: 13.5px;
+    line-height: 1.8;
+  }
+  .diff-del {
+    background: var(--red-tint);
+    color: var(--red-ink);
+    text-decoration: line-through;
+    padding: 0 3px; border-radius: 3px;
+  }
+  .diff-ins {
+    background: var(--green-tint);
+    color: var(--green-ink);
+    font-weight: 500;
+    padding: 0 3px; border-radius: 3px;
+  }
+  .ac-meta { font-size: 12px; color: var(--ink-muted); }
+  .ac-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  /* Subtle collapsible progress card (crisp white card distinct from gray chat bubbles) */
+  .task-chip {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%;
+    background: var(--bg);
+    box-shadow: var(--shadow-card);
+    border-radius: 14px;
+    padding: 12px 16px;
+    cursor: pointer;
+    transition: background 0.14s, box-shadow 0.14s;
+  }
+  .task-chip:hover { background: var(--surface-soft); }
+  .task-chip-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .task-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brand-purple); flex-shrink: 0; }
+  .task-text { font-size: 13.5px; font-weight: 500; color: var(--ink); }
+  .task-sub { font-size: 12px; color: var(--ink-muted); }
+
+  /* Floating Muse Pill Composer with soft top feather fade */
+  .composer-area {
+    position: relative;
+    padding: 12px 32px 22px;
+    background: var(--bg);
+  }
+  .composer-area::before {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: -28px; height: 28px;
+    background: linear-gradient(to top, #FFFFFF 15%, rgba(255, 255, 255, 0));
+    pointer-events: none;
+  }
+  .composer-shell {
+    position: relative;
+    max-width: 680px;
+    margin: 0 auto;
+    height: 48px;
+    border-radius: var(--radius-pill);
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-float);
+    padding: 0 8px 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .composer-shell:focus-within {
+    border-color: rgba(29, 78, 216, 0.42);
+    box-shadow: 0 4px 20px rgba(29, 78, 216, 0.08), 0 0 0 3px rgba(29, 78, 216, 0.06);
+  }
+
+  .plus-btn {
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s;
+  }
+  .plus-btn:hover { background: var(--surface-soft); color: var(--ink); }
+
+  .composer-field {
+    flex: 1;
+    border: none; outline: none;
+    background: transparent;
+    font-size: 14px;
+    color: var(--ink);
+    height: 100%;
+  }
+  .composer-field::placeholder { color: var(--ink-faint); }
+
+  .send-circle {
+    width: 32px; height: 32px;
+    border-radius: 50%;
+    border: none;
+    background: var(--tech-blue);
+    color: #FFFFFF;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s;
+  }
+  .send-circle:hover { background: var(--tech-blue-hover); }
+
+  /* Clean Popover from `+` button (replaces ugly QA chip bar) */
+  .plus-popover {
+    position: absolute;
+    bottom: 58px; left: 0;
+    width: 280px;
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    padding: 6px;
+    box-shadow: var(--shadow-float);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+  }
+  .plus-popover.open { display: flex; }
+  .at-popover {
+    position: absolute;
+    bottom: 58px; left: 40px;
+    width: 280px;
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    padding: 6px;
+    box-shadow: var(--shadow-float);
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 40;
+  }
+  .at-popover.open { display: flex; }
+  .mounted-bar {
+    max-width: 680px;
+    margin: 0 auto 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .mounted-bar:empty { display: none; }
+  .mount-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--brand-purple-tint);
+    color: var(--brand-purple);
+    font-size: 12px; font-weight: 600;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+  }
+  .mount-chip button {
+    border: none; background: transparent;
+    color: var(--ink-muted); cursor: pointer; font-size: 13px; line-height: 1;
+  }
+  .mount-chip button:hover { color: var(--ink); }
+  .pop-label { font-size: 11px; color: var(--ink-faint); padding: 6px 10px 4px; font-weight: 600; }
+  .pop-item {
+    border: none; background: transparent;
+    padding: 8px 10px; border-radius: 9px;
+    text-align: left; font-size: 13px; color: var(--ink);
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  .pop-item:hover { background: var(--surface-soft); }
+
+  /* ==================== RIGHT ARTIFACTS DRAWER (Default Closed!) ==================== */
+  .right-drawer {
+    width: 320px;
+    flex-shrink: 0;
+    border-left: 1px solid var(--hairline-soft);
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.2s ease, opacity 0.15s ease;
+  }
+  .right-drawer.collapsed { width: 0; border-left: none; opacity: 0; pointer-events: none; }
+
+  .drawer-tabs {
+    display: flex;
+    padding: 8px 16px 0;
+    gap: 16px;
+    border-bottom: 1px solid var(--hairline-soft);
+  }
+  .drawer-tab {
+    border: none; background: transparent;
+    padding: 8px 0 10px;
+    font-size: 13px; font-weight: 500;
+    color: var(--ink-muted);
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+  }
+  .drawer-tab.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--brand-purple); }
+
+  .drawer-list {
+    flex: 1; overflow-y: auto;
+    padding: 12px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .file-row {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 10px 10px;
+    border-radius: 11px;
+    cursor: pointer;
+    transition: background 0.13s;
+  }
+  .file-row:hover { background: var(--surface-soft); }
+  .file-icon {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    background: var(--surface-soft);
+    color: var(--ink-secondary);
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0; margin-top: 1px;
+  }
+  .file-row:hover .file-icon { background: var(--bg); }
+  .file-icon svg { width: 15px; height: 15px; stroke-width: 1.8; }
+  .file-info { flex: 1; min-width: 0; }
+  .file-name { font-size: 13px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+  .file-meta { font-size: 12px; color: var(--ink-muted); margin-top: 2px; }
+
+  /* ==================== SUBPAGES (Clean White Gallery Aesthetic) ==================== */
+  .page-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 28px 36px 48px;
+    background: var(--bg);
+  }
+  .page-inner {
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+  .page-inner.wide { max-width: 900px; }
+
+  .page-head {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .page-h1 { font-size: 22px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+  .page-desc { font-size: 13.5px; color: var(--ink-muted); margin-top: 4px; }
+
+  /* Subtle segmented tabs */
+  .seg-tabs {
+    display: inline-flex;
+    background: var(--surface-subtle);
+    border-radius: var(--radius-pill);
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg-tab {
+    border: none; background: transparent;
+    padding: 5px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 12.5px; font-weight: 500;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .seg-tab.active {
+    background: var(--bg);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(23, 32, 51, 0.08);
+  }
+
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px;
+    align-items: start;
+  }
+  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+
+  .section-caption {
+    font-size: 12.5px; font-weight: 600; color: var(--ink-muted);
+    margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .section-caption > span:first-child { color: var(--brand-purple); }
+
+  /* WiseLaw Crisp Soft Group Card (#F8FAFC + 1px #E2E8F0 hairline) */
+  .soft-card {
+    background: var(--surface-soft);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    padding: 16px 18px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+
+  .progress-bar { height: 5px; background: var(--hairline); border-radius: 999px; overflow: hidden; }
+  .progress-bar > span { display: block; height: 100%; background: var(--tech-blue); border-radius: 999px; }
+
+  /* Artifacts Gallery (Muse-inspired clean WiseLaw deliverable cards) */
+  .artifacts-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 960px) { .artifacts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .artifact-card {
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+  }
+  .artifact-card:hover {
+    border-color: #CBD5E1;
+    transform: translateY(-2px);
+    box-shadow: 0 10px 26px rgba(23, 32, 51, 0.08);
+  }
+  .artifact-cover {
+    height: 132px;
+    flex-shrink: 0;
+    padding: 14px 16px;
+    background: var(--surface-soft);
+    border-bottom: 1px solid var(--hairline-soft);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  .artifact-cover.doc { background: linear-gradient(180deg, #F8FAFF 0%, #F1F5FF 100%); }
+  .artifact-cover.sheet { background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%); }
+  .artifact-cover.web { background: linear-gradient(180deg, #F7F8FE 0%, #EEF2FF 100%); }
+  .artifact-cover-kicker {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--brand-purple);
+    letter-spacing: 0.02em;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .artifact-cover-preview {
+    font-family: var(--font-serif);
+    font-size: 11.5px;
+    line-height: 1.65;
+    color: var(--ink-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .artifact-mini-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .artifact-mini-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid var(--hairline-soft);
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 11px;
+    color: var(--ink);
+  }
+  .artifact-mini-row span:last-child { color: var(--ink-muted); font-size: 10.5px; }
+  .artifact-meta {
+    padding: 13px 15px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+  .artifact-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+    line-height: 1.4;
+  }
+  .artifact-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    line-height: 1.45;
+  }
+  .artifact-foot {
+    margin-top: auto;
+    padding-top: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .artifact-proj {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--brand-purple);
+    background: var(--brand-purple-tint);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rule-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--brand-purple);
+    background: var(--brand-purple-tint);
+    padding: 2px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .inline-select {
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-pill);
+    background: var(--surface-soft);
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .inline-select:hover { background: var(--surface-hover); border-color: #CBD5E1; }
+  .inline-select:focus { border-color: var(--tech-blue); }
+
+  /* ==================== SETTINGS (1:1 Muse Official Screenshot Serenity) ==================== */
+  .settings-layout {
+    display: flex;
+    width: 100%; height: 100%;
+    background: var(--bg);
+    overflow: hidden;
+  }
+  .settings-nav {
+    width: 220px;
+    flex-shrink: 0;
+    border-right: 1px solid var(--hairline-soft);
+    padding: 20px 12px;
+    display: flex; flex-direction: column; gap: 3px;
+    overflow-y: auto;
+  }
+  .s-nav-btn {
+    border: none; background: transparent;
+    width: 100%; padding: 8px 12px;
+    border-radius: 9px;
+    display: flex; align-items: center; gap: 10px;
+    font-size: 13.5px; font-weight: 500;
+    color: var(--ink-secondary);
+    cursor: pointer; text-align: left;
+    transition: background 0.13s, color 0.13s;
+  }
+  .s-nav-btn:hover { background: var(--surface-subtle); color: var(--ink); }
+  .s-nav-btn.active { background: var(--surface-active); color: var(--brand-purple); font-weight: 600; }
+  .s-nav-sep { height: 1px; background: var(--hairline-soft); margin: 10px 8px; }
+
+  .settings-pane {
+    flex: 1;
+    overflow-y: auto;
+    padding: 32px 44px 56px;
+    background: var(--bg);
+  }
+  .settings-inner {
+    max-width: 620px;
+    display: flex; flex-direction: column; gap: 22px;
+  }
+  .settings-h1 { font-size: 21px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+  .settings-sec-label { font-size: 12.5px; font-weight: 600; color: var(--brand-purple); margin-bottom: 8px; }
+  .settings-note { font-size: 12.5px; color: var(--ink-muted); line-height: 1.65; margin-top: 8px; }
+
+  /* WiseLaw Clean Grouped Rows (#F8FAFC + 1px #E2E8F0) */
+  .muse-group {
+    background: var(--surface-soft);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .muse-row {
+    padding: 13px 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    border-bottom: 1px solid rgba(23, 32, 51, 0.045);
+  }
+  .muse-row:last-child { border-bottom: none; }
+  .muse-row-main { min-width: 0; }
+  .muse-row-title { font-size: 13.5px; font-weight: 500; color: var(--ink); }
+  .muse-row-sub { font-size: 12px; color: var(--ink-muted); margin-top: 1px; }
+
+  .muse-select {
+    border: none;
+    background: transparent;
+    font-size: 13px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    padding: 4px 6px;
+    border-radius: 7px;
+  }
+  .muse-select:hover { background: var(--surface-hover); color: var(--ink); }
+
+  .toggle {
+    position: relative; width: 38px; height: 22px;
+    border-radius: 999px; background: #D4D8E0;
+    border: none; cursor: pointer; flex-shrink: 0;
+    transition: background 0.16s;
+  }
+  .toggle.on { background: var(--tech-blue); }
+  .toggle::after {
+    content: "";
+    position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #FFFFFF;
+    transition: transform 0.16s;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.16);
+  }
+  .toggle.on::after { transform: translateX(16px); }
+
+  /* Avatar Role Popover (Anchored cleanly inside client window) */
+  .role-popover {
+    position: absolute;
+    left: 68px; bottom: 54px;
+    width: 230px;
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    border-radius: 14px;
+    padding: 8px;
+    box-shadow: var(--shadow-float);
+    display: none;
+    flex-direction: column;
+    gap: 4px;
+    z-index: 60;
+  }
+  .role-popover.open { display: flex; }
+
+  /* Modal & Toast */
+  .modal-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(23, 32, 51, 0.34);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center; justify-content: center;
+    padding: 20px;
+    z-index: 90;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: min(600px, 94vw);
+    max-height: 84vh;
+    background: var(--bg);
+    border-radius: 18px;
+    box-shadow: var(--shadow-modal);
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 18px 22px 12px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; color: var(--ink); }
+  .modal-close {
+    width: 28px; height: 28px; border-radius: 50%;
+    border: none; background: var(--surface-soft);
+    color: var(--ink-secondary); cursor: pointer; font-size: 16px;
+  }
+  .modal-close:hover { background: var(--surface-hover); }
+  .modal-body { padding: 8px 22px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot {
+    padding: 12px 22px 18px;
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+
+  .toast {
+    position: fixed;
+    top: 38px; left: 50%;
+    background: rgba(23, 32, 51, 0.94);
+    color: #FFFFFF;
+    padding: 8px 16px;
+    border-radius: var(--radius-pill);
+    font-size: 12.5px;
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+    transform: translate(-50%, -10px);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.2s ease;
+    z-index: 120;
+  }
+  .toast.show { transform: translate(-50%, 0); opacity: 1; }
+
+  .empty-state {
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--ink-muted);
+    background: var(--surface-soft);
+    border-radius: var(--radius-card);
+    font-size: 13.5px;
+  }
+</style>
+</head>
+<body>
+<div class="macos-desktop" id="macosDesktop">
+
+  <!-- ==================== macOS TOP MENU BAR ==================== -->
+  <div class="menubar" onclick="event.stopPropagation()">
+    <div class="menubar-left">
+      <button class="menubar-btn" onclick="showToast('WiseLaw Lawrence 2.0 · macOS 原生桌面端')"></button>
+      <button class="menubar-btn bold" onclick="toggleTopMenu('menu-app', this)">Lawrence</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-file', this)">文件</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-view', this)">视图</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-window', this)">窗口</button>
+    </div>
+    <div class="menubar-right">
+      <button class="menubar-btn" title="WiseLaw 桌面伴随状态" onclick="restoreFromDock()">
+        <span style="display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;background:var(--brand-gradient);color:#FFFFFF;font-size:10px;font-weight:700;">W</span>
+        <span style="font-size:12px;color:var(--ink-secondary);">本地目录已同步</span>
+      </button>
+      <span class="menubar-status-txt">12月7日 周一 &nbsp;09:42</span>
+    </div>
+  </div>
+
+  <!-- Top Menu Dropdowns -->
+  <div class="menubar-dropdown" id="menu-app" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeTopMenus(); showToast('WiseLaw Lawrence 2.0 · 律所团队桌面工作台')"><span>关于 Lawrence 2.0</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); switchView('settings')"><span>偏好设置…</span><span class="menu-kbd">⌘,</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); openNewProjectModal()"><span>新建 Project…</span><span class="menu-kbd">⌘N</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); switchView('chat','side')"><span>打开临时草稿沙盒</span><span class="menu-kbd">⌘⇧N</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeTopMenus(); setRole(state.role === 'admin' ? 'member' : 'admin')"><span>切换律师 / 管理员视角</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-file" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); openFeedModal()"><span>资讯监控推送</span><span class="menu-kbd">⌘B</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); if(!state.drawerOpen) toggleDrawer()"><span>显示文件与交付抽屉</span><span class="menu-kbd">⌘D</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeTopMenus(); exportDocx('星海并购_SPA_v3_律师批注版.docx')"><span>导出批注版 Word (.docx)</span><span class="menu-kbd">⌘E</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-view" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window'); toggleRail()"><span>展开 / 收起左侧栏</span><span class="menu-kbd">⌘\</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('window')"><span>桌面主窗口</span><span class="menu-kbd">⌘1</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('companion')"><span>合同伴随浮窗</span><span class="menu-kbd">⌘⇧F</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); setClientMode('fullscreen')"><span>全屏专注模式</span><span class="menu-kbd">⌃⌘F</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-window" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeTopMenus(); minimizeToDock()"><span>最小化到程序坞</span><span class="menu-kbd">⌘M</span></button>
+    <button class="menu-item" onclick="closeTopMenus(); restoreFromDock()"><span>将 Lawrence 置于最前</span></button>
+  </div>
+
+  <!-- Subtle Top-Right Client Mode Switcher -->
+  <div class="client-mode-bar">
+    <button class="mode-pill active" id="modeBtn-window" onclick="setClientMode('window')">主窗口</button>
+    <button class="mode-pill" id="modeBtn-companion" onclick="setClientMode('companion')">合同伴随浮窗</button>
+    <button class="mode-pill" id="modeBtn-fullscreen" onclick="setClientMode('fullscreen')">全屏</button>
+  </div>
+
+<div class="app-shell" id="appWindow">
+  <!-- ==================== LEFT COLLAPSIBLE ICON RAIL (Default 60px Pure White) ==================== -->
+  <aside class="left-rail" id="leftRail">
+    <div class="traffic-lights">
+      <span class="tl red" title="隐藏到程序坞" onclick="minimizeToDock()"></span>
+      <span class="tl yellow" title="最小化到程序坞" onclick="minimizeToDock()"></span>
+      <span class="tl green" title="切换全屏 / 窗口" onclick="toggleFullscreen()"></span>
+    </div>
+
+    <div class="brand-row" onclick="switchView('chat','main')" title="WiseLaw · Lawrence 2.0">
+      <div class="brand-mark">W</div>
+      <span class="brand-name">Lawrence</span>
+    </div>
+
+    <div class="rail-group">
+      <button class="rail-btn active" id="nav-chat" data-tip="对话" onclick="switchView('chat','main')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 21l1.6-4.8A8.5 8.5 0 1 1 21 12Z"/></svg>
+        <span class="rail-label">对话</span>
+      </button>
+
+      <button class="rail-btn" id="nav-inbox" data-tip="待处理" onclick="switchView('inbox')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+        <span class="rail-label">待处理</span>
+        <span class="rail-dot" id="inboxDot"></span>
+        <span class="rail-count" id="inboxCount">3</span>
+      </button>
+
+      <button class="rail-btn" id="nav-ideas" data-tip="Ideas 建议" onclick="switchView('ideas')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2Z"/></svg>
+        <span class="rail-label">Ideas</span>
+        <span class="rail-count" id="ideasCount">3</span>
+      </button>
+
+      <button class="rail-btn" id="nav-automations" data-tip="自动任务" onclick="switchView('automations')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+        <span class="rail-label">自动任务</span>
+      </button>
+
+      <button class="rail-btn" id="nav-artifacts" data-tip="成果库" onclick="switchView('artifacts')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="3.25"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="3.25"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
+        <span class="rail-label">成果库</span>
+      </button>
+    </div>
+
+    <div class="rail-divider"></div>
+
+    <div class="rail-group" id="projectRailGroup"></div>
+    <div class="rail-group" style="margin-top:4px;">
+      <button class="rail-btn" id="nav-space-side" data-tip="临时草稿沙盒" onclick="switchView('chat','side')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" style="width:16px;height:16px;" stroke-dasharray="3 3"><circle cx="12" cy="12" r="8"/></svg>
+        <span class="rail-label">临时草稿</span>
+      </button>
+      <button class="rail-btn" id="newProjBtn" data-tip="新建 Project（独享 / 共享）" onclick="openNewProjectModal()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" style="width:16px;height:16px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span class="rail-label">新建 Project</span>
+      </button>
+    </div>
+
+    <div class="rail-spacer"></div>
+
+    <div class="rail-group">
+      <button class="rail-btn" id="nav-settings" data-tip="设置" onclick="switchView('settings')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span class="rail-label">设置</span>
+      </button>
+
+      <button class="rail-btn" id="roleMenuBtn" data-tip="张明轩律师 · 切换演示视角" onclick="toggleRolePopover(event)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5"/></svg>
+        <span class="rail-label" id="roleRailLabel">张明轩 · 律师</span>
+      </button>
+
+      <button class="rail-btn" id="toggleRailBtn" data-tip="展开 / 收起边栏" onclick="toggleRail()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/></svg>
+        <span class="rail-label">收起边栏</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Subtle Role Switch Popover (out of main chrome!) -->
+  <div class="role-popover" id="rolePopover">
+    <div class="pop-label">演示身份视角</div>
+    <button class="pop-item" onclick="setRole('member')">张明轩 · 办案律师（默认）</button>
+    <button class="pop-item" onclick="setRole('admin')">张明轩 · 律所管理员（Admin）</button>
+  </div>
+
+  <!-- ==================== MAIN STAGE ==================== -->
+  <div class="main-stage">
+    <header class="top-bar">
+      <div class="top-left">
+        <span class="top-title" id="headerTitle">张明轩 · 主工作区</span>
+        <span class="top-sub" id="headerSub">飞书 · WhatsApp · 邮件已同步</span>
+      </div>
+      <div class="top-right">
+        <button class="ghost-action" onclick="openFeedModal()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.2"/></svg>
+          <span>资讯监控</span>
+        </button>
+        <button class="ghost-action" id="drawerToggleBtn" onclick="toggleDrawer()">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+          <span>文件与交付</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="view-body">
+      <!-- ==================== VIEW 1: CHAT WORKSPACE ==================== -->
+      <section class="view-panel active" id="view-chat">
+        <div class="chat-column">
+          <div class="chat-scroll" id="chatScroll">
+            <div class="chat-inner" id="chatInner"></div>
+          </div>
+
+          <div class="composer-area">
+            <div class="mounted-bar" id="mountedBar"></div>
+            <div class="composer-shell">
+              <button class="plus-btn" id="plusBtn" onclick="togglePlusPopover(event)" title="添加文件或快捷指令">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+              <button class="plus-btn" id="atBtn" onclick="toggleAtPopover(event)" title="主动挂载 Project 上下文" style="font-size:14px;font-weight:600;">@</button>
+              <div class="plus-popover" id="plusPopover">
+                <div class="pop-label">快捷办案指令</div>
+                <button class="pop-item" onclick="sendQuick('帮我追踪高伟绅律所今天是否回复了 SPA 邮件')">追踪高伟绅 SPA 邮件回复</button>
+                <button class="pop-item" onclick="sendQuick('整理一下这周跟盛华医疗聊的出海合规要点')">整理盛华医疗出海合规（触发建 Project 提醒）</button>
+                <button class="pop-item" onclick="sendQuick('每周五下午 5 点帮我汇总所有在办项目进展')">新建定时任务（每周项目汇总）</button>
+                <button class="pop-item" onclick="sendQuick('问一下李明律师税务尽调最新口径')">向李明律师的助理询问进展</button>
+                <button class="pop-item" onclick="sendQuick('把刚改好的 SPA 第 8.2 条邮件发给高伟绅')">拟发第 8.2 条修改意见给对方</button>
+              </div>
+              <div class="at-popover" id="atPopover"></div>
+              <input id="chatInput" class="composer-field" type="text" placeholder="给 Lawrence 发指令，或点 @ 挂载 Project…" />
+              <button class="send-circle" onclick="handleSend()" title="发送">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Drawer (Default CLOSED for maximum Muse whitespace!) -->
+        <aside class="right-drawer collapsed" id="rightDrawer">
+          <div class="drawer-tabs">
+            <button class="drawer-tab active" id="dtab-artifacts" onclick="switchDrawerTab('artifacts')">交付成果</button>
+            <button class="drawer-tab" id="dtab-inputs" onclick="switchDrawerTab('inputs')">原始文件</button>
+            <button class="drawer-tab" id="dtab-sources" onclick="switchDrawerTab('sources')">引用依据</button>
+          </div>
+          <div class="drawer-list" id="drawerContent"></div>
+        </aside>
+      </section>
+
+      <!-- ==================== VIEW 2: 待处理 (Inbox) ==================== -->
+      <section class="view-panel" id="view-inbox">
+        <div class="page-scroll">
+          <div class="page-inner">
+            <div class="page-head">
+              <div>
+                <h1 class="page-h1">待处理</h1>
+                <p class="page-desc">需要你亲自确认的对外邮件、协作授权与待归档记录。</p>
+              </div>
+              <div class="seg-tabs" id="inboxFilters">
+                <button class="seg-tab active" onclick="filterInbox('all', this)">全部</button>
+                <button class="seg-tab" onclick="filterInbox('mandate', this)">对外邮件</button>
+                <button class="seg-tab" onclick="filterInbox('a2a', this)">协作授权</button>
+                <button class="seg-tab" onclick="filterInbox('unfiled', this)">待归档</button>
+              </div>
+            </div>
+            <div class="stack" id="inboxList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: IDEAS ==================== -->
+      <section class="view-panel" id="view-ideas">
+        <div class="page-scroll">
+          <div class="page-inner">
+            <div class="page-head">
+              <div>
+                <h1 class="page-h1">Ideas</h1>
+                <p class="page-desc">结合案卷、日程与最新法规为你起草的建议，仅在你点击后才会执行。</p>
+              </div>
+              <button class="pill-btn secondary sm" onclick="refreshIdeas()">检查新动态</button>
+            </div>
+            <div class="stack" id="ideasList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: 自动任务 (一次性任务 / 周期任务) ==================== -->
+      <section class="view-panel" id="view-automations">
+        <div class="page-scroll">
+          <div class="page-inner" style="max-width:780px;">
+            <div class="page-head" style="align-items:flex-start;flex-wrap:nowrap;">
+              <div style="min-width:0;">
+                <h1 class="page-h1">自动任务</h1>
+                <p class="page-desc">交给 Lawrence 在后台自动执行的一次性任务与周期任务，无事零打扰、有结果再通知。</p>
+              </div>
+              <button class="pill-btn primary sm" style="flex-shrink:0;margin-top:4px;" onclick="openNewAutomationModal()">+ 新建自动任务</button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:-6px;">
+              <div class="seg-tabs" id="autoFilters">
+                <button class="seg-tab active" id="autotab-once" onclick="switchAutoTab('once')">一次性任务</button>
+                <button class="seg-tab" id="autotab-recurring" onclick="switchAutoTab('recurring')">周期任务</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="autoStatusFilter" class="inline-select" onchange="setAutoStatusFilter(this.value)" title="按任务状态筛选">
+                  <option value="all">状态：全部</option>
+                  <option value="running">状态：进行中</option>
+                  <option value="paused">状态：已暂停</option>
+                  <option value="completed">状态：已完成</option>
+                </select>
+                <select id="autoSortSelect" class="inline-select" onchange="setAutoSort(this.value)" title="排序方式">
+                  <option value="recent">排序：最近动态</option>
+                  <option value="created">排序：最新创建</option>
+                  <option value="status">排序：进行中优先</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="automationsContent" style="display:flex;flex-direction:column;gap:14px;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 5: 成果库 (全部 / 文档 / 表格 / 网页) ==================== -->
+      <section class="view-panel" id="view-artifacts">
+        <div class="page-scroll">
+          <div class="page-inner wide">
+            <div class="page-head">
+              <div>
+                <h1 class="page-h1">成果库</h1>
+                <p class="page-desc">跨 Project 生成的正式交付成果，与各对话右上角「文件与交付」实时同步。</p>
+              </div>
+              <div class="seg-tabs" id="artifactsFilters">
+                <button class="seg-tab active" id="atab-all" onclick="switchArtifactFilter('all')">全部</button>
+                <button class="seg-tab" id="atab-doc" onclick="switchArtifactFilter('doc')">文档</button>
+                <button class="seg-tab" id="atab-sheet" onclick="switchArtifactFilter('sheet')">表格</button>
+                <button class="seg-tab" id="atab-web" onclick="switchArtifactFilter('web')">网页</button>
+              </div>
+            </div>
+            <div class="artifacts-grid" id="artifactsGrid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: 设置 (Exact Muse Settings Layout + Cursor-style Rules) ==================== -->
+      <section class="view-panel" id="view-settings">
+        <div class="settings-layout">
+          <nav class="settings-nav">
+            <button class="s-nav-btn active" id="snav-general" onclick="switchSettingsTab('general')">常规</button>
+            <button class="s-nav-btn" id="snav-rules" onclick="switchSettingsTab('rules')">规则</button>
+            <button class="s-nav-btn" id="snav-feeds" onclick="switchSettingsTab('feeds')">资讯监控</button>
+            <button class="s-nav-btn" id="snav-connectors" onclick="switchSettingsTab('connectors')">个人数据连接</button>
+            <button class="s-nav-btn" id="snav-channels" onclick="switchSettingsTab('channels')">消息渠道</button>
+            <button class="s-nav-btn" id="snav-a2a" onclick="switchSettingsTab('a2a')">协作白名单</button>
+            <button class="s-nav-btn" id="snav-mandate" onclick="switchSettingsTab('mandate')">安全与合规遗忘</button>
+            <button class="s-nav-btn" id="snav-audit" onclick="switchSettingsTab('audit')">操作记录</button>
+            <div class="s-nav-sep"></div>
+            <button class="s-nav-btn" id="snav-admin" onclick="switchSettingsTab('admin')">律所管理</button>
+          </nav>
+
+          <div class="settings-pane">
+            <div class="settings-inner" id="settingsContent"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+  <!-- ==================== COMPANION OVERLAY STAGE (Side-by-Side over Word Contract) ==================== -->
+  <div class="companion-stage" id="companionStage">
+    <div class="doc-host-win">
+      <div class="doc-host-bar">
+        <div class="doc-host-left">
+          <div class="traffic-lights">
+            <span class="tl red" onclick="setClientMode('window')"></span>
+            <span class="tl yellow" onclick="minimizeToDock()"></span>
+            <span class="tl green" onclick="setClientMode('window')"></span>
+          </div>
+          <span class="doc-host-title">星海跨境并购案_SPA_v2_对方返修稿.docx</span>
+          <span class="doc-host-meta">Microsoft Word · 本地同步目录 / 星海跨境并购案</span>
+        </div>
+        <span class="doc-host-meta" id="wordDocStatus">修订模式已开启</span>
+      </div>
+      <div class="doc-canvas">
+        <div class="doc-paper">
+          <h2>股权转让协议（修订稿）</h2>
+          <div class="doc-sub">SHARE PURCHASE AGREEMENT · 星海跨境并购案 · 适用香港法律</div>
+          <div class="doc-clause">
+            <strong>第 8.1 条 卖方赔偿义务</strong><br/>
+            如卖方违反本协议第 5 条项下任何陈述与保证，且导致买方或目标公司遭受实际直接损失，卖方应按本协议约定承担赔偿责任。
+          </div>
+          <div class="doc-clause doc-clause-focus" id="wordClause82">
+            <div class="doc-clause-label">
+              <span id="wordClauseTag">Lawrence 正在对照审阅 · 第 8.2 条</span>
+              <span id="wordClauseBadge">待应用修订</span>
+            </div>
+            <div id="wordClauseBody">
+              <strong>第 8.2 条 卖方赔偿责任上限</strong><br/>
+              卖方在本协议项下因违反陈述与保证所承担的累计赔偿责任总额，不得超过交易总对价的百分之三十（30%，即人民币 1,500 万元）。
+            </div>
+          </div>
+          <div class="doc-clause">
+            <strong>第 8.3 条 索赔通知期限</strong><br/>
+            买方就一般商业保证提出的书面索赔通知，应于交割日后十八（18）个月内送达卖方；就税务及标的股权权属保证提出的索赔，不受上述十八个月期限限制。
+          </div>
+          <div class="doc-clause">
+            <strong>第 12.1 条 管辖法律与争议解决</strong><br/>
+            本协议的订立、效力、解释与履行适用香港特别行政区法律；因本协议引起的任何争议，提交香港国际仲裁中心（HKIAC）按其届时有效的仲裁规则进行仲裁。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Compact Lawrence Companion Card -->
+    <div class="companion-card">
+      <div class="comp-head">
+        <div class="comp-head-left">
+          <div class="brand-mark" style="width:24px;height:24px;border-radius:7px;font-size:11.5px;">W</div>
+          <div style="min-width:0;">
+            <div class="comp-head-title">Lawrence</div>
+            <div class="comp-head-sub">伴随审阅 · 星海跨境并购案</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:2px;">
+          <button class="comp-icon-btn" title="展开为完整主窗口" onclick="setClientMode('window')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button class="comp-icon-btn" title="收起到程序坞" onclick="minimizeToDock()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="comp-body" id="compMsgs">
+        <div class="comp-msg-user">按我们刚才定的香港法 + 500 万赔限，帮我直接改一下第 8.2 条。</div>
+        <div class="comp-msg-ai">已识别当前 Word 选中段落，按已启用的跨境并购全局规则补齐了欺诈与权属瑕疵不封顶例外：</div>
+        <div class="summary-box serif" style="font-size:12.5px;padding:11px 13px;">
+          累计赔偿责任总额不得超过<span class="diff-del">交易总对价的 30%（1,500 万元）</span><span class="diff-ins">人民币伍佰万元整（RMB 5,000,000）</span>；但因<span class="diff-ins">欺诈、故意不当行为、隐瞒重大税务负债或标的股权权属瑕疵</span>导致的损失不受上限限制。
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;" id="compActionRow">
+          <button class="pill-btn primary sm" id="applyRedlineBtn" onclick="applyCompanionRedline()">应用修订到 Word</button>
+          <button class="pill-btn secondary sm" onclick="setClientMode('window'); switchView('inbox')">去审批对外邮件</button>
+        </div>
+      </div>
+
+      <div class="comp-quick-row">
+        <button class="comp-chip" onclick="sendCompanionQuick('检查第 8.3 条索赔期限是否符合已启用的审查规则')">核对第 8.3 条期限</button>
+        <button class="comp-chip" onclick="sendCompanionQuick('把赔限调整为人民币 800 万元再出一版')">改 800 万试算</button>
+      </div>
+
+      <div class="comp-composer">
+        <input id="compInput" type="text" placeholder="就当前合同条款向 Lawrence 提问…" />
+        <button class="comp-send" onclick="handleCompanionSend()" title="发送">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimized to Dock Hint -->
+  <div class="dock-restore-hint" id="dockRestoreHint">
+    <div style="font-size:14px;font-weight:600;color:var(--ink);margin-bottom:4px;">Lawrence 2.0 已收起到程序坞</div>
+    <div style="font-size:12.5px;color:var(--ink-muted);margin-bottom:12px;">自动任务与本地目录同步仍在静默运行。</div>
+    <button class="pill-btn primary sm" onclick="restoreFromDock()">重新打开窗口</button>
+  </div>
+
+  <!-- ==================== macOS FROSTED GLASS DOCK ==================== -->
+  <div class="macos-dock">
+    <button class="dock-app finder" data-tip="访达 · 本地案卷目录" onclick="setClientMode('window'); switchView('chat','xinghai'); if(!state.drawerOpen) toggleDrawer(); switchDrawerTab('inputs'); showToast('已打开星海并购案已绑定本地目录')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+    </button>
+    <button class="dock-app word active-dot" data-tip="Word · 合同伴随浮窗" onclick="setClientMode('companion')">W</button>
+    <button class="dock-app mail" data-tip="业务邮箱 · 待审批草稿" onclick="setClientMode('window'); switchView('inbox')">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+    </button>
+    <button class="dock-app feishu" data-tip="飞书 · 企业消息渠道已连接" onclick="setClientMode('window'); switchView('settings'); switchSettingsTab('channels')">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 17 19 5l-4.5 14L10 13.5 4 17Z"/></svg>
+    </button>
+    <div class="dock-sep"></div>
+    <button class="dock-app lawrence active-dot" id="dockLawrence" data-tip="Lawrence 2.0（主工作台）" onclick="restoreFromDock()">
+      <span style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:7px;background:var(--brand-gradient);color:#FFFFFF;font-size:12.5px;font-weight:700;">W</span>
+    </button>
+  </div>
+
+</div>
+
+<!-- Modal -->
+<div class="modal-backdrop" id="modalBackdrop" onclick="if(event.target===this) closeModal()">
+  <div class="modal-box">
+    <div class="modal-head">
+      <div class="modal-title" id="modalTitle"></div>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot">
+      <button class="pill-btn secondary sm" onclick="closeModal()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  role: 'member',
+  view: 'chat',
+  space: 'main',
+  drawerOpen: false, // Default CLOSED for calm Muse whitespace
+  drawerTab: 'artifacts',
+  artifactFilter: 'all',
+  autoTab: 'once',
+  autoStatusFilter: 'all',
+  autoSort: 'recent',
+  settingsTab: 'general',
+  inboxFilter: 'all',
+  mountedProjects: [],
+  projects: [
+    {
+      id: 'xinghai',
+      short: '星',
+      name: '星海跨境并购案',
+      kind: '非诉项目',
+      members: ['张明轩', '王静', '李明'],
+      folders: ['共享云盘 / 星海并购_SPA', 'VDR / 卖方尽调资料室'],
+      ethicalWall: false,
+      summary: '当前整体交割进度 72%（目标交割日 12 月 28 日）。第 8.2 条香港法与 500 万赔限修订稿等待确认发出；卖方财务已补交 2 / 3 份盖章件，尚缺「境外主体完税证明」。'
+    },
+    {
+      id: 'zhisuan',
+      short: '智',
+      name: '智算 A 轮融资',
+      kind: '非诉项目',
+      members: ['张明轩', '陈宇', '林可', '周合伙人'],
+      folders: ['本地目录 / 智算融资交易文件'],
+      ethicalWall: false,
+      summary: '排他期将于 12 月 8 日（2 天后）届满。待处理中有一段关于陈总口头提及“8% 单利回购”的语音备忘录等待你归入本 Project。'
+    },
+    {
+      id: 'gaoxin',
+      short: '高',
+      name: '高新生物股权激励',
+      kind: '法律咨询',
+      members: ['张明轩'],
+      folders: ['本地目录 / 高新生物_ESOP'],
+      ethicalWall: false,
+      summary: '个人独享 Project（尚未邀请同事）。已梳理 12% 期权池与 4 年成熟期条款；需要同事协同起草董事会决议时，直接点右上角邀请同事即可转为共享，无需迁移。'
+    },
+    {
+      id: 'patent',
+      short: '锁',
+      name: '华东专利侵权案',
+      kind: '诉讼案件',
+      members: ['张明轩', '赵合'],
+      folders: ['隔离云盘 / 华东专利证据卷'],
+      ethicalWall: true,
+      summary: '本 Project 处于律师伦理墙独立隔离状态，仅你与赵合律师可见。所有跨案检索、同事协作与主动建议均不会引用或暴露本案内容。'
+    }
+  ],
+
+  connectors: [
+    { id: 'cal', name: '个人工作日程', sub: 'Google / Outlook Calendar · 识别会议空档', connected: true, perm: 'Read only' },
+    { id: 'mail', name: '个人业务邮箱', sub: 'Exchange / Outlook · 追踪对方律所回复', connected: false, perm: 'Read only' },
+    { id: 'wk', name: '威科先行法规库', sub: '个人订阅账号 · 核验判例与条文', connected: true, perm: 'Read only' },
+    { id: 'vdr', name: '星海项目资料室 (VDR)', sub: '监听卖方新上传尽调附件', connected: true, perm: 'Read only' }
+  ],
+
+  inboxItems: [
+    {
+      id: 'inb-1',
+      type: 'mandate',
+      title: '确认发送邮件给高伟绅律所？',
+      sub: '星海跨境并购案 · 含 SPA 第 8.2 条赔偿上限修订意见',
+      quote: '第 8.2 条（卖方赔偿责任上限）：卖方在本协议项下的累计赔偿责任总额不得超过<span class="diff-del">交易总对价的 30%（人民币 1,500 万元）</span><span class="diff-ins">人民币 500 万元（含税务与知识产权专项披露例外，受香港法管辖）</span>。',
+      note: '已按「跨境并购 SPA 审查红线」规则核验：包含欺诈不封顶例外。',
+      status: 'pending'
+    },
+    {
+      id: 'inb-3',
+      type: 'a2a',
+      title: '允许李明律师的助理查阅「星海案税务尽调摘要」？',
+      sub: '李明为星海项目成员 · 仅请求约 300 字结论摘要',
+      quote: '李明正在起草交易结构税务章节，需对齐境外 SPV 预提所得税口径，避免重复向客户发问。',
+      note: '加入白名单后，同类范围询问将自动放行，随时可在设置中撤权。',
+      status: 'pending'
+    },
+    {
+      id: 'inb-4',
+      type: 'unfiled',
+      title: '这段语音备忘录应归入哪个 Project？',
+      sub: '语音转写（02:14）· 提及“陈总关于 8% 单利回购的意见”',
+      quote: '“……陈总刚刚电话里说，如果明年 Q3 没拿到算力牌照，回购利率希望按 8% 单利而不是复利算……”',
+      note: '归档后会自动更新对应 Project 上下文摘要。',
+      status: 'pending'
+    }
+  ],
+
+  ideas: [
+    {
+      id: 'idea-1',
+      title: '起草星海 SPA 第 8.2 条补充条款草稿',
+      meta: '星海跨境并购案 · 来自最新邮件与案件笔记',
+      desc: '对方律所 22 分钟前已原则接受 500 万赔限，但尚未写明欺诈与权属瑕疵不封顶例外。可先生成补充条款放进协作文档批注层。',
+      cta: '生成草稿'
+    },
+    {
+      id: 'idea-2',
+      title: '在下周二上午预留 2 小时做庭前演练',
+      meta: '沪民初 1082 号诉讼案 · 结合日程空档与 12/15 举证截点',
+      desc: '12 月 10 日（周二）09:30–11:30 您目前没有会议冲突。可以锁定这段时间并基于现有证据清单起草初版质证提纲。',
+      cta: '预留并起草提纲'
+    },
+    {
+      id: 'idea-3',
+      title: '生成港交所跨境并购新指引的影响摘要',
+      meta: '法规动态 · 命中星海跨境并购案',
+      desc: '港交所今早更新了关连交易豁免披露口径，可能涉及星海案先决条件清单第 7 项。可整理一页影响摘要供项目组参考。',
+      cta: '生成影响摘要'
+    }
+  ],
+
+  automations: [
+    {
+      id: 'auto-1',
+      kind: 'once',
+      title: '跟进高伟绅律所对 SPA 第 8.2 条的邮件回复',
+      project: '星海跨境并购案',
+      projectId: 'xinghai',
+      schedule: '检查业务邮箱 · 收到回复后提醒并自动结束',
+      lastRun: '5 分钟前检查',
+      updatedOrder: 60,
+      createdOrder: 50,
+      detail: '发现对方律所新回复，已整理补充条款建议放进 Ideas。',
+      needsMail: true,
+      enabled: true,
+      status: 'running'
+    },
+    {
+      id: 'auto-2',
+      kind: 'once',
+      title: '跟踪卖方财务补齐 3 份盖章先决条件凭证',
+      project: '星海跨境并购案',
+      projectId: 'xinghai',
+      schedule: '检查 VDR 资料室 · 3 份补齐后自动结束',
+      lastRun: '18 分钟前检查',
+      updatedOrder: 50,
+      createdOrder: 40,
+      detail: '已到位 2 / 3 份，尚缺「境外主体完税证明」盖章扫描件。',
+      needsMail: false,
+      enabled: true,
+      status: 'running'
+    },
+    {
+      id: 'auto-6',
+      kind: 'once',
+      title: '核验目标公司核心专利质押解押证明上传',
+      project: '星海跨境并购案',
+      projectId: 'xinghai',
+      schedule: '检查 VDR 资料室 · 收到扫描件后已自动结束',
+      lastRun: '昨日 16:45 完成',
+      updatedOrder: 20,
+      createdOrder: 30,
+      detail: '已在星海资料室检测到盖章解押证明，自动回填至「尽调问题与整改清单」第 02 项。',
+      needsMail: false,
+      enabled: false,
+      status: 'completed',
+      artifactId: 'sheet'
+    },
+    {
+      id: 'auto-4',
+      kind: 'recurring',
+      title: '每日行业与监管资讯抓取推送',
+      project: '资讯监控',
+      projectId: 'main',
+      schedule: '每个工作日 08:30 · 浏览已配置信源并按「摘要 + 链接」推送',
+      lastRun: '今早 08:30 已推送 3 条',
+      updatedOrder: 55,
+      createdOrder: 20,
+      detail: '定时抓取港交所监管公告、网信办数据合规及最高法商事案例，按编号整理摘要与原文链接推送。',
+      needsMail: false,
+      enabled: true,
+      status: 'running',
+      previewFeed: true
+    },
+    {
+      id: 'auto-3',
+      kind: 'recurring',
+      title: '目标客户与对手方公开工商 / 司法动态巡检',
+      project: '星海跨境并购案',
+      projectId: 'xinghai',
+      schedule: '每周一 09:00 · 检索公开涉诉、股权质押与工商变更',
+      lastRun: '今早 09:00 已巡检',
+      updatedOrder: 45,
+      createdOrder: 35,
+      detail: '重点关注星海目标公司与卖方关联主体公开记录，本周暂未发现新增异常涉诉或股权冻结。',
+      needsMail: false,
+      enabled: true,
+      status: 'running'
+    },
+    {
+      id: 'auto-5',
+      kind: 'recurring',
+      title: '在办项目每周进展汇总',
+      project: '全部工作区',
+      projectId: 'main',
+      schedule: '每周五 17:00 · 生成汇总表存入成果库',
+      lastRun: '上周五 17:00 已执行',
+      updatedOrder: 15,
+      createdOrder: 10,
+      detail: '梳理星海跨境并购案、智算 A 轮融资与高新生物股权激励本周关键进展与待决事项。',
+      needsMail: false,
+      enabled: true,
+      status: 'running'
+    }
+  ],
+
+  artifacts: [
+    {
+      id: 'doc',
+      kind: 'doc',
+      kindLabel: '文档 · .docx',
+      title: '星海并购_SPA_v3_律师批注版',
+      sub: '4 处核心风险批注 · 香港法与 500 万赔限修订',
+      projectId: 'xinghai',
+      projectName: '星海跨境并购案',
+      updated: '今天 14:20',
+      previewText: '第 8.2 条：卖方累计赔偿责任上限修订为人民币 500 万元，补齐欺诈、重大税务隐瞒与权属瑕疵不封顶例外……'
+    },
+    {
+      id: 'sheet',
+      kind: 'sheet',
+      kindLabel: '表格 · .xlsx',
+      title: '尽调问题与整改清单（14 项）',
+      sub: '已闭环 9 / 14 项 · 追踪税务与专利解押进度',
+      projectId: 'xinghai',
+      projectName: '星海跨境并购案',
+      updated: '今天 11:05',
+      rows: [
+        ['#01 SPV 预提所得税', '跟进中'],
+        ['#02 核心专利质押解押', '已闭环'],
+        ['#03 境外完税证明盖章件', '待补件']
+      ]
+    },
+    {
+      id: 'board',
+      kind: 'web',
+      kindLabel: '网页 · 交割看板',
+      title: '星海交割先决条件看板',
+      sub: '已完成 5 / 7 项 · 目标交割日 12 月 28 日',
+      projectId: 'xinghai',
+      projectName: '星海跨境并购案',
+      updated: '今天 09:40',
+      progress: 72,
+      rows: [
+        ['CP-1 ~ CP-5 决议与 IP 核验', '已完成'],
+        ['CP-6 SPA 第 8.2 条修订定稿', '待发出']
+      ]
+    },
+    {
+      id: 'zhisuan-ts',
+      kind: 'doc',
+      kindLabel: '文档 · .docx',
+      title: '智算 A 轮 Term Sheet 修订对照',
+      sub: '已对齐 8% 单利回购与 45 日排他期延期条款',
+      projectId: 'zhisuan',
+      projectName: '智算 A 轮融资',
+      updated: '昨天 18:15',
+      previewText: '第 7.3 条（回购权）：如公司未于约定日期前取得算力牌照，投资方有权按年化 8% 单利主张回购……'
+    },
+    {
+      id: 'gaoxin-esop',
+      kind: 'sheet',
+      kindLabel: '表格 · .xlsx',
+      title: '高新生物 ESOP 期权池方案测算',
+      sub: '12% 期权池 · 4 年成熟期与离职回购口径',
+      projectId: 'gaoxin',
+      projectName: '高新生物股权激励',
+      updated: '12 月 5 日',
+      rows: [
+        ['核心研发团队（18 人）', '7.5%'],
+        ['管理层预留激励池', '4.5%']
+      ]
+    },
+    {
+      id: 'litigation-timeline',
+      kind: 'web',
+      kindLabel: '网页 · 案件时间轴',
+      title: '沪民初 1082 号诉讼时间轴与证据图谱',
+      sub: '3 个关键节点 · 12 份核心证据链可交互视图',
+      projectId: 'main',
+      projectName: '主工作区',
+      updated: '昨天 17:50',
+      progress: 55,
+      rows: [
+        ['12/10 09:30 庭前质证演练', '待确认'],
+        ['12/15 法院举证截止日', '倒计时 8 天']
+      ]
+    }
+  ],
+
+  rules: {
+    global: [
+      {
+        id: 'gr-1',
+        name: '跨境并购 SPA 审查红线 v3.2',
+        desc: '赔偿上限底线、欺诈与权属瑕疵不封顶例外、先决条件与香港法仲裁口径',
+        enabled: true,
+        locked: true
+      },
+      {
+        id: 'gr-2',
+        name: '对外交付保密与适用法声明',
+        desc: '导出 Word 交付文档时自动附带律所标准保密页脚与审阅前提声明',
+        enabled: true,
+        locked: true
+      },
+      {
+        id: 'gr-3',
+        name: '投融资 SHA / Term Sheet 审查规则',
+        desc: '自动核查回购利率口径、反稀释保护机制、领售权门槛与创始人连带责任隔离',
+        enabled: true,
+        locked: false
+      },
+      {
+        id: 'gr-4',
+        name: '诉讼质证与证据清单三栏体例',
+        desc: '输出诉讼证据目录与质证意见时，统一采用「证据名称 / 证明目的 / 三性质证」结构',
+        enabled: false,
+        locked: false
+      },
+      {
+        id: 'gr-5',
+        name: '律所专业技能按需路由（142 项 WiseSkill）',
+        desc: '按案件类型与当前条款静默按需加载专业能力包，不占用常驻上下文',
+        enabled: true,
+        locked: false
+      }
+    ],
+    personal: [
+      {
+        id: 'pr-1',
+        name: '结论先行并附准确条款号',
+        desc: '所有审阅与回复先给 2–3 条核心结论，再附对应的合同条款编号与原文摘录',
+        enabled: true
+      },
+      {
+        id: 'pr-2',
+        name: '跨境交易默认双法域口径对照',
+        desc: '涉及境外主体或并购交易时，自动对照香港法与内地法常见实务差异',
+        enabled: true
+      },
+      {
+        id: 'pr-3',
+        name: '对外邮件先展示红绿修订对照',
+        desc: '拟发往对方律所的邮件草稿，必须附带原文删除与新增标记供我确认',
+        enabled: true
+      },
+      {
+        id: 'pr-4',
+        name: '临时草稿沙盒采用要点简报风',
+        desc: '在临时草稿推演谈判底线时，用短要点替代正式法律意见书段落',
+        enabled: false
+      }
+    ]
+  },
+
+  feedSources: [
+    {
+      id: 'fs-1',
+      name: '港交所与证监会 · 跨境并购监管公告',
+      target: 'hkex.com.hk / sfc.hk · 关键词：关连交易、并购披露、豁免',
+      schedule: '每个工作日 08:30 · 推送至桌面与飞书',
+      enabled: true
+    },
+    {
+      id: 'fs-2',
+      name: '国家网信办 · 数据出境与出海合规动态',
+      target: 'cac.gov.cn · 关键词：数据出境、标准合同、医疗合规',
+      schedule: '每个工作日 08:30 · 推送至桌面与飞书',
+      enabled: true
+    },
+    {
+      id: 'fs-3',
+      name: '最高法与商事仲裁院 · 典型案例及裁判口径',
+      target: 'court.gov.cn / hkiac.org · 关键词：股权回购、对赌、赔偿上限',
+      schedule: '每个工作日 08:30 · 推送至飞书',
+      enabled: true
+    },
+    {
+      id: 'fs-4',
+      name: '行业媒体 · 医疗与 AI 投融资新闻',
+      target: '财新 / 36Kr / 律商联讯 · 关键词：A 轮融资、ESOP、生物医药出海',
+      schedule: '每周一 09:00 · 仅桌面入箱',
+      enabled: false
+    }
+  ],
+
+  feedDigest: [
+    {
+      title: '港交所更新跨境并购关连交易豁免披露口径',
+      overview: '放宽境外 SPV 架构交割项下非重大资产附带披露时限，可能直接涉及星海跨境并购案先决条件第 7 项评估口径。',
+      url: 'https://www.hkex.com.hk/News/Regulatory/2026-12-07-ma',
+      source: '港交所与证监会'
+    },
+    {
+      title: '国家网信办发布《跨境数据出境安全评估补充问答》',
+      overview: '明确医疗健康及临床试验去标识化数据的标准合同备案豁免边界，对盛华医疗出海合规项目具有直接参考价值。',
+      url: 'https://www.cac.gov.cn/2026-12/07/data-outbound-qa',
+      source: '国家网信办'
+    },
+    {
+      title: '最高法发布涉外股权回购与对赌条款最新典型案例',
+      overview: '厘清创始人连带责任边界及年化回购利率司法调整尺度，与智算 A 轮融资 Term Sheet 第 7.3 条高度相关。',
+      url: 'https://www.court.gov.cn/zixun/2026-12-06/ma-redemption',
+      source: '最高法商事审判动态'
+    }
+  ],
+
+  a2aWhitelist: [
+    { id: 'wl-1', projectId: 'xinghai', projectName: '星海跨境并购案', colleague: '王静合伙人', scope: '案件概览与尽调进度', granted: '11 月 28 日' },
+    { id: 'wl-2', projectId: 'zhisuan', projectName: '智算 A 轮融资', colleague: '陈宇律师', scope: 'Term Sheet 问答与修订口径', granted: '12 月 2 日' }
+  ],
+
+  unclaimedMessages: [
+    { id: 'unc-1', sender: 'WhatsApp +852 9182-4410（Alex Cheung）', text: '“我是新入职的张伟律师，麻烦帮我绑定香港手机号。”', status: 'pending' },
+    { id: 'unc-2', sender: 'finance@xinghai-seller.com', text: '“您好，附件是我们卖方补充的财务盖章件，请查收。”', status: 'pending' }
+  ],
+
+  auditLogs: [
+    { time: '16:40', text: '已拦截拟发往高伟绅律所的修订邮件，等待张明轩律师确认' },
+    { time: '14:22', text: '在对话中弹出个人业务邮箱只读连接请求' },
+    { time: '09:15', text: '完成 80 页《星海并购 SPA v3》全文审查（只读环境）' },
+    { time: '08:30', text: '按资讯监控配置抓取并推送今日资讯（3 条）' }
+  ]
+};
+
+function getSpaceMeta(id) {
+  if (id === 'main') return { title: '张明轩 · 主工作区', sub: '飞书 · WhatsApp · 邮件已同步' };
+  if (id === 'side') return { title: '临时草稿', sub: '隔离沙盒 · 默认不沉淀至长期记忆' };
+  const p = state.projects.find(x => x.id === id);
+  if (!p) return { title: '张明轩 · 主工作区', sub: '' };
+  const vis = p.members.length > 1 ? `共享 · ${p.members.length} 位成员` : '独享 · 仅自己可见';
+  return { title: p.name, sub: `${p.kind} · ${vis}${p.ethicalWall ? ' · 冲突隔离' : ''}` };
+}
+
+function renderProjectRail() {
+  const el = document.getElementById('projectRailGroup');
+  el.innerHTML = state.projects.map(p => {
+    const active = state.view === 'chat' && state.space === p.id ? ' active' : '';
+    const icon = p.ethicalWall
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" style="width:16px;height:16px;"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`
+      : `<span class="space-mono">${escapeHtml(p.short)}</span>`;
+    const tip = `${p.name}（${p.members.length > 1 ? '共享 ' + p.members.length + ' 人' : '独享'}${p.ethicalWall ? ' · 冲突隔离' : ''}）`;
+    return `<button class="rail-btn${active}" id="nav-space-${p.id}" data-tip="${tip}" onclick="switchView('chat','${p.id}')">${icon}<span class="rail-label">${escapeHtml(p.name)}</span></button>`;
+  }).join('');
+}
+
+function renderMountedBar() {
+  const bar = document.getElementById('mountedBar');
+  if (!bar) return;
+  bar.innerHTML = state.mountedProjects.map(pid => {
+    const p = state.projects.find(x => x.id === pid);
+    if (!p) return '';
+    return `<span class="mount-chip">@${escapeHtml(p.name)} <button onclick="toggleMountProject('${p.id}')" title="移除">×</button></span>`;
+  }).join('');
+}
+
+function renderAtPopover() {
+  const pop = document.getElementById('atPopover');
+  if (!pop) return;
+  pop.innerHTML = `
+    <div class="pop-label">主动挂载 Project（像关联文件夹一样）</div>
+    ${state.projects.map(p => {
+      const mounted = state.mountedProjects.includes(p.id);
+      const tag = p.ethicalWall ? '冲突隔离' : (p.members.length > 1 ? '共享' : '独享');
+      return `<button class="pop-item" style="display:flex;justify-content:space-between;align-items:center;" onclick="toggleMountProject('${p.id}')">
+        <span>${mounted ? '✓ ' : ''}@${escapeHtml(p.name)}</span>
+        <span style="font-size:11.5px;color:var(--ink-faint);">${tag}</span>
+      </button>`;
+    }).join('')}
+  `;
+}
+
+function toggleMountProject(pid) {
+  const p = state.projects.find(x => x.id === pid);
+  if (!p) return;
+  if (p.ethicalWall && state.mountedProjects.some(id => id !== pid)) {
+    showToast('「华东专利侵权案」受伦理墙隔离保护，禁止与其他 Project 混挂到同一对话');
+    return;
+  }
+  if (!p.ethicalWall && state.mountedProjects.some(id => state.projects.find(x => x.id === id)?.ethicalWall)) {
+    showToast('当前对话已挂载冲突隔离项目，无法再混挂其他 Project');
+    return;
+  }
+  if (state.mountedProjects.includes(pid)) {
+    state.mountedProjects = state.mountedProjects.filter(x => x !== pid);
+  } else {
+    state.mountedProjects.push(pid);
+    showToast(`已主动挂载「${p.name}」的资料目录与记录`);
+  }
+  renderMountedBar();
+  renderAtPopover();
+}
+
+function inviteColleagueToProject(pid) {
+  const p = state.projects.find(x => x.id === pid);
+  if (!p) return;
+  if (!p.members.includes('李明')) {
+    p.members.push('李明');
+    showToast(`已邀请李明律师加入「${p.name}」，该 Project 已即时转为团队共享（无需迁移）`);
+  } else {
+    showToast('李明律师已在当前 Project 成员中');
+  }
+  renderProjectRail();
+  renderChat();
+}
+
+/* ==================== CHAT RENDER ==================== */
+function renderChat() {
+  const m = getSpaceMeta(state.space);
+  document.getElementById('headerTitle').textContent = m.title;
+  document.getElementById('headerSub').textContent = m.sub;
+  renderProjectRail();
+  renderMountedBar();
+  renderAtPopover();
+
+  const inner = document.getElementById('chatInner');
+  if (state.space === 'main') {
+    const mail = state.connectors.find(c => c.id === 'mail');
+    const mandate = state.inboxItems.find(i => i.id === 'inb-1');
+    const mandateDone = mandate.status !== 'pending';
+
+    inner.innerHTML = `
+      <div class="msg user">
+        <div class="msg-time">09:10 · 飞书</div>
+        <div class="user-bubble">帮我按已启用的跨境并购规则审一下刚传上来的 80 页《星海并购 SPA v3》，重点看赔偿上限和先决条件，我先去开个会。</div>
+      </div>
+
+      <div class="msg ai">
+        <div class="msg-time">09:14</div>
+        <div class="task-chip" onclick="openArtifactModal('doc')">
+          <div class="task-chip-left">
+            <span class="task-dot"></span>
+            <div>
+              <div class="task-text">已完成 80 页《星海并购 SPA v3》全文审查</div>
+              <div class="task-sub">耗时 4 分 18 秒 · 发现 4 处风险 · 已生成批注版协作文档</div>
+            </div>
+          </div>
+          <span class="text-link">查看批注</span>
+        </div>
+        <div class="ai-prose">
+          重点汇总两条：第 8.2 条卖方赔限写为交易总价 30%（1,500 万），高于商业意向且缺少欺诈不封顶例外；第 4.1(b) 条约定 <strong>12 月 13 日定金退还窗口</strong>，需要的话我可以顺手建一条一次性自动任务帮你跟进。
+        </div>
+      </div>
+
+      <div class="msg user">
+        <div class="msg-time">14:20 · WhatsApp</div>
+        <div class="user-bubble">见完客户了，把刚才那份第 8.2 条改成香港法口径、赔限压到 500 万。顺便帮我盯一下对方律所今天有没有回邮件。</div>
+      </div>
+
+      <div class="msg ai">
+        <div class="msg-time">14:20 · 已同步回信至 WhatsApp</div>
+        <div class="ai-prose">
+          已按<strong>香港法、500 万赔限及欺诈不封顶例外</strong>更新第 8.2 条草稿，并放在 <button class="text-link" style="padding:0;font-size:14px;" onclick="if(!state.drawerOpen)toggleDrawer();openArtifactModal('doc')">交付文档</button> 里。
+        </div>
+
+        <div class="action-card">
+          <div class="ac-head">
+            <div class="ac-title-wrap">
+              <div class="ac-icon purple">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+              </div>
+              <div class="ac-title">${mail.connected ? '已连接你的业务邮箱并开启自动跟进' : '允许 Lawrence 只读访问你的业务邮箱？'}</div>
+            </div>
+            <span class="ac-status">${mail.connected ? '仅只读 · 运行中' : '仅只读'}</span>
+          </div>
+          <div class="summary-box">
+            ${mail.connected
+              ? 'Lawrence 正在后台自动跟进高伟绅律所关于 SPA 第 8.2 条的邮件回复，收到后会自动推送提醒并结束该任务。随时可在设置中一键断开。'
+              : '连接你的 Exchange / Outlook 收件箱后，Lawrence 可在后台自动跟进对手律所的回复进展。首次连接默认仅只读，绝不会代发任何邮件。'}
+          </div>
+          <div class="ac-actions">
+            ${mail.connected
+              ? `<button class="pill-btn secondary sm" onclick="switchView('automations')">查看自动任务</button>
+                 <button class="pill-btn subtle sm" onclick="toggleMailConnector(false)">断开连接</button>`
+              : `<button class="pill-btn primary sm" onclick="toggleMailConnector(true)">允许只读连接</button>
+                 <button class="pill-btn secondary sm" onclick="showToast('已跳过连接，你也可以随时手动转发邮件过来')">暂不连接</button>`}
+          </div>
+        </div>
+      </div>
+
+      <div class="msg ai">
+        <div class="msg-time">16:40</div>
+        <div class="action-card">
+          <div class="ac-head">
+            <div class="ac-title-wrap">
+              <div class="ac-icon ${mandateDone ? 'purple' : 'red'}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M22 2 11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              </div>
+              <div class="ac-title">${mandateDone ? '已处理发往高伟绅律所的修订邮件' : '确认向高伟绅律所发送 SPA 第 8.2 条修改意见？'}</div>
+            </div>
+            <span class="ac-status">${mandateDone ? '已归档' : '需你确认'}</span>
+          </div>
+          <div class="summary-box serif">
+            第 8.2 条（卖方赔偿责任上限）：卖方在本协议项下的累计赔偿责任总额不得超过<span class="diff-del">交易总对价的 30%（人民币 1,500 万元）</span><span class="diff-ins">人民币 500 万元（含税务与知识产权专项披露例外，受香港法管辖）</span>。
+          </div>
+          <div class="ac-meta">收件人：高伟绅并购组 · 已通过已启用的跨境并购审查规则核验</div>
+          <div class="ac-actions">
+            ${mandateDone
+              ? `<span class="ac-meta" style="color:var(--green-ink);">✓ ${mandate.statusLabel}</span>`
+              : `<button class="pill-btn primary sm" onclick="resolveInbox('inb-1','已批准发送并留存记录')">批准发送</button>
+                 <button class="pill-btn secondary sm" onclick="exportDocx('星海并购_SPA_第8.2条修订对照.docx')">导出 Word (.docx)</button>
+                 <button class="pill-btn subtle sm" onclick="switchView('inbox')">在待处理中查看</button>`}
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.space === 'side') {
+    inner.innerHTML = `
+      <div class="msg ai">
+        <div class="msg-time">临时草稿沙盒</div>
+        <div class="ai-prose">这里是独立隔离的草稿桌。你可以放心推演谈判底线或试写条款，这里的对话默认不会沉淀到长期记忆，也不会对外共享。</div>
+      </div>
+    `;
+    return;
+  }
+
+  const p = state.projects.find(x => x.id === state.space);
+  if (p) {
+    const isShared = p.members.length > 1;
+    inner.innerHTML = `
+      <div class="msg ai">
+        <div class="msg-time">${escapeHtml(p.name)} · ${escapeHtml(p.kind)}</div>
+        <div class="ai-prose">${escapeHtml(p.summary)}</div>
+        <div class="action-card">
+          <div class="ac-head">
+            <div class="ac-title">Project 关联目录与成员</div>
+            <span class="ac-status">${isShared ? `共享 · ${p.members.join('、')}` : '独享 · 仅自己可见'}</span>
+          </div>
+          <div class="summary-box">
+            已绑定目录：${p.folders.map(f => escapeHtml(f)).join('　·　')}<br/>
+            在主工作区对话时，直接提到本 Project 会自动被动关联，或用 <code>@</code> 主动挂载进来。
+          </div>
+          <div class="ac-actions">
+            ${!isShared ? `<button class="pill-btn primary sm" onclick="inviteColleagueToProject('${p.id}')">邀请同事转为共享</button>` : `<button class="pill-btn secondary sm" onclick="openArtifactModal('board')">查看项目进度看板</button>`}
+            <button class="pill-btn secondary sm" onclick="showToast('已打开文件夹选择器：支持绑定多个本地或云端目录')">绑定更多文件夹</button>
+            <button class="pill-btn subtle sm" onclick="switchView('chat','main')">回到主工作区</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+}
+
+/* ==================== RIGHT DRAWER ==================== */
+function renderDrawer() {
+  ['artifacts', 'inputs', 'sources'].forEach(t => {
+    document.getElementById('dtab-' + t).classList.toggle('active', state.drawerTab === t);
+  });
+  const el = document.getElementById('drawerContent');
+  const docIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+  const gridIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>`;
+  const calIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`;
+
+  if (state.drawerTab === 'artifacts') {
+    el.innerHTML = `
+      <div class="file-row" onclick="openArtifactModal('doc')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">星海并购_SPA_v3_律师批注版</div>
+          <div class="file-meta">文档 · 4 处批注 · 支持导出 Word</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="openArtifactModal('sheet')">
+        <div class="file-icon">${gridIcon}</div>
+        <div class="file-info">
+          <div class="file-name">尽调问题与整改清单（14 项）</div>
+          <div class="file-meta">表格 · 已闭环 9 项</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="openArtifactModal('board')">
+        <div class="file-icon">${gridIcon}</div>
+        <div class="file-info">
+          <div class="file-name">星海交割先决条件看板</div>
+          <div class="file-meta">网页 · 已完成 5 / 7 项</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="showToast('已同步至日程建议：12 月 10 日 09:30 庭前演练')">
+        <div class="file-icon">${calIcon}</div>
+        <div class="file-info">
+          <div class="file-name">12/10 庭前演练建议槽位</div>
+          <div class="file-meta">日历日程 · 等待确认锁定</div>
+        </div>
+      </div>
+      <div style="padding:8px 10px 0;">
+        <button class="text-link" style="font-size:12.5px;padding:0;" onclick="switchView('artifacts')">查看全部跨项目成果库 →</button>
+      </div>
+    `;
+  } else if (state.drawerTab === 'inputs') {
+    el.innerHTML = `
+      <div class="file-row" onclick="showToast('原始底稿已安全留存：星海并购_SPA_v3_客户修订.docx')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">星海并购_SPA_v3_客户修订.docx</div>
+          <div class="file-meta">80 页 · 今日 09:08 来自飞书</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="showToast('已打开原始附件：法院传票_2026沪民初1082号.pdf')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">法院传票_2026沪民初1082号.pdf</div>
+          <div class="file-meta">昨日 17:40 上传</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="showToast('高伟绅邮件原文已归档')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">Re: Xinghai SPA Cap &amp; Governing Law.eml</div>
+          <div class="file-meta">今日 16:28 转发</div>
+        </div>
+      </div>
+    `;
+  } else {
+    el.innerHTML = `
+      <div class="file-row" onclick="openArtifactModal('doc')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">SPA 第 8.2 条原文</div>
+          <div class="file-meta">卖方累计赔偿责任上限与例外约定</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="switchView('settings'); switchSettingsTab('rules')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">全局规则 · 跨境并购 SPA 审查红线 v3.2</div>
+          <div class="file-meta">要求欺诈与权属瑕疵独立于赔限封顶 · 点击管理规则</div>
+        </div>
+      </div>
+      <div class="file-row" onclick="switchView('chat','xinghai')">
+        <div class="file-icon">${docIcon}</div>
+        <div class="file-info">
+          <div class="file-name">星海跨境并购案 · 项目上下文</div>
+          <div class="file-meta">关联目录与过往谈判口径</div>
+        </div>
+      </div>
+    `;
+  }
+}
+
+/* ==================== INBOX / IDEAS / AUTOMATIONS / ARTIFACTS ==================== */
+function updateBadges() {
+  const p = state.inboxItems.filter(i => i.status === 'pending').length;
+  document.getElementById('inboxDot').classList.toggle('zero', p === 0);
+  const ic = document.getElementById('inboxCount');
+  ic.textContent = p;
+  ic.classList.toggle('zero', p === 0);
+
+  const idc = document.getElementById('ideasCount');
+  idc.textContent = state.ideas.length;
+  idc.classList.toggle('zero', state.ideas.length === 0);
+}
+
+function renderInbox() {
+  updateBadges();
+  const list = state.inboxItems.filter(i => state.inboxFilter === 'all' || i.type === state.inboxFilter);
+  const el = document.getElementById('inboxList');
+  if (!list.length) {
+    el.innerHTML = `<div class="empty-state">当前分类已全部处理完成。</div>`;
+    return;
+  }
+  el.innerHTML = list.map(item => {
+    const done = item.status !== 'pending';
+    let btns = '';
+    if (done) {
+      btns = `<span class="ac-meta" style="color:var(--green-ink);">✓ ${item.statusLabel}</span>`;
+    } else if (item.type === 'mandate') {
+      btns = `
+        <button class="pill-btn primary sm" onclick="resolveInbox('${item.id}','已批准发送并留存记录')">批准发送</button>
+        <button class="pill-btn secondary sm" onclick="exportDocx('星海并购_SPA_第8.2条修订对照.docx')">仅导出 Word</button>
+        <button class="pill-btn subtle sm" onclick="resolveInbox('${item.id}','已退回修改')">退回修改</button>
+      `;
+    } else if (item.type === 'a2a') {
+      btns = `
+        <button class="pill-btn primary sm" onclick="approveA2A('${item.id}', true)">放行并加入白名单</button>
+        <button class="pill-btn secondary sm" onclick="approveA2A('${item.id}', false)">仅本次放行</button>
+        <button class="pill-btn subtle sm" onclick="resolveInbox('${item.id}','已拒绝查阅请求')">拒绝</button>
+      `;
+    } else {
+      btns = `
+        <button class="pill-btn primary sm" onclick="resolveInbox('${item.id}','已归入「智算 A 轮融资」')">归入智算 A 轮</button>
+        <button class="pill-btn secondary sm" onclick="openNewProjectModal('陈总回购条款专项')">新建 Project</button>
+        <button class="pill-btn subtle sm" onclick="resolveInbox('${item.id}','暂不归档')">跳过</button>
+      `;
+    }
+    return `
+      <div class="action-card" style="${done ? 'opacity:0.65;' : ''}">
+        <div class="ac-head">
+          <div>
+            <div class="ac-title">${item.title}</div>
+            <div class="ac-meta" style="margin-top:2px;">${item.sub}</div>
+          </div>
+          <span class="ac-status">${done ? '已处理' : '待确认'}</span>
+        </div>
+        <div class="summary-box serif">${item.quote}</div>
+        <div class="ac-meta">${item.note}</div>
+        <div class="ac-actions">${btns}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderIdeas() {
+  updateBadges();
+  const el = document.getElementById('ideasList');
+  if (!state.ideas.length) {
+    el.innerHTML = `<div class="empty-state">暂无新的主动建议。Lawrence 会在有实质变化时安静地把建议放进这里。</div>`;
+    return;
+  }
+  el.innerHTML = state.ideas.map(idea => `
+    <div class="action-card">
+      <div>
+        <div class="ac-title">${idea.title}</div>
+        <div class="ac-meta" style="margin-top:2px;">${idea.meta}</div>
+      </div>
+      <div class="summary-box">${idea.desc}</div>
+      <div class="ac-actions">
+        <button class="pill-btn primary sm" onclick="actIdea('${idea.id}','exec')">${idea.cta}</button>
+        <button class="pill-btn secondary sm" onclick="actIdea('${idea.id}','once')">转为自动任务</button>
+        <button class="pill-btn subtle sm" onclick="actIdea('${idea.id}','ignore')">忽略</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function getAutomationEffectiveStatus(a) {
+  if (a.status === 'completed') return 'completed';
+  return a.enabled ? 'running' : 'paused';
+}
+
+function renderAutomations() {
+  ['once', 'recurring'].forEach(k => {
+    document.getElementById('autotab-' + k)?.classList.toggle('active', state.autoTab === k);
+  });
+  const sf = document.getElementById('autoStatusFilter');
+  if (sf) sf.value = state.autoStatusFilter;
+  const ss = document.getElementById('autoSortSelect');
+  if (ss) ss.value = state.autoSort;
+
+  const mailConnected = state.connectors.find(c => c.id === 'mail').connected;
+
+  let items = state.automations.filter(a => a.kind === state.autoTab);
+  if (state.autoStatusFilter !== 'all') {
+    items = items.filter(a => getAutomationEffectiveStatus(a) === state.autoStatusFilter);
+  }
+
+  const statusRank = { running: 0, paused: 1, completed: 2 };
+  items = items.slice().sort((a, b) => {
+    if (state.autoSort === 'created') return (b.createdOrder || 0) - (a.createdOrder || 0);
+    if (state.autoSort === 'status') {
+      const diff = statusRank[getAutomationEffectiveStatus(a)] - statusRank[getAutomationEffectiveStatus(b)];
+      return diff !== 0 ? diff : (b.updatedOrder || 0) - (a.updatedOrder || 0);
+    }
+    return (b.updatedOrder || 0) - (a.updatedOrder || 0);
+  });
+
+  const container = document.getElementById('automationsContent');
+  if (!items.length) {
+    container.innerHTML = `<div class="empty-state">当前筛选条件下暂无${state.autoTab === 'once' ? '一次性任务' : '周期任务'}。</div>`;
+    return;
+  }
+
+  container.innerHTML = items.map(a => {
+    const effStatus = getAutomationEffectiveStatus(a);
+    const waiting = effStatus === 'running' && a.needsMail && !mailConnected;
+    const isCompleted = effStatus === 'completed';
+    const isPaused = effStatus === 'paused';
+
+    let statusPill = '';
+    if (isCompleted) {
+      statusPill = `<span class="rule-tag" style="background:var(--green-tint);color:var(--green-ink);">已完成</span>`;
+    } else if (waiting) {
+      statusPill = `<span class="rule-tag" style="background:var(--red-tint);color:var(--red-ink);">需连接邮箱</span>`;
+    } else if (isPaused) {
+      statusPill = `<span class="rule-tag" style="background:var(--surface-subtle);color:var(--ink-muted);">已暂停</span>`;
+    } else {
+      statusPill = `<span class="rule-tag">进行中</span>`;
+    }
+
+    let rightCtrl = '';
+    if (isCompleted) {
+      rightCtrl = `<span class="ac-status" style="color:var(--green-ink);">✓ 已自动结束</span>`;
+    } else if (waiting) {
+      rightCtrl = `<span class="ac-status" style="color:var(--red-ink);">等待授权</span>`;
+    } else {
+      rightCtrl = `<button class="toggle ${a.enabled ? 'on' : ''}" title="${a.enabled ? '点击暂停' : '点击启用'}" onclick="toggleAutomation('${a.id}')"></button>`;
+    }
+
+    let actions = '';
+    if (waiting) {
+      actions = `<button class="pill-btn secondary sm" style="color:var(--tech-blue);background:var(--tech-blue-tint);" onclick="toggleMailConnector(true)">允许只读连接邮箱</button>`;
+    } else if (isCompleted) {
+      actions = `
+        ${a.artifactId ? `<button class="pill-btn secondary sm" onclick="openArtifactModal('${a.artifactId}')">查看归档成果</button>` : ''}
+        <button class="pill-btn subtle sm" onclick="reopenAutomation('${a.id}')">重新开启</button>
+      `;
+    } else if (a.previewFeed) {
+      actions = `
+        <button class="pill-btn secondary sm" onclick="openFeedModal()">查看最新推送</button>
+        <button class="pill-btn subtle sm" onclick="runAutomationNow('${a.id}')">立即抓取一次</button>
+      `;
+    } else {
+      actions = `
+        <button class="pill-btn secondary sm" onclick="runAutomationNow('${a.id}')">立即执行</button>
+        <button class="pill-btn subtle sm" onclick="followUpAutomation('${a.id}')">在对话中跟进</button>
+        ${a.kind === 'once' ? `<button class="pill-btn subtle sm" onclick="completeAutomation('${a.id}')">标记已完成</button>` : ''}
+      `;
+    }
+
+    return `
+      <div class="soft-card" style="${isPaused ? 'opacity:0.72;' : ''}">
+        <div class="ac-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+            <div class="ac-title">${escapeHtml(a.title)}</div>
+            ${statusPill}
+          </div>
+          ${rightCtrl}
+        </div>
+        <div class="ac-meta">${escapeHtml(a.project)} · ${escapeHtml(a.schedule)} · ${escapeHtml(a.lastRun)}</div>
+        <div style="font-size:13px;color:var(--ink-secondary);line-height:1.58;">${waiting ? '仅只读连接你的业务邮箱后，即可在后台自动检查对方回复。' : escapeHtml(a.detail)}</div>
+        <div class="ac-actions">${actions}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderArtifacts() {
+  ['all', 'doc', 'sheet', 'web'].forEach(k => {
+    document.getElementById('atab-' + k)?.classList.toggle('active', state.artifactFilter === k);
+  });
+  const list = state.artifacts.filter(a => state.artifactFilter === 'all' || a.kind === state.artifactFilter);
+  const el = document.getElementById('artifactsGrid');
+  if (!list.length) {
+    el.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">当前分类下暂无交付成果。</div>`;
+    return;
+  }
+  el.innerHTML = list.map(a => {
+    let coverInner = '';
+    if (a.kind === 'doc') {
+      coverInner = `<div class="artifact-cover-preview">${escapeHtml(a.previewText)}</div>`;
+    } else if (a.kind === 'web') {
+      coverInner = `
+        <div style="display:flex;flex-direction:column;gap:7px;">
+          <div class="progress-bar" style="height:5px;"><span style="width:${a.progress || 70}%"></span></div>
+          <div class="artifact-mini-rows">
+            ${(a.rows || []).map(r => `<div class="artifact-mini-row"><span>${escapeHtml(r[0])}</span><span>${escapeHtml(r[1])}</span></div>`).join('')}
+          </div>
+        </div>`;
+    } else {
+      coverInner = `
+        <div class="artifact-mini-rows">
+          ${(a.rows || []).map(r => `<div class="artifact-mini-row"><span>${escapeHtml(r[0])}</span><span>${escapeHtml(r[1])}</span></div>`).join('')}
+        </div>`;
+    }
+    return `
+      <div class="artifact-card" onclick="openArtifactModal('${a.id}')">
+        <div class="artifact-cover ${a.kind}">
+          <div class="artifact-cover-kicker">
+            <span>${escapeHtml(a.kindLabel)}</span>
+            <span style="color:var(--ink-faint);font-weight:500;">${escapeHtml(a.updated)}</span>
+          </div>
+          ${coverInner}
+        </div>
+        <div class="artifact-meta">
+          <div class="artifact-title">${escapeHtml(a.title)}</div>
+          <div class="artifact-sub">${escapeHtml(a.sub)}</div>
+          <div class="artifact-foot">
+            <span class="artifact-proj">${escapeHtml(a.projectName)}</span>
+            <button class="text-link" style="font-size:12px;" onclick="event.stopPropagation(); switchView('chat','${a.projectId}')">进入项目</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+/* ==================== SETTINGS (Exact Muse Settings Calmness + Cursor-style Rules) ==================== */
+function renderSettings() {
+  const tabs = ['general', 'rules', 'feeds', 'connectors', 'channels', 'a2a', 'mandate', 'audit', 'admin'];
+  tabs.forEach(t => {
+    document.getElementById('snav-' + t)?.classList.toggle('active', state.settingsTab === t);
+  });
+
+  const el = document.getElementById('settingsContent');
+
+  if (state.settingsTab === 'general') {
+    el.innerHTML = `
+      <h1 class="settings-h1">常规</h1>
+      <div>
+        <div class="settings-sec-label">提醒与免打扰</div>
+        <div class="muse-group">
+          <div class="muse-row">
+            <div class="muse-row-main">
+              <div class="muse-row-title">夜间免打扰（21:30 – 次日 08:00）</div>
+              <div class="muse-row-sub">非紧急自动任务与资讯推送静默入箱，次日工作时间再提醒</div>
+            </div>
+            <button class="toggle on" onclick="this.classList.toggle('on');showToast('已更新免打扰时段')"></button>
+          </div>
+          <div class="muse-row">
+            <div class="muse-row-main">
+              <div class="muse-row-title">资讯监控默认推送方式</div>
+              <div class="muse-row-sub">新抓取的新闻与监管动态优先送达渠道</div>
+            </div>
+            <select class="muse-select" onchange="showToast('已更新默认推送渠道')">
+              <option selected>桌面 + 飞书</option>
+              <option>仅桌面静默入箱</option>
+              <option>仅飞书推送</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'feeds') {
+    const fOn = state.feedSources.filter(f => f.enabled).length;
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <h1 class="settings-h1">资讯监控</h1>
+          <div class="settings-note" style="margin-top:4px;">配置需持续关注的新闻、监管与行业信息源，由周期任务定时抓取并按「摘要 + 链接」推送。</div>
+        </div>
+        <button class="pill-btn primary sm" style="flex-shrink:0;" onclick="openNewFeedModal()">+ 添加监控源</button>
+      </div>
+
+      <div>
+        <div class="settings-sec-label" style="display:flex;justify-content:space-between;align-items:center;">
+          <span>已配置的监控源</span>
+          <span style="display:flex;align-items:center;gap:12px;">
+            <span style="color:var(--ink-muted);font-weight:500;">已启用 ${fOn} / ${state.feedSources.length} 个</span>
+            <button class="text-link" style="font-size:12px;padding:0;" onclick="openFeedModal()">查看最新推送</button>
+          </span>
+        </div>
+        <div class="muse-group">
+          ${state.feedSources.map(f => `
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">${escapeHtml(f.name)}</div>
+                <div class="muse-row-sub">${escapeHtml(f.target)} · ${escapeHtml(f.schedule)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                <button class="pill-btn subtle sm" onclick="deleteFeedSource('${f.id}')">删除</button>
+                <button class="toggle ${f.enabled ? 'on' : ''}" onclick="toggleFeedSource('${f.id}')"></button>
+              </div>
+            </div>
+          `).join('') || `<div class="muse-row"><div class="muse-row-sub">暂未配置监控源，点击右上角添加需要定时浏览抓取的新闻或监管网站。</div></div>`}
+        </div>
+        <p class="settings-note">底层由「<button class="text-link" style="font-size:12.5px;padding:0;" onclick="state.autoTab='recurring';switchView('automations')">自动任务 → 周期任务</button>」驱动执行；关闭全部监控源后将暂停定时抓取。</p>
+      </div>
+    `;
+  } else if (state.settingsTab === 'rules') {
+    const gOn = state.rules.global.filter(r => r.enabled).length;
+    const pOn = state.rules.personal.filter(r => r.enabled).length;
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <h1 class="settings-h1">规则</h1>
+          <div class="settings-note" style="margin-top:4px;">按需启用全局与个人规则，控制 Lawrence 的审阅红线、引用体例与表达习惯。</div>
+        </div>
+        <button class="pill-btn primary sm" onclick="openNewRuleModal()">+ 新建个人规则</button>
+      </div>
+
+      <div>
+        <div class="settings-sec-label" style="display:flex;justify-content:space-between;">
+          <span>全局规则 · 律所统一维护</span>
+          <span style="color:var(--ink-muted);font-weight:500;">已启用 ${gOn} / ${state.rules.global.length} 条</span>
+        </div>
+        <div class="muse-group">
+          ${state.rules.global.map(r => `
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="muse-row-title">${escapeHtml(r.name)}</span>
+                  ${r.locked ? `<span class="rule-tag">律所强制</span>` : ''}
+                </div>
+                <div class="muse-row-sub">${escapeHtml(r.desc)}</div>
+              </div>
+              ${r.locked
+                ? `<button class="toggle on" style="opacity:0.65;cursor:not-allowed;" title="律所强制合规红线，由管理员统一维护" onclick="showToast('该条为律所强制全局规则，不可关闭')"></button>`
+                : `<button class="toggle ${r.enabled ? 'on' : ''}" onclick="toggleRule('global','${r.id}')"></button>`}
+            </div>
+          `).join('')}
+        </div>
+        <p class="settings-note">全局规则由律所管理员统一发布，强制红线自动常驻生效；其余业务线规则可按你当前办理的案件类型自由开关。</p>
+      </div>
+
+      <div>
+        <div class="settings-sec-label" style="display:flex;justify-content:space-between;">
+          <span>个人规则 · 仅对你本人对话生效</span>
+          <span style="color:var(--ink-muted);font-weight:500;">已启用 ${pOn} / ${state.rules.personal.length} 条</span>
+        </div>
+        <div class="muse-group">
+          ${state.rules.personal.map(r => `
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">${escapeHtml(r.name)}</div>
+                <div class="muse-row-sub">${escapeHtml(r.desc)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                <button class="pill-btn subtle sm" onclick="deletePersonalRule('${r.id}')">删除</button>
+                <button class="toggle ${r.enabled ? 'on' : ''}" onclick="toggleRule('personal','${r.id}')"></button>
+              </div>
+            </div>
+          `).join('') || `<div class="muse-row"><div class="muse-row-sub">暂未添加个人规则，点击右上角「+ 新建个人规则」定制你的专属执业偏好。</div></div>`}
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'connectors') {
+    el.innerHTML = `
+      <h1 class="settings-h1">个人数据连接</h1>
+      <div>
+        <div class="settings-sec-label">白名单内的个人数据源</div>
+        <div class="muse-group">
+          ${state.connectors.map(c => `
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">${c.name}</div>
+                <div class="muse-row-sub">${c.sub}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                ${c.connected
+                  ? `<select class="muse-select" onchange="changeConnPerm('${c.id}', this.value)">
+                       <option value="Read only" ${c.perm === 'Read only' ? 'selected' : ''}>仅只读</option>
+                       <option value="Write with approval" ${c.perm === 'Write with approval' ? 'selected' : ''}>写操作需确认</option>
+                     </select>
+                     <button class="pill-btn subtle sm" onclick="toggleConnector('${c.id}')">断开</button>`
+                  : `<button class="text-link" onclick="toggleConnector('${c.id}')">连接</button>`}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <p class="settings-note">仅律所管理员开放白名单内的个人数据源支持按需连接，首次授权默认仅只读。飞书机器人、WhatsApp 官方通道与大模型网关由管理员统一配置。</p>
+      </div>
+    `;
+  } else if (state.settingsTab === 'channels') {
+    el.innerHTML = `
+      <h1 class="settings-h1">消息渠道</h1>
+      <div>
+        <div class="settings-sec-label">已绑定渠道（统一汇入主工作区）</div>
+        <div class="muse-group">
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">飞书</div><div class="muse-row-sub">mingxuan.zhang@wiselaw.cn</div></div><span class="ac-status">已绑定</span></div>
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">WhatsApp</div><div class="muse-row-sub">+852 9810-****</div></div><span class="ac-status">已绑定</span></div>
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">律所邮箱</div><div class="muse-row-sub">仅在需拍板或交付终稿时发信</div></div><span class="ac-status">已绑定</span></div>
+        </div>
+        <p class="settings-note">你在任意已绑定渠道发送的消息都会自动汇总至主会话，并原路精准回复。渠道密钥由管理员统一维护，个人无需配置。</p>
+      </div>
+    `;
+  } else if (state.settingsTab === 'a2a') {
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div>
+          <h1 class="settings-h1">协作白名单</h1>
+          <div class="settings-note" style="margin-top:4px;">按项目维度管理同事助理的跨人查阅放行；未加入白名单的请求默认需你逐次确认。</div>
+        </div>
+        <button class="pill-btn primary sm" style="flex-shrink:0;" onclick="openAddWhitelistModal()">+ 按项目添加</button>
+      </div>
+      ${state.projects.map(p => {
+        const entries = state.a2aWhitelist.filter(w => w.projectId === p.id);
+        const tag = p.ethicalWall
+          ? `<span class="rule-tag" style="background:var(--red-tint);color:var(--red-ink);">冲突隔离</span>`
+          : (p.members.length > 1
+              ? `<span style="color:var(--ink-muted);font-weight:500;">已放行 ${entries.length} 位同事</span>`
+              : `<span style="color:var(--ink-muted);font-weight:500;">独享项目 · 已放行 ${entries.length} 位</span>`);
+        let bodyRows = '';
+        if (p.ethicalWall) {
+          bodyRows = `<div class="muse-row"><div class="muse-row-sub">该项目处于律师伦理墙隔离状态，系统禁止添加跨人协作白名单。</div></div>`;
+        } else if (entries.length) {
+          bodyRows = entries.map(w => `
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">${escapeHtml(w.colleague)}</div>
+                <div class="muse-row-sub">允许查阅：${escapeHtml(w.scope)} · ${escapeHtml(w.granted)}授权</div>
+              </div>
+              <button class="pill-btn subtle sm" style="color:var(--red-ink);" onclick="revokeA2A('${w.id}')">撤权</button>
+            </div>
+          `).join('');
+        } else {
+          bodyRows = `<div class="muse-row"><div class="muse-row-sub">暂未放行任何同事助理，跨人查阅需逐次经你确认。</div></div>`;
+        }
+        return `
+          <div>
+            <div class="settings-sec-label" style="display:flex;justify-content:space-between;align-items:center;">
+              <span>${escapeHtml(p.name)}</span>
+              ${tag}
+            </div>
+            <div class="muse-group">${bodyRows}</div>
+          </div>
+        `;
+      }).join('')}
+    `;
+  } else if (state.settingsTab === 'mandate') {
+    el.innerHTML = `
+      <h1 class="settings-h1">安全与合规遗忘</h1>
+      <div>
+        <div class="settings-sec-label">必须由你亲自确认的高危操作</div>
+        <div class="muse-group">
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">对外发送邮件或客户群消息</div></div><span class="ac-status">强制确认</span></div>
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">对外承诺关键交付或商务条款</div></div><span class="ac-status">强制确认</span></div>
+          <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">将修改正式落入定稿正文或删除案件数据</div></div><span class="ac-status">强制确认</span></div>
+        </div>
+      </div>
+      <div>
+        <div class="settings-sec-label">客户数据合规清除</div>
+        <div class="muse-group">
+          <div class="muse-row">
+            <div class="muse-row-main">
+              <div class="muse-row-title">按客户一键彻底遗忘</div>
+              <div class="muse-row-sub">全链路清除原稿、成果、项目索引、草稿沙盒与云端副本，保留个人规则并出具回执</div>
+            </div>
+            <button class="pill-btn danger sm" onclick="openForgetModal()">演示清除</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (state.settingsTab === 'audit') {
+    el.innerHTML = `
+      <h1 class="settings-h1">操作记录</h1>
+      <div class="muse-group">
+        ${state.auditLogs.map(l => `
+          <div class="muse-row">
+            <div class="muse-row-main"><div class="muse-row-title">${l.text}</div></div>
+            <span class="ac-status">${l.time}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  } else if (state.settingsTab === 'admin') {
+    if (state.role !== 'admin') {
+      el.innerHTML = `
+        <h1 class="settings-h1">律所管理</h1>
+        <div class="soft-card">
+          <div class="ac-title">当前为办案律师视角</div>
+          <div style="font-size:13px;color:var(--ink-secondary);">切换至管理员视角后，可统一配置企业渠道、处理陌生来信三路分流以及维护全所伦理墙矩阵。</div>
+          <div class="ac-actions"><button class="pill-btn primary sm" onclick="setRole('admin')">切换至管理员视角</button></div>
+        </div>
+      `;
+    } else {
+      el.innerHTML = `
+        <h1 class="settings-h1">律所管理</h1>
+        <div>
+          <div class="settings-sec-label">待认领陌生来信（三路分流）</div>
+          <div class="stack">
+            ${state.unclaimedMessages.map(u => `
+              <div class="soft-card">
+                <div class="ac-head">
+                  <div class="ac-title">${u.sender}</div>
+                  <span class="ac-status">${u.status === 'pending' ? '已拦截隔离' : u.result}</span>
+                </div>
+                <div style="font-family:var(--font-serif);font-size:13px;color:var(--ink);">${u.text}</div>
+                ${u.status === 'pending' ? `
+                  <div class="ac-actions">
+                    <button class="pill-btn primary sm" onclick="triageUnclaimed('${u.id}','已绑定老员工新渠道')">绑定老员工</button>
+                    <button class="pill-btn secondary sm" onclick="triageUnclaimed('${u.id}','已开通新员工')">开通新员工</button>
+                    <button class="pill-btn danger sm" onclick="triageUnclaimed('${u.id}','已标记外部客户隔离')">标记外部客户隔离</button>
+                  </div>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+        <div>
+          <div class="settings-sec-label">全所伦理墙与白名单治理</div>
+          <div class="muse-group">
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">华东专利侵权案（原告侧） ⇄ 被告关联方顾问</div>
+                <div class="muse-row-sub">检索、协作与主动建议全部前置物理屏蔽</div>
+              </div>
+              <span class="ac-status" style="color:var(--red-ink);">硬隔离生效</span>
+            </div>
+            <div class="muse-row">
+              <div class="muse-row-main">
+                <div class="muse-row-title">个人可连接数据源白名单</div>
+                <div class="muse-row-sub">允许：个人日程、业务邮箱（只读起步）、威科先行、VDR 门户</div>
+              </div>
+              <span class="ac-status">已生效</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  }
+}
+
+/* ==================== NAVIGATION & ACTIONS ==================== */
+function switchView(view, space) {
+  state.view = view;
+  if (space) state.space = space;
+
+  document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+  document.getElementById('view-' + view).classList.add('active');
+
+  document.querySelectorAll('.rail-btn').forEach(b => b.classList.remove('active'));
+  if (view === 'chat') {
+    const id = state.space === 'main' ? 'nav-chat' : 'nav-space-' + state.space;
+    document.getElementById(id)?.classList.add('active');
+    document.getElementById('drawerToggleBtn').style.display = 'inline-flex';
+    renderChat();
+    renderDrawer();
+  } else {
+    document.getElementById('nav-' + view)?.classList.add('active');
+    document.getElementById('drawerToggleBtn').style.display = 'none';
+    const hdr = {
+      inbox: ['待处理', '需你确认的事项'],
+      ideas: ['Ideas', '零打扰主动建议'],
+      automations: ['自动任务', '一次性任务与周期任务'],
+      artifacts: ['成果库', '跨 Project 正式交付成果总览'],
+      settings: ['设置', state.role === 'admin' ? '管理员视角' : '张明轩律师']
+    }[view];
+    document.getElementById('headerTitle').textContent = hdr[0];
+    document.getElementById('headerSub').textContent = hdr[1];
+
+    if (view === 'inbox') renderInbox();
+    if (view === 'ideas') renderIdeas();
+    if (view === 'automations') renderAutomations();
+    if (view === 'artifacts') renderArtifacts();
+    if (view === 'settings') renderSettings();
+  }
+}
+
+function toggleRail() { document.getElementById('leftRail').classList.toggle('expanded'); }
+
+function toggleDrawer() {
+  state.drawerOpen = !state.drawerOpen;
+  document.getElementById('rightDrawer').classList.toggle('collapsed', !state.drawerOpen);
+  document.getElementById('drawerToggleBtn').classList.toggle('active', state.drawerOpen);
+}
+
+function switchDrawerTab(tab) { state.drawerTab = tab; renderDrawer(); }
+function switchArtifactFilter(kind) { state.artifactFilter = kind; renderArtifacts(); }
+function switchAutoTab(tab) { state.autoTab = tab; renderAutomations(); }
+function setAutoStatusFilter(val) { state.autoStatusFilter = val; renderAutomations(); }
+function setAutoSort(val) { state.autoSort = val; renderAutomations(); }
+function switchSettingsTab(tab) { state.settingsTab = tab; renderSettings(); }
+
+function toggleRule(scope, id) {
+  const list = state.rules[scope];
+  const r = list.find(x => x.id === id);
+  if (!r || r.locked) return;
+  r.enabled = !r.enabled;
+  renderSettings();
+  showToast(`${r.enabled ? '已启用' : '已停用'}规则「${r.name}」`);
+}
+
+function deletePersonalRule(id) {
+  const r = state.rules.personal.find(x => x.id === id);
+  state.rules.personal = state.rules.personal.filter(x => x.id !== id);
+  renderSettings();
+  if (r) showToast(`已删除个人规则「${r.name}」`);
+}
+
+function openNewRuleModal() {
+  openModal(
+    '新建个人规则',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">规则名称</label>
+         <input id="newRuleName" type="text" placeholder="例如：跨境并购优先检查税务披露例外" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:14px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">规则指令（启用后将在你的对话与审阅中自动生效）</label>
+         <textarea id="newRuleDesc" rows="3" placeholder="告诉 Lawrence 在处理相关业务时应遵循的审查口径、输出结构或用语习惯…" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;resize:vertical;line-height:1.6;"></textarea>
+       </div>
+     </div>`,
+    `<button class="pill-btn secondary sm" onclick="closeModal()">取消</button>
+     <button class="pill-btn primary sm" onclick="confirmNewRule()">保存并启用</button>`
+  );
+}
+
+function confirmNewRule() {
+  const name = (document.getElementById('newRuleName').value || '').trim();
+  const desc = (document.getElementById('newRuleDesc').value || '').trim();
+  if (!name) { showToast('请填写规则名称'); return; }
+  state.rules.personal.unshift({
+    id: 'pr-' + Date.now(),
+    name,
+    desc: desc || '自定义个人执业规则，将在你的对话与审阅中自动遵循。',
+    enabled: true
+  });
+  closeModal();
+  renderSettings();
+  showToast(`已新增并启用个人规则「${name}」`);
+}
+
+function toggleRolePopover(e) {
+  e.stopPropagation();
+  document.getElementById('rolePopover').classList.toggle('open');
+  document.getElementById('plusPopover').classList.remove('open');
+  document.getElementById('atPopover').classList.remove('open');
+}
+function togglePlusPopover(e) {
+  e.stopPropagation();
+  document.getElementById('plusPopover').classList.toggle('open');
+  document.getElementById('rolePopover').classList.remove('open');
+  document.getElementById('atPopover').classList.remove('open');
+}
+function toggleAtPopover(e) {
+  e.stopPropagation();
+  renderAtPopover();
+  document.getElementById('atPopover').classList.toggle('open');
+  document.getElementById('plusPopover').classList.remove('open');
+  document.getElementById('rolePopover').classList.remove('open');
+}
+document.addEventListener('click', () => {
+  document.getElementById('rolePopover').classList.remove('open');
+  document.getElementById('plusPopover').classList.remove('open');
+  document.getElementById('atPopover').classList.remove('open');
+  closeTopMenus();
+});
+
+function setRole(role) {
+  state.role = role;
+  document.getElementById('rolePopover').classList.remove('open');
+  document.getElementById('roleRailLabel').textContent = role === 'admin' ? '张明轩 · 管理员' : '张明轩 · 律师';
+  showToast(role === 'admin' ? '已切换为管理员视角' : '已切换为办案律师视角');
+  if (state.view === 'settings') {
+    document.getElementById('headerSub').textContent = role === 'admin' ? '管理员视角' : '张明轩律师';
+    renderSettings();
+  }
+}
+
+function toggleMailConnector(connect) {
+  const c = state.connectors.find(x => x.id === 'mail');
+  c.connected = connect;
+  c.perm = 'Read only';
+  state.auditLogs.unshift({ time: nowHHMM(), text: connect ? '以仅只读权限连接个人业务邮箱' : '已断开个人业务邮箱连接' });
+  showToast(connect ? '已连接个人业务邮箱（仅只读），自动跟进已开启' : '已断开个人业务邮箱连接');
+  if (state.view === 'chat') renderChat();
+  if (state.view === 'automations') renderAutomations();
+  if (state.view === 'settings') renderSettings();
+}
+
+function toggleConnector(id) {
+  const c = state.connectors.find(x => x.id === id);
+  c.connected = !c.connected;
+  c.perm = 'Read only';
+  showToast(c.connected ? `已连接 ${c.name}（仅只读）` : `已断开 ${c.name}`);
+  renderSettings();
+}
+function changeConnPerm(id, perm) {
+  state.connectors.find(x => x.id === id).perm = perm;
+  showToast('已更新权限设置');
+}
+
+function filterInbox(type, btn) {
+  state.inboxFilter = type;
+  document.querySelectorAll('#inboxFilters .seg-tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  renderInbox();
+}
+
+function resolveInbox(id, label) {
+  const item = state.inboxItems.find(i => i.id === id);
+  item.status = 'done';
+  item.statusLabel = label;
+  state.auditLogs.unshift({ time: nowHHMM(), text: `${item.title} → ${label}` });
+  updateBadges();
+  if (state.view === 'inbox') renderInbox();
+  if (state.view === 'chat') renderChat();
+  showToast(label);
+}
+
+function approveA2A(id, addWhitelist) {
+  if (addWhitelist) {
+    state.a2aWhitelist.unshift({
+      id: 'wl-' + Date.now(),
+      projectId: 'xinghai',
+      projectName: '星海跨境并购案',
+      colleague: '李明律师',
+      scope: '税务尽调摘要',
+      granted: '今日'
+    });
+  }
+  resolveInbox(id, addWhitelist ? '已放行并加入星海案白名单' : '已仅本次放行');
+}
+
+function revokeA2A(id) {
+  state.a2aWhitelist = state.a2aWhitelist.filter(w => w.id !== id);
+  renderSettings();
+  showToast('已撤回该项目的协作白名单授权');
+}
+
+function openAddWhitelistModal() {
+  const selectable = state.projects.filter(p => !p.ethicalWall);
+  openModal(
+    '按项目添加协作白名单',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">所属项目（冲突隔离项目不可选）</label>
+         <select id="wlProjSelect" style="padding:10px 12px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;">
+           ${selectable.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('')}
+         </select>
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">放行同事</label>
+         <input id="wlColleagueInput" type="text" placeholder="例如：林可律师" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:14px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">允许查阅的内容范围</label>
+         <input id="wlScopeInput" type="text" value="项目进展摘要与公开交付物" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;" />
+       </div>
+     </div>`,
+    `<button class="pill-btn secondary sm" onclick="closeModal()">取消</button>
+     <button class="pill-btn primary sm" onclick="confirmAddWhitelist()">添加放行</button>`
+  );
+}
+
+function confirmAddWhitelist() {
+  const projectId = document.getElementById('wlProjSelect').value;
+  const colleague = (document.getElementById('wlColleagueInput').value || '').trim();
+  const scope = (document.getElementById('wlScopeInput').value || '').trim() || '项目进展摘要';
+  if (!colleague) { showToast('请填写放行同事姓名'); return; }
+  const proj = state.projects.find(p => p.id === projectId);
+  state.a2aWhitelist.unshift({
+    id: 'wl-' + Date.now(),
+    projectId,
+    projectName: proj ? proj.name : '',
+    colleague,
+    scope,
+    granted: '刚刚'
+  });
+  closeModal();
+  renderSettings();
+  showToast(`已将「${colleague}」加入「${proj ? proj.name : ''}」白名单`);
+}
+
+function toggleFeedSource(id) {
+  const f = state.feedSources.find(x => x.id === id);
+  if (!f) return;
+  f.enabled = !f.enabled;
+  const autoFeed = state.automations.find(a => a.id === 'auto-4');
+  if (autoFeed) autoFeed.enabled = state.feedSources.some(x => x.enabled);
+  renderSettings();
+  showToast(`${f.enabled ? '已启用' : '已暂停'}监控源「${f.name}」`);
+}
+
+function deleteFeedSource(id) {
+  const f = state.feedSources.find(x => x.id === id);
+  state.feedSources = state.feedSources.filter(x => x.id !== id);
+  renderSettings();
+  if (f) showToast(`已删除监控源「${f.name}」`);
+}
+
+function openNewFeedModal() {
+  openModal(
+    '添加资讯监控源',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">监控名称</label>
+         <input id="newFeedName" type="text" placeholder="例如：欧盟 AI Act 与数据合规动态" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:14px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">监控网址 / 信息源与关键词</label>
+         <input id="newFeedTarget" type="text" placeholder="例如：eur-lex.europa.eu · 关键词：AI Act、跨境传输" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">抓取与推送频率（同步写入周期任务）</label>
+         <select id="newFeedSchedule" style="padding:10px 12px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;">
+           <option value="每个工作日 08:30 · 推送至桌面与飞书">每个工作日 08:30 · 推送至桌面与飞书</option>
+           <option value="每日 18:00 · 推送至飞书">每日 18:00 · 推送至飞书</option>
+           <option value="每周一 09:00 · 仅桌面入箱">每周一 09:00 · 仅桌面入箱</option>
+         </select>
+       </div>
+     </div>`,
+    `<button class="pill-btn secondary sm" onclick="closeModal()">取消</button>
+     <button class="pill-btn primary sm" onclick="confirmNewFeed()">保存并开启监控</button>`
+  );
+}
+
+function confirmNewFeed() {
+  const name = (document.getElementById('newFeedName').value || '').trim();
+  const target = (document.getElementById('newFeedTarget').value || '').trim() || '公开网页与新闻源';
+  const schedule = document.getElementById('newFeedSchedule').value;
+  if (!name) { showToast('请填写监控名称'); return; }
+  state.feedSources.unshift({
+    id: 'fs-' + Date.now(),
+    name,
+    target,
+    schedule,
+    enabled: true
+  });
+  closeModal();
+  renderSettings();
+  showToast(`已添加资讯监控源「${name}」`);
+}
+
+function actIdea(id, mode) {
+  const idea = state.ideas.find(i => i.id === id);
+  state.ideas = state.ideas.filter(i => i.id !== id);
+  renderIdeas();
+  if (mode === 'exec') {
+    showToast(`已开始处理：${idea.cta}`);
+  } else if (mode === 'once') {
+    const maxOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 10;
+    state.automations.unshift({
+      id: 'auto-' + Date.now(),
+      kind: 'once',
+      title: `跟进：${idea.title}`,
+      project: '星海跨境并购案',
+      projectId: 'xinghai',
+      schedule: '来源变动时检查 · 达成后提醒并自动结束',
+      lastRun: '刚刚创建',
+      updatedOrder: maxOrder,
+      createdOrder: maxOrder,
+      detail: idea.desc,
+      needsMail: false,
+      enabled: true,
+      status: 'running'
+    });
+    showToast('已转为「自动任务 · 一次性任务」');
+  } else {
+    showToast('已忽略该建议');
+  }
+}
+
+function refreshIdeas() {
+  state.ideas.unshift({
+    id: 'idea-' + Date.now(),
+    title: '起草《排他期延长 15 日书面确认函》草稿',
+    meta: '智算 A 轮融资 · 排他期将于 2 天后届满',
+    desc: '距离 12 月 8 日排他期截止不足 48 小时，建议提前备好书面延期函草稿供你审阅发出。',
+    cta: '起草确认函'
+  });
+  renderIdeas();
+  showToast('已补充 1 条新建议');
+}
+
+function toggleAutomation(id) {
+  const a = state.automations.find(x => x.id === id);
+  if (!a) return;
+  a.enabled = !a.enabled;
+  a.updatedOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 1;
+  if (state.view === 'automations') renderAutomations();
+  showToast(`${a.enabled ? '已启用' : '已暂停'}「${a.title}」`);
+}
+
+function runAutomationNow(id) {
+  const a = state.automations.find(x => x.id === id);
+  if (!a) return;
+  a.lastRun = '刚刚执行';
+  a.updatedOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 1;
+  renderAutomations();
+  showToast(a.kind === 'once' ? `已完成检查「${a.title}」，暂无新变化` : `已立即执行「${a.title}」`);
+}
+
+function completeAutomation(id) {
+  const a = state.automations.find(x => x.id === id);
+  if (!a) return;
+  a.status = 'completed';
+  a.enabled = false;
+  a.lastRun = '刚刚完成';
+  a.updatedOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 1;
+  renderAutomations();
+  showToast(`已标记「${a.title}」为已完成`);
+}
+
+function reopenAutomation(id) {
+  const a = state.automations.find(x => x.id === id);
+  if (!a) return;
+  a.status = 'running';
+  a.enabled = true;
+  a.lastRun = '刚刚重新开启';
+  a.updatedOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 1;
+  renderAutomations();
+  showToast(`已重新开启「${a.title}」`);
+}
+
+function followUpAutomation(id) {
+  const a = state.automations.find(x => x.id === id);
+  if (!a) return;
+  switchView('chat', 'main');
+  const inp = document.getElementById('chatInput');
+  inp.value = `帮我汇总一下「${a.title}」的最新进展，并起草下一步跟进要点`;
+  inp.focus();
+  showToast('已填入跟进指令，回车即可发送');
+}
+
+function triageUnclaimed(id, result) {
+  const u = state.unclaimedMessages.find(x => x.id === id);
+  u.status = 'done';
+  u.result = result;
+  renderSettings();
+  showToast(result);
+}
+
+/* ==================== COMPOSER ==================== */
+function sendQuick(text) {
+  document.getElementById('plusPopover').classList.remove('open');
+  document.getElementById('chatInput').value = text;
+  handleSend();
+}
+
+function handleSend() {
+  const input = document.getElementById('chatInput');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+
+  const mountedNames = state.mountedProjects.map(pid => state.projects.find(x => x.id === pid)?.name).filter(Boolean);
+  const mountPrefix = mountedNames.length ? `<div style="font-size:12px;color:var(--brand-purple);margin-bottom:4px;">${mountedNames.map(n => '@' + escapeHtml(n)).join(' ')}</div>` : '';
+  const inner = document.getElementById('chatInner');
+  const u = document.createElement('div');
+  u.className = 'msg user';
+  u.innerHTML = `<div class="msg-time">${nowHHMM()}</div><div class="user-bubble">${mountPrefix}${escapeHtml(text)}</div>`;
+  inner.appendChild(u);
+
+  const a = document.createElement('div');
+  a.className = 'msg ai';
+
+  if (text.includes('发给')) {
+    a.innerHTML = `
+      <div class="msg-time">${nowHHMM()}</div>
+      <div class="action-card">
+        <div class="ac-head"><div class="ac-title">确认向高伟绅律所发送这封修订邮件？</div><span class="ac-status">需你确认</span></div>
+        <div class="summary-box">对外发送邮件与合同修订意见前需由你最后核对正文，已为你备好完整草稿。</div>
+        <div class="ac-actions">
+          <button class="pill-btn primary sm" onclick="switchView('inbox')">核对并审批</button>
+          <button class="pill-btn secondary sm" onclick="exportDocx('星海并购_SPA_第8.2条修订对照.docx')">先导出 Word</button>
+        </div>
+      </div>
+    `;
+  } else if (text.includes('每周') || text.includes('定时') || text.includes('汇总')) {
+    a.innerHTML = `
+      <div class="msg-time">${nowHHMM()}</div>
+      <div class="action-card">
+        <div class="ac-head"><div class="ac-title">确认创建这条周期任务？</div><span class="ac-status">周期任务</span></div>
+        <div class="summary-box">每周五 17:00 自动汇总所有在办 Project 的本周关键进展、待决风险与最新交付物，并存入成果库。</div>
+        <div class="ac-actions"><button class="pill-btn primary sm" onclick="openNewAutomationModal('recurring','每周五在办项目进展汇总','每周五 17:00 · 生成汇总表存入成果库')">确认创建</button></div>
+      </div>
+    `;
+  } else if (text.includes('李明')) {
+    a.innerHTML = `
+      <div class="msg-time">${nowHHMM()}</div>
+      <div class="ai-prose">已悄悄向李明律师的助理询问税务尽调最新口径（已通过利益冲突隔离校验），收到回复后会第一时间汇总给你，不会打扰群聊。</div>
+    `;
+  } else if (text.includes('盛华') || text.includes('出海合规')) {
+    a.innerHTML = `
+      <div class="msg-time">${nowHHMM()}</div>
+      <div class="ai-prose">我已从你本周的零散聊天与转发邮件里整理出 3 条关于盛华医疗欧盟 GDPR 与数据出境的核心要点。</div>
+      <div class="action-card">
+        <div class="ac-head">
+          <div class="ac-title">是否将「盛华医疗出海合规」建为正式 Project？</div>
+          <span class="ac-status">自动提醒</span>
+        </div>
+        <div class="summary-box">你本周已持续讨论此事 3 次并收到 2 份参考文件。建为 Project 后，这些零散记录将自动迁入成为唯一真相源，你还可以绑定文件夹或随时邀请同事协作。</div>
+        <div class="ac-actions">
+          <button class="pill-btn primary sm" onclick="promoteEventToProject('盛华医疗出海合规')">一键建为独享 Project</button>
+          <button class="pill-btn secondary sm" onclick="showToast('已跳过，系统会继续在后台默默记住相关对话')">暂不需要</button>
+        </div>
+      </div>
+    `;
+  } else if (text.includes('追踪') || text.includes('邮件')) {
+    const mail = state.connectors.find(c => c.id === 'mail');
+    a.innerHTML = mail.connected
+      ? `<div class="msg-time">${nowHHMM()}</div><div class="ai-prose">你的业务邮箱已在自动跟进中。5 分钟前检测到高伟绅律所有新回复动态，我已经把起草补充条款的建议放进了 Ideas。</div>`
+      : `<div class="msg-time">${nowHHMM()}</div>
+         <div class="action-card">
+           <div class="ac-head"><div class="ac-title">允许 Lawrence 只读访问你的业务邮箱？</div><span class="ac-status">仅只读</span></div>
+           <div class="summary-box">连接后即可在后台持续关注高伟绅律所的邮件回复，绝不会代发任何消息。</div>
+           <div class="ac-actions"><button class="pill-btn primary sm" onclick="toggleMailConnector(true)">允许只读连接</button></div>
+         </div>`;
+  } else {
+    a.innerHTML = `<div class="msg-time">${nowHHMM()}</div><div class="ai-prose">收到，正在翻阅相关案件笔记与合同原文，稍后为你整理精确到条款号的回复。</div>`;
+  }
+  inner.appendChild(a);
+  const sc = document.getElementById('chatScroll');
+  sc.scrollTop = sc.scrollHeight;
+}
+
+document.getElementById('chatInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); handleSend(); }
+});
+
+/* ==================== MODALS ==================== */
+function openModal(title, bodyHTML, footHTML) {
+  document.getElementById('modalTitle').textContent = title;
+  document.getElementById('modalBody').innerHTML = bodyHTML;
+  document.getElementById('modalFoot').innerHTML = footHTML || `<button class="pill-btn secondary sm" onclick="closeModal()">关闭</button>`;
+  document.getElementById('modalBackdrop').classList.add('open');
+}
+function closeModal() { document.getElementById('modalBackdrop').classList.remove('open'); }
+
+function openFeedModal() {
+  const activeSrc = state.feedSources.filter(f => f.enabled).length;
+  openModal(
+    '资讯监控推送 · 12 月 7 日 08:30',
+    `
+      <div class="ac-meta">由「自动任务 → 周期任务」定时浏览 ${activeSrc} 个已启用监控源抓取，按「摘要 + 原文链接」整理推送：</div>
+      <div class="muse-group">
+        ${state.feedDigest.map((item, idx) => `
+          <div class="muse-row" style="align-items:flex-start;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;">
+              <div class="muse-row-title">${idx + 1}. ${escapeHtml(item.title)}</div>
+              <span class="ac-status">${escapeHtml(item.source)}</span>
+            </div>
+            <div style="font-size:13px;color:var(--ink-secondary);line-height:1.58;"><strong>Overview：</strong>${escapeHtml(item.overview)}</div>
+            <div style="font-size:12px;color:var(--ink-muted);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span>链接：</span>
+              <button class="text-link" style="font-size:12px;padding:0;text-align:left;" onclick="showToast('已打开原文链接：${escapeHtml(item.url)}')">${escapeHtml(item.url)} ↗</button>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `,
+    `<button class="pill-btn secondary sm" onclick="closeModal();state.settingsTab='feeds';switchView('settings')">配置监控源</button>
+     <button class="pill-btn primary sm" onclick="closeModal();state.autoTab='recurring';switchView('automations')">查看周期任务</button>`
+  );
+}
+
+function openArtifactModal(kind) {
+  if (kind === 'doc') {
+    openModal(
+      '星海并购_SPA_v3_律师批注版',
+      `
+        <div class="summary-box serif">
+          <strong>第 8.2 条 卖方赔偿责任上限</strong><br/>
+          卖方在本协议项下因违反陈述与保证所承担的累计赔偿责任总额，不得超过<span class="diff-del">交易总对价的百分之三十（30%，即人民币 1,500 万元）</span><span class="diff-ins">人民币伍佰万元整（RMB 5,000,000）</span>；但因<span class="diff-ins">欺诈、故意不当行为、隐瞒重大税务负债或标的股权权属瑕疵</span>所导致的损失，不受上述上限限制。本条款适用<span class="diff-ins">香港特别行政区法律</span>管辖。
+        </div>
+        <div class="ac-meta">已按已启用的「跨境并购 SPA 审查红线」规则补齐欺诈与权属瑕疵不封顶例外。</div>
+      `,
+      `<button class="pill-btn secondary sm" onclick="closeModal()">关闭</button>
+       <button class="pill-btn primary sm" onclick="closeModal();exportDocx('星海并购_SPA_v3_律师批注版.docx')">导出 Word (.docx)</button>`
+    );
+  } else if (kind === 'sheet') {
+    openModal(
+      '尽调问题与整改清单',
+      `<div class="muse-group">
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">#01 境外 SPV 预提所得税口径</div><div class="muse-row-sub">李明律师跟进中</div></div><span class="ac-status">进行中</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">#02 卖方核心专利质押解押证明</div><div class="muse-row-sub">VDR 已收扫描件</div></div><span class="ac-status">已闭环</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">#03 境外主体完税证明盖章件</div><div class="muse-row-sub">自动任务跟踪补件中</div></div><span class="ac-status" style="color:var(--red-ink);">待补件</span></div>
+       </div>`
+    );
+  } else if (kind === 'zhisuan-ts') {
+    openModal(
+      '智算 A 轮 Term Sheet 修订对照',
+      `<div class="summary-box serif">
+         <strong>第 7.3 条 回购权触发与利率</strong><br/>
+         如公司未于约定日期前取得相关算力业务许可，投资方有权要求按投资本金加计<span class="diff-del">年化百分之十（10%）复利</span><span class="diff-ins">年化百分之八（8%）单利</span>回购全部或部分优先股；创始人个人不承担超出其所持股权价值之外的连带责任。
+       </div>
+       <div class="ac-meta">已按已启用的「投融资 SHA / Term Sheet 审查规则」核验。</div>`,
+      `<button class="pill-btn secondary sm" onclick="closeModal()">关闭</button>
+       <button class="pill-btn primary sm" onclick="closeModal();exportDocx('智算A轮_TermSheet_修订对照.docx')">导出 Word (.docx)</button>`
+    );
+  } else if (kind === 'gaoxin-esop') {
+    openModal(
+      '高新生物 ESOP 期权池方案测算',
+      `<div class="muse-group">
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">总期权池规模</div><div class="muse-row-sub">4 年成熟期（首年 25% 悬崖期，其后按季成熟）</div></div><span class="ac-status">12.0%</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">核心研发团队首批授予（18 人）</div><div class="muse-row-sub">含 IP 职务成果归属与离职回购条款</div></div><span class="ac-status">7.5%</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">管理层与后续引入预留池</div><div class="muse-row-sub">由董事会薪酬委员会审批授予</div></div><span class="ac-status">4.5%</span></div>
+       </div>`
+    );
+  } else if (kind === 'litigation-timeline') {
+    openModal(
+      '沪民初 1082 号诉讼时间轴与证据图谱',
+      `<div class="progress-bar" style="height:6px;"><span style="width:55%"></span></div>
+       <div class="muse-group">
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">11 月 20 日 · 法院正式立案受理</div><div class="muse-row-sub">已归档起诉状、授权委托书及管辖材料</div></div><span class="ac-status">已完成</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">12 月 10 日 09:30 · 庭前质证演练</div><div class="muse-row-sub">12 份核心证据链已关联对应争议焦点</div></div><span class="ac-status">待确认</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">12 月 15 日 · 举证期限届满</div><div class="muse-row-sub">倒计时 8 天 · 需提交三栏质证意见终稿</div></div><span class="ac-status" style="color:var(--red-ink);">关键节点</span></div>
+       </div>`
+    );
+  } else {
+    openModal(
+      '星海交割先决条件看板（5 / 7）',
+      `<div class="progress-bar" style="height:6px;"><span style="width:72%"></span></div>
+       <div class="muse-group">
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">CP-1 ~ CP-5 · 董事会决议、核心团队竞业与 IP 核验</div></div><span class="ac-status">已完成</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">CP-6 · SPA 第 8.2 条修订定稿</div></div><span class="ac-status">待确认发出</span></div>
+         <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">CP-7 · 境外主体完税证明盖章件</div></div><span class="ac-status">跟进中</span></div>
+       </div>`
+    );
+  }
+}
+
+function openNewProjectModal(defaultName) {
+  openModal(
+    '新建 Project',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">Project 名称</label>
+         <input id="newProjName" type="text" value="${escapeHtml(defaultName || '盛华医疗出海合规')}" style="padding:11px 14px;border:none;background:var(--surface-soft);border-radius:12px;font-size:14px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">业务类型（法律行业模板，跨行业可配置）</label>
+         <select id="newProjKind" style="padding:10px 12px;border:none;background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;">
+           <option value="非诉项目">非诉项目</option>
+           <option value="诉讼案件">诉讼案件</option>
+           <option value="法律咨询" selected>法律咨询</option>
+         </select>
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">绑定本地或云端文件夹（支持多选）</label>
+         <input id="newProjFolder" type="text" value="本地目录 / 盛华医疗_出海合规" style="padding:11px 14px;border:none;background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;" />
+       </div>
+       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-secondary);cursor:pointer;">
+         <input id="newProjShare" type="checkbox" style="accent-color:var(--tech-blue);" />
+         <span>立即邀请李明律师协作（不勾选则默认仅自己可见·独享，随时可加人共享）</span>
+       </label>
+     </div>`,
+    `<button class="pill-btn secondary sm" onclick="closeModal()">取消</button>
+     <button class="pill-btn primary sm" onclick="confirmNewProject()">创建 Project</button>`
+  );
+}
+
+function confirmNewProject() {
+  const name = (document.getElementById('newProjName').value || '').trim();
+  if (!name) return;
+  const kind = document.getElementById('newProjKind').value;
+  const folder = (document.getElementById('newProjFolder').value || '默认项目目录').trim();
+  const share = document.getElementById('newProjShare').checked;
+  const id = 'proj-' + Date.now();
+  state.projects.push({
+    id,
+    short: name[0],
+    name,
+    kind,
+    members: share ? ['张明轩', '李明'] : ['张明轩'],
+    folders: [folder],
+    ethicalWall: false,
+    summary: `刚刚创建的${share ? '团队共享' : '个人独享'} Project（${kind}）。已绑定目录「${folder}」，你可以直接在这里开展工作或在主工作区随时 @ 挂载。`
+  });
+  closeModal();
+  renderProjectRail();
+  switchView('chat', id);
+  showToast(`已创建 ${share ? '共享' : '独享'} Project「${name}」`);
+}
+
+function promoteEventToProject(name) {
+  if (state.projects.some(p => p.name === name)) {
+    const existing = state.projects.find(p => p.name === name);
+    switchView('chat', existing.id);
+    showToast(`「${name}」已是正式 Project`);
+    return;
+  }
+  const id = 'proj-' + Date.now();
+  state.projects.push({
+    id,
+    short: name[0],
+    name,
+    kind: '法律咨询',
+    members: ['张明轩'],
+    folders: ['已自动迁入本周 3 次相关对话与 2 份文件'],
+    ethicalWall: false,
+    summary: '已将本周零散记录一次性升格迁入本独享 Project 作为唯一真相源。后续相关沟通会自动归档于此，不再双写；需要同事协助时可随时一键邀请转为共享。'
+  });
+  renderProjectRail();
+  switchView('chat', id);
+  showToast(`已建为独享 Project「${name}」，历史相关记录已自动迁入`);
+}
+
+function openNewAutomationModal(defaultKind, defaultTitle, defaultSchedule) {
+  const kind = defaultKind === 'recurring' ? 'recurring' : (defaultKind === 'once' ? 'once' : state.autoTab);
+  const titleVal = defaultTitle || (kind === 'once' ? '跟进卖方补充披露函签字扫描件' : '每周一早上汇总本周庭审与交割排期');
+  const schedVal = defaultSchedule || (kind === 'once' ? '检查资料室与邮箱 · 收到后提醒并自动结束' : '每周一 09:00 · 推送至桌面与飞书');
+  openModal(
+    '新建自动任务',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">任务类型</label>
+         <select id="newAutoKind" onchange="syncAutoModalHint()" style="padding:10px 12px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;">
+           <option value="once" ${kind === 'once' ? 'selected' : ''}>一次性任务（达成条件或执行一次后自动结束）</option>
+           <option value="recurring" ${kind === 'recurring' ? 'selected' : ''}>周期任务（按固定时间周期重复执行）</option>
+         </select>
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta">任务内容</label>
+         <input id="newAutoTitle" type="text" value="${escapeHtml(titleVal)}" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:14px;outline:none;" />
+       </div>
+       <div style="display:flex;flex-direction:column;gap:6px;">
+         <label class="ac-meta" id="newAutoSchedLabel">${kind === 'once' ? '触发条件与结束方式' : '执行周期与交付方式'}</label>
+         <input id="newAutoSchedule" type="text" value="${escapeHtml(schedVal)}" style="padding:11px 14px;border:1px solid var(--hairline);background:var(--surface-soft);border-radius:12px;font-size:13.5px;outline:none;" />
+       </div>
+     </div>`,
+    `<button class="pill-btn secondary sm" onclick="closeModal()">取消</button>
+     <button class="pill-btn primary sm" onclick="confirmNewAutomation()">保存并启用</button>`
+  );
+}
+
+function syncAutoModalHint() {
+  const kind = document.getElementById('newAutoKind')?.value;
+  const lbl = document.getElementById('newAutoSchedLabel');
+  const titleEl = document.getElementById('newAutoTitle');
+  const schedEl = document.getElementById('newAutoSchedule');
+  if (!lbl || !titleEl || !schedEl) return;
+  if (kind === 'recurring') {
+    lbl.textContent = '执行周期与交付方式';
+    if (titleEl.value === '跟进卖方补充披露函签字扫描件') titleEl.value = '每周一早上汇总本周庭审与交割排期';
+    if (schedEl.value.includes('检查资料室')) schedEl.value = '每周一 09:00 · 推送至桌面与飞书';
+  } else {
+    lbl.textContent = '触发条件与结束方式';
+    if (titleEl.value === '每周一早上汇总本周庭审与交割排期') titleEl.value = '跟进卖方补充披露函签字扫描件';
+    if (schedEl.value.includes('每周一')) schedEl.value = '检查资料室与邮箱 · 收到后提醒并自动结束';
+  }
+}
+
+function confirmNewAutomation() {
+  const kind = document.getElementById('newAutoKind').value;
+  const title = (document.getElementById('newAutoTitle').value || '').trim();
+  const schedule = (document.getElementById('newAutoSchedule').value || '').trim();
+  if (!title) { showToast('请填写任务内容'); return; }
+  const maxOrder = Math.max(0, ...state.automations.map(x => x.updatedOrder || 0)) + 10;
+  state.automations.unshift({
+    id: 'auto-' + Date.now(),
+    kind,
+    title,
+    project: '全部工作区',
+    projectId: 'main',
+    schedule: schedule || (kind === 'once' ? '检查资料室与邮箱 · 达成后自动结束' : '每周一 09:00 执行'),
+    lastRun: '刚刚启用',
+    updatedOrder: maxOrder,
+    createdOrder: maxOrder,
+    detail: kind === 'once' ? '已启动一次性自动任务，达成条件后会自动提醒并结束。' : '已加入周期调度，将按设定频率自动执行并交付。',
+    needsMail: false,
+    enabled: true,
+    status: 'running'
+  });
+  closeModal();
+  state.autoTab = kind;
+  state.autoStatusFilter = 'all';
+  switchView('automations');
+  showToast(`已启用${kind === 'once' ? '一次性任务' : '周期任务'}「${title}」`);
+}
+
+function openForgetModal() {
+  openModal(
+    '合规彻底清除回执（演示）',
+    `<div class="muse-group">
+       <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">清除范围：恒泰贸易旧案</div><div class="muse-row-sub">原稿、成果、项目索引、草稿沙盒与云端副本</div></div><span class="ac-status">已彻底清除</span></div>
+       <div class="muse-row"><div class="muse-row-main"><div class="muse-row-title">个人规则</div><div class="muse-row-sub">仅定向剔除关联记录，保留你已启用的个人规则</div></div><span class="ac-status">已保留</span></div>
+     </div>
+     <div class="ac-meta">回执编号：WL-ERASE-20261206-0892</div>`,
+    `<button class="pill-btn primary sm" onclick="closeModal();showToast('已留存合规清除回执')">确认并关闭</button>`
+  );
+}
+
+function exportDocx(name) { showToast(`已生成对外交付 Word：${name}`); }
+
+let toastTimer;
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+}
+function nowHHMM() {
+  const d = new Date();
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+}
+
+/* ==================== DESKTOP CLIENT SHELL & COMPANION OVERLAY ==================== */
+let clientMode = 'window'; // 'window' | 'companion' | 'fullscreen' | 'minimized'
+let lastActiveMode = 'window';
+
+function setClientMode(mode) {
+  clientMode = mode;
+  if (mode !== 'minimized') lastActiveMode = mode;
+  const desktop = document.getElementById('macosDesktop');
+  const win = document.getElementById('appWindow');
+  const comp = document.getElementById('companionStage');
+  const hint = document.getElementById('dockRestoreHint');
+
+  desktop.classList.toggle('fullscreen-mode', mode === 'fullscreen');
+  win.classList.toggle('hidden', mode === 'companion' || mode === 'minimized');
+  comp.classList.toggle('active', mode === 'companion');
+  hint.classList.toggle('show', mode === 'minimized');
+
+  ['window', 'companion', 'fullscreen'].forEach(m => {
+    const btn = document.getElementById('modeBtn-' + m);
+    if (btn) btn.classList.toggle('active', mode === m);
+  });
+}
+
+function toggleFullscreen() {
+  setClientMode(clientMode === 'fullscreen' ? 'window' : 'fullscreen');
+}
+
+function minimizeToDock() {
+  setClientMode('minimized');
+}
+
+function restoreFromDock() {
+  setClientMode(lastActiveMode === 'companion' ? 'window' : lastActiveMode || 'window');
+}
+
+function toggleTopMenu(menuId, btnEl) {
+  const target = document.getElementById(menuId);
+  const wasOpen = target.classList.contains('open');
+  closeTopMenus();
+  if (!wasOpen) {
+    const rect = btnEl.getBoundingClientRect();
+    target.style.left = Math.max(8, rect.left) + 'px';
+    target.classList.add('open');
+    btnEl.classList.add('open');
+  }
+}
+
+function closeTopMenus() {
+  document.querySelectorAll('.menubar-dropdown.open').forEach(el => el.classList.remove('open'));
+  document.querySelectorAll('.menubar-btn.open').forEach(el => el.classList.remove('open'));
+}
+
+function applyCompanionRedline() {
+  const clause = document.getElementById('wordClause82');
+  const body = document.getElementById('wordClauseBody');
+  const tag = document.getElementById('wordClauseTag');
+  const badge = document.getElementById('wordClauseBadge');
+  const btn = document.getElementById('applyRedlineBtn');
+  clause.classList.add('applied');
+  tag.textContent = '已应用修订（保留 Word 批注痕迹）· 第 8.2 条';
+  badge.textContent = '已同步';
+  body.innerHTML = `<strong>第 8.2 条 卖方赔偿责任上限</strong><br/>卖方在本协议项下因违反陈述与保证所承担的累计赔偿责任总额，不得超过<span class="diff-del">交易总对价的百分之三十（30%，即人民币 1,500 万元）</span><span class="diff-ins">人民币伍佰万元整（RMB 5,000,000）</span>；但因<span class="diff-ins">欺诈、故意不当行为、隐瞒重大税务负债或标的股权权属瑕疵</span>所导致的损失，不受上述上限限制。`;
+  if (btn) {
+    btn.textContent = '已应用到 Word';
+    btn.classList.remove('primary');
+    btn.classList.add('secondary');
+  }
+  document.getElementById('wordDocStatus').textContent = '已写入修订 · 刚刚同步至星海跨境并购案';
+  showToast('已以 Word 修订痕迹写入第 8.2 条，并同步归档到星海跨境并购案');
+}
+
+function sendCompanionQuick(text) {
+  const inp = document.getElementById('compInput');
+  inp.value = text;
+  handleCompanionSend();
+}
+
+function handleCompanionSend() {
+  const inp = document.getElementById('compInput');
+  const text = inp.value.trim();
+  if (!text) return;
+  inp.value = '';
+  const list = document.getElementById('compMsgs');
+  const u = document.createElement('div');
+  u.className = 'comp-msg-user';
+  u.textContent = text;
+  list.appendChild(u);
+
+  const a = document.createElement('div');
+  a.className = 'comp-msg-ai';
+  if (text.includes('8.3') || text.includes('期限')) {
+    a.innerHTML = '对照已启用的「跨境并购 SPA 审查红线」规则：第 8.3 条一般商业保证 <strong>18 个月</strong> 符合口径，但建议将税务保证明确写为「<strong>直至相关税务追征期届满后 6 个月</strong>」，避免与香港税局核税周期错配。';
+  } else if (text.includes('800')) {
+    a.textContent = '已备好 800 万版本草稿，欺诈与权属瑕疵例外保持不变：';
+    list.appendChild(a);
+    const diffBox = document.createElement('div');
+    diffBox.className = 'summary-box serif';
+    diffBox.style.cssText = 'font-size:12.5px;padding:10px 12px;';
+    diffBox.innerHTML = '累计赔偿责任总额不得超过<span class="diff-ins">人民币捌佰万元整（RMB 8,000,000）</span>，欺诈与权属瑕疵例外保持不变。';
+    list.appendChild(diffBox);
+    list.scrollTop = list.scrollHeight;
+    return;
+  } else {
+    a.textContent = '已结合当前打开的《SPA 修订稿》全文与星海跨境并购案历史谈判记录核对完毕，需要我直接生成 Word 批注或对外邮件草稿吗？';
+  }
+  list.appendChild(a);
+  list.scrollTop = list.scrollHeight;
+}
+
+document.getElementById('compInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); handleCompanionSend(); }
+});
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+    e.preventDefault();
+    if (clientMode !== 'companion') toggleRail();
+  } else if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    setClientMode(clientMode === 'companion' ? 'window' : 'companion');
+  } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+    e.preventDefault();
+    setClientMode('window');
+    switchView('settings');
+  } else if (e.key === 'Escape') {
+    closeTopMenus();
+    closeModal();
+  }
+});
+
+renderChat();
+renderDrawer();
+updateBadges();
+</script>
+</body>
+</html>

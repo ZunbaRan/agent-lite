@@ -32,6 +32,13 @@ type BackendFactory func(sessionID, sessionDir, bgArtifactDir string) (agent.Bac
 // Main Chat uses s.backend; Side Chats lazily spawn isolated runtimes when
 // s.backendFactory is configured so switching sessions NEVER aborts running turns
 // and background workers wake up their originating session directly.
+//
+// It fails closed: when a side session's runtime cannot be spawned it returns
+// nil (never the Main Chat's backend, which would silently run the session's
+// work in the main conversation), shows the error in that session once per
+// failure episode, and retries the factory after sessionBackendRetryBackoff.
+// Callers must handle nil; promptSessionBackend and sessionBackendUnavailable
+// turn it into a SessionBackendError.
 func (s *Shell) backendForSession(sessionID string) agent.Backend {
 	if sessionID == "" || sessionID == mainSessionID {
 		return s.backend
@@ -52,6 +59,9 @@ func (s *Shell) backendForSession(sessionID string) agent.Backend {
 	}
 	s.sessRT.mu.Unlock()
 
+	if s.recentBackendSpawnFailure(sessionID) != nil {
+		return nil
+	}
 	var sessDir, bgDir string
 	if s.mem != nil {
 		if d, err := s.mem.SessionDir(sessionID); err == nil {
@@ -60,10 +70,15 @@ func (s *Shell) backendForSession(sessionID string) agent.Backend {
 		}
 	}
 	b, err := s.backendFactory(sessionID, sessDir, bgDir)
-	if err != nil {
-		log.Printf("shell: spawn concurrent runtime for %s failed: %v (falling back to primary)", sessionID, err)
-		return s.backend
+	if err == nil && b == nil {
+		err = errNilSessionBackend
 	}
+	if err != nil {
+		log.Printf("shell: spawn concurrent runtime for %s failed: %v (no fallback to the main runtime; retry in %s)", sessionID, err, sessionBackendRetryBackoff)
+		s.noteBackendSpawnFailure(sessionID, err)
+		return nil
+	}
+	s.clearBackendSpawnFailure(sessionID)
 
 	s.sessRT.mu.Lock()
 	if existing, ok := s.sessRT.backends[sessionID]; ok {
@@ -351,6 +366,9 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	if sessionID == "" {
 		sessionID = mainSessionID
 	}
+	// Per-turn error state is keyed by the session that produced the event,
+	// even if the user switches sessions before its TurnDone (PM-188).
+	s.noteTurnEvent(sessionID, e)
 	if sessionID == s.sess.activeID || (s.sess.activeID == "" && sessionID == mainSessionID) {
 		s.applyEvent(e)
 		return
@@ -496,8 +514,12 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		st.running = false
 		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
 		s.retryLastUser(st.msgs[len(st.msgs)-1], sessionID, st.msgs)
-		s.onDelegatedTurnFinishedLocked(sessionID, false, e.Text)
+		// The turn is reported at its TurnDone, which every backend emits after
+		// an Error; noteTurnEvent remembered the error for it. Reporting here
+		// too would announce a failure that a following retry may still fix.
 	case agent.TurnDone:
+		turnErr, turnErrored := s.takeTurnError(sessionID)
+		s.settleUnattendedRun(sessionID)
 		st.running = false
 		st.tool = ""
 		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
@@ -559,6 +581,10 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				sc, hasSc := s.data.Schedules.Get(schedID)
 				dirTier, cleaned := parseDeliveryDirective(trimmed)
 				switch {
+				case turnErrored:
+					// The backend reported an Error before TurnDone: never "ok", and
+					// never deliver a partial reply as if the run had succeeded.
+					s.data.Schedules.RecordRunSummary(schedID, "error", "", turnErr)
 				case e.Aborted:
 					s.data.Schedules.RecordRunSummary(schedID, "aborted", "scheduled run aborted", "")
 				case dirTier == DeliverySilent:
@@ -603,7 +629,8 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			s.recordSessionActivityFor(sessionID, false, replyText)
 			s.recordBotOwnChatTurn(sessionID, false, replyText)
 		}
-		s.onDelegatedTurnFinishedLocked(sessionID, e.Aborted, "")
+		s.finishScheduledTurn(sessionID, e.Aborted, turnErr, turnErrored, replyText)
+		s.onDelegatedTurnFinishedLocked(sessionID, e.Aborted, turnErr)
 		// Mark unread and surface a lightweight notification linking back to this session.
 		// Side Tasks currently visible in the right-hand split pane stay quiet without background toasts.
 		title := sessionID
@@ -622,8 +649,13 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 		s.saveSessions()
-		if !e.Aborted && !isVisibleSideTask {
-			s.toast(fmt.Sprintf(s.tr("后台会话「%s」已回复，可在工作区切换查看", "Session %q finished in background"), title))
+		if !isVisibleSideTask {
+			switch {
+			case turnErrored:
+				s.toast(fmt.Sprintf(s.tr("后台会话「%s」执行出错，可在工作区切换查看", "Session %q failed in background"), title))
+			case !e.Aborted:
+				s.toast(fmt.Sprintf(s.tr("后台会话「%s」已回复，可在工作区切换查看", "Session %q finished in background"), title))
+			}
 		}
 	}
 	switch e.Kind {
@@ -736,6 +768,7 @@ func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) 
 			}
 		}
 	}
+	roots = append(roots, s.ProjectTrustedRootsForSession(sessionID)...)
 	return mode, roots
 }
 
@@ -804,10 +837,21 @@ func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode
 	if s == nil {
 		return false, ""
 	}
+	// Ask mode remembers an approval for sandboxGrantTTL per (session, tool
+	// namespace). GrantNamespace refuses shell/filesystem tools and High or
+	// Critical risk decisions, so those always prompt.
+	grantNS, grantable := sandbox.GrantNamespace(toolName, dec)
+	grantable = grantable && sandbox.ParseMode(string(mode)) == sandbox.ModeAsk
+	if grantable && s.sandboxGrants().allowed(sessionID, grantNS) {
+		return false, ""
+	}
 	if s.panel != nil || s.IsConsoleVisible() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		items, detail := formatSandboxConfirmPreview(toolName, input, dec)
+		if grantable {
+			items = append(items, fmt.Sprintf(s.tr("允许后 %d 分钟内，本会话的 %s 调用不再询问", "Once allowed, %[2]s calls in this session won't ask again for %[1]d minutes"), int(sandboxGrantTTL/time.Minute), grantNS))
+		}
 		ok := s.confirmForSession(ctx, sessionID, mcpserver.ConfirmRequest{
 			Verb:   s.tr("允许执行", "Allow"),
 			Title:  fmt.Sprintf(s.tr("权限确认 · %s (%s)", "Permission Check · %s (%s)"), toolName, string(mode)),
@@ -816,6 +860,9 @@ func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode
 		})
 		if !ok {
 			return true, dec.Reason
+		}
+		if grantable {
+			s.sandboxGrants().grant(sessionID, grantNS)
 		}
 		return false, ""
 	}
@@ -844,9 +891,9 @@ func (s *Shell) CheckSessionToolPolicy(sessionID, toolName string, input map[str
 	if dec.Allow {
 		return false, ""
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__") {
-		return false, ""
-	}
+	// MCP tools are classified by the sandbox itself (read-only internal
+	// tools allowed; external and mutating ones ask in ModeAsk), so an Ask
+	// here always goes to the user.
 	if dec.Ask {
 		return s.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
 	}
@@ -1265,13 +1312,33 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 			}
 			return
 		}
+		// Unattended turns stop once today's unattended spend reaches the cap;
+		// check before a backend is spawned for the run.
+		if err := s.unattendedSpendGate(); err != nil {
+			log.Printf("shell: scheduled task %s not started: %v", sc.ID, err)
+			if s.data != nil && s.data.Schedules != nil {
+				s.data.Schedules.RecordRunSummary(sc.ID, "skipped", err.Error(), err.Error())
+			}
+			return
+		}
 		b := s.backendForSession(targetSess)
 		if b != nil {
 			isEphemeralCron := strings.HasPrefix(targetSess, "cron-")
 			primary := s.backend
+			s.beginUnattendedRun(targetSess, b)
+			// TurnDone records the single authoritative History entry: the cron-*
+			// branch for ephemeral sessions, the scheduled-outcome hook otherwise
+			// (so a turn that errors is never recorded as "ok" at dispatch time).
+			if !isEphemeralCron {
+				s.expectScheduledOutcome(targetSess, sc.ID)
+			}
 			go func() {
 				s.waitSessionReady(targetSess)
 				if err := b.Prompt(msg); err != nil {
+					s.abandonUnattendedRun(targetSess)
+					if !isEphemeralCron {
+						s.forgetScheduledOutcome(targetSess, sc.ID)
+					}
 					if s.data != nil && s.data.Schedules != nil {
 						s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
 					}
@@ -1280,12 +1347,15 @@ func (s *Shell) scheduleFired(sc apps.ScheduledTask) {
 					}
 					return
 				}
-				// For ephemeral cron-* sessions, TurnDone records the single authoritative
-				// History entry and cleans up the backend; avoid double History recording.
-				if !isEphemeralCron && s.data != nil && s.data.Schedules != nil {
-					s.data.Schedules.RecordRunSummary(sc.ID, "ok", "dispatched to "+targetSess, "")
-				}
 			}()
+		} else {
+			// The session's runtime failed to spawn (backendForSession fails
+			// closed): record the run as failed instead of dropping it silently.
+			err := s.sessionBackendUnavailable(targetSess)
+			log.Printf("shell: scheduled task %s not started: %v", sc.ID, err)
+			if s.data != nil && s.data.Schedules != nil {
+				s.data.Schedules.RecordRunSummary(sc.ID, "error", "", err.Error())
+			}
 		}
 	}
 }
@@ -1481,31 +1551,46 @@ func (s *Shell) runWikiDreamForSchedule(sc apps.ScheduledTask) {
 	defer cancel()
 
 	var notes []string
+	// Every step that fails is collected: a Dream with any failed step is
+	// recorded as "error", never "ok" (PM-188), while the steps that did
+	// succeed are still reported in the summary.
+	var failures []string
 	// 1. Personal wiki Dreaming from recent main-session verbatim transcript.
 	if s.sessDB != nil {
-		if tr, err := s.sessDB.RecentTranscript(mainSessionID, 60); err == nil && strings.TrimSpace(tr) != "" {
+		tr, err := s.sessDB.RecentTranscript(mainSessionID, 60)
+		switch {
+		case err != nil:
+			failures = append(failures, "read main transcript: "+err.Error())
+		case strings.TrimSpace(tr) != "":
 			rep, err := memory.CompileWiki(ctx, s.mem.PersonalWiki(), s.wikiLLM, memory.CompileInput{
 				Kind:        memory.CompileKindTranscript,
 				SourceLabel: "dream:" + time.Now().Format("2006-01-02"),
 				Sources:     map[string]string{"main_transcript.txt": tr},
 			})
 			if err != nil {
-				if s.data != nil && s.data.Schedules != nil {
-					s.data.Schedules.RecordOutcome(sc.ID, "error", err.Error())
-				}
-				return
+				failures = append(failures, "personal wiki: "+err.Error())
+			} else {
+				notes = append(notes, fmt.Sprintf("Personal wiki: %d pages (%d merges)", rep.IndexEntries, rep.MergesApplied))
 			}
-			notes = append(notes, fmt.Sprintf("Personal wiki: %d pages (%d merges)", rep.IndexEntries, rep.MergesApplied))
 		}
 	}
 	// 2. Compile any projects attached to this schedule.
 	for _, pid := range sc.MountedProjects {
+		if ctx.Err() != nil {
+			failures = append(failures, fmt.Sprintf("project %s: %v", pid, ctx.Err()))
+			continue
+		}
 		pw, err := s.mem.ProjectWiki(pid)
 		if err != nil {
+			failures = append(failures, fmt.Sprintf("project %s: open wiki: %v", pid, err))
 			continue
 		}
 		srcs, err := s.mem.LoadProjectSources(pid)
-		if err != nil || len(srcs) == 0 {
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("project %s: load sources: %v", pid, err))
+			continue
+		}
+		if len(srcs) == 0 {
 			continue
 		}
 		rep, err := memory.CompileWiki(ctx, pw, s.wikiLLM, memory.CompileInput{
@@ -1513,16 +1598,33 @@ func (s *Shell) runWikiDreamForSchedule(sc apps.ScheduledTask) {
 			SourceLabel: "project:" + pid,
 			Sources:     srcs,
 		})
-		if err == nil {
-			notes = append(notes, fmt.Sprintf("Project %s: %d pages", pid, rep.IndexEntries))
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("project %s: %v", pid, err))
+			continue
 		}
+		notes = append(notes, fmt.Sprintf("Project %s: %d pages", pid, rep.IndexEntries))
 	}
 	summary := "Wiki Dream complete"
 	if len(notes) > 0 {
 		summary = strings.Join(notes, " · ")
 	}
+	if len(failures) > 0 {
+		errText := strings.Join(failures, "; ")
+		log.Printf("shell: wiki dream for schedule %s failed: %s", sc.ID, errText)
+		if s.data != nil && s.data.Schedules != nil {
+			partial := ""
+			if len(notes) > 0 {
+				partial = summary
+			}
+			s.data.Schedules.RecordRunSummary(sc.ID, "error", partial, errText)
+		}
+		s.onMain(func() {
+			s.toast(s.tr("Wiki Dream 执行出错：", "Wiki Dream failed: ") + oneLine(errText, 120))
+		})
+		return
+	}
 	if s.data != nil && s.data.Schedules != nil {
-		s.data.Schedules.RecordOutcome(sc.ID, "ok", "")
+		s.data.Schedules.RecordRunSummary(sc.ID, "ok", summary, "")
 	}
 	s.onMain(func() {
 		s.toast(summary)
@@ -1579,11 +1681,24 @@ func (s *Shell) checkBGWatchdog() {
 		// so the main agent can self-steer or present a decision card to the user.
 		cp, _ := s.bgStore.Get(a.TaskID)
 		wakeup := bgmgr.FormatAnomalyWakeup(a, cp)
-		if b := s.backendForSession(a.OriginSessionID); b != nil {
-			b := b
+		// The wakeup is an unattended turn: it is subject to the daily
+		// unattended spend cap. The HITL notice below reaches the user either way.
+		if err := s.unattendedSpendGate(); err != nil {
+			log.Printf("shell: watchdog wakeup for task %s not sent to %s: %v", a.TaskID, a.OriginSessionID, err)
+		} else if b := s.backendForSession(a.OriginSessionID); b != nil {
+			originID := a.OriginSessionID
+			taskID := a.TaskID
+			s.beginUnattendedRun(originID, b)
 			go func() {
-				_ = b.Prompt(wakeup)
+				if err := b.Prompt(wakeup); err != nil {
+					s.abandonUnattendedRun(originID)
+					log.Printf("shell: watchdog wakeup for task %s to %s failed: %v", taskID, originID, err)
+				}
 			}()
+		} else {
+			// The origin session has no runtime (spawn failed closed); the HITL
+			// notice below still reaches the user.
+			log.Printf("shell: watchdog wakeup for task %s not sent: %v", a.TaskID, s.sessionBackendUnavailable(a.OriginSessionID))
 		}
 		s.surfaceHITL(hitlNotice{
 			ID:         "bg-wd-" + a.TaskID,
@@ -1748,7 +1863,11 @@ func (s *Shell) maybeAutoDreamAsync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		ran, rep, err := s.autoWiki.MaybeAutoDream(ctx, s.wikiLLM)
-		if ran && err == nil && rep.IndexEntries > 0 {
+		if err != nil {
+			log.Printf("auto-wiki dream failed: %v", err)
+			return
+		}
+		if ran && rep.IndexEntries > 0 {
 			log.Printf("auto-wiki dream: compiled %d pages (%d merges)", rep.IndexEntries, rep.MergesApplied)
 		}
 	}()

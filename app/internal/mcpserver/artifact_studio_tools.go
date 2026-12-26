@@ -151,8 +151,8 @@ func (s *Server) resolveStudioRoot(ctx context.Context, rawRoot, rawFolder, titl
 }
 
 type artifactStudioInput struct {
-	Action      string               `json:"action" jsonschema:"Operation: create | open | list | write_files | check | delta_check | delta | inspect | generate | install_design_system | upload | db_read | db_write | sheet_read | sheet_update | sheet_export | slides_export | doc_read | doc_write | doc_suggest | doc_export | comments_read | comments_reply | comments_resolve | share_lan."`
-	Type        string               `json:"type,omitempty" jsonschema:"Artifact type for action=create: design | design-system | slides | sheets | whiteboard | verify | docs."`
+	Action      string               `json:"action" jsonschema:"Operation: create | open | list | write_files | check | delta_check | delta | inspect | generate | install_design_system | upload | db_read | db_write | canvas_summary | canvas_lint | canvas_layout | canvas_briefing | canvas_timeline | sheet_read | sheet_update | sheet_export | slides_export | doc_read | doc_write | doc_suggest | doc_export | comments_read | comments_reply | comments_resolve | share_lan."`
+	Type        string               `json:"type,omitempty" jsonschema:"Artifact type for action=create: design | design-system | slides | sheets | canvas | whiteboard | verify | docs."`
 	Title       string               `json:"title,omitempty" jsonschema:"Human-readable title for action=create."`
 	Root        string               `json:"root,omitempty" jsonschema:"Artifact folder path (absolute or relative to session workspace)."`
 	Folder      string               `json:"folder,omitempty" jsonschema:"Alias for root when creating a new subfolder inside workspace."`
@@ -185,11 +185,13 @@ type artifactStudioInput struct {
 	Scope       string               `json:"scope,omitempty" jsonschema:"Delta slice filter for action=delta: all (default) | comments | files."`
 	MarkRead    *bool                `json:"mark_read,omitempty" jsonschema:"Advance watermark on action=delta (default true)."`
 	Query       string               `json:"query,omitempty" jsonschema:"Keyword search query for action=inspect."`
+	Replace     *bool                `json:"replace,omitempty" jsonschema:"Replace existing canvas elements (default false) for canvas_layout / canvas_briefing / canvas_timeline."`
+	AutoFix     *bool                `json:"auto_fix,omitempty" jsonschema:"Automatically group overlapping cards and bind arrow ports on canvas_lint (default true)."`
 }
 
 func (s *Server) addArtifactStudioTools() {
 	addStudio(s, "artifact_studio",
-		"Extension Design & Office Collaborative Studio (`artifact-studio` module, 100% pure-Go zero Node.js). Boundary rule: standard single-file deliverables, code/text diffs, and quick `.md`/`.docx`/`.xlsx`/`.pptx`/`.pdf` reading & PR-style batch review MUST use standard file tools + built-in `artifact_manage` / `artifact_comment` (base native layer, always available). Use `artifact_studio` ONLY for explicit interactive Studio project folders rendered in Workboard's right split pane or shared via intranet LAN `/s/<token>` multiplayer co-authoring: `design` (infinite canvas of standard HTML5 `.html` artboards & prototypes), `design-system` (`tokens.json` -> `tokens.css` brand & component kit), `slides` (1920x1080 decks with `.pptx` `slides_export`), `sheets` (Excel-compatible multi-sheet formula workbook backed by `workbook.xlsx`), `whiteboard` (`db/elements` infinite SVG board), `verify` (side-by-side design-vs-build acceptance viewer), and `docs` (multi-tab collaborative cloud docs with Track-Changes suggestions & `.docx` export).",
+		"Extension Design & Office Collaborative Studio (`artifact-studio` module, 100% pure-Go zero Node.js). Boundary rule: standard single-file deliverables, code/text diffs, and quick `.md`/`.docx`/`.xlsx`/`.pptx`/`.pdf` reading & PR-style batch review MUST use standard file tools + built-in `artifact_manage` / `artifact_comment` (base native layer, always available). Use `artifact_studio` ONLY for explicit interactive Studio project folders rendered in Workboard's right split pane or shared via intranet LAN `/s/<token>` multiplayer co-authoring: `design` (infinite canvas of standard HTML5 `.html` artboards & prototypes), `design-system` (`tokens.json` -> `tokens.css` brand & component kit), `slides` (1920x1080 decks with `.pptx` `slides_export`), `sheets` (Excel-compatible multi-sheet formula workbook backed by `workbook.xlsx`), `canvas` (Velvet freeform infinite canvas with 4-edge/diamond magnetic ports, `canvas_layout`/`canvas_briefing`/`canvas_timeline` & `canvas_lint`), `whiteboard` (`db/elements` infinite SVG board), `verify` (side-by-side design-vs-build acceptance viewer), and `docs` (multi-tab collaborative cloud docs with Track-Changes suggestions & `.docx` export).",
 		func(ctx context.Context, in artifactStudioInput) (*mcp.CallToolResult, any, error) {
 			if !s.isArtifactStudioEnabled() {
 				return fail("%s", StudioDisabledFallbackMessage)
@@ -203,7 +205,7 @@ func (s *Server) addArtifactStudioTools() {
 			bgWorker := isBGWorker(ctx)
 			if bgWorker {
 				switch act {
-				case "list", "scan", "check", "delta_check", "inspect", "db_read", "sheet_read", "doc_read", "comments_read":
+				case "list", "scan", "check", "delta_check", "inspect", "db_read", "canvas_summary", "sheet_read", "doc_read", "comments_read":
 				default:
 					return fail("background workers only have read/check access to artifact_studio")
 				}
@@ -312,7 +314,11 @@ func (s *Server) addArtifactStudioTools() {
 				return respond(map[string]any{"upload": up})
 
 			case "db_read":
-				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeWhiteboard, false)
+				dbType := strings.ToLower(strings.TrimSpace(in.Type))
+				if dbType == "" {
+					dbType = oabridge.TypeWhiteboard
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, dbType, false)
 				res, err := bridge.AgentDBRead(root, in.Path)
 				if err != nil {
 					return fail("%v", err)
@@ -323,10 +329,73 @@ func (s *Server) addArtifactStudioTools() {
 				if len(in.Writes) == 0 {
 					return fail("writes array is required for action=db_write")
 				}
-				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeWhiteboard, false)
+				dbType := strings.ToLower(strings.TrimSpace(in.Type))
+				if dbType == "" {
+					dbType = oabridge.TypeWhiteboard
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, dbType, false)
 				res, err := bridge.AgentDBWrite(root, in.Writes)
 				if err != nil {
 					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "canvas_summary":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeCanvas, false)
+				res, err := bridge.AgentCanvasSummary(root)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "canvas_lint":
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeCanvas, false)
+				autoFix := in.AutoFix == nil || *in.AutoFix
+				res, err := bridge.AgentCanvasLint(root, autoFix)
+				if err != nil {
+					return fail("%v", err)
+				}
+				return respond(res)
+
+			case "canvas_layout", "canvas_briefing", "canvas_timeline":
+				if len(in.Payload) == 0 {
+					return fail("payload spec is required for action=%s", act)
+				}
+				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeCanvas, false)
+				if oabridge.DetectType(root) == "" {
+					if _, oerr := bridge.Open(oabridge.OpenRequest{
+						Root:      root,
+						Type:      oabridge.TypeCanvas,
+						Title:     in.Title,
+						SessionID: inv.SessionID,
+						Create:    true,
+					}); oerr != nil {
+						return fail("%v", oerr)
+					}
+				}
+				replace := in.Replace != nil && *in.Replace
+				var (
+					res map[string]any
+					err error
+				)
+				switch act {
+				case "canvas_layout":
+					res, err = bridge.AgentCanvasLayout(root, in.Payload, replace)
+				case "canvas_briefing":
+					res, err = bridge.AgentCanvasBriefing(root, in.Payload, replace)
+				case "canvas_timeline":
+					res, err = bridge.AgentCanvasTimeline(root, in.Payload, replace)
+				}
+				if err != nil {
+					return fail("%v", err)
+				}
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
+					s.studioMu.Lock()
+					cb := s.onStudioOpened
+					s.studioMu.Unlock()
+					if cb != nil && !bgWorker {
+						cb(inv.SessionID, openRes)
+					}
 				}
 				return respond(res)
 

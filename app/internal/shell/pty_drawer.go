@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -8,10 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"agentlite/internal/ptyterm"
+	"agentlite/internal/mcpserver"
+	"agentlite/internal/termhost"
 	"agentlite/internal/theme"
 )
 
@@ -19,13 +22,6 @@ const (
 	ptyTabLive  = "pty"
 	ptyTabTrace = "trace"
 )
-
-// ptyClearMark records a visual clear watermark for a session's PTY output so
-// "清空" clears the viewport without sending control chars to foreground jobs.
-type ptyClearMark struct {
-	count  int
-	anchor string
-}
 
 type ptyTabEntry struct {
 	key string
@@ -37,12 +33,17 @@ type ptySizePair struct {
 	rows int
 }
 
-// ptyDrawerState holds per-*Shell interactive PTY terminal sessions and drawer
+// ptyDrawerState holds per-*Shell interactive terminal sessions and drawer
 // UI state via a package-level map (merge-safe: zero edits to shell.go).
+//
+// The sessions are internal/termhost's: a Ghostty terminal each, shown with
+// terminal.View, when libghostty-vt loads and the app has windows, and the
+// ptyterm line buffer otherwise (tests, headless runs). sessions mirrors the
+// host's tabs for the drawer's own lookups.
 type ptyDrawerState struct {
 	mu           sync.Mutex
-	sessions     map[string]*ptyterm.Session
-	clearMark    map[string]ptyClearMark
+	host         *termhost.Host
+	sessions     map[string]*termhost.Session
 	lastErrs     map[string]string
 	lastSize     map[string]ptySizePair
 	tabs         map[string][]ptyTabEntry // workbench sessID -> ordered PTY tabs
@@ -52,6 +53,11 @@ type ptyDrawerState struct {
 	cmdDraft     string
 	wantFocus    bool
 	outRev       *ui.Signal[uint64]
+	updPending   atomic.Bool // an outRev bump is queued for the main thread
+	lastSessID   string      // the workbench session the drawer showed last
+	findOpen     bool
+	findDraft    string
+	findInfo     *ui.Signal[string] // the find bar's "2/5"
 }
 
 var (
@@ -66,8 +72,7 @@ func ptyExt(s *Shell) *ptyDrawerState {
 		return st
 	}
 	st := &ptyDrawerState{
-		sessions:     map[string]*ptyterm.Session{},
-		clearMark:    map[string]ptyClearMark{},
+		sessions:     map[string]*termhost.Session{},
 		lastErrs:     map[string]string{},
 		lastSize:     map[string]ptySizePair{},
 		tabs:         map[string][]ptyTabEntry{},
@@ -75,9 +80,59 @@ func ptyExt(s *Shell) *ptyDrawerState {
 		tabSeq:       map[string]int{},
 		activeTab:    ptyTabLive,
 		outRev:       ui.NewSignal[uint64](0),
+		findInfo:     ui.NewSignal(""),
 	}
 	ptyExtMap[s] = st
 	return st
+}
+
+// hostFor returns the terminal host, made on first use. Without windows
+// (tests, headless runs) nothing draws a terminal.View, so the host falls
+// back to ptyterm line buffers, which the drawer lists as text.
+func (st *ptyDrawerState) hostFor(s *Shell) *termhost.Host {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.host == nil {
+		st.host = termhost.New(termhost.Options{
+			ForceFallback: s.panel == nil,
+			// Output, a title, a new directory, an exit: the header and the
+			// fallback's lines follow st.outRev alone, never a full rebuild.
+			OnUpdate: func(string) { st.scheduleOutRev(s) },
+			OnSearch: func(_ string, status terminal.SearchStatus) {
+				st.findInfo.Set(ptyFindLabel(s, status))
+			},
+		})
+	}
+	return st.host
+}
+
+// scheduleOutRev bumps st.outRev on the main thread, once for the updates
+// that come before it runs. It is safe from any goroutine.
+func (st *ptyDrawerState) scheduleOutRev(s *Shell) {
+	if st.updPending.CompareAndSwap(false, true) {
+		s.onMainNoInv(func() {
+			st.updPending.Store(false)
+			st.bumpOutRev()
+		})
+	}
+}
+
+// ptyFindLabel is the find bar's count of matches: "2/5", with "+" while
+// the scrollback is still searched.
+func ptyFindLabel(s *Shell, status terminal.SearchStatus) string {
+	switch {
+	case status.Text == "":
+		return ""
+	case status.Total == 0 && status.Searching:
+		return "…"
+	case status.Total == 0:
+		return s.tr("无结果", "No results")
+	}
+	label := fmt.Sprintf("%d/%d", status.Selected, status.Total)
+	if status.Searching {
+		label += "+"
+	}
+	return label
 }
 
 func (st *ptyDrawerState) bumpOutRev() {
@@ -186,6 +241,7 @@ func (s *Shell) closePTYTab(sessID, tabKey string) {
 		st.activeTabKey[id] = next[len(next)-1].key
 	}
 	st.mu.Unlock()
+	s.closePTYFind(tabKey)
 	s.closeSessionPTY(tabKey)
 	s.invalidate()
 }
@@ -231,67 +287,55 @@ func (s *Shell) defaultPTYWorkDir() string {
 	return "/"
 }
 
-// ensureSessionPTY returns an active interactive *ptyterm.Session for sessID,
-// spawning one lazily in cwd if none is running yet. Output updates stream live
-// to the UI via a coalesced OnUpdate -> st.bumpOutRev() hook so the command
-// input never loses focus during output streaming.
-func (s *Shell) ensureSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
+// ensureSessionPTY returns the running terminal session of sessID, starting
+// a shell in cwd when the tab has none or its shell has exited. Output
+// reaches the UI through the host's OnUpdate -> st.outRev, so the command
+// input never loses focus while output streams. Main thread.
+func (s *Shell) ensureSessionPTY(sessID, cwd string) (*termhost.Session, error) {
+	st := ptyExt(s)
+	workDir := strings.TrimSpace(cwd)
+	if workDir == "" {
+		st.mu.Lock()
+		existing := st.sessions[normalizePTYSessID(sessID)]
+		st.mu.Unlock()
+		if existing == nil || !existing.Running() {
+			workDir = s.defaultPTYWorkDir()
+		}
+	}
+	sess, err := s.spawnSessionPTY(sessID, workDir)
+	st.bumpOutRev()
+	return sess, err
+}
+
+// spawnSessionPTY is ensureSessionPTY without the UI: it touches no shell
+// state but the drawer's own, under its lock, so the shared-terminal tools
+// call it from their goroutines. An empty workDir is the home directory.
+func (s *Shell) spawnSessionPTY(sessID, workDir string) (*termhost.Session, error) {
 	id := normalizePTYSessID(sessID)
 	st := ptyExt(s)
 
 	st.mu.Lock()
-	if existing, ok := st.sessions[id]; ok && existing != nil {
-		if existing.Running() {
-			st.mu.Unlock()
-			return existing, nil
-		}
-		delete(st.sessions, id)
-		delete(st.clearMark, id)
-		delete(st.lastSize, id)
+	if existing := st.sessions[id]; existing != nil && existing.Running() {
 		st.mu.Unlock()
-		_ = existing.Close()
-	} else {
-		st.mu.Unlock()
-	}
-
-	workDir := strings.TrimSpace(cwd)
-	if workDir == "" {
-		workDir = s.defaultPTYWorkDir()
-	}
-
-	ptySess, err := ptyterm.New(workDir, nil, 100, 28)
-	if err != nil {
-		st.mu.Lock()
-		st.setErrLocked(id, err.Error())
-		st.mu.Unlock()
-		st.bumpOutRev()
-		return nil, err
-	}
-
-	var invPending atomic.Bool
-	ptySess.OnUpdate(func() {
-		if invPending.CompareAndSwap(false, true) {
-			s.onMain(func() {
-				invPending.Store(false)
-				st.bumpOutRev()
-			})
-		}
-	})
-
-	st.mu.Lock()
-	// Guard against a concurrent caller spawning a session for the same ID.
-	if existing, ok := st.sessions[id]; ok && existing != nil && existing.Running() {
-		st.mu.Unlock()
-		_ = ptySess.Close()
 		return existing, nil
 	}
-	st.sessions[id] = ptySess
-	delete(st.clearMark, id)
-	delete(st.lastSize, id)
-	st.setErrLocked(id, "")
 	st.mu.Unlock()
-	st.bumpOutRev()
-	return ptySess, nil
+
+	// The host replaces an exited session, and settles two callers
+	// starting the same tab on one.
+	sess, err := st.hostFor(s).Ensure(id, workDir)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err != nil {
+		st.setErrLocked(id, err.Error())
+		return nil, err
+	}
+	if st.sessions[id] != sess {
+		st.sessions[id] = sess
+		delete(st.lastSize, id)
+	}
+	st.setErrLocked(id, "")
+	return sess, nil
 }
 
 func (s *Shell) resizeSessionPTY(tabKey string, cols, rows int) {
@@ -312,6 +356,7 @@ func (s *Shell) resizeSessionPTY(tabKey string, cols, rows int) {
 	}
 	st.lastSize[id] = ptySizePair{cols: cols, rows: rows}
 	st.mu.Unlock()
+	// A Ghostty terminal takes the size of its view; this sizes the fallback.
 	_ = sess.Resize(cols, rows)
 }
 
@@ -331,6 +376,8 @@ func (s *Shell) sendPTYCommand(tabKey, raw string) error {
 		if err != nil {
 			return err
 		}
+		// The drawer was drawn without a session: draw its terminal.
+		s.invalidate()
 	}
 	if !cur.Running() {
 		msg := s.tr("终端会话已结束，请点击「重启」开启新 Shell", "Terminal session exited — click Restart")
@@ -339,7 +386,7 @@ func (s *Shell) sendPTYCommand(tabKey, raw string) error {
 		st.mu.Unlock()
 		s.wbNotify(msg)
 		st.bumpOutRev()
-		return ptyterm.ErrClosed
+		return termhost.ErrClosed
 	}
 
 	line := strings.TrimRight(raw, "\r\n")
@@ -367,12 +414,15 @@ func (s *Shell) closeSessionPTY(sessID string) {
 
 	st.mu.Lock()
 	sess := st.sessions[id]
+	host := st.host
 	delete(st.sessions, id)
-	delete(st.clearMark, id)
 	delete(st.lastErrs, id)
 	delete(st.lastSize, id)
 	st.mu.Unlock()
 
+	if host != nil {
+		host.Close(id)
+	}
 	if sess != nil {
 		_ = sess.Close()
 	}
@@ -408,14 +458,15 @@ func (s *Shell) closeAllPTYSessions() {
 	}
 
 	st.mu.Lock()
-	list := make([]*ptyterm.Session, 0, len(st.sessions))
+	host := st.host
+	list := make([]*termhost.Session, 0, len(st.sessions))
 	for id, sess := range st.sessions {
 		if sess != nil {
 			list = append(list, sess)
 		}
 		delete(st.sessions, id)
 	}
-	clear(st.clearMark)
+	st.findOpen = false
 	clear(st.lastErrs)
 	clear(st.lastSize)
 	clear(st.tabs)
@@ -423,6 +474,9 @@ func (s *Shell) closeAllPTYSessions() {
 	clear(st.tabSeq)
 	st.mu.Unlock()
 
+	if host != nil {
+		host.CloseAll()
+	}
 	for _, sess := range list {
 		_ = sess.Close()
 	}
@@ -433,7 +487,7 @@ func (s *Shell) CloseAllPTYSessions() {
 	s.closeAllPTYSessions()
 }
 
-func (s *Shell) restartSessionPTY(sessID, cwd string) (*ptyterm.Session, error) {
+func (s *Shell) restartSessionPTY(sessID, cwd string) (*termhost.Session, error) {
 	id := normalizePTYSessID(sessID)
 	st := ptyExt(s)
 	if strings.TrimSpace(cwd) == "" {
@@ -443,6 +497,7 @@ func (s *Shell) restartSessionPTY(sessID, cwd string) (*ptyterm.Session, error) 
 		}
 		st.mu.Unlock()
 	}
+	s.closePTYFind(id)
 	s.closeSessionPTY(id)
 	sess, err := s.ensureSessionPTY(id, cwd)
 	st.bumpOutRev()
@@ -450,6 +505,9 @@ func (s *Shell) restartSessionPTY(sessID, cwd string) (*ptyterm.Session, error) 
 	return sess, err
 }
 
+// clearPTYOutput clears what the tab shows: a Ghostty terminal's scrollback
+// and screen above its prompt (terminal.Terminal.ClearScreen), or the
+// fallback's lines so far. Neither sends the foreground program anything.
 func (s *Shell) clearPTYOutput(sessID string) {
 	id := normalizePTYSessID(sessID)
 	st := ptyExt(s)
@@ -459,51 +517,29 @@ func (s *Shell) clearPTYOutput(sessID string) {
 	if sess == nil {
 		return
 	}
-	all := sess.SnapshotLines(0)
-	mark := ptyClearMark{count: len(all)}
-	if len(all) > 0 {
-		mark.anchor = all[len(all)-1]
-	}
-	st.mu.Lock()
-	st.clearMark[id] = mark
-	st.mu.Unlock()
+	sess.Clear()
 	st.bumpOutRev()
 }
 
-func (s *Shell) visiblePTYLines(sessID string, sess *ptyterm.Session, maxLines int) []string {
+// visiblePTYLines returns the last maxLines lines the session shows since
+// it was cleared.
+func (s *Shell) visiblePTYLines(sessID string, sess *termhost.Session, maxLines int) []string {
 	if sess == nil {
 		return nil
 	}
-	id := normalizePTYSessID(sessID)
+	return sess.VisibleLines(maxLines)
+}
+
+// closePTYFind ends the search of the tab's terminal and hides the find bar.
+func (s *Shell) closePTYFind(tabKey string) {
 	st := ptyExt(s)
 	st.mu.Lock()
-	mark, hasMark := st.clearMark[id]
+	sess := st.sessions[normalizePTYSessID(tabKey)]
+	st.findOpen = false
 	st.mu.Unlock()
-
-	if !hasMark || mark.count == 0 {
-		return sess.SnapshotLines(maxLines)
+	if sess != nil && sess.Terminal() != nil {
+		sess.Terminal().EndSearch()
 	}
-	all := sess.SnapshotLines(0)
-	start := 0
-	if mark.count <= len(all) && (mark.anchor == "" || all[mark.count-1] == mark.anchor) {
-		start = mark.count
-	} else if mark.anchor != "" {
-		// Ring buffer wrapped past DefaultMaxLines; locate anchor from the tail.
-		for i := len(all) - 1; i >= 0; i-- {
-			if all[i] == mark.anchor {
-				start = i + 1
-				break
-			}
-		}
-	}
-	if start >= len(all) {
-		return nil
-	}
-	lines := all[start:]
-	if maxLines > 0 && len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	return lines
 }
 
 func shortenPTYPath(p string) string {
@@ -523,7 +559,11 @@ func shortenPTYPath(p string) string {
 }
 
 // consolePTYTerminalDrawer renders the Quiet M3E Bright dual-tab bottom drawer:
-//   - "交互终端" (Live PTY): real interactive shell viewport + multi-tab + command bar
+//   - "交互终端" (Live PTY): the tab's terminal + multi-tab + find + command bar.
+//     A Ghostty session mounts terminal.View itself: full-screen programs
+//     (vim, htop, claude, codex), 24-bit color, wide CJK glyphs, Cmd+V image
+//     paste, Cmd+click links and Option+click on the prompt are the view's.
+//     A fallback session lists its lines in a ScrollView.
 //   - "执行日志" (Trace): delegates to traceLogsView()
 func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 	if height <= 0 {
@@ -541,7 +581,12 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 	tabs, activeKey := st.ensureTabsLocked(sessID)
 	sess := st.sessions[activeKey]
 	lastErr := st.errForLocked(activeKey)
+	st.lastSessID = sessID
+	findOpen := st.findOpen
 	st.mu.Unlock()
+
+	// The terminal's colors follow Agent Lite's skin, not the window's.
+	st.hostFor(s).SetDark(theme.IsDark())
 
 	// Only auto-spawn on first open when sess == nil! Once a shell exits
 	// (sess != nil && !sess.Running()), stay in Exited state until user clicks Restart.
@@ -550,6 +595,13 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			sess = spawned
 		}
 	}
+
+	// term is the Ghostty terminal to mount, nil for a fallback session.
+	var term *terminal.Terminal
+	if sess != nil {
+		term = sess.Terminal()
+	}
+	findOpen = findOpen && term != nil && activeTab == ptyTabLive
 
 	cmdSig := s.strSig("pty:cmd", &st.cmdDraft)
 	submitCmd := func() {
@@ -630,6 +682,8 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 									s.closePTYTab(sessID, tb.key)
 								})
 							}).OnClick(func() {
+								// A search belongs to the tab it was started in.
+								s.closePTYFind(activeKey)
 								st.mu.Lock()
 								st.activeTabKey[sessID] = tb.key
 								st.mu.Unlock()
@@ -701,6 +755,23 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 					}).OnClick(onClick)
 				}
 
+				if term != nil {
+					headerAct("pty-find", s.tr("查找", "Find"), func() {
+						if findOpen {
+							s.closePTYFind(activeKey)
+						} else {
+							st.mu.Lock()
+							st.findOpen = true
+							draft := st.findDraft
+							st.mu.Unlock()
+							st.setWantFocus(false)
+							if draft != "" {
+								term.Search(draft)
+							}
+						}
+						s.invalidate()
+					})
+				}
 				headerAct("pty-ctrlc", "Ctrl+C", func() {
 					st.mu.Lock()
 					curSess := st.sessions[activeKey]
@@ -773,8 +844,14 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			return
 		}
 
-		// Live PTY output viewport (SurfaceLowest inset card, 1px Outline, zero shadow)
-		// Subscribes ONLY to st.outRev so output updates never rebuild the input bar below!
+		// Compact find bar over the terminal (Ghostty sessions only).
+		if findOpen {
+			s.ptyFindBar(activeKey, term)
+		}
+
+		// Live terminal viewport (SurfaceLowest inset card, 1px Outline, zero shadow).
+		// It follows the terminal's own frames (Ghostty) or st.outRev (fallback)
+		// only, so output never rebuilds the input bar below!
 		ui.Box().Key("pty-viewport-pad").Style(
 			style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
 			style.Padding(6, 10, 4, 10),
@@ -785,6 +862,32 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 				style.BorderWidth(1), style.BorderColor(theme.Outline),
 				style.Overflow(style.Clip),
 			).Children(func() {
+				if term != nil {
+					// The Ghostty terminal itself: it fits its grid to the view,
+					// scrolls its own scrollback and takes the keyboard.
+					ui.Column().Key("pty-term-"+activeKey).Style(
+						style.Width(style.Fill), style.Height(style.Fill),
+					).Children(func() {
+						ui.Box().Key("pty-term-view").Style(
+							style.Grow(1), style.MinHeight(0), style.Width(style.Fill),
+						).Children(func() {
+							terminal.View(term).Style(style.Width(style.Fill), style.Height(style.Fill))
+						})
+						ui.Dynamic(func() {
+							_ = st.outRev.Get()
+							if !sess.Running() {
+								ui.Box().Key("pty-exited-pad").Style(
+									style.Width(style.Fill), style.Padding(0, 8, 8, 8), style.NoShrink(true),
+								).Children(func() {
+									s.ptyExitedBanner(activeKey)
+								})
+							}
+						})
+					})
+					return
+				}
+
+				// Fallback: the line buffer's lines, as text.
 				sv := ui.ScrollView().Key("pty-viewport").Style(style.Width(style.Fill), style.Height(style.Fill))
 				var inner ui.Element
 				sv.Children(func() {
@@ -799,7 +902,12 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 							curErr := st.errForLocked(activeKey)
 							st.mu.Unlock()
 
-							lines := s.visiblePTYLines(activeKey, curSess, 300)
+							// The lines as a reader wants them: without the markers
+							// of the agent's commands (termhost.Session.Exec).
+							var lines []string
+							if curSess != nil {
+								lines = curSess.ReadScreen(300)
+							}
 							if curErr != "" {
 								ui.Text(s.tr("终端启动失败：", "PTY failed to start: ")+curErr).Style(
 									style.Font(mono), style.FontSize(11.5), style.TextColor(theme.ErrFg),
@@ -823,22 +931,7 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 								}
 							}
 							if curSess != nil && !curSess.Running() {
-								ui.Row().Key("pty-exited-banner").Style(
-									style.Margin(6, 0, 0, 0), style.Padding(6, 10), style.Radius(8), style.Gap(8),
-									style.Align(style.Center), style.Background(theme.SurfaceLow),
-								).Children(func() {
-									ui.Text(s.tr("进程已结束（可点击重启打开新 Shell）", "Shell process exited")).Style(
-										style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1),
-									)
-									ui.Box().Key("pty-exited-restart").Style(
-										style.Padding(3, 10), style.Radius(999), style.Background(accent.Primary),
-										style.Cursor(style.CursorPointer), style.NoShrink(true),
-									).Role(ui.RoleButton).Label(s.tr("重新启动终端", "Restart Shell")).Children(func() {
-										ui.Text(s.tr("重启", "Restart")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnPrimary))
-									}).OnClick(func() {
-										_, _ = s.restartSessionPTY(activeKey, "")
-									})
-								})
+								s.ptyExitedBanner(activeKey)
 							}
 						})
 					})
@@ -934,4 +1027,220 @@ func (s *Shell) consolePTYTerminalDrawer(height float32, traceLogsView func()) {
 			})
 		})
 	})
+}
+
+// ptyExitedBanner tells that the tab's shell has exited, with the button
+// that starts a new one: a shell that exits is never restarted by itself.
+func (s *Shell) ptyExitedBanner(tabKey string) {
+	accent := s.consoleAccent()
+	ui.Row().Key("pty-exited-banner").Style(
+		style.Margin(6, 0, 0, 0), style.Padding(6, 10), style.Radius(8), style.Gap(8),
+		style.Align(style.Center), style.Background(theme.SurfaceLow),
+	).Children(func() {
+		ui.Text(s.tr("进程已结束（可点击重启打开新 Shell）", "Shell process exited")).Style(
+			style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1),
+		)
+		ui.Box().Key("pty-exited-restart").Style(
+			style.Padding(3, 10), style.Radius(999), style.Background(accent.Primary),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(s.tr("重新启动终端", "Restart Shell")).Children(func() {
+			ui.Text(s.tr("重启", "Restart")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(accent.OnPrimary))
+		}).OnClick(func() {
+			_, _ = s.restartSessionPTY(tabKey, "")
+		})
+	})
+}
+
+// ptyFindBar is the compact find row over a Ghostty terminal: typing
+// searches the screen and the scrollback (terminal.Terminal.Search), Enter
+// and ↑ go to the match before (SearchNext, toward older output),
+// Shift+Enter and ↓ to the one after (SearchPrevious), and Escape or ×
+// ends the search (EndSearch). The count comes from the terminal's
+// OnSearch, through st.findInfo.
+func (s *Shell) ptyFindBar(tabKey string, term *terminal.Terminal) {
+	st := ptyExt(s)
+	closeFind := func() {
+		s.closePTYFind(tabKey)
+		s.invalidate()
+	}
+	ui.Row().Key("pty-find-bar").Style(
+		style.Height(30), style.Padding(4, 10, 0, 10), style.Gap(6),
+		style.Align(style.Center), style.NoShrink(true),
+	).Children(func() {
+		ui.Row().Key("pty-find-wrap").Style(
+			style.Grow(1), style.MinWidth(0), style.Height(24),
+			style.Padding(0, 8), style.Gap(6), style.Align(style.Center),
+			style.Radius(8), style.Background(theme.SurfaceLowest),
+			style.BorderWidth(1), style.BorderColor(theme.Outline),
+		).Children(func() {
+			in := s.bindInput("pty:find", &st.findDraft, func(text string) {
+				// An empty text ends the search and its highlights.
+				term.Search(text)
+			})
+			in.
+				Placeholder(s.tr("在终端中查找…", "Find in terminal…")).
+				OnTextKey(func(k ui.TextKey) bool {
+					switch {
+					case k.Key == ui.KeyEnter && k.Mods == 0:
+						term.SearchNext()
+						return true
+					case k.Key == ui.KeyEnter && k.Mods == ui.Shift:
+						term.SearchPrevious()
+						return true
+					case k.Key == ui.KeyEscape:
+						closeFind()
+						return true
+					}
+					return false
+				}).
+				Key("pty-find-in-"+tabKey).
+				Style(
+					style.Grow(1), style.MinWidth(0),
+					style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink),
+					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0, 2),
+				)
+			in.AutoFocus()
+			ui.Dynamic(func() {
+				if info := st.findInfo.Get(); info != "" {
+					ui.Text(info).Key("pty-find-count").Style(
+						style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3),
+						style.SingleLine(true), style.NoShrink(true),
+					)
+				}
+			})
+		})
+		findAct := func(key, glyph, label string, onClick func()) {
+			ui.Box().Key(key).Style(
+				style.Width(22), style.Height(22), style.Radius(999),
+				style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
+				ui.Text(glyph).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+			}).OnClick(onClick)
+		}
+		findAct("pty-find-prev", "↑", s.tr("上一个匹配", "Previous match"), term.SearchNext)
+		findAct("pty-find-next", "↓", s.tr("下一个匹配", "Next match"), term.SearchPrevious)
+		findAct("pty-find-close", "×", s.tr("关闭查找", "Close find"), closeFind)
+	})
+}
+
+// ---- the shared terminal of the MCP tools ----
+
+// ptyAgentTerminal runs the agent's terminal_exec and terminal_read in the
+// drawer's own tabs, so the user watches the commands run and both type
+// into one shell. Its methods run on MCP goroutines: they touch the
+// drawer's state under its lock, and shell state on the main thread only.
+type ptyAgentTerminal struct{ s *Shell }
+
+var _ mcpserver.TerminalExecutor = ptyAgentTerminal{}
+
+// TerminalExecutor returns the shared sidebar terminal for the MCP terminal
+// tools: pass it to mcpserver.Server.RegisterTerminalTools.
+func (s *Shell) TerminalExecutor() mcpserver.TerminalExecutor { return ptyAgentTerminal{s} }
+
+// agentPTYTab returns the active terminal tab of a workbench session, and
+// its session if it has one: the session the drawer showed last when
+// sessionID is empty.
+func (s *Shell) agentPTYTab(sessionID string) (id, tabKey string, sess *termhost.Session) {
+	st := ptyExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	id = strings.TrimSpace(sessionID)
+	if id == "" {
+		id = st.lastSessID
+	}
+	id = normalizePTYSessID(id)
+	_, tabKey = st.ensureTabsLocked(id)
+	return id, tabKey, st.sessions[tabKey]
+}
+
+// agentPTYWorkDir asks the main thread where a session's terminal starts:
+// "" when it cannot tell in time, which is the home directory.
+func (s *Shell) agentPTYWorkDir(ctx context.Context, sessID string) string {
+	got := make(chan string, 1)
+	s.onMainNoInv(func() {
+		if rec := s.sessionByID(sessID); rec != nil {
+			if wd := strings.TrimSpace(s.wbEffectiveWorkDir(rec)); wd != "" {
+				if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
+					got <- wd
+					return
+				}
+			}
+		}
+		got <- s.defaultPTYWorkDir()
+	})
+	select {
+	case dir := <-got:
+		return dir
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+	}
+	return ""
+}
+
+// revealPTYDrawer opens the terminal drawer on its live tab when the user
+// is in the session the agent runs a command for, so the command is seen.
+func (s *Shell) revealPTYDrawer(sessID string, spawned bool) {
+	s.onMainNoInv(func() {
+		if s.currentPTYSessID() != sessID {
+			return
+		}
+		st := ptyExt(s)
+		st.mu.Lock()
+		changed := spawned || st.activeTab != ptyTabLive
+		st.activeTab = ptyTabLive
+		st.mu.Unlock()
+		if !s.console.wbTermOpen {
+			s.console.wbTermOpen = true
+			changed = true
+		}
+		if changed {
+			s.invalidate()
+		}
+	})
+}
+
+func (a ptyAgentTerminal) TerminalExec(ctx context.Context, req mcpserver.TerminalExecRequest) (mcpserver.TerminalExecResult, error) {
+	s := a.s
+	id, tabKey, sess := s.agentPTYTab(req.SessionID)
+	spawned := false
+	if sess == nil || !sess.Running() {
+		// Running a command is as explicit as the Restart button: a tab
+		// whose shell has exited gets a new one.
+		dir := strings.TrimSpace(req.WorkDir)
+		if fi, err := os.Stat(dir); dir == "" || err != nil || !fi.IsDir() {
+			dir = s.agentPTYWorkDir(ctx, id)
+		}
+		var err error
+		if sess, err = s.spawnSessionPTY(tabKey, dir); err != nil {
+			return mcpserver.TerminalExecResult{ExitCode: -1}, err
+		}
+		spawned = true
+	}
+	s.revealPTYDrawer(id, spawned)
+	res, err := sess.Exec(ctx, req.Command, req.Timeout)
+	// The command may have changed the directory the header shows.
+	ptyExt(s).scheduleOutRev(s)
+	return mcpserver.TerminalExecResult{
+		Output:    res.Output,
+		ExitCode:  res.ExitCode,
+		TimedOut:  res.TimedOut,
+		Truncated: res.Truncated,
+		Cwd:       res.Dir,
+	}, err
+}
+
+func (a ptyAgentTerminal) TerminalRead(_ context.Context, req mcpserver.TerminalReadRequest) (mcpserver.TerminalScreen, error) {
+	// Reading starts nothing: a tab without a terminal reads as empty.
+	_, _, sess := a.s.agentPTYTab(req.SessionID)
+	if sess == nil {
+		return mcpserver.TerminalScreen{}, nil
+	}
+	return mcpserver.TerminalScreen{
+		Text:    strings.Join(sess.ReadScreen(req.MaxLines), "\n"),
+		Cwd:     sess.Dir(),
+		Running: sess.Running(),
+		Busy:    sess.Busy(),
+	}, nil
 }

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/hex"
@@ -51,7 +52,7 @@ func (a Actor) Name() string {
 
 // ChangeEvent is what Shared reports after a committed change, for the
 // WebSocket fan-out. Kind is "project" (files, header, lifecycle), "members",
-// "snapshots", "proposals" or "artifacts".
+// "snapshots", "proposals", "claims" or "artifacts".
 type ChangeEvent struct {
 	Kind      string
 	ProjectID string
@@ -74,6 +75,11 @@ type WriteResult struct {
 	Path   string `json:"path,omitempty"`
 	SHA256 string `json:"sha256"`
 	Seq    uint64 `json:"change_seq"`
+
+	// Merged is set when the file had changed since the caller read it and
+	// the server combined both changes. MergedContent is the file as saved.
+	Merged        bool   `json:"merged,omitempty"`
+	MergedContent string `json:"merged_content,omitempty"`
 }
 
 // ContentRequest is the body of PUT .../overview, /rules, /subpages/{name}
@@ -147,6 +153,56 @@ type ImportMeta struct {
 type ImportFile struct {
 	Path string
 	Data []byte
+}
+
+// WorkItemsResponse is the body of GET /v1/projects/{id}/claims.
+type WorkItemsResponse struct {
+	Items []WorkItem `json:"items"`
+}
+
+// WorkClaimRequest is the body of POST /v1/projects/{id}/claims.
+type WorkClaimRequest struct {
+	WorkItemInput
+	ThreadID     string `json:"thread_id,omitempty"`
+	LeaseSeconds int64  `json:"lease_seconds,omitempty"` // 0 = WorkLeaseDefault
+}
+
+// Lease is the requested lease, kept within what a claim can ask for.
+func (r WorkClaimRequest) Lease() time.Duration {
+	if r.LeaseSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(min(r.LeaseSeconds, int64(WorkLeaseMax/time.Second))) * time.Second
+}
+
+// WorkReleaseRequest is the body of POST /v1/projects/{id}/claims/{item}/release.
+type WorkReleaseRequest struct {
+	ThreadID   string `json:"thread_id,omitempty"`
+	NextStatus string `json:"next_status,omitempty"` // "open" (default) | "in_review" | "done"
+}
+
+// MemoryLogResponse is the body of GET /v1/projects/{id}/memory.
+type MemoryLogResponse struct {
+	Entries    []MemoryEntry    `json:"entries"`
+	Compaction MemoryCompaction `json:"compaction"`
+}
+
+// MemoryCompactRequest is the body of POST /v1/projects/{id}/memory/compact.
+type MemoryCompactRequest struct {
+	ThroughSeq uint64 `json:"through_seq"`
+	Summary    string `json:"summary"`
+}
+
+// WorkLog is the claim board and the memory log of Team Projects for one
+// member: *Team on a device, *MemberOverlay on the team server.
+type WorkLog interface {
+	WorkItems(ctx context.Context, id string) ([]WorkItem, error)
+	UpsertWorkItem(ctx context.Context, id string, in WorkItemInput) (WorkItem, error)
+	ClaimWorkItem(ctx context.Context, id string, req WorkClaimRequest) (ClaimResult, error)
+	ReleaseWorkItem(ctx context.Context, id, itemID string, req WorkReleaseRequest) (WorkItem, error)
+	MemoryLog(ctx context.Context, id string, afterSeq uint64) (MemoryLogResponse, error)
+	AppendMemory(ctx context.Context, id string, in MemoryEntryInput) (MemoryEntry, error)
+	CompactMemory(ctx context.Context, id string, req MemoryCompactRequest) error
 }
 
 // TeamProjectID reports whether id has the shape of a server project ID.

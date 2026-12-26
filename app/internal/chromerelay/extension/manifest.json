@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Agent Lite Relay",
+  "version": "1.0.0",
+  "description": "Lets Agent Lite on this computer work in tabs it opens itself, with your logged-in Chrome. It never touches your other tabs.",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "scripting", "storage", "tabs", "webNavigation"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "service_worker.js" },
+  "action": { "default_title": "Agent Lite Relay", "default_popup": "popup.html" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://127.0.0.1:* ws://127.0.0.1:*"
+  }
+}

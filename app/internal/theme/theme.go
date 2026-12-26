@@ -100,10 +100,20 @@ var (
 	InvBg    = style.Hex("#1A1C21")
 	InvFg    = style.Hex("#FFFFFF")
 
-	// Elevation shadows (only for composer & floating layers).
-	Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
-	Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
-	Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
+	// Elevation shadows (only for composer & floating layers). The light
+	// Paper skin is flat (Alma Flat Light Mode): no blurred drop shadow at
+	// all, a crisp hairline ring instead, so the 1px Outline border edges
+	// every floating layer. Dark skins keep compact tucked drops.
+	Elev1 = style.BoxShadow{}
+	Elev2 = flatRing
+	Elev3 = flatRing
+
+	// PopShadow is a floating menu, dropdown or popover's elevation and
+	// TipShadow a tooltip, toast or compact floating pill's: two compact
+	// layers each (a tucked drop with negative spread and a contact edge)
+	// instead of a wide 24-48px halo. Flat in the light Paper skin.
+	PopShadow = []style.BoxShadow{flatRing}
+	TipShadow = []style.BoxShadow{flatRing}
 
 	Tomato  = style.Hex("#B8563A") // V6 Terracotta
 	TomatoD = style.Hex("#9B4229")
@@ -205,6 +215,7 @@ func SetSkin(skin string) {
 		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -2, Color: style.RGBA(0, 0, 0, 0.35)}
 		Elev2 = style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.45)}
 		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(0, 0, 0, 0.60)}
+		PopShadow, TipShadow = compactShadows(true)
 
 		OkBg, OkFg = style.RGBA(52, 211, 153, 0.16), style.Hex("#7EE7B8")
 		RunBg, RunFg = style.RGBA(196, 179, 242, 0.18), style.Hex("#E0D5FA")
@@ -241,6 +252,7 @@ func SetSkin(skin string) {
 		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: -2, Color: style.RGBA(0, 0, 0, 0.32)}
 		Elev2 = style.BoxShadow{X: 0, Y: 10, Blur: 28, Spread: -8, Color: style.RGBA(0, 0, 0, 0.42)}
 		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(0, 0, 0, 0.55)}
+		PopShadow, TipShadow = compactShadows(true)
 
 		OkBg, OkFg = style.RGBA(52, 211, 153, 0.16), style.Hex("#86EBC0")
 		RunBg, RunFg = style.RGBA(196, 179, 242, 0.18), style.Hex("#E3D9FB")
@@ -276,6 +288,7 @@ func SetSkin(skin string) {
 		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
 		Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
 		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
+		PopShadow, TipShadow = compactShadows(false)
 
 		OkBg, OkFg = style.RGBA(221, 243, 228, 0.90), style.Hex("#1F6E3D")
 		RunBg, RunFg = style.RGBA(236, 231, 248, 0.90), style.Hex("#3F3166")
@@ -308,9 +321,10 @@ func SetSkin(skin string) {
 		InvFg = style.Hex("#FFFFFF")
 		Blue = style.Hex("#335CBD")
 		TomatoD = style.Hex("#B8563A")
-		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
-		Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
-		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
+		// Flat Light Mode: zero blurred drop shadows, the 1px border edges it.
+		Elev1 = style.BoxShadow{}
+		Elev2, Elev3 = flatRing, flatRing
+		PopShadow, TipShadow = []style.BoxShadow{flatRing}, []style.BoxShadow{flatRing}
 
 		OkBg, OkFg = style.Hex("#DDF3E4"), style.Hex("#1F6E3D")
 		RunBg, RunFg = style.Hex("#ECE7F8"), style.Hex("#3F3166")
@@ -393,29 +407,30 @@ func Shadow(e ui.Element) ui.Element {
 	if IsDark() {
 		return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 14, Blur: 30, Spread: -10, Color: style.RGBA(0, 0, 0, 0.55)}))
 	}
+	if FlatLight() {
+		return e.Style(style.Shadow(flatRing))
+	}
 	return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(20, 22, 30, 0.28)}))
 }
 
 // Mark draws the four-dot mark (tomato, sun, blue, mint). dot is a dot's
-// size. busy hops the dots and turns the mark; idle marks request zero frames.
+// size. busy breathes the dots' halos; idle marks request zero frames.
 func Mark(dot float32, busy bool, now time.Time) ui.Element {
 	return MarkGap(dot, max(2, dot*0.38), busy, now)
 }
 
-// MarkGap draws the four-dot mark with the given dot spacing. When busy, it
-// uses GPU-composited ui.Loop + ui.LivePose animations so callers NEVER trigger
-// view-tree rebuilds while streaming! Honors system ReduceMotion automatically.
+// MarkGap draws the four-dot mark with the given dot spacing. Busy, each
+// dot breathes: a halo of its own colour spreading out and back as a
+// shadow (Alma's activity-avatar-breathe), never a change of geometry, so
+// nothing around the mark moves. The breathe paints from each dot's own
+// Draw on the shared 30fps grid, so no caller rebuilds a view while
+// streaming; it holds its frame and asks for none while no Agent Lite
+// window has the focus (MotionActive), and under ReduceMotion it is still.
 func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
 	anim := busy && !ui.Current().Preferences().ReduceMotion
 	colors := [4]style.Color{style.Hex("#F09C82"), style.Hex("#E4BD73"), style.Hex("#8FAEE6"), style.Hex("#79C7CE")}
 	sz := dot*2 + gap
 	box := ui.Column().Style(style.Gap(gap), style.Width(sz), style.Height(sz))
-	if anim {
-		rot := ui.Loop(4400*time.Millisecond, ui.Linear)
-		box.Style(style.Origin(0.5, 0.5), ui.LivePose(func() style.Transform {
-			return style.Transform{Rotate: rot.Get() * 360}
-		}))
-	}
 	return box.Children(func() {
 		for r := range 2 {
 			ui.Row().Key(r).Style(style.Gap(gap)).Children(func() {
@@ -423,16 +438,209 @@ func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
 					i := r*2 + col
 					b := ui.Box().Key(col).Style(style.Width(dot), style.Height(dot), style.Radius(dot/2), style.Background(colors[i]))
 					if anim {
-						// Staggered period per dot gives organic breathing motion purely on GPU.
-						dur := time.Duration(920+i*140) * time.Millisecond
-						hop := ui.Loop(dur, ui.Bounce(ui.EaseInOut))
-						b.Style(style.Origin(0.5, 0.5), ui.LivePose(func() style.Transform {
-							sc := 0.62 + 0.38*hop.Get()
-							return style.Transform{Scale: sc}
-						}))
+						c, lag := colors[i], time.Duration(i)*BreathePeriod/4
+						b.Draw(func(p *ui.Painter, rc ui.Rect) {
+							now := p.Now()
+							t := float32((MotionRan(now)+lag)%BreathePeriod) / float32(BreathePeriod)
+							k, alpha := BreatheAt(t)
+							p.Shadow(rc, min(rc.W, rc.H)/2, 0, 0, 0, max(1, dot*0.5)*k, c.Alpha(alpha))
+							if MotionActive() {
+								p.RepaintAfter(LoopNext(now))
+							}
+						})
+						RepaintOnMotionChange(b)
 					}
 				}
 			})
+		}
+	})
+}
+
+// ==================== Alma Calm: hovers, compact shadows, the paused clock ====================
+
+// flatRing is Flat Light Mode's elevation: a hairline, no blur.
+var flatRing = style.BoxShadow{Spread: 1, Color: style.RGBA(26, 28, 33, 0.07)}
+
+// compactShadows returns the two-layer pop and tip shadows of a skin that
+// keeps drop shadows.
+func compactShadows(dark bool) (pop, tip []style.BoxShadow) {
+	if dark {
+		return []style.BoxShadow{
+				{X: 0, Y: 4, Blur: 12, Spread: -3, Color: style.RGBA(0, 0, 0, 0.28)},
+				{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(0, 0, 0, 0.16)},
+			}, []style.BoxShadow{
+				{X: 0, Y: 2, Blur: 6, Spread: -1, Color: style.RGBA(0, 0, 0, 0.25)},
+				{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(0, 0, 0, 0.18)},
+			}
+	}
+	return []style.BoxShadow{
+			{X: 0, Y: 4, Blur: 12, Spread: -3, Color: style.RGBA(20, 22, 30, 0.12)},
+			{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(20, 22, 30, 0.06)},
+		}, []style.BoxShadow{
+			{X: 0, Y: 2, Blur: 6, Spread: -1, Color: style.RGBA(20, 22, 30, 0.12)},
+			{X: 0, Y: 1, Blur: 2, Spread: 0, Color: style.RGBA(20, 22, 30, 0.06)},
+		}
+}
+
+// FlatLight reports whether the active skin is the flat light one (Paper):
+// no blurred drop shadows, floating layers edged by their 1px border.
+func FlatLight() bool { return Skin() == SkinPaper }
+
+// Chromatic is whether c is a colour rather than a grey: its channels
+// more than 24 apart.
+func Chromatic(c style.Color) bool {
+	hi := max(c.R, c.G, c.B)
+	lo := min(c.R, c.G, c.B)
+	return int(hi)-int(lo) > 24
+}
+
+// RowHover is a list row's hover wash: the foreground at 6% on a light
+// skin and 9% on a dark one. It is always neutral.
+func RowHover() style.Color {
+	if IsDark() {
+		return Ink.Alpha(0.09)
+	}
+	return Ink.Alpha(0.06)
+}
+
+// HoverFill is a ghost or outline control's hover surface: the skin's
+// SurfaceHigh while that is a grey, and the neutral wash otherwise, so a
+// hover never tints a control.
+func HoverFill() style.Color { return NeutralHover(SurfaceHigh) }
+
+// NeutralHover guards a hover colour: c while it is a grey, and RowHover's
+// neutral foreground wash when c is chromatic.
+func NeutralHover(c style.Color) style.Color {
+	if Chromatic(c) {
+		return RowHover()
+	}
+	return c
+}
+
+// neutralHoverFor is NeutralHover for an explicit skin (Resolve is pure).
+func neutralHoverFor(c style.Color, skin string) style.Color {
+	if !Chromatic(c) {
+		return c
+	}
+	if IsDarkSkin(skin) {
+		return style.Hex("#F2F3F7").Alpha(0.09)
+	}
+	return style.Hex("#1A1C21").Alpha(0.06)
+}
+
+// PausedClock is the run time of an endless animation that pauses while
+// the app is behind another: it counts only the time it ran, so the
+// animation holds its frame in the background and goes on from that frame
+// on focus (CSS's animation-play-state: paused). ran is what it ran before
+// at, the moment it last resumed; at is zero while it is paused.
+type PausedClock struct {
+	ran time.Duration
+	at  time.Time
+}
+
+// Advance moves the clock to now, running or paused, and returns how long
+// the animation has run.
+func (c *PausedClock) Advance(now time.Time, running bool) time.Duration {
+	switch {
+	case running && c.at.IsZero():
+		c.at = now // resumed
+	case !running && !c.at.IsZero():
+		c.ran += max(now.Sub(c.at), 0) // paused: bank the run
+		c.at = time.Time{}
+	}
+	return c.Ran(now)
+}
+
+// Ran is how long the animation has run by now, without moving the clock.
+func (c *PausedClock) Ran(now time.Time) time.Duration {
+	if c.at.IsZero() {
+		return c.ran
+	}
+	return c.ran + max(now.Sub(c.at), 0)
+}
+
+// Running reports whether the clock is counting.
+func (c *PausedClock) Running() bool { return !c.at.IsZero() }
+
+// The endless decorations' shared timing: one 30fps wall-clock grid and
+// one 2s period, so every shimmer and breathe in every window moves in
+// the same frames.
+const (
+	LoopFPS       = 30
+	ShimmerPeriod = 2 * time.Second
+	BreathePeriod = 2 * time.Second
+)
+
+// LoopNext is how long from now until the next frame of the shared grid.
+func LoopNext(now time.Time) time.Duration {
+	tick := time.Second / LoopFPS
+	return tick - time.Duration(now.UnixNano()%int64(tick))
+}
+
+// ShimmerAt is a shimmer's sweep at now (0-1, linear), on the shared
+// wall-clock phase: every label sweeps together.
+func ShimmerAt(now time.Time) float32 {
+	return float32(now.UnixNano()%int64(ShimmerPeriod)) / float32(ShimmerPeriod)
+}
+
+var breatheEase = ui.CubicBezier(.42, 0, .58, 1)
+
+// BreatheAt is a breathing halo at linear progress t (0-1): k, how far
+// the halo has spread (0 → 1 → 0, eased), and its alpha (.35 → .12 → .35).
+func BreatheAt(t float32) (k, alpha float32) {
+	k = t * 2
+	if k > 1 {
+		k = 2 - k
+	}
+	k = breatheEase(max(0, min(1, k)))
+	return k, .35 + (.12-.35)*k
+}
+
+var (
+	motionMu    sync.Mutex
+	motionOn    = true
+	motionClock = PausedClock{at: time.Now()}
+	motionSig   = ui.NewSignal(true)
+)
+
+// SetMotionActive tells the decorations whether any Agent Lite window has
+// the focus. While none has, the endless ones (the mark's breathe, the
+// status shimmer, the composer ring) hold their frame and ask for no
+// frames at all. Call it on the main thread as the focus changes.
+func SetMotionActive(on bool) {
+	motionMu.Lock()
+	changed := motionOn != on
+	motionOn = on
+	motionClock.Advance(time.Now(), on)
+	motionMu.Unlock()
+	if changed {
+		motionSig.Set(on)
+	}
+}
+
+// MotionActive reports whether the endless decorations run.
+func MotionActive() bool {
+	motionMu.Lock()
+	defer motionMu.Unlock()
+	return motionOn
+}
+
+// MotionRan is how long the endless decorations have run by now: the time
+// with an Agent Lite window focused only.
+func MotionRan(now time.Time) time.Duration {
+	motionMu.Lock()
+	defer motionMu.Unlock()
+	return motionClock.Ran(now)
+}
+
+// RepaintOnMotionChange paints e again when the decorations pause or
+// resume, so a drawing that stopped asking for frames starts again on
+// focus. Call it while building e.
+func RepaintOnMotionChange(e ui.Element) {
+	ui.Effect(func() {
+		_ = motionSig.Get()
+		if e.Valid() {
+			e.Repaint()
 		}
 	})
 }

@@ -3,8 +3,8 @@ package shell
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,7 +14,6 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/capability"
 	"agentlite/internal/memory"
-	"agentlite/internal/worktree"
 )
 
 const (
@@ -144,16 +143,29 @@ type sessionsState struct {
 	lastCompactAt   time.Time
 	compactionQueue []queuedPrompt
 	compactFlushGen uint64
+
+	// Side chat deletion confirmation (main thread only): deleteArmed holds
+	// when a risky worktree session's delete button was armed; deleteChecking
+	// marks sessions whose worktree risk check is in flight.
+	deleteArmed    map[string]time.Time
+	deleteChecking map[string]bool
+
+	// Missing-worktree notices already shown (any goroutine; guarded).
+	missingWTMu      sync.Mutex
+	missingWTNoticed map[string]bool
+
+	// loadErr is set when sessions.json existed but could not be read or
+	// parsed (PM-475). While set, saveSessions refuses to overwrite the file
+	// with the near-empty in-memory list; loadBackup is the copy made aside.
+	loadErr    error
+	loadBackup string
 }
 
 func (s *Shell) initSessions() {
 	s.sess.cache = map[string]*cachedChatState{}
 	now := s.data.Now()
 	if s.dir != nil {
-		var disk sessionsDisk
-		if err := s.dir.Load("sessions.json", &disk); err == nil {
-			s.sess.records = disk.Sessions
-		}
+		s.loadSessionsDisk(now)
 	}
 	mainIdx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == mainSessionID })
 	if mainIdx < 0 {
@@ -171,14 +183,51 @@ func (s *Shell) initSessions() {
 	s.sess.activeID = mainSessionID
 }
 
+// loadSessionsDisk reads sessions.json into s.sess.records. store.Dir.Load
+// already treats a missing file (fs.ErrNotExist) as empty; any other read or
+// JSON error means the file holds the user's sessions in a form we cannot
+// read, so it is copied aside and saving stays blocked (see saveSessions)
+// until a later load succeeds or resetSessionsLoadGuard is called.
+func (s *Shell) loadSessionsDisk(now time.Time) {
+	var disk sessionsDisk
+	err := s.dir.Load("sessions.json", &disk)
+	if err == nil {
+		s.sess.records = disk.Sessions
+		s.sess.loadErr, s.sess.loadBackup = nil, ""
+		return
+	}
+	s.sess.loadErr = err
+	backup, berr := backupCorruptSessionsFile(s.dir.Path(), now)
+	if berr != nil {
+		log.Printf("sessions: sessions.json unreadable (%v); backup copy failed: %v; saving is blocked to keep the original", err, berr)
+		s.toast(s.tr("会话列表 sessions.json 读取失败，已停止写入以保护原文件", "sessions.json could not be read; saving is paused to protect the original file"))
+		return
+	}
+	s.sess.loadBackup = backup
+	log.Printf("sessions: sessions.json unreadable (%v); copied to %s; saving is blocked until it loads or is reset", err, backup)
+	s.toast(fmt.Sprintf(s.tr("会话列表 sessions.json 读取失败，已备份到 %s，并停止写入以保护原文件", "sessions.json could not be read; backed up to %s and saving is paused to protect it"), filepath.Base(backup)))
+}
+
+// resetSessionsLoadGuard lets saves overwrite sessions.json again after a
+// failed load (explicit user reset; the original stays in the .corrupt copy).
+func (s *Shell) resetSessionsLoadGuard() {
+	s.sess.loadErr, s.sess.loadBackup = nil, ""
+}
+
 func (s *Shell) saveSessions() {
 	if s.dir == nil {
 		return
 	}
-	_ = s.dir.Save("sessions.json", sessionsDisk{
+	if s.sess.loadErr != nil {
+		log.Printf("sessions: not saving sessions.json: the existing file failed to load (%v)", s.sess.loadErr)
+		return
+	}
+	if err := s.dir.Save("sessions.json", sessionsDisk{
 		ActiveID: s.sess.activeID,
 		Sessions: s.sess.records,
-	})
+	}); err != nil {
+		log.Printf("sessions: save sessions.json: %v", err)
+	}
 }
 
 func (s *Shell) isMainSession() bool {
@@ -225,6 +274,12 @@ func (s *Shell) sessionByID(id string) *SessionRecord {
 // 3) persisted workbench custom directory (bizWorkbenchDir) if set and exists,
 // 4) the session's isolated directory (<workspace>/sessions/<id>/),
 // 5) s.mem.Root() fallback if SessionDir cannot be created.
+//
+// Fail closed: when rec.WorktreePath is set but missing on disk, steps 2, 3
+// and 5 are skipped. WorkDir is usually the very checkout the worktree was
+// isolating from, so falling back to it would run the session's tools in the
+// main repository. The session gets only its own sessions/<id> directory (or
+// "" if that cannot be created) and the user is told the worktree is gone.
 func (s *Shell) ActiveWorkDir(rec *SessionRecord) string {
 	sessID := mainSessionID
 	if rec != nil {
@@ -235,6 +290,15 @@ func (s *Shell) ActiveWorkDir(rec *SessionRecord) string {
 			if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
 				return wt
 			}
+			if s != nil {
+				s.noteMissingWorktree(sessID, wt)
+				if s.mem != nil {
+					if sd, err := s.mem.SessionDir(sessID); err == nil && strings.TrimSpace(sd) != "" {
+						return sd
+					}
+				}
+			}
+			return ""
 		}
 		if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
 			if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
@@ -308,6 +372,9 @@ func (s *Shell) explicitBoundWorkDir(rec *SessionRecord) string {
 		if fi, err := os.Stat(wt); err == nil && fi.IsDir() {
 			return wt
 		}
+		// Missing worktree: fail closed, never hand out the main checkout
+		// (rec.WorkDir) in its place. See ActiveWorkDir.
+		return ""
 	}
 	if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
 		if fi, err := os.Stat(wd); err == nil && fi.IsDir() {
@@ -1304,6 +1371,15 @@ func (s *Shell) chatScopePrefixFor(sessionID string) string {
 		wtBranch = strings.TrimSpace(rec.WorktreeBranch)
 		workDir = strings.TrimSpace(rec.WorkDir)
 	}
+	wtTag := ""
+	if wtPath != "" {
+		wtTag = fmt.Sprintf("[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
+		if fi, err := os.Stat(wtPath); err != nil || !fi.IsDir() {
+			// Fail closed (see ActiveWorkDir): tell the agent the isolated
+			// checkout is gone so it does not reach for the main repository.
+			wtTag = fmt.Sprintf("[worktree: path=%s branch=%s missing=true — isolated worktree is gone; tools are confined to session_dir; never edit the main repository instead]\n", wtPath, wtBranch)
+		}
+	}
 
 	var scopeSentPtr *bool
 	var mountedSigPtr, worktreeSigPtr *string
@@ -1370,7 +1446,7 @@ func (s *Shell) chatScopePrefixFor(sessionID string) string {
 				fmt.Fprintf(&sb, "delta: true | session_id: %s | kind: %s\n", sessID, kind)
 				if wtChanged {
 					if wtPath != "" {
-						fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
+						sb.WriteString(wtTag)
 					} else if workDir != "" {
 						fmt.Fprintf(&sb, "[work_dir: %s]\n", workDir)
 					} else if sessDir != "" {
@@ -1401,7 +1477,7 @@ func (s *Shell) chatScopePrefixFor(sessionID string) string {
 				fmt.Fprintf(&sb, "permission_mode: %s\n", s.wbPermissionMode(rec))
 			}
 			if wtPath != "" {
-				fmt.Fprintf(&sb, "[worktree: path=%s branch=%s]\n", wtPath, wtBranch)
+				sb.WriteString(wtTag)
 			} else if workDir != "" {
 				fmt.Fprintf(&sb, "[work_dir: %s]\n", workDir)
 			} else if sessDir != "" {
@@ -1509,7 +1585,16 @@ func (s *Shell) recordSessionActivityFor(sessionID string, isUser bool, text str
 		if isUser {
 			roleStr = "user"
 		}
-		_, _ = s.sessDB.RecordMessage(memory.SessionLogEntry{
+		// Assistant turns are recorded at TurnDone, when the session leaf is
+		// the turn's final entry; a user message's own entry isn't known yet.
+		entryID := ""
+		if !isUser {
+			// existingSessionBackend never spawns a runtime just to read an ID.
+			if tc, ok := s.existingSessionBackend(sessionID).(agent.SessionTreeController); ok {
+				entryID = tc.CurrentLeafEntryID()
+			}
+		}
+		if _, err := s.sessDB.RecordMessage(memory.SessionLogEntry{
 			SessionID:     rec.ID,
 			SessionKind:   rec.Kind,
 			SessionTitle:  rec.Title,
@@ -1518,7 +1603,10 @@ func (s *Shell) recordSessionActivityFor(sessionID string, isUser bool, text str
 			Role:          roleStr,
 			Content:       text,
 			CreatedAt:     rec.UpdatedAt,
-		})
+			EntryID:       entryID,
+		}); err != nil {
+			log.Printf("sessions: record %s message for %s in state.db: %v", roleStr, rec.ID, err)
+		}
 		if !isUser && rec.ID == mainSessionID {
 			s.maybeAutoDreamAsync()
 		}
@@ -1913,16 +2001,45 @@ func (s *Shell) switchSession(id string) {
 // Unbound side chats NEVER precipitate into any Project; bound side chats with
 // >= 4 turns may quietly distill takeaways into their mounted Project.
 func (s *Shell) deleteSideChat(id string) {
+	s.deleteSideChatResult(id)
+}
+
+// deleteSideChatResult deletes id and returns the notice shown to the user
+// and whether the session was deleted. A session whose worktree cannot be
+// backed up is NOT deleted (the worktree and the record are kept and the
+// notice says why). Main thread only.
+func (s *Shell) deleteSideChatResult(id string) (string, bool) {
 	if id == "" || id == mainSessionID {
-		return
+		return "", false
 	}
 	idx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == id })
 	if idx < 0 {
-		return
+		return "", false
 	}
 	rec := s.sess.records[idx]
 	mounts := normalizedMounts(&rec)
 	transcript := s.collectSessionTranscript(id, rec)
+
+	// The worktree goes first: if its work cannot be backed up, nothing else
+	// about the session is torn down.
+	s.closeSessionRuntime(id)
+	wtNote := ""
+	if strings.TrimSpace(rec.WorktreePath) != "" {
+		cleanup, err := s.cleanupSessionWorktree(rec)
+		if err != nil {
+			msg := fmt.Sprintf(s.tr("未删除旁聊：worktree 备份失败，已保留 %s（%v）", "Side chat not deleted: worktree backup failed, kept %s (%v)"), rec.WorktreePath, err)
+			log.Printf("sessions: %s", msg)
+			s.notifyWorkspaceCard(msg)
+			if s.IsConsoleVisible() {
+				s.consoleToast(msg)
+			}
+			s.invalidate()
+			return msg, false
+		}
+		wtNote = cleanup.describe(s)
+	}
+	delete(s.sess.deleteArmed, id)
+
 	if isSyncedRec(&rec) {
 		s.deleteSyncedThread(rec.ServerID)
 		transcript = "" // a synced thread's words are not copied into project notes
@@ -1995,10 +2112,6 @@ func (s *Shell) deleteSideChat(id string) {
 		}(rec, transcript, boundSlug)
 	}
 
-	s.closeSessionRuntime(id)
-	if wtPath := strings.TrimSpace(rec.WorktreePath); wtPath != "" {
-		s.cleanupSessionWorktree(rec)
-	}
 	wasActive := s.sess.activeID == id
 	if wasActive {
 		s.switchSession(mainSessionID)
@@ -2033,51 +2146,13 @@ func (s *Shell) deleteSideChat(id string) {
 		_, _ = s.sessDB.DeleteSession(id)
 	}
 	s.saveSessions()
-	s.notifyWorkspaceCard(s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)"))
+	msg := s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)")
+	if wtNote != "" {
+		msg += s.tr("；", "; ") + wtNote
+	}
+	s.notifyWorkspaceCard(msg)
 	s.invalidate()
-}
-
-func (s *Shell) cleanupSessionWorktree(rec SessionRecord) {
-	wtPath := strings.TrimSpace(rec.WorktreePath)
-	if wtPath == "" {
-		return
-	}
-	base := ""
-	if strings.TrimSpace(s.agentDir) != "" {
-		base = filepath.Join(s.agentDir, "worktrees")
-	}
-	mgr := worktree.NewManager(base, worktree.DefaultMaxWorktrees)
-	var repoCandidates []string
-	if wd := strings.TrimSpace(rec.WorkDir); wd != "" {
-		repoCandidates = append(repoCandidates, wd)
-	}
-	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
-		for _, pid := range normalizedMounts(&rec) {
-			repoCandidates = append(repoCandidates, filepath.Join(s.mem.Root(), "projects", pid))
-		}
-		repoCandidates = append(repoCandidates, s.mem.Root())
-	}
-	repoCandidates = append(repoCandidates, wtPath)
-
-	repoDir := ""
-	for _, cand := range repoCandidates {
-		if cand == "" {
-			continue
-		}
-		if out, err := exec.Command("git", "-C", cand, "rev-parse", "--show-toplevel").Output(); err == nil {
-			if top := strings.TrimSpace(string(out)); top != "" {
-				repoDir = top
-				break
-			}
-		}
-	}
-	if repoDir == "" {
-		repoDir = wtPath
-	}
-	_, _ = mgr.RemoveWithBackup(repoDir, wtPath)
-	if br := strings.TrimSpace(rec.WorktreeBranch); strings.HasPrefix(br, "agentlite/") {
-		_ = exec.Command("git", "-C", repoDir, "branch", "-D", br).Run()
-	}
+	return msg, true
 }
 
 func (s *Shell) notifyWorkspaceCard(msg string) {

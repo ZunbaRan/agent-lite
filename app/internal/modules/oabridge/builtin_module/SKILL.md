@@ -8,24 +8,26 @@ description: >-
   `design-system` (pure-Go `tokens.json` -> `tokens.css` compiler + WCAG 2.1 AA/AAA palette studio),
   `slides` (1920x1080 16:9 presentation decks with native pure-Go `.pptx` PowerPoint export via
   `slides_export`), `sheets` (pure-Go `.xlsx` & 85+ Excel formula workbook backed directly by canonical
-  `workbook.xlsx` + 120-FPS Canvas 2D grid & SVG charts), `whiteboard` (infinite vector SVG board with
-  magnetic arrows), and `verify` (side-by-side design-vs-build acceptance viewer).
+  `workbook.xlsx` + 120-FPS Canvas 2D grid & SVG charts), `canvas` (Velvet infinite freeform canvas with
+  4-edge/diamond magnetic ports, declarative `canvas_layout` / `canvas_briefing` / `canvas_timeline` &
+  `canvas_lint` auto-grouping/healing), `whiteboard` (infinite vector SVG board with magnetic arrows),
+  and `verify` (side-by-side design-vs-build acceptance viewer).
 ---
 
-# Design & Office Studio (`artifact_studio` v2.1)
+# Design & Office Studio (`artifact_studio` v2.2)
 
 Agent Lite ships a 100% self-owned, clean-room, zero-Node, pure-Go (`CGO_ENABLED=0`) **Design & Office Studio** extension runtime (`artifact-studio`).
 
 > **Dual-Layer Boundary Rule (Single File vs. Studio Project)**:
 > - **Ordinary single files** (`README.md`, single `.md` reports/notes, existing `.docx`/`.xlsx`/`.pptx`/`.pdf`, code, single `.html` snippets) belong to Agent Lite's built-in base layer (`Artifacts v2` + standard file tools + `artifact_manage` / `artifact_comment`). Do **NOT** wrap ordinary single `.md` files in `artifact_studio` unless the user explicitly wants an interactive multi-tab cloud document, Track-Changes redline review (`修订建议` accept/reject), or intranet LAN multiplayer co-editing (`/s/<token>`).
-> - **Interactive Studio projects** (`docs`, `design`, `design-system`, `slides`, `sheets`, `whiteboard`, `verify`) use `artifact_studio` when the user asks for live Web canvas authoring, clickable UI prototypes, design systems, slide decks, formula workbooks, whiteboards, build verification, or collaborative multi-tab cloud documents.
+> - **Interactive Studio projects** (`docs`, `design`, `design-system`, `slides`, `sheets`, `canvas`, `whiteboard`, `verify`) use `artifact_studio` when the user asks for live Web canvas authoring, clickable UI prototypes, design systems, slide decks, formula workbooks, architecture/case relationship diagrams, whiteboards, build verification, or collaborative multi-tab cloud documents.
 
 ---
 
 ## 1. Quick Start Workflow
 
 1. **Create or open an artifact folder** inside the session/project workspace using `artifact_studio`:
-   - `action: "create"`, `type: "docs" | "design" | "design-system" | "slides" | "sheets" | "whiteboard" | "verify"`, `title: "<Descriptive Title>"`, optional `folder: "<relative-or-abs-dir>"`.
+   - `action: "create"`, `type: "docs" | "design" | "design-system" | "slides" | "sheets" | "canvas" | "whiteboard" | "verify"`, `title: "<Descriptive Title>"`, optional `folder: "<relative-or-abs-dir>"`.
    - Returns `{ id, type, root, view_url }`. Workboard opens the live interactive editor in the right split pane automatically.
 2. **Author or update content**:
    - **`docs`**: canonical storage is `<root>/project/doc.json` + standard Markdown files at `<root>/project/pages/<tab>.md`. Read via `{ action: "doc_read", root }`, write tabs via `{ action: "doc_write", root, tab_id: "main", tab_title: "正文", content: "# ..." }` (or edit `<root>/project/pages/*.md` directly), propose non-destructive Track-Changes redline cards via `{ action: "doc_suggest", root, tab_id: "main", anchor: "...", original: "...", replacement: "...", rationale: "..." }`, and export Word/Markdown via `{ action: "doc_export", root, format: "docx" | "md" }`.
@@ -33,6 +35,7 @@ Agent Lite ships a 100% self-owned, clean-room, zero-Node, pure-Go (`CGO_ENABLED
    - **`design-system`**: write `<root>/project/tokens.json` & `README.md`, then run `{ action: "generate", root }` to compile `tokens.css`, `manifest.json`, and `api/*.md` in pure Go.
    - **`slides`**: write `<root>/project/deck.json`, `deck.css`, and `slides/<id>.html`, validate via `{ action: "check", root }`, and export a native widescreen `16:9` PowerPoint `.pptx` file via `{ action: "slides_export", root }`!
    - **`sheets`**: canonical storage is `<root>/workbook.xlsx` + `<root>/sheet/sheet.json` (100% pure-Go OOXML `.xlsx` & 85+ formula evaluator). Read via `{ action: "sheet_read", root }`, edit via `{ action: "sheet_update", root, payload: { kind: "applyEdits", base: <revision>, edits: [...] } }`, and export `.xlsx` or `.csv` via `{ action: "sheet_export", root, format: "xlsx" | "csv" }`.
+   - **`canvas` (Velvet Infinite Canvas — Preferred for Flowcharts, Entity Relationship Graphs & Timelines)**: inspect semantic overview via `{ action: "canvas_summary", root }`, generate clean auto-routed diagrams via `{ action: "canvas_layout" | "canvas_briefing" | "canvas_timeline", root, payload: {...}, replace: true }`, or mutate raw `db/elements/<id>` via `db_read` / `db_write` followed by `{ action: "canvas_lint", root, auto_fix: true }` to auto-group composite cards and snap arrow ports.
    - **`whiteboard`**: read via `{ action: "db_read", root }` and mutate nodes/arrows via `{ action: "db_write", root, writes: [{ op: "set" | "update" | "delete", path: "elements/<id>" | "board/meta", data / patch }] }`.
    - **`verify`**: write `<root>/project/verify.json` pairing `spec` vs `build` with `checks` and `evidence`, then validate via `{ action: "check", root }`.
 3. **Upload local images/fonts/videos**:
@@ -199,3 +202,8 @@ Audit every `design` and `slides` screen through 5 lenses before finishing:
 - Write/add Markdown tab: `{ "action": "doc_write", "root": "<root>", "tab_id": "main", "tab_title": "总体方案", "content": "# 总体方案\n..." }`
 - Propose Track-Changes redline suggestion: `{ "action": "doc_suggest", "root": "<root>", "tab_id": "main", "anchor": "...", "original": "...", "replacement": "...", "rationale": "..." }`
 - Export Word `.docx` or `.md`: `{ "action": "doc_export", "root": "<root>", "format": "docx", "tab_id": "", "file": "" }`
+
+### 3.8 `canvas` (Velvet Infinite Canvas: `canvas_layout` / `canvas_briefing` / `canvas_timeline` / `canvas_lint`)
+- Topological flowchart / architecture graph:
+  `{ "action": "canvas_layout", "root": "<root>", "replace": true, "payload": { "title": "系统拓扑", "direction": "LR", "nodes": [{ "id": "gw", "label": "API 网关", "color": "blue" }, { "id": "auth", "label": "鉴权分支", "kind": "diamond", "color": "violet" }], "edges": [{ "from": "gw", "to": "auth", "label": "HTTPS", "routing": "curved" }] } }`
+- Executive / case entity-card briefing (`canvas_briefing`) & chronological timeline (`canvas_timeline`): pass declarative `payload` object; after any manual `db_write` on `elements/<id>`, run `{ "action": "canvas_lint", "root": "<root>", "auto_fix": true }`.

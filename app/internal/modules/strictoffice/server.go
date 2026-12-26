@@ -21,6 +21,7 @@ import (
 
 	"agentlite/internal/lanhub"
 	"agentlite/internal/modules/oabridge"
+	"agentlite/internal/originguard"
 )
 
 const (
@@ -1209,6 +1210,7 @@ type Server struct {
 	bridge       *AgentBridge
 	svc          *Service
 	mux          *http.ServeMux
+	handler      http.Handler // mux behind the local API shield (originguard)
 	loopLn       net.Listener
 	loopSrv      *http.Server
 	loopPort     int
@@ -1248,8 +1250,18 @@ func NewServer(workspaceDir string, officeDist string, onWake func(oabridge.Wake
 	}
 	bridge.SetWakeHandler(onWake, s.sessionForFile)
 	s.registerMuxRoutes()
+	s.handler = guardHandler(s.mux)
 	store.StartWatchLoop(s.watchStop)
 	return s, nil
+}
+
+// guardHandler puts the loopback and LAN listeners behind originguard: the
+// Host must be local (no DNS rebinding) and browser requests must come from
+// the listener's own origin (no drive-by CSRF or foreign WebSockets into
+// /rooms/<id>/ws). The office SPA, LAN viewers' browsers (same origin) and
+// non-browser agent adapters (no Origin) keep working.
+func guardHandler(next http.Handler) http.Handler {
+	return originguard.Middleware(originguard.Config{}, next)
 }
 
 func (s *Server) registerMuxRoutes() {
@@ -1323,7 +1335,7 @@ func (s *Server) ensureLoopbackListener() (string, error) {
 	s.loopLn = ln
 	s.loopPort = ln.Addr().(*net.TCPAddr).Port
 	s.loopSrv = &http.Server{
-		Handler:           s.mux,
+		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func(srv *http.Server, l net.Listener) {
@@ -1346,7 +1358,7 @@ func (s *Server) ensureLANListener() (string, string, int) {
 	s.lanLn = ln
 	s.lanPort = ln.Addr().(*net.TCPAddr).Port
 	s.lanSrv = &http.Server{
-		Handler:           s.mux,
+		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func(srv *http.Server, l net.Listener) {

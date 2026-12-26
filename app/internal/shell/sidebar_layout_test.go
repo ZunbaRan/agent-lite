@@ -203,3 +203,169 @@ func TestErrorNoticePutsRetryBeforeTheText(t *testing.T) {
 		t.Fatalf("not on one line: %+v %+v", btn, txt)
 	}
 }
+
+func TestSidebarFullPillClickHitTargets(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+
+	wbLoose := e.s.StartWorkbenchSession("Cloud Project 协同")
+	wbGrouped := e.s.StartWorkbenchSession("Complex QA", "/projects/complex")
+	now := e.data.Now()
+	childID := "wb-child-smoke"
+	e.s.sess.records = append(e.s.sess.records, SessionRecord{
+		ID:           childID,
+		Kind:         "workbench",
+		Title:        "父子线程冒烟测试",
+		ParentID:     wbGrouped.ID,
+		RelationKind: "delegated",
+		WorkDir:      "/projects/complex",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	*e.now = e.now.Add(time.Second)
+	e.s.startSideChat("QA1216 演示准备", "")
+	sideID := e.s.activeSessID()
+
+	e.s.switchSession(mainSessionID)
+	ct := sidebarTester(t, e)
+
+	// 1. Clicking near the bottom edge (red-arrow zone), top edge, and left padding
+	// of a workbench pill must activate that workbench session.
+	wbRect, ok := ct.Find("Cloud Project 协同")
+	if !ok || wbRect.H < 24 {
+		t.Fatalf("workbench pill rect too thin or missing: %+v (ok=%v)", wbRect, ok)
+	}
+	ct.ClickAt(ui.Point{X: wbRect.X + 4, Y: wbRect.Y + wbRect.H - 2})
+	settle(ct)
+	if e.s.activeSessID() != wbLoose.ID {
+		t.Fatalf("bottom-left pill edge click failed: active=%q want=%q (rect=%+v)", e.s.activeSessID(), wbLoose.ID, wbRect)
+	}
+
+	e.s.switchSession(mainSessionID)
+	settle(ct)
+	wbRect, _ = ct.Find("Cloud Project 协同")
+	ct.ClickAt(ui.Point{X: wbRect.X + wbRect.W/2, Y: wbRect.Y + 2})
+	settle(ct)
+	if e.s.activeSessID() != wbLoose.ID {
+		t.Fatalf("top pill edge click failed: active=%q want=%q", e.s.activeSessID(), wbLoose.ID)
+	}
+
+	// 2. Clicking near the bottom edge of a side chat pill must switch to that chat.
+	sideRect, ok := ct.Find("QA1216 演示准备")
+	if !ok || sideRect.H < 24 {
+		t.Fatalf("side chat pill rect too thin or missing: %+v (ok=%v)", sideRect, ok)
+	}
+	ct.ClickAt(ui.Point{X: sideRect.X + 4, Y: sideRect.Y + sideRect.H - 2})
+	settle(ct)
+	if e.s.activeSessID() != sideID {
+		t.Fatalf("side chat bottom-edge click failed: active=%q want=%q", e.s.activeSessID(), sideID)
+	}
+
+	// 3. Clicking near the bottom edge of a child session pill must switch to that child session.
+	childRect, ok := ct.Find("父子线程冒烟测试")
+	if !ok || childRect.H < 20 {
+		t.Fatalf("child session pill rect too thin or missing: %+v (ok=%v)", childRect, ok)
+	}
+	ct.ClickAt(ui.Point{X: childRect.X + 3, Y: childRect.Y + childRect.H - 2})
+	settle(ct)
+	if e.s.activeSessID() != childID {
+		t.Fatalf("child session bottom-edge click failed: active=%q want=%q", e.s.activeSessID(), childID)
+	}
+
+	// 4. Clicking near the bottom edge of a folder header folds/unfolds it, while
+	// clicking its trailing "+" button opens the modal without folding.
+	e.s.switchSession(mainSessionID)
+	settle(ct)
+	folderRect, ok := ct.Find("文件夹 complex")
+	if !ok || folderRect.H < 20 {
+		t.Fatalf("folder header rect too thin or missing: %+v (ok=%v)", folderRect, ok)
+	}
+	ct.ClickAt(ui.Point{X: folderRect.X + 4, Y: folderRect.Y + folderRect.H - 2})
+	settle(ct)
+	if ct.HasText("Complex QA") {
+		t.Fatal("bottom-edge click on folder header did not fold group")
+	}
+	folderRect, _ = ct.Find("文件夹 complex")
+	ct.ClickAt(ui.Point{X: folderRect.X + 4, Y: folderRect.Y + 2})
+	settle(ct)
+	if !ct.HasText("Complex QA") {
+		t.Fatal("top-edge click on folder header did not unfold group")
+	}
+
+	// Trailing rename button on workbench row must enter rename mode without switching session.
+	renRect, ok := ct.Find("重命名工作台 Cloud Project 协同")
+	if !ok {
+		t.Fatal("missing rename button on workbench row")
+	}
+	ct.ClickAt(ui.Point{X: renRect.X + renRect.W/2, Y: renRect.Y + renRect.H/2})
+	settle(ct)
+	if e.s.console.renamingSessID != wbLoose.ID || e.s.activeSessID() != mainSessionID {
+		t.Fatalf("trailing rename click misfired: renaming=%q active=%q", e.s.console.renamingSessID, e.s.activeSessID())
+	}
+}
+
+func TestComposerPasteImagePreservesFocusAndCaret(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+
+	origFiles, origImg, origTxt := clipboardReadFiles, clipboardReadImage, clipboardReadText
+	t.Cleanup(func() {
+		clipboardReadFiles, clipboardReadImage, clipboardReadText = origFiles, origImg, origTxt
+	})
+	rawPNG := makeTestPNG(t, 16, 16)
+	clipboardReadFiles = func() ([]string, error) { return nil, nil }
+	clipboardReadImage = func() []byte { return rawPNG }
+	clipboardReadText = func() string { return "" }
+
+	ct := sidebarTester(t, e)
+
+	// 1. Console IM Chat composer: focus, type prefix, paste image via Cmd+V, then type suffix without re-clicking.
+	imPlaceholder := e.s.tr("直接说想推进的事，Enter 发送，Shift+Enter 换行…", "Ask anything… Enter to send, Shift+Enter for newline")
+	if err := ct.Focus(imPlaceholder); err != nil {
+		t.Fatalf("focus IM composer: %v", err)
+	}
+	ct.Type("看看截图 ")
+	settle(ct)
+	ct.Key(ui.Cmd, ui.KeyV)
+	settle(ct)
+
+	if len(e.s.chat.pendingImages) != 1 {
+		t.Fatalf("expected 1 pasted image in IM chat, got %d", len(e.s.chat.pendingImages))
+	}
+	if !e.s.console.imCompFocused || !ct.Focused(imPlaceholder) {
+		t.Fatalf("IM composer lost focus after pasting image: imCompFocused=%v ct.Focused=%v", e.s.console.imCompFocused, ct.Focused(imPlaceholder))
+	}
+	ct.Type("红框位置")
+	settle(ct)
+	if got := e.s.console.inputDraft; got != "看看截图 红框位置" {
+		t.Fatalf("typing immediately after image paste failed or lost caret position: got %q, want %q", got, "看看截图 红框位置")
+	}
+
+	// 2. Console Workbench composer: switch to a workbench session while idle and verify the exact same flow.
+	wb := e.s.StartWorkbenchSession("Paste Focus WB")
+	e.s.switchSession(wb.ID)
+	settle(ct)
+
+	wbPlaceholder := e.s.tr("输入工作台指令，支持 @ 上下文引用、/ 斜杠命令与代码分析…", "Ask anything in workbench… @ context · / commands · Enter to send")
+	if err := ct.Focus(wbPlaceholder); err != nil {
+		t.Fatalf("focus Workbench composer: %v", err)
+	}
+	ct.Type("修复这里 ")
+	settle(ct)
+	ct.Key(ui.Cmd, ui.KeyV)
+	settle(ct)
+
+	if len(e.s.chat.pendingImages) != 1 {
+		t.Fatalf("expected 1 pasted image in Workbench, got %d", len(e.s.chat.pendingImages))
+	}
+	if !e.s.console.wbCompFocused || !ct.Focused(wbPlaceholder) {
+		t.Fatalf("Workbench composer lost focus after pasting image: wbCompFocused=%v ct.Focused=%v", e.s.console.wbCompFocused, ct.Focused(wbPlaceholder))
+	}
+	ct.Type("按钮热区")
+	settle(ct)
+	if got := e.s.console.inputDraft; got != "修复这里 按钮热区" {
+		t.Fatalf("Workbench typing immediately after image paste failed: got %q, want %q", got, "修复这里 按钮热区")
+	}
+}

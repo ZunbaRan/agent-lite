@@ -890,6 +890,11 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 				return data, err
 			}
 		}
+		if wb, ok := b.(ProjectWorkLogBackend); ok && len(parts) >= 2 {
+			if data, handled, err := dispatchProjectWorkLog(ctx, r, parts, wb); handled {
+				return data, err
+			}
+		}
 		if len(parts) == 1 && m == http.MethodDelete {
 			return b.DeleteProject(ctx, parts[0])
 		}
@@ -1093,6 +1098,84 @@ func dispatchTeamProject(ctx context.Context, r *http.Request, parts []string, t
 	}
 	if err != nil {
 		return nil, true, err
+	}
+	return data, true, nil
+}
+
+// dispatchProjectWorkLog serves the claim board and the memory log of a Team
+// Project:
+//
+//	GET  /v1/projects/{id}/claims                  the board
+//	PUT  /v1/projects/{id}/claims                  create or change an item
+//	POST /v1/projects/{id}/claims                  claim an item (a held one answers 200 with conflict set)
+//	POST /v1/projects/{id}/claims/{item}/release   end a claim
+//	GET  /v1/projects/{id}/memory?after=<seq>      the entries and the compaction
+//	POST /v1/projects/{id}/memory                  append an entry
+//	POST /v1/projects/{id}/memory/compact          replace entries with a summary
+//
+// handled is false for every other project route.
+func dispatchProjectWorkLog(ctx context.Context, r *http.Request, parts []string, wb ProjectWorkLogBackend) (data any, handled bool, err error) {
+	if parts[1] != "claims" && parts[1] != "memory" {
+		return nil, false, nil
+	}
+	log, err := wb.ProjectWorkLog()
+	if err != nil {
+		return nil, true, err
+	}
+	m, id := r.Method, parts[0]
+	route := parts[1]
+	switch {
+	case len(parts) == 4 && route == "claims" && parts[3] == "release":
+		route = "release"
+	case len(parts) == 3 && route == "memory" && parts[2] == "compact":
+		route = "compact"
+	case len(parts) != 2:
+		return nil, false, nil
+	}
+	switch {
+	case route == "claims" && m == http.MethodGet:
+		var items []project.WorkItem
+		items, err = log.WorkItems(ctx, id)
+		data = project.WorkItemsResponse{Items: items}
+	case route == "claims" && m == http.MethodPut:
+		var req project.WorkItemInput
+		if err = decodeJSON(r, &req); err == nil {
+			data, err = log.UpsertWorkItem(ctx, id, req)
+		}
+	case route == "claims" && m == http.MethodPost:
+		var req project.WorkClaimRequest
+		if err = decodeJSON(r, &req); err == nil {
+			data, err = log.ClaimWorkItem(ctx, id, req)
+		}
+	case route == "release" && m == http.MethodPost:
+		var req project.WorkReleaseRequest
+		if err = decodeOptionalJSON(r, &req); err == nil {
+			data, err = log.ReleaseWorkItem(ctx, id, parts[2], req)
+		}
+	case route == "memory" && m == http.MethodGet:
+		var after uint64
+		if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+			if after, err = strconv.ParseUint(raw, 10, 63); err != nil {
+				return nil, true, ErrInvalidArg("after must be a sequence number")
+			}
+		}
+		data, err = log.MemoryLog(ctx, id, after)
+	case route == "memory" && m == http.MethodPost:
+		var req project.MemoryEntryInput
+		if err = decodeJSON(r, &req); err == nil {
+			data, err = log.AppendMemory(ctx, id, req)
+		}
+	case route == "compact" && m == http.MethodPost:
+		var req project.MemoryCompactRequest
+		if err = decodeJSON(r, &req); err == nil {
+			err = log.CompactMemory(ctx, id, req)
+			data = map[string]bool{"compacted": true}
+		}
+	default:
+		return nil, true, methodNotAllowed(m)
+	}
+	if err != nil {
+		return nil, true, ProjectAPIError(err)
 	}
 	return data, true, nil
 }

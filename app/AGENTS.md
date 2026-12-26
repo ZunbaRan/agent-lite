@@ -68,6 +68,14 @@ Development overrides (environment):
   `lab`, `fine`, `cardBox`, `statusPill`), `toneOf(id)`, and the curves and
   poses in `anim.go` (`curveSpring` is the prototype's `--spring`), not
   stock widgets or ad-hoc colors.
+- **Settings uses the Alma kit.** Settings pages (`settings_alma_shell.go`,
+  `settings_alma_pages.go`) are drawn inside `withSettingsKit`, where the
+  console helpers (`consolePrimaryBtn`, `consoleToggleSwitch`, `consoleInputStyle`
+  …) turn into the kit's controls from `settings_alma_kit.go` (`sGroup`, `sRow`,
+  `mgBtn`, `sgSwitch`, `sgTabStrip`). A new setting gets a catalog entry in
+  `consoleSettingCatalog` (its page comes from `settingHomeTab`) and a row in
+  its page's `sGroup`. The 扩展 view is retired: `openExtensionsTab` and
+  `cViewExtensions` redirect to the matching Settings page.
 - **Every tool goes through `BeforeTool`** (mcpserver). It names the card
   the tool touches (`toolInfo`), snapshots its items for Before → After,
   yields while the user's pointer is on that card, and marks the rows it

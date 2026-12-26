@@ -1,0 +1,1902 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Muse for Mac — Interactive UI Replica</title>
+<style>
+  :root {
+    --meta-blue: #0866ff;
+    --meta-blue-hover: #0057e6;
+    --user-bubble: #cfe4ff;
+    --ai-bubble: #f0f2f5;
+    --surface: #ffffff;
+    --surface-muted: #f2f3f5;
+    --surface-hover: #eaecf0;
+    --border: #e5e7eb;
+    --border-soft: #eef0f3;
+    --text-primary: #111827;
+    --text-secondary: #4b5563;
+    --text-muted: #8a8d91;
+    --radius-win: 16px;
+    --radius-card: 18px;
+    --radius-bubble: 18px;
+    --shadow-win: 0 28px 80px rgba(10, 24, 60, 0.36), 0 4px 16px rgba(10, 24, 60, 0.14);
+    --shadow-float: 0 4px 18px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    font-family: var(--font-sans);
+    color: var(--text-primary);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  /* macOS Blue Wave Wallpaper */
+  .macos-desktop {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    background:
+      radial-gradient(ellipse 80% 70% at 15% 20%, rgba(164, 206, 255, 0.92) 0%, rgba(164, 206, 255, 0) 60%),
+      radial-gradient(ellipse 75% 80% at 88% 82%, rgba(11, 56, 178, 0.95) 0%, rgba(11, 56, 178, 0) 68%),
+      radial-gradient(ellipse 90% 60% at 62% 35%, rgba(62, 118, 242, 0.85) 0%, rgba(30, 80, 215, 0) 70%),
+      linear-gradient(135deg, #7db4f8 0%, #3d79ec 42%, #1d55d6 72%, #123eb4 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  /* macOS Top Menu Bar */
+  .menubar {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    height: 28px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: rgba(255, 255, 255, 0.28);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    font-size: 13px;
+    color: #0b1220;
+    z-index: 60;
+  }
+  .menubar-left, .menubar-right { display: flex; align-items: center; gap: 4px; }
+  .menubar-btn {
+    position: relative;
+    border: none;
+    background: transparent;
+    padding: 3px 9px;
+    border-radius: 5px;
+    font-family: inherit;
+    font-size: 13px;
+    color: #0b1220;
+    cursor: pointer;
+  }
+  .menubar-btn:hover, .menubar-btn.open { background: rgba(0, 0, 0, 0.1); }
+  .menubar-btn.bold { font-weight: 700; }
+  .menubar-dropdown {
+    position: fixed;
+    top: 30px;
+    min-width: 210px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(24px);
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+    z-index: 70;
+    display: none;
+    flex-direction: column;
+  }
+  .menubar-dropdown.open { display: flex; }
+  .menu-item {
+    display: flex; align-items: center; justify-content: space-between;
+    border: none; background: transparent;
+    padding: 6px 10px; border-radius: 6px;
+    font-size: 12.5px; color: #111827; cursor: pointer; text-align: left;
+  }
+  .menu-item:hover { background: var(--meta-blue); color: #ffffff; }
+  .menu-item:hover .menu-kbd { color: rgba(255,255,255,0.85); }
+  .menu-kbd { font-size: 11px; color: #8a8d91; }
+  .menu-sep { height: 1px; background: #e5e7eb; margin: 4px 6px; }
+
+  /* Mode Switcher Pill */
+  .replica-controls {
+    position: fixed;
+    top: 36px; right: 16px;
+    display: flex; gap: 5px;
+    z-index: 45;
+    background: rgba(255, 255, 255, 0.85);
+    backdrop-filter: blur(16px);
+    padding: 4px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.14);
+  }
+  .mode-chip {
+    border: none; background: transparent;
+    padding: 5px 12px; border-radius: 999px;
+    font-size: 12px; font-weight: 600; color: #334155;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .mode-chip.active { background: #0f172a; color: #ffffff; }
+  .mode-chip:hover:not(.active) { background: rgba(15, 23, 42, 0.07); }
+
+  /* Main Muse Mac Window */
+  .muse-window {
+    position: relative;
+    width: min(1000px, 91vw);
+    height: min(630px, calc(100vh - 154px));
+    margin-top: 38px;
+    margin-bottom: 42px;
+    background: var(--surface);
+    border-radius: var(--radius-win);
+    box-shadow: var(--shadow-win);
+    display: flex;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    z-index: 10;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  .muse-window.hidden { display: none; }
+
+  /* Left Icon Rail (collapsible slim 60px <-> expanded 184px) */
+  .left-rail {
+    width: 60px;
+    flex-shrink: 0;
+    background: #ffffff;
+    border-right: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 14px 10px;
+    z-index: 5;
+    transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    overflow: hidden;
+  }
+  .left-rail.expanded {
+    width: 186px;
+    align-items: stretch;
+  }
+  .traffic-lights {
+    display: flex; gap: 7px;
+    margin-bottom: 22px;
+    padding-left: 2px;
+  }
+  .tl {
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 0.5px solid rgba(0, 0, 0, 0.14);
+    cursor: pointer;
+    transition: filter 0.12s;
+  }
+  .tl:hover { filter: brightness(0.88); }
+  .tl.red { background: #ff5f57; }
+  .tl.yellow { background: #febc2e; }
+  .tl.green { background: #28c840; }
+
+  .rail-group {
+    display: flex; flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .left-rail.expanded .rail-group { align-items: stretch; }
+  .rail-divider {
+    width: 24px; height: 1px;
+    background: var(--border-soft);
+    margin: 10px auto;
+  }
+  .left-rail.expanded .rail-divider { width: 100%; }
+
+  .rail-btn {
+    position: relative;
+    width: 38px; height: 38px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: #1c1e21;
+    display: flex; align-items: center; justify-content: center;
+    gap: 10px;
+    cursor: pointer;
+    transition: background 0.14s;
+    flex-shrink: 0;
+  }
+  .left-rail.expanded .rail-btn {
+    width: 100%;
+    border-radius: 10px;
+    justify-content: flex-start;
+    padding: 0 10px;
+  }
+  .rail-label {
+    display: none;
+    font-size: 13px;
+    font-weight: 500;
+    color: #1c1e21;
+    white-space: nowrap;
+  }
+  .left-rail.expanded .rail-label { display: inline; }
+  .rail-btn:hover { background: #f3f4f6; }
+  .rail-btn.active { background: #eef0f3; color: #0b1220; font-weight: 600; }
+  .rail-btn svg { width: 19px; height: 19px; stroke-width: 1.75; flex-shrink: 0; }
+  .rail-btn.space-emoji { font-size: 18px; line-height: 1; }
+  .left-rail:not(.expanded) .rail-btn[data-tip]:hover::after {
+    content: attr(data-tip);
+    position: absolute; left: 48px; top: 50%; transform: translateY(-50%);
+    background: #111827; color: #ffffff;
+    font-size: 11.5px; font-weight: 500;
+    padding: 4px 9px; border-radius: 7px; white-space: nowrap;
+    pointer-events: none; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2); z-index: 40;
+  }
+  .rail-spacer { flex: 1; }
+
+  /* Main Area */
+  .main-area {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .view-panel { display: none; flex: 1; flex-direction: column; height: 100%; overflow: hidden; }
+  .view-panel.active { display: flex; }
+
+  /* Chat View */
+  .chat-header {
+    position: relative;
+    height: 82px;
+    padding: 14px 20px 0;
+    display: flex; align-items: flex-start; justify-content: center;
+    flex-shrink: 0;
+  }
+  .chats-pill {
+    position: absolute; left: 18px; top: 14px;
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 36px; padding: 0 14px;
+    background: #ffffff; border: 1px solid #e6e8ec;
+    border-radius: 999px; font-size: 13px; font-weight: 500; color: #1c1e21;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05); cursor: pointer;
+    transition: background 0.14s;
+  }
+  .chats-pill:hover, .chats-pill.open { background: #f0f2f5; }
+
+  .muse-avatar-header { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .muse-plush {
+    width: 44px; height: 44px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #f8f4ee 0%, #ebe4d8 65%, #dcd3c4 100%);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.09), inset 0 -3px 6px rgba(145, 130, 110, 0.18);
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .muse-name { font-size: 12.5px; font-weight: 600; color: #1c1e21; }
+  .muse-status-sub { font-size: 11px; color: #16a34a; display: none; }
+  .muse-status-sub.show { display: block; }
+
+  /* Chats Drawer */
+  .chats-drawer {
+    position: absolute; top: 58px; left: 18px; width: 274px;
+    background: #ffffff; border: 1px solid var(--border);
+    border-radius: 16px; box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+    padding: 10px; z-index: 30; display: none; flex-direction: column; gap: 4px;
+  }
+  .chats-drawer.open { display: flex; }
+  .drawer-section-label {
+    font-size: 11px; font-weight: 600; color: var(--text-muted);
+    padding: 6px 10px 4px; text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .thread-item {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 8px 10px; border-radius: 10px;
+    cursor: pointer; border: none; background: transparent; text-align: left;
+  }
+  .thread-item:hover { background: #f3f4f6; }
+  .thread-item.active { background: #eef4ff; }
+  .thread-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+  .thread-sub { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .new-side-btn {
+    margin-top: 6px; padding: 8px 10px; border-radius: 10px;
+    border: 1px dashed #cbd5e1; background: #f8fafc;
+    color: var(--meta-blue); font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  .new-side-btn:hover { background: #eff6ff; }
+
+  .chat-scroll { flex: 1; overflow-y: auto; padding: 14px 24px 18px; display: flex; flex-direction: column; }
+  .chat-column { width: 100%; max-width: 640px; margin: auto auto 0; display: flex; flex-direction: column; gap: 14px; }
+  .timestamp { text-align: center; font-size: 11px; font-weight: 500; color: var(--text-muted); margin: 4px 0 4px; }
+  .msg-row { display: flex; width: 100%; }
+  .msg-row.user { justify-content: flex-end; }
+  .msg-row.ai { justify-content: flex-start; }
+  .bubble {
+    max-width: 70%; padding: 11px 15px; border-radius: var(--radius-bubble);
+    font-size: 13.5px; line-height: 1.48; user-select: text;
+  }
+  .bubble.user { background: var(--user-bubble); color: #0b1220; border-bottom-right-radius: 6px; }
+  .bubble.ai { background: var(--ai-bubble); color: #111827; border-bottom-left-radius: 6px; }
+
+  /* Approval Card */
+  .approval-card {
+    width: 100%; background: #ffffff;
+    border: 1px solid #e6e8ec; border-radius: var(--radius-card);
+    padding: 15px 16px; box-shadow: var(--shadow-float);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .approval-header { display: flex; align-items: center; gap: 9px; font-size: 13.5px; font-weight: 600; }
+  .approval-summary-box {
+    background: #f2f3f5; border-radius: 12px; padding: 11px 14px;
+    cursor: pointer; transition: background 0.14s;
+  }
+  .approval-summary-box:hover { background: #eaecf0; }
+  .summary-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .summary-title { font-size: 12px; font-weight: 600; color: #374151; margin-bottom: 2px; }
+  .summary-desc { font-size: 12px; color: #6b7280; }
+  .summary-chevron { color: #6b7280; transition: transform 0.16s ease; flex-shrink: 0; }
+  .approval-summary-box.expanded .summary-chevron { transform: rotate(180deg); }
+  .summary-details {
+    display: none; margin-top: 10px; padding-top: 10px;
+    border-top: 1px solid #e2e5ea; font-size: 12px; color: #4b5563; line-height: 1.55;
+  }
+  .approval-summary-box.expanded .summary-details { display: block; }
+  .file-chip {
+    display: inline-block; background: #ffffff; border: 1px solid #e5e7eb;
+    border-radius: 6px; padding: 2px 7px; margin: 3px 4px 0 0;
+    font-size: 11px; color: #374151; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill-btn {
+    border: none; border-radius: 999px; padding: 8px 18px;
+    font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: background 0.14s, transform 0.1s;
+  }
+  .pill-btn:active { transform: scale(0.98); }
+  .pill-btn.primary { background: var(--meta-blue); color: #ffffff; }
+  .pill-btn.primary:hover { background: var(--meta-blue-hover); }
+  .pill-btn.secondary { background: #f0f2f5; color: #1c1e21; }
+  .pill-btn.secondary:hover { background: #e4e6eb; }
+  .pill-btn.danger { background: #dc2626; color: #ffffff; }
+  .pill-btn.danger:hover { background: #b91c1c; }
+  .approval-result-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 999px;
+  }
+  .approval-result-badge.ok { background: #ecfdf5; color: #047857; }
+  .approval-result-badge.no { background: #fef2f2; color: #b91c1c; }
+
+  /* Checkout Card */
+  .checkout-preview {
+    border: 1px solid #e5e7eb; border-radius: 12px; padding: 12px;
+    background: #fafafa; display: flex; gap: 14px; align-items: center;
+  }
+  .checkout-thumb {
+    width: 68px; height: 68px; border-radius: 10px;
+    background: linear-gradient(145deg, #eef2f7, #dbe4f0);
+    display: flex; align-items: center; justify-content: center; font-size: 30px; flex-shrink: 0;
+  }
+  .wallet-row {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #f2f3f5; border-radius: 12px; padding: 10px 14px; font-size: 12.5px;
+  }
+  .visa-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: #1a1f71; color: #ffffff; font-weight: 800; font-size: 9px;
+    letter-spacing: 0.05em; padding: 3px 6px; border-radius: 4px; margin-right: 8px;
+  }
+
+  /* Composer */
+  .composer-wrap { padding: 8px 24px 18px; display: flex; justify-content: center; flex-shrink: 0; }
+  .composer-pill {
+    width: 100%; max-width: 640px; height: 48px;
+    background: #ffffff; border: 1px solid #e4e6eb; border-radius: 999px;
+    box-shadow: 0 3px 14px rgba(15, 23, 42, 0.06);
+    display: flex; align-items: center; padding: 0 12px; gap: 10px;
+  }
+  .composer-pill:focus-within { border-color: #b8d4ff; box-shadow: 0 4px 16px rgba(8, 102, 255, 0.12); }
+  .composer-icon-btn {
+    width: 30px; height: 30px; border-radius: 50%; border: none;
+    background: transparent; color: #4b5563;
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .composer-icon-btn:hover { background: #f2f3f5; color: #111827; }
+  .composer-icon-btn.recording { background: #fee2e2; color: #dc2626; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100%{transform:scale(1)} 50%{transform:scale(1.1)} }
+  .composer-input {
+    flex: 1; border: none; outline: none; font-family: inherit;
+    font-size: 13.5px; color: #111827; background: transparent;
+  }
+  .composer-input::placeholder { color: #8a8d91; }
+
+  /* Inner Pages (Computer, Ideas, Goals, Artifacts) */
+  .inner-page { flex: 1; overflow-y: auto; padding: 26px 34px; }
+  .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+  .page-title { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; color: #111827; }
+  .page-subtitle { font-size: 13px; color: var(--text-muted); margin-top: 3px; }
+
+  /* Computer & Local Activity View */
+  .computer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+  .status-card {
+    background: #f7f8fa; border: 1px solid var(--border-soft);
+    border-radius: 14px; padding: 15px 16px;
+  }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+  }
+  .status-pill.green { background: #dcfce7; color: #15803d; }
+  .status-pill.blue { background: #dbeafe; color: #1d4ed8; }
+  .activity-list { display: flex; flex-direction: column; gap: 8px; }
+  .activity-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-soft);
+    background: #ffffff;
+  }
+
+  /* Ideas */
+  .ideas-list { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+  .idea-row {
+    display: flex; gap: 16px; align-items: flex-start;
+    padding: 14px 16px; border-radius: 14px; border: 1px solid var(--border-soft);
+    background: #ffffff; cursor: pointer; transition: background 0.14s, border-color 0.14s;
+  }
+  .idea-row:hover { background: #f8f9fb; border-color: #d6dce5; }
+  .idea-emoji { font-size: 26px; line-height: 1; width: 36px; text-align: center; flex-shrink: 0; margin-top: 2px; }
+  .idea-title { font-size: 14px; font-weight: 600; color: #111827; margin-bottom: 4px; }
+  .idea-desc { font-size: 12.5px; color: #6b7280; line-height: 1.5; }
+
+  /* Goals */
+  .goals-card {
+    max-width: 580px; border: 1px solid var(--border-soft);
+    border-radius: 18px; padding: 18px 20px; background: #ffffff; box-shadow: var(--shadow-float);
+  }
+  .goals-group-label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 10px; }
+  .goals-group-label.tracking { color: #16a34a; }
+  .goals-group-label.goals { color: var(--meta-blue); margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+  .status-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+  .status-dot.green { background: #dcfce7; }
+  .status-dot.green::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #16a34a; }
+  .status-dot.blue { background: #dbeafe; }
+  .status-dot.blue::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--meta-blue); }
+  .goal-item { display: flex; align-items: flex-start; gap: 12px; padding: 9px 6px; border-radius: 10px; cursor: pointer; }
+  .goal-item:hover { background: #f8f9fb; }
+  .goal-check {
+    width: 18px; height: 18px; border: 1.6px solid #9ca3af; border-radius: 5px;
+    margin-top: 1px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 11px;
+  }
+  .goal-item.done .goal-check { background: var(--meta-blue); border-color: var(--meta-blue); color: #ffffff; }
+  .goal-item.done .goal-check::after { content: "✓"; }
+  .goal-item.done .goal-name { text-decoration: line-through; color: #9ca3af; }
+  .goal-name { font-size: 13.5px; font-weight: 600; color: #111827; }
+  .goal-sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+  .show-more-btn {
+    border: none; background: transparent; color: #6b7280;
+    font-size: 12.5px; font-weight: 500; padding: 8px 6px 2px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .show-more-btn:hover { color: #111827; }
+
+  /* Artifacts */
+  .artifacts-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; max-width: 800px; }
+  .artifact-card {
+    border: 1px solid var(--border); border-radius: 16px; overflow: hidden;
+    background: #ffffff; box-shadow: var(--shadow-float); cursor: pointer;
+    transition: transform 0.16s, box-shadow 0.16s;
+  }
+  .artifact-card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1); }
+  .artifact-cover { height: 148px; padding: 16px; display: flex; flex-direction: column; justify-content: flex-end; }
+  .artifact-cover.india { background: linear-gradient(180deg, #f7b733 0%, #c86d2d 42%, #1d2b3a 76%, #131c27 100%); color: #ffffff; }
+  .artifact-cover.school { background: linear-gradient(180deg, #274437 0%, #274437 64%, #f4f1ea 64%, #f4f1ea 100%); color: #ffffff; justify-content: flex-start; }
+  .artifact-cover.checklist { background: #f7f7f5; color: #111827; justify-content: flex-start; border-bottom: 1px solid #eceee9; }
+  .artifact-meta { padding: 11px 13px; display: flex; align-items: center; gap: 10px; }
+  .artifact-meta-title { font-size: 12.5px; font-weight: 600; color: #111827; }
+  .artifact-meta-sub { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+
+  /* Settings Split View (ALL 12 tabs interactive!) */
+  .settings-split { display: flex; flex: 1; height: 100%; overflow: hidden; }
+  .settings-nav {
+    width: 222px; border-right: 1px solid var(--border-soft);
+    padding: 16px 12px 14px; display: flex; flex-direction: column; gap: 2px;
+    flex-shrink: 0; overflow-y: auto;
+  }
+  .settings-nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 11px; border-radius: 10px; border: none; background: transparent;
+    font-size: 13px; font-weight: 500; color: #1f2937; cursor: pointer; text-align: left;
+    transition: background 0.12s;
+  }
+  .settings-nav-item:hover { background: #f3f4f6; }
+  .settings-nav-item.active { background: #eff1f4; font-weight: 600; color: #111827; }
+  .settings-nav-item svg { width: 16px; height: 16px; stroke-width: 1.75; color: #374151; flex-shrink: 0; }
+  .settings-nav-spacer { flex: 1; min-height: 12px; }
+
+  .settings-body { flex: 1; padding: 24px 30px; overflow-y: auto; }
+  .settings-pane { display: none; max-width: 580px; }
+  .settings-pane.active { display: block; }
+  .settings-h1 { font-size: 19px; font-weight: 700; color: #111827; margin-bottom: 18px; }
+  .settings-section-label { font-size: 12.5px; font-weight: 600; color: #6b7280; margin-bottom: 8px; }
+  .settings-card { background: #f2f3f5; border-radius: 14px; padding: 13px 16px; margin-bottom: 10px; }
+  .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .settings-list-card { background: #f7f8fa; border-radius: 14px; overflow: hidden; margin-bottom: 12px; }
+  .settings-list-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 15px; border-bottom: 1px solid #eef0f3;
+  }
+  .settings-list-row:last-child { border-bottom: none; }
+  .settings-row-left { display: flex; align-items: center; gap: 11px; font-size: 13px; font-weight: 500; color: #1f2937; }
+  .settings-sub { font-size: 11.5px; color: #6b7280; font-weight: 400; margin-top: 2px; }
+  .settings-help { font-size: 12px; color: #6b7280; line-height: 1.5; margin-bottom: 20px; }
+  .blue-link { border: none; background: transparent; color: var(--meta-blue); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .blue-link:hover { text-decoration: underline; }
+  .mac-app-icon {
+    width: 24px; height: 24px; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center; font-size: 13px; color: #ffffff; flex-shrink: 0;
+  }
+  .perm-select {
+    border: none; background: transparent; font-family: inherit;
+    font-size: 12.5px; color: #4b5563; cursor: pointer; outline: none; text-align: right;
+  }
+  .perm-select:hover { color: #111827; }
+
+  /* macOS Toggle Switch */
+  .mac-switch {
+    position: relative; width: 38px; height: 22px; border-radius: 999px;
+    background: #d1d5db; border: none; cursor: pointer; transition: background 0.16s; flex-shrink: 0;
+  }
+  .mac-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%; background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22); transition: transform 0.16s;
+  }
+  .mac-switch.on { background: var(--meta-blue); }
+  .mac-switch.on::after { transform: translateX(16px); }
+
+  .text-field {
+    border: 1px solid #d1d5db; border-radius: 9px; padding: 6px 10px;
+    font-family: inherit; font-size: 13px; color: #111827; background: #ffffff; outline: none; width: 170px;
+  }
+  .text-field:focus { border-color: var(--meta-blue); }
+
+  .avatar-swatch-row { display: flex; gap: 10px; }
+  .avatar-swatch {
+    width: 34px; height: 34px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
+  }
+  .avatar-swatch.active { border-color: var(--meta-blue); box-shadow: 0 0 0 2px #dbeafe; }
+
+  /* Dictation Wave Bars */
+  .wave-bars { display: none; align-items: center; gap: 3px; height: 20px; }
+  .wave-bars.active { display: inline-flex; }
+  .wave-bar { width: 3px; height: 6px; border-radius: 2px; background: var(--meta-blue); animation: wave 0.6s infinite ease-in-out; }
+  .wave-bar:nth-child(2) { animation-delay: 0.1s; }
+  .wave-bar:nth-child(3) { animation-delay: 0.2s; }
+  .wave-bar:nth-child(4) { animation-delay: 0.3s; }
+  @keyframes wave { 0%,100%{height:5px} 50%{height:18px} }
+
+  /* Compact Overlay Mode */
+  .compact-stage {
+    display: none; position: relative;
+    width: min(860px, 88vw); height: min(580px, calc(100vh - 154px));
+    margin-top: 38px; margin-bottom: 42px; z-index: 10;
+    align-items: center; justify-content: center;
+  }
+  .compact-stage.active { display: flex; }
+  .pdf-backdrop-win {
+    width: 100%; height: 100%; background: #ffffff; border-radius: 14px;
+    box-shadow: var(--shadow-win); border: 1px solid rgba(255, 255, 255, 0.7);
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .pdf-toolbar {
+    height: 36px; background: #f5f5f7; border-bottom: 1px solid #e5e7eb;
+    padding: 0 14px; display: flex; align-items: center; gap: 12px; font-size: 12px; color: #4b5563;
+  }
+  .pdf-sheet { flex: 1; padding: 30px 52px; background: #ffffff; color: #374151; font-family: Georgia, serif; overflow: hidden; }
+  .pdf-sheet h2 { text-align: center; font-size: 20px; margin-bottom: 6px; color: #111827; }
+  .pdf-sheet h4 { text-align: center; font-size: 13px; letter-spacing: 0.14em; color: #6b7280; margin-bottom: 24px; font-weight: 500; }
+  .pdf-lines { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 36px; font-size: 12.5px; color: #4b5563; }
+  .pdf-field { border-bottom: 1px solid #cbd5e1; padding-bottom: 5px; }
+  .pdf-filled { color: var(--meta-blue); font-family: var(--font-sans); font-weight: 500; margin-left: 6px; }
+
+  .floating-muse-card {
+    position: absolute; right: 24px; bottom: 24px;
+    width: 316px; height: 420px;
+    background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(22px);
+    border-radius: 20px; border: 1px solid rgba(226, 232, 240, 0.95);
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28), 0 4px 16px rgba(15, 23, 42, 0.12);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .floating-head { padding: 12px 14px 8px; display: flex; align-items: flex-start; justify-content: space-between; }
+  .floating-tiny-btn {
+    width: 24px; height: 24px; border-radius: 50%; border: none; background: transparent;
+    color: #6b7280; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  }
+  .floating-tiny-btn:hover { background: #f2f3f5; color: #111827; }
+  .floating-msgs { flex: 1; padding: 10px 14px; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; overflow-y: auto; }
+  .floating-msgs .bubble { max-width: 86%; font-size: 12px; padding: 8px 12px; }
+  .floating-input {
+    margin: 8px 12px 12px; height: 38px; border-radius: 999px;
+    border: 1px solid #e5e7eb; background: #ffffff;
+    display: flex; align-items: center; padding: 0 10px; gap: 6px;
+  }
+  .floating-input input { flex: 1; border: none; outline: none; font-size: 12.5px; font-family: inherit; }
+
+  /* Modal Dialog (Artifact Preview & Log Out / Confirmations) */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.36);
+    backdrop-filter: blur(6px); z-index: 90;
+    display: none; align-items: center; justify-content: center;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: min(520px, 90vw); max-height: 78vh;
+    background: #ffffff; border-radius: 18px; padding: 22px 24px;
+    box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+    display: flex; flex-direction: column; gap: 14px; overflow-y: auto;
+  }
+  .modal-title { font-size: 17px; font-weight: 700; color: #111827; }
+  .modal-body { font-size: 13px; color: #4b5563; line-height: 1.6; }
+  .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+  /* macOS Toast */
+  .toast {
+    position: fixed; bottom: 82px; left: 50%; transform: translateX(-50%) translateY(12px);
+    background: rgba(17, 24, 39, 0.92); color: #ffffff;
+    padding: 8px 16px; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+    opacity: 0; pointer-events: none; transition: all 0.2s; z-index: 100;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* macOS Glass Dock */
+  .macos-dock {
+    position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+    height: 58px; padding: 6px 10px; border-radius: 18px;
+    background: rgba(255, 255, 255, 0.34); backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px); border: 1px solid rgba(255, 255, 255, 0.42);
+    box-shadow: 0 10px 30px rgba(10, 24, 60, 0.25);
+    display: flex; align-items: center; gap: 8px; z-index: 40;
+  }
+  .dock-icon {
+    position: relative; width: 42px; height: 42px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: center; font-size: 22px;
+    cursor: pointer; transition: transform 0.14s ease; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+  .dock-icon:hover { transform: translateY(-5px) scale(1.08); }
+  .dock-icon.muse { background: #ffffff; }
+  .dock-icon.active-dot::after {
+    content: ""; position: absolute; bottom: -5px;
+    width: 4px; height: 4px; border-radius: 50%; background: #111827;
+  }
+  .dock-sep { width: 1px; height: 32px; background: rgba(15, 23, 42, 0.2); margin: 0 2px; }
+</style>
+</head>
+<body>
+<div class="macos-desktop" onclick="closeAllMenus()">
+
+  <!-- macOS Top Menu Bar -->
+  <div class="menubar" onclick="event.stopPropagation()">
+    <div class="menubar-left">
+      <button class="menubar-btn" onclick="showToast('macOS Sequoia · Apple Silicon')"></button>
+      <button class="menubar-btn bold" onclick="toggleTopMenu('menu-muse', this)">Muse</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-edit', this)">Edit</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-view', this)">View</button>
+      <button class="menubar-btn" onclick="toggleTopMenu('menu-window', this)">Window</button>
+      <button class="menubar-btn" onclick="openSettingsTab('help')">Help</button>
+    </div>
+    <div class="menubar-right">
+      <button class="menubar-btn" title="Muse Menu Bar Agent" onclick="toggleTopMenu('menu-muse', this)">
+        <svg width="16" height="12" viewBox="0 0 26 18" fill="none">
+          <path d="M2.5 14.5C4.5 6 7 2.5 8.2 2.5C9.4 2.5 8.5 13 9.7 13C11 13 13.8 2.5 15.2 2.5C16.5 2.5 15.5 13.5 17 13.5C18.5 13.5 21 6.5 23.5 4" stroke="#0b1220" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <span style="padding:0 6px;font-size:12.5px;font-weight:500;">Wi-Fi</span>
+      <span style="padding:0 6px;font-size:12.5px;font-weight:500;">Mon Jun 10 &nbsp;9:41 AM</span>
+    </div>
+  </div>
+
+  <!-- Top Menu Dropdowns -->
+  <div class="menubar-dropdown" id="menu-muse" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeAllMenus(); openSettingsTab('general')"><span>About Muse</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeAllMenus(); openSettingsTab('file-system')"><span>Settings…</span><span class="menu-kbd">⌘,</span></button>
+    <button class="menu-item" onclick="closeAllMenus(); createSideChat()"><span>New Side Chat</span><span class="menu-kbd">⌘N</span></button>
+    <div class="menu-sep"></div>
+    <button class="menu-item" onclick="closeAllMenus(); openLogoutModal()"><span>Log Out…</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-edit" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeAllMenus(); document.getElementById('composerInput').focus()"><span>Focus Message Input</span><span class="menu-kbd">⌘L</span></button>
+    <button class="menu-item" onclick="closeAllMenus(); toggleDictationBtn()"><span>Start Dictation</span><span class="menu-kbd">⌥Space</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-view" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeAllMenus(); toggleRailExpand()"><span>Toggle Sidebar Labels</span><span class="menu-kbd">⌘\</span></button>
+    <button class="menu-item" onclick="closeAllMenus(); setMode('compact')"><span>Compact Floating Overlay</span><span class="menu-kbd">⌘⇧F</span></button>
+    <button class="menu-item" onclick="closeAllMenus(); setMode('full')"><span>Full Desktop Window</span></button>
+  </div>
+  <div class="menubar-dropdown" id="menu-window" onclick="event.stopPropagation()">
+    <button class="menu-item" onclick="closeAllMenus(); hideWindowToDock()"><span>Minimize</span><span class="menu-kbd">⌘M</span></button>
+    <button class="menu-item" onclick="closeAllMenus(); setMode('full')"><span>Bring Muse to Front</span></button>
+  </div>
+
+  <!-- Replica Quick Mode Switcher -->
+  <div class="replica-controls" onclick="event.stopPropagation()">
+    <button class="mode-chip active" id="chip-full" onclick="setMode('full')">主窗口 (Full)</button>
+    <button class="mode-chip" id="chip-compact" onclick="setMode('compact')">悬浮小窗 (Overlay)</button>
+    <button class="mode-chip" id="chip-settings" onclick="openSettingsTab('file-system')">Mac 权限设置</button>
+    <button class="mode-chip" id="chip-checkout" onclick="triggerCheckoutCard()">+ 演示审批支付卡</button>
+  </div>
+
+  <!-- FULL MUSE MAC WINDOW -->
+  <div class="muse-window" id="fullWindow" onclick="event.stopPropagation()">
+    <!-- Left Icon Rail -->
+    <aside class="left-rail" id="leftRail">
+      <div class="traffic-lights">
+        <span class="tl red" title="Close to Dock" onclick="hideWindowToDock()"></span>
+        <span class="tl yellow" title="Minimize to Dock" onclick="hideWindowToDock()"></span>
+        <span class="tl green" title="Toggle Overlay" onclick="setMode('compact')"></span>
+      </div>
+
+      <div class="rail-group">
+        <button class="rail-btn active" data-view="chat" data-tip="Chats" onclick="switchView('chat', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span class="rail-label">Chats</span>
+        </button>
+        <button class="rail-btn" data-view="computer" data-tip="Computer & VM" onclick="switchView('computer', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="12" rx="2"/><path stroke-linecap="round" d="M8 20h8M12 16v4"/></svg>
+          <span class="rail-label">Computer</span>
+        </button>
+        <button class="rail-btn" data-view="ideas" data-tip="Ideas" onclick="switchView('ideas', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V17h6v-.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/></svg>
+          <span class="rail-label">Ideas</span>
+        </button>
+        <button class="rail-btn" data-view="goals" data-tip="Goals" onclick="switchView('goals', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="16" height="16" rx="4"/><path stroke-linecap="round" stroke-linejoin="round" d="m8.5 12.2 2.4 2.4 4.8-5"/></svg>
+          <span class="rail-label">Goals</span>
+        </button>
+        <button class="rail-btn" data-view="artifacts" data-tip="Artifacts" onclick="switchView('artifacts', this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="3.25"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="3.25"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
+          <span class="rail-label">Artifacts</span>
+        </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <!-- Pinned Spaces -->
+      <div class="rail-group">
+        <button class="rail-btn space-emoji" data-tip="Meal Plan" onclick="switchThread('meals')">
+          <span>🍎</span><span class="rail-label">Meal Plan</span>
+        </button>
+        <button class="rail-btn space-emoji" data-tip="India Trip" onclick="openArtifactModal('india')">
+          <span>⛅</span><span class="rail-label">India Trip</span>
+        </button>
+        <button class="rail-btn space-emoji" data-tip="Flag Football" onclick="switchThread('football')">
+          <span>🏈</span><span class="rail-label">Flag Football</span>
+        </button>
+        <button class="rail-btn" data-view="settings" data-tip="Wallet & Settings" onclick="openSettingsTab('wallet')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="6" width="18" height="12" rx="2"/><path stroke-linecap="round" d="M16 12h2"/></svg>
+          <span class="rail-label">Wallet</span>
+        </button>
+      </div>
+
+      <div class="rail-spacer"></div>
+
+      <button class="rail-btn" data-tip="Settings (⌘,)" onclick="openSettingsTab('file-system')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="rail-label">Settings</span>
+      </button>
+      <button class="rail-btn" data-tip="Expand Sidebar" onclick="toggleRailExpand()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-linecap="round" d="M5 9h14M5 15h14"/></svg>
+        <span class="rail-label">Collapse</span>
+      </button>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+
+      <!-- VIEW 1: CHAT -->
+      <section class="view-panel active" id="view-chat">
+        <div class="chat-header">
+          <button class="chats-pill" id="chatsPillBtn" onclick="toggleChatsDrawer()">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M4 7h16M4 12h12M4 17h14"/></svg>
+            <span id="chatsPillLabel">Chats</span>
+          </button>
+
+          <div class="muse-avatar-header">
+            <div class="muse-plush" id="headerAvatarPlush">
+              <svg width="42" height="42" viewBox="0 0 44 44" fill="none">
+                <path id="avatarHood" d="M11 38c0-9 2.5-26 11-26s11 17 11 26c0 4-22 4-22 0z" fill="#e5dccb"/>
+                <path id="avatarInner" d="M14 38c0-7 2-21 8-21s8 14 8 21" fill="#efe8db"/>
+                <ellipse cx="22" cy="24" rx="6.2" ry="5.4" fill="#d9cbb7"/>
+                <circle cx="19.8" cy="23.5" r="1.25" fill="#2c2520"/>
+                <circle cx="24.2" cy="23.5" r="1.25" fill="#2c2520"/>
+                <path d="M20.8 26.2c.7.6 1.7.6 2.4 0" stroke="#7c6c5a" stroke-width="1.1" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <span class="muse-name" id="headerAgentName">Muse</span>
+            <span class="muse-status-sub" id="museStatusSub">● Working in background…</span>
+          </div>
+        </div>
+
+        <div class="chats-drawer" id="chatsDrawer">
+          <div class="drawer-section-label">Main Thread</div>
+          <button class="thread-item active" data-thread="main" onclick="switchThread('main')">
+            <span class="thread-title">Muse · Main Chat</span>
+            <span class="thread-sub">Allow Muse to move files to Trash?</span>
+          </button>
+          <div class="drawer-section-label">Side Chats</div>
+          <button class="thread-item" data-thread="meals" onclick="switchThread('meals')">
+            <span class="thread-title">🍎 Weekly Meal Prep</span>
+            <span class="thread-sub">Sep 7–13 draft ready for approval</span>
+          </button>
+          <button class="thread-item" data-thread="football" onclick="switchThread('football')">
+            <span class="thread-title">🏈 Kiran Flag Football 2026</span>
+            <span class="thread-sub">First practice Sep 17 · cleats checklist</span>
+          </button>
+          <button class="thread-item" data-thread="shopping" onclick="switchThread('shopping')">
+            <span class="thread-title">🛒 Stroller Comparison</span>
+            <span class="thread-sub">Checkout approval · $80 at ncvss.com</span>
+          </button>
+          <button class="new-side-btn" onclick="createSideChat()">+ New Side Chat</button>
+        </div>
+
+        <div class="chat-scroll" id="chatScroll" onclick="closeChatsDrawer()">
+          <div class="chat-column" id="chatColumn">
+            <div class="timestamp">9:41 AM</div>
+            <div class="msg-row user">
+              <div class="bubble user">
+                My downloads folder is a mess - organize it and trash anything older than 6 months. For my kid's school documents, organize by year and subject and move it to my documents.
+              </div>
+            </div>
+            <div class="msg-row ai">
+              <div class="bubble ai">
+                I'll read your Downloads folder first to understand the files.
+              </div>
+            </div>
+
+            <div class="approval-card" id="trashApprovalCard">
+              <div class="approval-header">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="12" rx="2"/><path stroke-linecap="round" d="M8 20h8M12 16v4"/></svg>
+                <span>Allow Muse to move files to Trash?</span>
+              </div>
+              <div class="approval-summary-box" onclick="this.classList.toggle('expanded')">
+                <div class="summary-top">
+                  <div>
+                    <div class="summary-title">Task summary</div>
+                    <div class="summary-desc">Delete files in your Downloads folder that are over 6 months old</div>
+                  </div>
+                  <svg class="summary-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+                </div>
+                <div class="summary-details">
+                  <div><strong>14 files older than 6 months → Trash:</strong></div>
+                  <span class="file-chip">tax-2024-draft.pdf</span>
+                  <span class="file-chip">installer_v2.dmg</span>
+                  <span class="file-chip">invoice_oct.pdf</span>
+                  <span class="file-chip">+11 more</span>
+                  <div style="margin-top:8px;"><strong>8 school PDFs → ~/Documents/School/2025-2026/:</strong></div>
+                  <span class="file-chip">Math/syllabus.pdf</span>
+                  <span class="file-chip">Science/lab_notes.pdf</span>
+                </div>
+              </div>
+              <div class="approval-actions" id="trashActions">
+                <button class="pill-btn primary" onclick="handleTrashApproval('Allow')">Allow</button>
+                <button class="pill-btn secondary" onclick="handleTrashApproval('Always allow')">Always allow</button>
+                <button class="pill-btn secondary" onclick="handleTrashApproval('Deny')">Deny</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer-pill">
+            <button class="composer-icon-btn" title="Attach file or trigger approval card" onclick="attachDemoFile()">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <input class="composer-input" id="composerInput" type="text" placeholder="Message" onkeydown="if(event.key==='Enter') sendUserMessage()" />
+            <button class="composer-icon-btn" id="micBtn" title="Voice dictation" onclick="toggleDictationBtn()">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="9" y="3" width="6" height="11" rx="3"/><path stroke-linecap="round" d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: COMPUTER & SECURE VM -->
+      <section class="view-panel" id="view-computer">
+        <div class="inner-page">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Computer &amp; Secure VM</h1>
+              <div class="page-subtitle">Live local Mac tasks and isolated cloud VM browser runs</div>
+            </div>
+            <button class="pill-btn secondary" onclick="openSettingsTab('file-system')">Manage Mac Permissions</button>
+          </div>
+
+          <div class="computer-grid">
+            <div class="status-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong style="font-size:14px;">Local MacBook Pro</strong>
+                <span class="status-pill green">● Connected</span>
+              </div>
+              <div style="font-size:12.5px;color:#4b5563;line-height:1.5;">Read-only access to Mail, Messages, and Notes. Trash &amp; file edits require explicit approval.</div>
+            </div>
+            <div class="status-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <strong style="font-size:14px;">Muse Secure VM (Cloud)</strong>
+                <span class="status-pill blue">● Standby</span>
+              </div>
+              <div style="font-size:12.5px;color:#4b5563;line-height:1.5;">Isolated browser &amp; terminal environment for web research, form filling, and price comparison.</div>
+            </div>
+          </div>
+
+          <div class="settings-section-label">Recent computer actions</div>
+          <div class="activity-list">
+            <div class="activity-row">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">Scan ~/Downloads &amp; classify school PDFs</div>
+                <div style="font-size:12px;color:#6b7280;">Local Mac · Waiting for Trash approval (14 old files)</div>
+              </div>
+              <button class="pill-btn primary" style="padding:6px 14px;font-size:12px;" onclick="switchView('chat', document.querySelector('[data-view=chat]'))">Review</button>
+            </div>
+            <div class="activity-row">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">Fill Rental_Application_2026.pdf from Chase statements</div>
+                <div style="font-size:12px;color:#6b7280;">Local Mac Overlay · 8 fields filled</div>
+              </div>
+              <button class="pill-btn secondary" style="padding:6px 14px;font-size:12px;" onclick="setMode('compact')">Open Overlay</button>
+            </div>
+            <div class="activity-row">
+              <div>
+                <div style="font-size:13.5px;font-weight:600;">Compare Glide Pro Stroller checkout on ncvss.com</div>
+                <div style="font-size:12px;color:#6b7280;">Secure VM Browser · Ready for $80 checkout approval</div>
+              </div>
+              <button class="pill-btn secondary" style="padding:6px 14px;font-size:12px;" onclick="triggerCheckoutCard()">Approve $80</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: IDEAS -->
+      <section class="view-panel" id="view-ideas">
+        <div class="inner-page">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Ideas</h1>
+              <div class="page-subtitle">Click any suggestion to start a guided plan in Chat</div>
+            </div>
+          </div>
+          <div class="ideas-list">
+            <div class="idea-row" onclick="sendIdeaToChat('Line up Kiran\'s steak dinner and birthday weekend')">
+              <div class="idea-emoji">🎂</div>
+              <div>
+                <div class="idea-title">I can line up Kiran's steak dinner and birthday weekend</div>
+                <div class="idea-desc">Kiran turns 11 Friday. I can pull together the steak dinner options with phone numbers, plus the September 11 to 13 events that actually fit, into one birthday-weekend plan you can approve or adjust.</div>
+              </div>
+            </div>
+            <div class="idea-row" onclick="sendIdeaToChat('Split one Sunday cook into three plates')">
+              <div class="idea-emoji">🥪</div>
+              <div>
+                <div class="idea-title">I can split one Sunday cook into three plates</div>
+                <div class="idea-desc">I can build your two-week starter around your 16:8 window and 100g protein target, with a hotel-friendly protein list for Menlo weeks and one Sunday batch cook at home that splits into three plates.</div>
+              </div>
+            </div>
+            <div class="idea-row" onclick="sendIdeaToChat('Track India Christmas quotes live')">
+              <div class="idea-emoji">✈️</div>
+              <div>
+                <div class="idea-title">I can track India Christmas quotes live</div>
+                <div class="idea-desc">I pull replies from email, extract per-person costs for Delhi / Jaipur / Kolkata, and hand you a running ledger with deposit deadlines.</div>
+              </div>
+            </div>
+            <div class="idea-row" onclick="sendIdeaToChat('Block focus time for your open commitments')">
+              <div class="idea-emoji">📅</div>
+              <div>
+                <div class="idea-title">I can block focus time for your open commitments</div>
+                <div class="idea-desc">Each Monday I pull your Commitment Scanner ledger, match open promises against Calendar including Menlo travel, and draft time blocks to get them done.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: GOALS -->
+      <section class="view-panel" id="view-goals">
+        <div class="inner-page">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Goals</h1>
+              <div class="page-subtitle">Long-running plans and background trackers Muse monitors 24/7</div>
+            </div>
+            <button class="pill-btn primary" style="padding:7px 14px;" onclick="addNewGoal()">+ New Goal</button>
+          </div>
+          <div class="goals-card" id="goalsCard">
+            <div class="goals-group-label tracking"><span class="status-dot green"></span> Tracking</div>
+            <div class="goal-item" onclick="this.classList.toggle('done')">
+              <span class="goal-check"></span>
+              <div>
+                <div class="goal-name">Kiran – Flag Football 2026</div>
+                <div class="goal-sub">First practice is Sep 17 – 10 days out</div>
+              </div>
+            </div>
+            <div class="goal-item" onclick="this.classList.toggle('done')">
+              <span class="goal-check"></span>
+              <div>
+                <div class="goal-name">Weekly family meal planning</div>
+                <div class="goal-sub">Your Sep 7–13 draft is ready for approval</div>
+              </div>
+            </div>
+            <div class="goal-item" onclick="this.classList.toggle('done')">
+              <span class="goal-check"></span>
+              <div>
+                <div class="goal-name">Family fall trip</div>
+                <div class="goal-sub">Planning itinerary for Boston</div>
+              </div>
+            </div>
+            <div id="extraTrackedGoals" style="display:none;">
+              <div class="goal-item" onclick="this.classList.toggle('done')">
+                <span class="goal-check"></span>
+                <div>
+                  <div class="goal-name">India Christmas flight price watch</div>
+                  <div class="goal-sub">SFO → DEL dropped $140 overnight</div>
+                </div>
+              </div>
+              <div class="goal-item" onclick="this.classList.toggle('done')">
+                <span class="goal-check"></span>
+                <div>
+                  <div class="goal-name">Quarterly dentist appointments</div>
+                  <div class="goal-sub">Waiting on clinic confirmation for Oct 4</div>
+                </div>
+              </div>
+            </div>
+            <button class="show-more-btn" id="showMoreBtn" onclick="toggleMoreGoals()">⋮⋮ Show more</button>
+
+            <div class="goals-group-label goals"><span class="status-dot blue"></span> Goals</div>
+            <div id="goalsList">
+              <div class="goal-item" onclick="this.classList.toggle('done')">
+                <span class="goal-check"></span>
+                <div>
+                  <div class="goal-name">Weekend time with the kids</div>
+                  <div class="goal-sub">Fun activities around sports and hiking</div>
+                </div>
+              </div>
+              <div class="goal-item" onclick="this.classList.toggle('done')">
+                <span class="goal-check"></span>
+                <div>
+                  <div class="goal-name">Sleeping through the night</div>
+                  <div class="goal-sub">New plan starts this week</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: ARTIFACTS -->
+      <section class="view-panel" id="view-artifacts">
+        <div class="inner-page">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Artifacts</h1>
+              <div class="page-subtitle">Click any artifact to inspect its interactive live view</div>
+            </div>
+          </div>
+          <div class="artifacts-grid">
+            <div class="artifact-card" onclick="openArtifactModal('india')">
+              <div class="artifact-cover india">
+                <div style="font-size:10px;opacity:0.8;letter-spacing:0.08em;">FAMILY JOURNEY ACROSS INDIA</div>
+                <div style="font-size:18px;font-family:Georgia,serif;margin:2px 0;">Christmas in India</div>
+                <div style="font-size:10.5px;opacity:0.85;">Delhi · Agra · Jaipur · Kolkata</div>
+              </div>
+              <div class="artifact-meta">
+                <span style="font-size:20px;">✈️</span>
+                <div>
+                  <div class="artifact-meta-title">India Christmas Trip Plan</div>
+                  <div class="artifact-meta-sub">Artifact · Just now</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="artifact-card" onclick="openArtifactModal('school')">
+              <div class="artifact-cover school">
+                <div style="font-size:16px;font-weight:700;line-height:1.25;">Start the year without the paper chase.</div>
+                <div style="font-size:10px;opacity:0.78;margin-top:6px;">Back-to-school forms &amp; dates</div>
+              </div>
+              <div class="artifact-meta">
+                <span style="font-size:20px;">📘</span>
+                <div>
+                  <div class="artifact-meta-title">Main Street School - Start…</div>
+                  <div class="artifact-meta-sub">Artifact · Aug 31</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="artifact-card" onclick="openArtifactModal('checklist')">
+              <div class="artifact-cover checklist">
+                <div style="font-size:14px;font-weight:700;margin-bottom:8px;">Repack Checklist</div>
+                <div style="font-size:11px;color:#4b5563;line-height:1.6;">
+                  ☐ T-shirts / tops (7)<br/>
+                  ☐ Rain jacket &amp; fleece<br/>
+                  ☐ Swim goggles &amp; towel
+                </div>
+              </div>
+              <div class="artifact-meta">
+                <span style="font-size:20px;">📋</span>
+                <div>
+                  <div class="artifact-meta-title">Echo Hill Repack Checklist</div>
+                  <div class="artifact-meta-sub">Artifact · Jul 29</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: FULL SETTINGS (ALL 12 TABS WIRED & INTERACTIVE!) -->
+      <section class="view-panel" id="view-settings">
+        <div class="settings-split">
+          <div class="settings-nav" id="settingsNav">
+            <button class="settings-nav-item" data-tab="general" onclick="selectSettingsTab('general', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>General
+            </button>
+            <button class="settings-nav-item" data-tab="connectors" onclick="selectSettingsTab('connectors', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>Connectors
+            </button>
+            <button class="settings-nav-item active" data-tab="file-system" onclick="selectSettingsTab('file-system', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>File system access
+            </button>
+            <button class="settings-nav-item" data-tab="dictation" onclick="selectSettingsTab('dictation', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Dictation
+            </button>
+            <button class="settings-nav-item" data-tab="wallet" onclick="selectSettingsTab('wallet', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M16 12h2"/></svg>Wallet
+            </button>
+            <button class="settings-nav-item" data-tab="secure-store" onclick="selectSettingsTab('secure-store', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>Secure store
+            </button>
+            <button class="settings-nav-item" data-tab="permissions" onclick="selectSettingsTab('permissions', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3"/></svg>Permissions
+            </button>
+            <button class="settings-nav-item" data-tab="channels" onclick="selectSettingsTab('channels', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>Messaging channels
+            </button>
+            <button class="settings-nav-item" data-tab="devices" onclick="selectSettingsTab('devices', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="14" height="10" rx="2"/><rect x="14" y="10" width="7" height="10" rx="1.5"/></svg>Devices
+            </button>
+            <button class="settings-nav-item" data-tab="data-controls" onclick="selectSettingsTab('data-controls', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Data controls
+            </button>
+            <button class="settings-nav-item" data-tab="help" onclick="selectSettingsTab('help', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 1.8-2.5 2-2.5 3.5M12 17h.01"/></svg>Help &amp; support
+            </button>
+            <button class="settings-nav-item" data-tab="legal" onclick="selectSettingsTab('legal', this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>Legal info
+            </button>
+            <div class="settings-nav-spacer"></div>
+            <button class="settings-nav-item" onclick="openLogoutModal()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Log out
+            </button>
+          </div>
+
+          <div class="settings-body">
+            <!-- 1. GENERAL -->
+            <div class="settings-pane" id="pane-general">
+              <h1 class="settings-h1">General</h1>
+              <div class="settings-section-label">Agent identity</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Agent name<div class="settings-sub">Shown at the top of your chat window</div></div></div>
+                  <input class="text-field" value="Muse" oninput="updateAgentName(this.value)" />
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Avatar style<div class="settings-sub">Personalize your Muse plush look</div></div></div>
+                  <div class="avatar-swatch-row">
+                    <button class="avatar-swatch active" style="background:#e5dccb;" onclick="setAvatarColor('#e5dccb','#efe8db',this)"></button>
+                    <button class="avatar-swatch" style="background:#cfe4ff;" onclick="setAvatarColor('#9ec5fe','#cfe4ff',this)"></button>
+                    <button class="avatar-swatch" style="background:#bbf7d0;" onclick="setAvatarColor('#86efac','#dcfce7',this)"></button>
+                    <button class="avatar-swatch" style="background:#fed7aa;" onclick="setAvatarColor('#fdba74','#ffedd5',this)"></button>
+                  </div>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Communication style</div></div>
+                  <select class="perm-select" onchange="showToast('Style updated: ' + this.value)"><option selected>Concise &amp; proactive</option><option>Warm &amp; detailed</option><option>Direct &amp; brief</option></select>
+                </div>
+              </div>
+              <div class="settings-section-label">macOS behavior</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Launch Muse at login</div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Show Muse icon in menu bar</div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2. CONNECTORS -->
+            <div class="settings-pane" id="pane-connectors">
+              <h1 class="settings-h1">Connectors</h1>
+              <div class="settings-section-label">Connected apps &amp; services</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#ea4335;">G</span><div>Gmail &amp; Google Calendar<div class="settings-sub">alex.morgan@gmail.com · Read &amp; draft</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on'); showToast('Google Workspace connector updated')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#111827;">N</span><div>Notion<div class="settings-sub">Family &amp; Personal Workspace</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on'); showToast('Notion connector updated')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#4a154b;">#</span><div>Slack<div class="settings-sub">Not connected</div></div></div>
+                  <button class="blue-link" onclick="toggleConnectBtn(this, 'Slack')">Connect</button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#ff3008;">D</span><div>DoorDash &amp; Instacart<div class="settings-sub">Draft cart only · Checkout always requires approval</div></div></div>
+                  <button class="blue-link" onclick="toggleConnectBtn(this, 'DoorDash')">Connect</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. FILE SYSTEM ACCESS (Default) -->
+            <div class="settings-pane active" id="pane-file-system">
+              <h1 class="settings-h1">File system access</h1>
+              <div class="settings-section-label">Permissions required</div>
+              <div class="settings-card">
+                <div class="settings-row">
+                  <div class="settings-row-left">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#111827" stroke-width="1.8"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M3 14h18"/><circle cx="7" cy="16" r="0.8" fill="#111827"/></svg>
+                    <span>Full Disk Access</span>
+                  </div>
+                  <button class="blue-link" onclick="toggleFDA(this)">Open System Settings</button>
+                </div>
+              </div>
+              <div class="settings-help">Full Disk Access enables Muse to read and interact with your files and apps.</div>
+
+              <div class="settings-section-label">App permissions</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:linear-gradient(180deg,#4ea1ff,#1c74f2);">✉</span>Mail.app</div>
+                  <select class="perm-select" onchange="showToast('Mail.app → ' + this.value)"><option selected>Read only</option><option>Read and interact</option><option>Off</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:linear-gradient(180deg,#5ce06b,#22b53b);">💬</span>Messages.app</div>
+                  <select class="perm-select" onchange="showToast('Messages.app → ' + this.value)"><option selected>Read only</option><option>Read and interact</option><option>Off</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:linear-gradient(180deg,#facc15,#eab308);color:#111;">📝</span>Notes.app</div>
+                  <select class="perm-select" onchange="showToast('Notes.app → ' + this.value)"><option selected>Read only</option><option>Read and interact</option><option>Off</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#25d366;">📞</span>WhatsApp.app</div>
+                  <span style="font-size:12.5px;color:#9ca3af;">Not installed</span>
+                </div>
+              </div>
+              <div class="settings-help">When you turn off an app here, Muse will be blocked from accessing it. Muse can still access apps outside of this list which also store information on your disk when requested.</div>
+
+              <div class="settings-section-label">Blocked folders</div>
+              <div class="settings-card" style="cursor:pointer;color:#6b7280;font-size:13px;" onclick="addBlockedFolder(this)">+ Add folder</div>
+            </div>
+
+            <!-- 4. DICTATION -->
+            <div class="settings-pane" id="pane-dictation">
+              <h1 class="settings-h1">Dictation</h1>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Global dictation shortcut<div class="settings-sub">Hold to speak to Muse from any Mac app</div></div></div>
+                  <select class="perm-select"><option selected>⌥ Space</option><option>Double-tap Fn</option><option>⌘ ⇧ M</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Input microphone</div></div>
+                  <select class="perm-select"><option selected>MacBook Pro Microphone</option><option>AirPods Pro</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Auto-send after silence</div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-row">
+                  <div>
+                    <div style="font-size:13.5px;font-weight:600;">Microphone test</div>
+                    <div class="settings-sub" id="micTestText">Click Test to verify live voice capture</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <div class="wave-bars" id="waveBars"><span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span><span class="wave-bar"></span></div>
+                    <button class="pill-btn primary" style="padding:6px 14px;" onclick="toggleMicTest(this)">Test</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 5. WALLET -->
+            <div class="settings-pane" id="pane-wallet">
+              <h1 class="settings-h1">Wallet</h1>
+              <div class="settings-section-label">Saved payment methods</div>
+              <div class="settings-list-card" id="walletList">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="visa-badge">VISA</span><div>Credit Card •••• 1234<div class="settings-sub">Pay with Link · Default</div></div></div>
+                  <span style="font-size:12px;color:#16a34a;font-weight:600;">Active</span>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#111827;font-size:11px;"></span><div>Apple Pay<div class="settings-sub">Touch ID required</div></div></div>
+                  <span style="font-size:12px;color:#6b7280;">Backup</span>
+                </div>
+              </div>
+              <div class="settings-card" style="cursor:pointer;color:var(--meta-blue);font-size:13px;font-weight:600;" onclick="addWalletCard()">+ Add payment method</div>
+              <div class="settings-section-label" style="margin-top:18px;">Purchase guardrails</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Always require approval before checkout<div class="settings-sub">Muse will pause and show an Approval Card with total</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 6. SECURE STORE -->
+            <div class="settings-pane" id="pane-secure-store">
+              <h1 class="settings-h1">Secure store</h1>
+              <div class="settings-help" style="margin-bottom:14px;">Credentials stored here are end-to-end encrypted and injected directly inside Muse's Secure VM without exposing raw passwords in chat.</div>
+              <div class="settings-list-card" id="credList">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>🔑</span><div>Amazon.com<div class="settings-sub">alex.morgan@gmail.com · ••••••••••</div></div></div>
+                  <button class="blue-link" onclick="showToast('Copied credential reference for Amazon.com')">Copy</button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>✈️</span><div>United Airlines MileagePlus<div class="settings-sub">MP-882941 · ••••••••</div></div></div>
+                  <button class="blue-link" onclick="showToast('Copied credential reference for United')">Copy</button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>🏫</span><div>Main Street School Portal<div class="settings-sub">parent_morgan · ••••••••••</div></div></div>
+                  <button class="blue-link" onclick="showToast('Copied credential reference for School Portal')">Copy</button>
+                </div>
+              </div>
+              <div class="settings-card" style="cursor:pointer;color:var(--meta-blue);font-size:13px;font-weight:600;" onclick="addSecureCred()">+ Add credential</div>
+            </div>
+
+            <!-- 7. PERMISSIONS -->
+            <div class="settings-pane" id="pane-permissions">
+              <h1 class="settings-h1">Permissions</h1>
+              <div class="settings-help" style="margin-bottom:14px;">Control which irreversible actions require your explicit deterministic Approval Card.</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Move local files to Trash</div></div>
+                  <select class="perm-select" onchange="showToast('Trash policy → ' + this.value)"><option selected>Ask every time</option><option>Always allow</option><option>Never allow</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Send email or external messages</div></div>
+                  <select class="perm-select" onchange="showToast('Email policy → ' + this.value)"><option selected>Ask every time</option><option>Draft only</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Place orders &amp; payments</div></div>
+                  <select class="perm-select" onchange="showToast('Checkout policy → ' + this.value)"><option selected>Ask every time</option><option>Never allow</option></select>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Standard web browsing &amp; research</div></div>
+                  <select class="perm-select" onchange="showToast('Web browsing → ' + this.value)"><option selected>Allowed</option><option>Ask every time</option></select>
+                </div>
+              </div>
+            </div>
+
+            <!-- 8. MESSAGING CHANNELS -->
+            <div class="settings-pane" id="pane-channels">
+              <h1 class="settings-h1">Messaging channels</h1>
+              <div class="settings-help" style="margin-bottom:14px;">Message Muse from your phone or desktop apps—everything syncs into one continuous Main Chat.</div>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#25d366;">W</span><div>WhatsApp<div class="settings-sub">Connected · +1 (650) •••-4821</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#0866ff;">M</span><div>Messenger<div class="settings-sub">Connected · @alexmorgan</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span class="mac-app-icon" style="background:#1c74f2;">✉</span><div>Email-to-Muse<div class="settings-sub">alex.muse@meta.ai · Forward receipts &amp; PDFs</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 9. DEVICES -->
+            <div class="settings-pane" id="pane-devices">
+              <h1 class="settings-h1">Devices</h1>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>💻</span><div>MacBook Pro 16" (This Mac)<div class="settings-sub">macOS Sequoia · Online now</div></div></div>
+                  <span class="status-pill green">Active</span>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>📱</span><div>iPhone 16 Pro<div class="settings-sub">Muse iOS App · Synced 2m ago</div></div></div>
+                  <button class="blue-link" onclick="showToast('Ping sent to iPhone 16 Pro')">Ping</button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><span>☁️</span><div>Muse Secure VM (US-West)<div class="settings-sub">Isolated sandbox · Standby</div></div></div>
+                  <button class="blue-link" onclick="showToast('Secure VM reset cleanly')">Reset VM</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 10. DATA CONTROLS -->
+            <div class="settings-pane" id="pane-data-controls">
+              <h1 class="settings-h1">Data controls</h1>
+              <div class="settings-list-card">
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Personalization &amp; long-term memory<div class="settings-sub">Remember preferences, goals, and ongoing projects</div></div></div>
+                  <button class="mac-switch on" onclick="this.classList.toggle('on')"></button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div>Export my Muse data<div class="settings-sub">Download chats, goals, and artifacts as JSON/Markdown</div></div></div>
+                  <button class="blue-link" onclick="showToast('Export started · muse-export.zip will be ready shortly')">Export</button>
+                </div>
+                <div class="settings-list-row">
+                  <div class="settings-row-left"><div style="color:#dc2626;">Delete all memory &amp; chat history</div></div>
+                  <button class="blue-link" style="color:#dc2626;" onclick="openConfirmClearModal()">Delete…</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 11. HELP & SUPPORT -->
+            <div class="settings-pane" id="pane-help">
+              <h1 class="settings-h1">Help &amp; support</h1>
+              <div class="settings-list-card">
+                <div class="settings-list-row"><div class="settings-row-left">Open Settings</div><span class="menu-kbd">⌘ ,</span></div>
+                <div class="settings-list-row"><div class="settings-row-left">Toggle Sidebar Labels</div><span class="menu-kbd">⌘ \</span></div>
+                <div class="settings-list-row"><div class="settings-row-left">Voice Dictation</div><span class="menu-kbd">⌥ Space</span></div>
+              </div>
+              <div class="settings-card">
+                <div class="settings-row">
+                  <div><strong style="font-size:13.5px;">Muse for macOS</strong><div class="settings-sub">Version 1.4.2 (Apple Silicon · Native SwiftUI)</div></div>
+                  <button class="pill-btn secondary" style="padding:6px 14px;" onclick="showToast('You are on the latest version of Muse')">Check updates</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 12. LEGAL INFO -->
+            <div class="settings-pane" id="pane-legal">
+              <h1 class="settings-h1">Legal info</h1>
+              <div class="settings-list-card">
+                <div class="settings-list-row" style="cursor:pointer;" onclick="showToast('Opening Meta Muse Terms of Service…')"><div class="settings-row-left">Muse Terms of Service</div><span>›</span></div>
+                <div class="settings-list-row" style="cursor:pointer;" onclick="showToast('Opening Privacy Policy…')"><div class="settings-row-left">Meta Privacy Policy</div><span>›</span></div>
+                <div class="settings-list-row" style="cursor:pointer;" onclick="showToast('Opening Secure VM &amp; Local Sandboxing Whitepaper…')"><div class="settings-row-left">Secure VM &amp; macOS Permissions Disclosure</div><span>›</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- COMPACT FLOATING OVERLAY MODE -->
+  <div class="compact-stage" id="compactStage" onclick="event.stopPropagation()">
+    <div class="pdf-backdrop-win">
+      <div class="pdf-toolbar">
+        <div class="traffic-lights" style="margin:0;">
+          <span class="tl red" onclick="setMode('full')"></span><span class="tl yellow"></span><span class="tl green" onclick="setMode('full')"></span>
+        </div>
+        <span style="font-weight:600;color:#111827;">Rental_Application_2026.pdf</span>
+        <span style="margin-left:auto;color:#6b7280;">Preview · Page 1 of 2</span>
+      </div>
+      <div class="pdf-sheet">
+        <h2>Independent Landlords</h2>
+        <h4>RENTAL APPLICATION</h4>
+        <div class="pdf-lines">
+          <div class="pdf-field">Today's Date: <span class="pdf-filled">June 10, 2026</span></div>
+          <div class="pdf-field">Monthly Rent: <span class="pdf-filled">$3,450.00</span></div>
+          <div class="pdf-field">Applicant Name: <span class="pdf-filled">Alex Morgan</span></div>
+          <div class="pdf-field">Present Address: <span class="pdf-filled">412 Oak Ave, Menlo Park</span></div>
+          <div class="pdf-field">Employer: <span class="pdf-filled">Horizon Design Labs</span></div>
+          <div class="pdf-field">Annual Income: <span class="pdf-filled">$184,000 (verified)</span></div>
+          <div class="pdf-field">Checking Account: <span class="pdf-filled">Chase •••• 4821</span></div>
+          <div class="pdf-field">Move-in Date: <span class="pdf-filled">July 1, 2026</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="floating-muse-card">
+      <div class="floating-head">
+        <button class="floating-tiny-btn" title="Back to Full Window" onclick="setMode('full')">×</button>
+        <div class="muse-avatar-header" style="gap:2px;">
+          <div class="muse-plush" style="width:36px;height:36px;">
+            <svg width="34" height="34" viewBox="0 0 44 44" fill="none">
+              <path d="M11 38c0-9 2.5-26 11-26s11 17 11 26c0 4-22 4-22 0z" fill="#e5dccb"/>
+              <path d="M14 38c0-7 2-21 8-21s8 14 8 21" fill="#efe8db"/>
+              <ellipse cx="22" cy="24" rx="6.2" ry="5.4" fill="#d9cbb7"/>
+              <circle cx="19.8" cy="23.5" r="1.25" fill="#2c2520"/>
+              <circle cx="24.2" cy="23.5" r="1.25" fill="#2c2520"/>
+            </svg>
+          </div>
+          <span class="muse-name" style="font-size:11.5px;">Muse</span>
+          <span style="font-size:10px;color:#16a34a;">● Working</span>
+        </div>
+        <button class="floating-tiny-btn" title="Expand to Full Window" onclick="setMode('full')">⤢</button>
+      </div>
+      <div class="floating-msgs" id="overlayMsgs">
+        <div class="msg-row user"><div class="bubble user">Fill out my rental application with my bank statements</div></div>
+        <div class="msg-row ai"><div class="bubble ai">I'll read your statements and fill out the form.</div></div>
+        <div class="msg-row ai"><div class="bubble ai" style="background:#ecfdf5;color:#065f46;font-weight:600;">✓ Filled 8 fields from Chase May statement. Ready for your review.</div></div>
+      </div>
+      <div class="floating-input">
+        <button class="floating-tiny-btn" onclick="showToast('Attached bank_statement_may.pdf')">+</button>
+        <input id="overlayInput" type="text" placeholder="Message Muse…" onkeydown="if(event.key==='Enter') sendOverlayMessage()" />
+        <button class="floating-tiny-btn" onclick="sendOverlayMessage()">↑</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal (Artifacts Preview / Log Out / Confirm) -->
+  <div class="modal-backdrop" id="modalBackdrop" onclick="closeModal()">
+    <div class="modal-box" id="modalBox" onclick="event.stopPropagation()"></div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <!-- macOS Glass Dock -->
+  <div class="macos-dock" onclick="event.stopPropagation()">
+    <div class="dock-icon" style="background:linear-gradient(180deg,#59b4ff,#247bf2);color:#fff;" title="Finder" onclick="openSettingsTab('file-system'); showToast('Finder access managed in File system access')">☺</div>
+    <div class="dock-icon muse active-dot" title="Muse" onclick="setMode('full')">
+      <svg width="26" height="19" viewBox="0 0 26 18" fill="none">
+        <path d="M2.5 14.5C4.5 6 7 2.5 8.2 2.5C9.4 2.5 8.5 13 9.7 13C11 13 13.8 2.5 15.2 2.5C16.5 2.5 15.5 13.5 17 13.5C18.5 13.5 21 6.5 23.5 4" stroke="#0866ff" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#ffffff,#e6f0ff);color:#0866ff;" title="Safari" onclick="switchView('computer', document.querySelector('[data-view=computer]'))">🧭</div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#5ce06b,#1fa748);color:#fff;" title="Maps" onclick="openArtifactModal('india')">🗺</div>
+    <div class="dock-icon" style="background:#ffffff;flex-direction:column;font-size:9px;font-weight:700;color:#dc2626;" title="Calendar" onclick="openSettingsTab('connectors')">
+      <span>TUE</span><span style="font-size:17px;color:#111;line-height:1;">10</span>
+    </div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#f59e0b,#d97706);color:#fff;" title="Contacts" onclick="showToast('Contacts synced via macOS permissions')">👤</div>
+    <div class="dock-icon" style="background:#ffffff;color:#2563eb;" title="Reminders" onclick="switchView('goals', document.querySelector('[data-view=goals]'))">☑</div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#fde047,#facc15);color:#111;" title="Notes" onclick="openSettingsTab('file-system'); showToast('Notes.app is set to Read only')">📝</div>
+    <div class="dock-sep"></div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#60a5fa,#3b82f6);color:#fff;" title="Downloads" onclick="switchView('chat', document.querySelector('[data-view=chat]'))">📁</div>
+    <div class="dock-icon" style="background:linear-gradient(180deg,#e5e7eb,#9ca3af);color:#374151;" title="Trash" onclick="switchView('chat', document.querySelector('[data-view=chat]'))">🗑</div>
+  </div>
+
+</div>
+
+<script>
+  let toastTimer = null;
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  /* Top Menu Bar Dropdowns */
+  function toggleTopMenu(id, btn) {
+    const target = document.getElementById(id);
+    const wasOpen = target.classList.contains('open');
+    closeAllMenus();
+    if (!wasOpen) {
+      const rect = btn.getBoundingClientRect();
+      target.style.left = Math.min(rect.left, window.innerWidth - 230) + 'px';
+      target.classList.add('open');
+      btn.classList.add('open');
+    }
+  }
+  function closeAllMenus() {
+    document.querySelectorAll('.menubar-dropdown').forEach(d => d.classList.remove('open'));
+    document.querySelectorAll('.menubar-btn').forEach(b => b.classList.remove('open'));
+  }
+
+  /* Modes & Window Chrome */
+  function setMode(mode) {
+    const full = document.getElementById('fullWindow');
+    const compact = document.getElementById('compactStage');
+    document.getElementById('chip-full').classList.toggle('active', mode === 'full');
+    document.getElementById('chip-compact').classList.toggle('active', mode === 'compact');
+    document.getElementById('chip-settings').classList.remove('active');
+    if (mode === 'compact') {
+      full.classList.add('hidden');
+      compact.classList.add('active');
+    } else {
+      compact.classList.remove('active');
+      full.classList.remove('hidden');
+    }
+  }
+  function hideWindowToDock() {
+    document.getElementById('fullWindow').classList.add('hidden');
+    document.getElementById('compactStage').classList.remove('active');
+    showToast('Muse minimized — click the blue "m" icon in the Dock to reopen');
+  }
+  function toggleRailExpand() {
+    document.getElementById('leftRail').classList.toggle('expanded');
+  }
+
+  function switchView(viewId, btn) {
+    setMode('full');
+    document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+    document.getElementById('view-' + viewId).classList.add('active');
+    document.querySelectorAll('.rail-btn').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    closeChatsDrawer();
+  }
+
+  /* Settings Sub-tab Navigation (ALL 12 TABS) */
+  function openSettingsTab(tabId) {
+    switchView('settings', document.querySelector('[data-view="settings"]'));
+    const navBtn = document.querySelector('#settingsNav [data-tab="' + tabId + '"]');
+    selectSettingsTab(tabId, navBtn);
+    document.getElementById('chip-full').classList.remove('active');
+    document.getElementById('chip-settings').classList.add('active');
+  }
+  function selectSettingsTab(tabId, btn) {
+    document.querySelectorAll('#settingsNav .settings-nav-item').forEach(i => i.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    document.querySelectorAll('.settings-pane').forEach(p => p.classList.remove('active'));
+    const pane = document.getElementById('pane-' + tabId);
+    if (pane) pane.classList.add('active');
+  }
+
+  /* General Settings Live Effects */
+  function updateAgentName(val) {
+    document.getElementById('headerAgentName').textContent = val.trim() || 'Muse';
+  }
+  function setAvatarColor(outer, inner, btn) {
+    document.getElementById('avatarHood').setAttribute('fill', outer);
+    document.getElementById('avatarInner').setAttribute('fill', inner);
+    document.querySelectorAll('.avatar-swatch').forEach(s => s.classList.remove('active'));
+    btn.classList.add('active');
+    showToast('Avatar color updated');
+  }
+
+  /* Connectors / Wallet / Secure Store / Dictation Helpers */
+  function toggleConnectBtn(btn, name) {
+    const connected = btn.textContent === 'Connected';
+    btn.textContent = connected ? 'Connect' : 'Connected';
+    btn.style.color = connected ? '' : '#16a34a';
+    showToast(connected ? `${name} disconnected` : `${name} connected`);
+  }
+  function toggleFDA(btn) {
+    const granted = btn.textContent.startsWith('✓');
+    btn.textContent = granted ? 'Open System Settings' : '✓ Granted';
+    btn.style.color = granted ? '' : '#16a34a';
+    showToast(granted ? 'Full Disk Access revoked' : 'Full Disk Access granted in macOS Settings');
+  }
+  function addBlockedFolder(el) {
+    const folders = ['~/Documents/Private Taxes', '~/Desktop/Confidential', '~/Documents/Medical'];
+    const pick = folders[Math.floor(Math.random() * folders.length)];
+    const row = document.createElement('div');
+    row.className = 'settings-card';
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-size:13px;';
+    row.innerHTML = `<span>📁 ${pick}</span><button class="blue-link" style="color:#dc2626;" onclick="this.parentElement.remove()">Remove</button>`;
+    el.parentElement.insertBefore(row, el);
+  }
+  function toggleMicTest(btn) {
+    const bars = document.getElementById('waveBars');
+    const txt = document.getElementById('micTestText');
+    const on = bars.classList.toggle('active');
+    btn.textContent = on ? 'Stop' : 'Test';
+    txt.textContent = on ? 'Listening… "Remind me to call Kiran\'s coach tomorrow at 9 AM"' : 'Click Test to verify live voice capture';
+  }
+  function addWalletCard() {
+    const list = document.getElementById('walletList');
+    const row = document.createElement('div');
+    row.className = 'settings-list-row';
+    row.innerHTML = `<div class="settings-row-left"><span class="visa-badge" style="background:#0f766e;">AMEX</span><div>Amex Gold •••• 9012<div class="settings-sub">Added just now</div></div></div><button class="blue-link" style="color:#dc2626;" onclick="this.parentElement.remove()">Remove</button>`;
+    list.appendChild(row);
+    showToast('Card •••• 9012 added to Wallet');
+  }
+  function addSecureCred() {
+    const list = document.getElementById('credList');
+    const row = document.createElement('div');
+    row.className = 'settings-list-row';
+    row.innerHTML = `<div class="settings-row-left"><span>🔐</span><div>Delta SkyMiles<div class="settings-sub">alex.morgan@gmail.com · ••••••••••</div></div></div><button class="blue-link" style="color:#dc2626;" onclick="this.parentElement.remove()">Remove</button>`;
+    list.appendChild(row);
+    showToast('Encrypted credential saved to Secure store');
+  }
+
+  /* Chats & Side Chats */
+  function toggleChatsDrawer() {
+    document.getElementById('chatsDrawer').classList.toggle('open');
+    document.getElementById('chatsPillBtn').classList.toggle('open');
+  }
+  function closeChatsDrawer() {
+    document.getElementById('chatsDrawer').classList.remove('open');
+    document.getElementById('chatsPillBtn').classList.remove('open');
+  }
+  function switchThread(id) {
+    switchView('chat', document.querySelector('[data-view="chat"]'));
+    document.querySelectorAll('.thread-item').forEach(el => el.classList.toggle('active', el.dataset.thread === id));
+    const label = document.getElementById('chatsPillLabel');
+    if (id === 'main') label.textContent = 'Chats';
+    else if (id === 'meals') {
+      label.textContent = '🍎 Meal Prep';
+      appendBubble('ai', 'Your Sep 7–13 meal prep plan splits Sunday batch cooking into 3 plates (100g protein target). Want me to add the grocery list to Notes?');
+    } else if (id === 'football') {
+      label.textContent = '🏈 Flag Football';
+      appendBubble('ai', 'Kiran\'s first Flag Football practice is Sep 17 at 4:30 PM (Baylands Field #3). Shall I set a reminder to pack cleats & water bottle?');
+    } else if (id === 'shopping') {
+      label.textContent = '🛒 Shopping';
+      triggerCheckoutCard();
+    }
+    closeChatsDrawer();
+  }
+  function createSideChat() {
+    switchView('chat', document.querySelector('[data-view="chat"]'));
+    closeChatsDrawer();
+    document.getElementById('chatsPillLabel').textContent = 'New Side Chat';
+    appendBubble('ai', 'Started a fresh Side Chat — isolated from your Main Chat so you can explore freely.');
+  }
+
+  /* Chat Actions */
+  function handleTrashApproval(choice) {
+    const actions = document.getElementById('trashActions');
+    if (choice === 'Deny') {
+      actions.innerHTML = '<span class="approval-result-badge no">× Denied — no files were moved to Trash</span>';
+      appendBubble('ai', 'Got it — I left older files untouched and only organized the 8 school PDFs into ~/Documents/School/2025-2026/.');
+    } else {
+      actions.innerHTML = `<span class="approval-result-badge ok">✓ ${choice} · 14 old files moved to Trash</span>`;
+      appendBubble('ai', 'Done! Moved 14 files older than 6 months to Trash and sorted 8 school documents by year and subject into ~/Documents/School/.');
+    }
+  }
+  function appendBubble(role, text) {
+    const col = document.getElementById('chatColumn');
+    const row = document.createElement('div');
+    row.className = 'msg-row ' + role;
+    const b = document.createElement('div');
+    b.className = 'bubble ' + role;
+    b.textContent = text;
+    row.appendChild(b);
+    col.appendChild(row);
+    document.getElementById('chatScroll').scrollTop = 999999;
+  }
+  function sendUserMessage() {
+    const input = document.getElementById('composerInput');
+    const val = input.value.trim();
+    if (!val) return;
+    input.value = '';
+    appendBubble('user', val);
+    const sub = document.getElementById('museStatusSub');
+    sub.classList.add('show');
+    setTimeout(() => {
+      sub.classList.remove('show');
+      appendBubble('ai', 'Got it — I checked your local Mac context and queued that in the background. I\'ll show an Approval Card before any external action.');
+    }, 600);
+  }
+  function attachDemoFile() {
+    appendBubble('user', '📎 Attached: Q3_Invoices_Folder.zip (12 files)');
+    setTimeout(() => appendBubble('ai', 'I see 12 PDF invoices inside. Want me to summarize totals into a Sheets Artifact or move them to ~/Documents/Taxes?'), 400);
+  }
+  function toggleDictationBtn() {
+    const btn = document.getElementById('micBtn');
+    const rec = btn.classList.toggle('recording');
+    if (rec) {
+      showToast('Listening…');
+      setTimeout(() => {
+        btn.classList.remove('recording');
+        document.getElementById('composerInput').value = 'Check if Kiran has any conflicts next Saturday afternoon';
+        document.getElementById('composerInput').focus();
+      }, 1100);
+    }
+  }
+  function sendIdeaToChat(text) {
+    switchView('chat', document.querySelector('[data-view="chat"]'));
+    appendBubble('user', text);
+    setTimeout(() => appendBubble('ai', 'On it! Pulling your latest calendar & email details into a draft plan for your approval.'), 420);
+  }
+  function triggerCheckoutCard() {
+    switchView('chat', document.querySelector('[data-view="chat"]'));
+    const col = document.getElementById('chatColumn');
+    const card = document.createElement('div');
+    card.className = 'approval-card';
+    card.innerHTML = `
+      <div class="approval-header"><span>🛒</span><span>Checkout · Muse wants to place an order at ncvss.com</span></div>
+      <div style="font-size:12px;color:#6b7280;">Verify the details and terms of your order on the merchant website carefully before approving.</div>
+      <div class="checkout-preview">
+        <div class="checkout-thumb">🍼</div>
+        <div>
+          <div style="font-size:13.5px;font-weight:700;color:#111827;">Glide Pro Stroller</div>
+          <div style="font-size:12.5px;color:#4b5563;margin:2px 0;">NovaCruise · Midnight Navy</div>
+          <div style="font-size:14px;font-weight:700;color:#111827;">$80.00</div>
+        </div>
+      </div>
+      <div class="wallet-row">
+        <div><span class="visa-badge">VISA</span><strong>Credit Card •••• 1234</strong> <span style="color:#16a34a;margin-left:6px;">Pay with Link</span></div>
+        <span style="font-weight:700;color:#111827;">$80</span>
+      </div>
+      <div class="approval-actions">
+        <button class="pill-btn secondary" onclick="this.parentElement.innerHTML='<span class=\\'approval-result-badge no\\'>× Checkout denied</span>'">Deny</button>
+        <button class="pill-btn primary" onclick="this.parentElement.innerHTML='<span class=\\'approval-result-badge ok\\'>✓ Order approved via Wallet •••• 1234</span>'">Allow</button>
+      </div>`;
+    col.appendChild(card);
+    document.getElementById('chatScroll').scrollTop = 999999;
+  }
+
+  /* Goals Helpers */
+  function toggleMoreGoals() {
+    const extra = document.getElementById('extraTrackedGoals');
+    const btn = document.getElementById('showMoreBtn');
+    const open = extra.style.display === 'block';
+    extra.style.display = open ? 'none' : 'block';
+    btn.textContent = open ? '⋮⋮ Show more' : '⋮⋮ Show less';
+  }
+  function addNewGoal() {
+    const list = document.getElementById('goalsList');
+    const el = document.createElement('div');
+    el.className = 'goal-item';
+    el.onclick = () => el.classList.toggle('done');
+    el.innerHTML = `<span class="goal-check"></span><div><div class="goal-name">Run a 10K before November</div><div class="goal-sub">Muse drafted 3x/week morning runs</div></div>`;
+    list.appendChild(el);
+    showToast('Added new Goal');
+  }
+
+  /* Overlay Chat */
+  function sendOverlayMessage() {
+    const inp = document.getElementById('overlayInput');
+    const v = inp.value.trim();
+    if (!v) return;
+    inp.value = '';
+    const box = document.getElementById('overlayMsgs');
+    box.innerHTML += `<div class="msg-row user"><div class="bubble user">${v}</div></div>`;
+    setTimeout(() => {
+      box.innerHTML += `<div class="msg-row ai"><div class="bubble ai">Updated the PDF form field cleanly. Ready to export or email when you approve.</div></div>`;
+      box.scrollTop = 999999;
+    }, 400);
+  }
+
+  /* Modals (Artifacts Preview / Log Out / Delete Data) */
+  function openModal(html) {
+    document.getElementById('modalBox').innerHTML = html;
+    document.getElementById('modalBackdrop').classList.add('open');
+  }
+  function closeModal() {
+    document.getElementById('modalBackdrop').classList.remove('open');
+  }
+  function openArtifactModal(key) {
+    const data = {
+      india: {
+        title: '✈️ Christmas in India — Interactive Trip Plan',
+        body: '<p><strong>Dec 24 – Jan 2 · Delhi · Agra · Jaipur · Kolkata</strong></p><br/><p>• Dec 24–26: New Delhi (The Imperial) — Airport pickup booked</p><p>• Dec 27–28: Agra — Taj Mahal sunrise private guide (deposit due Oct 15)</p><p>• Dec 29–31: Jaipur — Rambagh Palace NYE dinner confirmed</p><p>• Jan 1–2: Kolkata — Family visit &amp; return flight SFO</p>'
+      },
+      school: {
+        title: '📘 Main Street School — Start-of-Year Hub',
+        body: '<p><strong>4 forms extracted from school emails:</strong></p><br/><p>✓ Emergency contact card (auto-filled)</p><p>✓ Photo release form (signed)</p><p>☐ Health check form — due before Sept 15</p><p>☐ After-school robotics registration</p>'
+      },
+      checklist: {
+        title: '📋 Echo Hill Repack Checklist',
+        body: '<p><strong>Camp packing progress: 65% ready</strong></p><br/><p>✓ Rain jacket &amp; fleece layer</p><p>✓ Reusable water bottle (labeled)</p><p>☐ 7 T-shirts &amp; 2 hiking shorts</p><p>☐ Flashlight + extra AA batteries</p>'
+      }
+    }[key];
+    openModal(`
+      <div class="modal-title">${data.title}</div>
+      <div class="modal-body">${data.body}</div>
+      <div class="modal-footer">
+        <button class="pill-btn secondary" onclick="closeModal()">Close</button>
+        <button class="pill-btn primary" onclick="closeModal(); sendIdeaToChat('Update ${data.title.replace(/^[^\s]+\s/,'')}')">Edit in Chat</button>
+      </div>
+    `);
+  }
+  function openLogoutModal() {
+    openModal(`
+      <div class="modal-title">Log out of Muse on this Mac?</div>
+      <div class="modal-body">Local Mac automations and background file access will pause until you sign back in. Your cloud Goals and Secure VM state remain safe.</div>
+      <div class="modal-footer">
+        <button class="pill-btn secondary" onclick="closeModal()">Cancel</button>
+        <button class="pill-btn danger" onclick="closeModal(); showToast('Logged out (Demo mode — still signed in)')">Log out</button>
+      </div>
+    `);
+  }
+  function openConfirmClearModal() {
+    openModal(`
+      <div class="modal-title">Delete all memory &amp; chat history?</div>
+      <div class="modal-body">This permanently removes your saved Muse memories, chat threads, and local cache. This action cannot be undone.</div>
+      <div class="modal-footer">
+        <button class="pill-btn secondary" onclick="closeModal()">Cancel</button>
+        <button class="pill-btn danger" onclick="closeModal(); showToast('Cleared demo history cleanly')">Delete all</button>
+      </div>
+    `);
+  }
+
+  /* Keyboard Shortcuts */
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeModal(); closeAllMenus(); closeChatsDrawer(); }
+    if ((e.metaKey || e.ctrlKey) && e.key === ',') { e.preventDefault(); openSettingsTab('file-system'); }
+    if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); toggleRailExpand(); }
+  });
+</script>
+</body>
+</html>

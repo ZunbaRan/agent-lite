@@ -18,6 +18,7 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/hybrid/wire"
+	"agentlite/internal/store"
 )
 
 const (
@@ -31,6 +32,11 @@ const (
 )
 
 var errLogClosed = errors.New("thread: the event log is closed")
+
+// ErrCorruptLog is returned by OpenLog when a line in the middle of the log
+// cannot be read while valid data follows it. The log is left as it is (and a
+// copy is kept beside it) rather than cut short, so no later event is lost.
+var ErrCorruptLog = errors.New("thread: the event log is corrupt")
 
 // Log is the append-only event log of one thread: one JSON envelope a line,
 // numbered from 1 without a gap. Runs of text are coalesced before they are
@@ -52,7 +58,9 @@ type Log struct {
 }
 
 // OpenLog reads the log at path, which need not exist. A last line torn by a
-// crash is dropped.
+// crash (the final line, with nothing after it) is dropped. A bad line with
+// more data after it is never cut away: the file is copied to
+// <path>.corrupt-<time> and OpenLog fails with ErrCorruptLog.
 func OpenLog(path string, window time.Duration, now func() time.Time) (*Log, error) {
 	if window <= 0 {
 		window = DefaultCoalesce
@@ -68,35 +76,63 @@ func OpenLog(path string, window time.Duration, now func() time.Time) (*Log, err
 	if err != nil {
 		return nil, err
 	}
-	r := bufio.NewReaderSize(f, 64<<10)
-	torn := false
-	for {
-		line, rerr := r.ReadBytes('\n')
-		if rerr != nil {
-			torn = len(line) > 0
-			if !errors.Is(rerr, io.EOF) {
-				_ = f.Close()
-				return nil, rerr
-			}
-			break
-		}
-		var head struct {
-			Seq uint64 `json:"seq"`
-		}
-		if json.Unmarshal(line, &head) != nil || head.Seq != uint64(len(l.offsets))+1 {
-			torn = true
-			break
-		}
-		l.offsets = append(l.offsets, l.size)
-		l.size += int64(len(line))
+	torn, err := l.scan(f)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		err = cerr
 	}
-	_ = f.Close()
+	if err != nil {
+		return nil, err
+	}
 	if torn {
 		if err := os.Truncate(path, l.size); err != nil {
 			return nil, err
 		}
 	}
 	return l, nil
+}
+
+// scan reads the events of an existing log into l.offsets and l.size. It
+// reports whether a torn last line follows them.
+func (l *Log) scan(f *os.File) (torn bool, err error) {
+	r := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if rerr != nil {
+			if !errors.Is(rerr, io.EOF) {
+				return false, rerr
+			}
+			// A last line without its newline is a write the crash cut short.
+			return len(line) > 0, nil
+		}
+		var head struct {
+			Seq uint64 `json:"seq"`
+		}
+		if json.Unmarshal(line, &head) == nil && head.Seq == uint64(len(l.offsets))+1 {
+			l.offsets = append(l.offsets, l.size)
+			l.size += int64(len(line))
+			continue
+		}
+		rest, rerr := io.ReadAll(r)
+		if rerr != nil {
+			return false, rerr
+		}
+		if len(bytes.TrimSpace(rest)) == 0 {
+			// The bad line is the last thing in the file: a torn write.
+			return true, nil
+		}
+		// Valid data may follow: keep every byte and refuse to open.
+		backup, berr := copyAside(l.path, l.now())
+		if berr != nil {
+			return false, fmt.Errorf("%w: bad line %d at byte %d of %s (backup failed: %v)", ErrCorruptLog, len(l.offsets)+1, l.size, l.path, berr)
+		}
+		return false, fmt.Errorf("%w: bad line %d at byte %d of %s; a copy was kept at %s", ErrCorruptLog, len(l.offsets)+1, l.size, l.path, backup)
+	}
+}
+
+// copyAside copies the file at path aside via store.PreserveCorrupt (one copy
+// per distinct corrupt content, never one per failed load).
+func copyAside(path string, at time.Time) (string, error) {
+	return store.PreserveCorrupt(path, at)
 }
 
 // LastSeq returns the number of the last event, 0 for an empty log.

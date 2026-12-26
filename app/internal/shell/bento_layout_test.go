@@ -486,7 +486,7 @@ func TestBentoGridLiveReflowAcrossBoardAndFloatingCard(t *testing.T) {
 		}), hostCase.w, 680)
 		settle(tc)
 		tcText := strings.Join(tc.Texts(), " | ")
-		for _, want := range []string{"今日日程", "本月日程", "会议安排", "Bento 架构评审"} {
+		for _, want := range []string{"日程日历", "待办清单", "会议纪要", "Bento 架构评审"} {
 			if !strings.Contains(tcText, want) {
 				t.Fatalf("Calendar %s missing %q; texts=%q", hostCase.name, want, tcText)
 			}

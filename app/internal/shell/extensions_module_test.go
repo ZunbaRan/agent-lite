@@ -165,19 +165,23 @@ func TestExtensionsHubAndAgentLiteModuleHarness(t *testing.T) {
 		t.Fatalf("expected custom Go module RenderProjectPanel invoked on Project Detail")
 	}
 
-	// 4. Verify Qoder-style Extensions hub renders all tabs & opens Module dedicated page
+	// 4. The retired Extensions view opens Settings, whose nav carries every
+	// page the hub had; modules are under 开发者 and open their dedicated page.
 	e.s.consoleSwitchView(cViewExtensions)
 	settle(ct)
-	extTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Plugins", "Skills", "Connectors", "IM", "Agent", "Hooks", "App", "Modules"} {
-		if !strings.Contains(extTxt, want) {
-			t.Fatalf("Extensions hub missing tab %q; got: %s", want, extTxt)
+	if e.s.console.view != cViewSettings {
+		t.Fatalf("the Extensions view should redirect to Settings, got %q", e.s.console.view)
+	}
+	for _, want := range []string{"插件", "技能", "连接器", "消息渠道", "子代理", "Hooks", "应用", "开发者"} {
+		if _, ok := ct.Find(want); !ok {
+			t.Fatalf("Settings nav missing %q; got: %s", want, strings.Join(ct.Texts(), " | "))
 		}
 	}
-	if err := ct.Click("Modules"); err != nil {
-		t.Fatalf("click Modules tab: %v", err)
+	ct.Resize(1120, 2600) // the nav scrolls; the test needs its last row on screen
+	settle(ct)
+	if err := ct.Click("开发者"); err != nil {
+		t.Fatalf("click 开发者: %v", err)
 	}
-	ct.Resize(1120, 1400)
 	settle(ct)
 	modTxt := strings.Join(ct.Texts(), " | ")
 	if !strings.Contains(modTxt, "营销业务模块") || !strings.Contains(modTxt, "营销投放中心 →") {

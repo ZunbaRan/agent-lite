@@ -107,6 +107,10 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 				return out
 			}
 		}
+		// made: the model answered for this turn. With no replies it said
+		// nothing follows, so only what the agent itself offered as chips
+		// shows, and never a local guess.
+		made := s.settings.get().smartSuggestEnabled() && s.sug.nextMade
 		if s.chat.turnHadChips && len(s.chat.chips) > 0 {
 			for _, ch := range s.chat.chips {
 				lbl := s.localizeChipLabel(ch)
@@ -115,6 +119,9 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 			if len(out) > 0 {
 				return out
 			}
+		}
+		if made {
+			return nil
 		}
 		s.deriveTurnContextualSuggestions(add)
 		return out
@@ -127,68 +134,19 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 	return out
 }
 
-// deriveTurnContextualSuggestions derives context-sensitive follow-ups from the
-// latest user/assistant turn when LLM SuggestNext is disabled or unavailable.
+// deriveTurnContextualSuggestions is the pills' only local fallback, for
+// a turn no model wrote replies for (none configured, offline, the call
+// failed): what the assistant itself offered to do next in its reply
+// ("需要的话我可以…", "要不要我…", "Want me to …"), as the user would ask
+// for it (ReplyOffers), without the ones that read as code. There are no
+// canned templates: a reply that offers nothing gets no pills.
 func (s *Shell) deriveTurnContextualSuggestions(add func(consoleSugItem)) {
-	uText, aText := s.latestTurnText()
-	combined := strings.ToLower(uText + "\n" + aText)
-	zh := s.uiChinese || containsCJK(uText+aText)
-	tr := func(cn, en string) string {
-		if zh {
-			return cn
-		}
-		return en
+	_, aText := s.latestTurnText()
+	offers := OfferReplies(aText)
+	hasHighlight := len(offers) > 0 && s.activeHighlightQuote(aText) != ""
+	for i, o := range offers {
+		add(consoleSugItem{label: o, prompt: o, recommended: i == 0 && hasHighlight})
 	}
-
-	rec := s.activeSession()
-	mounts := normalizedMounts(rec)
-	aTrim := strings.TrimSpace(aText)
-	askedQuestion := strings.HasSuffix(aTrim, "？") || strings.HasSuffix(aTrim, "?") ||
-		strings.Contains(aTrim, "要不要") || strings.Contains(aTrim, "是否需要") || strings.Contains(aTrim, "还是")
-	hasHighlight := s.activeHighlightQuote(aText) != ""
-
-	if askedQuestion {
-		add(consoleSugItem{
-			label:       tr("按你建议的方案继续推进", "Proceed with your recommended approach"),
-			recommended: hasHighlight,
-		})
-	}
-
-	switch {
-	case containsAny(combined, "bug", "error", "panic", "crash", "报错", "异常", "失败", "卡死", "不生效", "修复"):
-		add(consoleSugItem{label: tr("定位根因，给出具体修复步骤", "Pinpoint the root cause, give fix steps"), recommended: hasHighlight && !askedQuestion})
-		add(consoleSugItem{label: tr("列出还需要排查的边界情况", "List remaining edge cases to check")})
-		add(consoleSugItem{label: tr("把这个问题记入待办跟进", "Track this issue as a todo")})
-
-	case containsAny(combined, "项目", "project", "团队", "server", "同步", "synced", "快照", "提案"):
-		if len(mounts) > 0 {
-			title := oneLine(s.projectDisplayTitle(mounts[0]), 14)
-			add(consoleSugItem{label: fmt.Sprintf(tr("梳理「%s」，列出下一步行动项", "Review %q, list next actions"), title), recommended: hasHighlight && !askedQuestion})
-		} else {
-			add(consoleSugItem{label: tr("查看当前项目的待推进事项", "Check open action items across projects"), recommended: hasHighlight && !askedQuestion})
-		}
-		add(consoleSugItem{label: tr("把刚才讨论的结论沉淀到笔记", "Save the key takeaways as a note")})
-		add(consoleSugItem{label: tr("拆解成可执行的待办清单", "Break this down into actionable todos")})
-
-	case containsAny(combined, "代码", "架构", "接口", "函数", "性能", "sql", "api", "diff", "refactor", "并发"):
-		add(consoleSugItem{label: tr("检查边界条件，补充潜在风险说明", "Check edge cases, note potential risks"), recommended: hasHighlight && !askedQuestion})
-		add(consoleSugItem{label: tr("整理成简明的落地步骤清单", "Turn this into a concise checklist")})
-		add(consoleSugItem{label: tr("给出可直接验证的测试方案", "Provide a concrete verification plan")})
-
-	case containsAny(combined, "待办", "todo", "任务", "日程", "提醒", "计划", "安排", "schedule", "remind"):
-		add(consoleSugItem{label: tr("按优先级排序，先推进最重要的一件", "Prioritize tasks, start the top item"), recommended: hasHighlight && !askedQuestion})
-		add(consoleSugItem{label: tr("开启 25 分钟专注计时，推进第一项", "Start a 25-min timer, tackle item #1")})
-		add(consoleSugItem{label: tr("查看还有哪些未完成待办", "Show remaining open todos")})
-
-	case containsAny(combined, "方案", "报告", "文案", "邮件", "汇报", "总结", "纪要", "draft", "summary"):
-		add(consoleSugItem{label: tr("精简成定稿，可直接发出", "Tighten into a ready-to-send draft"), recommended: hasHighlight && !askedQuestion})
-		add(consoleSugItem{label: tr("把核心行动项提取成待办", "Extract action items into todos")})
-		add(consoleSugItem{label: tr("把这份内容保存为笔记", "Save this as a note")})
-	}
-
-	add(consoleSugItem{label: tr("提炼刚才对话的结论与下一步", "Summarize takeaways and next steps")})
-	add(consoleSugItem{label: tr("把关键行动项拆成待办", "Turn key actions into todos")})
-	add(consoleSugItem{label: tr("展开讲讲具体细节", "Elaborate on the key details")})
 }
 
 // deriveEmptySessionSuggestions generates live workspace-grounded starter pills
@@ -303,6 +261,89 @@ func containsAny(haystack string, needles ...string) bool {
 	return false
 }
 
+// Suggested reply pills: a click sends at once; a right-click offers to
+// send or to edit first, and the tooltip says so.
+func (s *Shell) sugPillHint() string {
+	return s.tr("点击直接发送 · 右键先编辑", "Click to send. Right-click to edit first.")
+}
+
+// sugText is what a pill sends, or puts in the composer to edit.
+func (it consoleSugItem) sugText() string {
+	if t := strings.TrimSpace(it.prompt); t != "" {
+		return t
+	}
+	return strings.TrimSpace(it.label)
+}
+
+// editConsoleSuggestion puts a pill's reply in the composer instead of
+// sending it, and gives the composer the focus with the caret at the end.
+func (s *Shell) editConsoleSuggestion(it consoleSugItem) {
+	text := it.sugText()
+	if text == "" {
+		return
+	}
+	s.setConsoleDraft(text)
+	s.gemFocusComposer()
+	s.focusInput = true
+	s.invalidate()
+}
+
+// primaryConsoleSuggestion is the reply the empty composer offers as its
+// placeholder and Tab fills in: the recommended pill, else the first. It
+// is none while the pills are hidden (a turn running, an attachment
+// pending, a quote of an older message) and for pills that only fill.
+func (s *Shell) primaryConsoleSuggestion() (string, bool) {
+	if s.chat.running || s.hasPendingAttachments() || s.replyingToOlderMessage() {
+		return "", false
+	}
+	first := ""
+	for _, it := range s.consoleComposerSuggestions() {
+		if it.fill || it.chip.ID != "" {
+			continue
+		}
+		t := it.sugText()
+		if t == "" {
+			continue
+		}
+		if it.recommended {
+			return t, true
+		}
+		if first == "" {
+			first = t
+		}
+	}
+	return first, first != ""
+}
+
+// sugTabHint ends the composer's placeholder when it shows a suggestion.
+const sugTabHint = "   Tab ⇥"
+
+// composerPlaceholder is the empty composer's placeholder: the primary
+// suggestion with the Tab hint when pills are showing, else rest.
+func (s *Shell) composerPlaceholder(rest string) string {
+	if t, ok := s.primaryConsoleSuggestion(); ok {
+		return t + sugTabHint
+	}
+	return rest
+}
+
+// composerTabFill is Tab in an empty composer: it fills in the primary
+// suggestion, caret at the end. It reports whether it did.
+func (s *Shell) composerTabFill(k ui.TextKey) bool {
+	if k.Key != ui.KeyTab || k.Mods != 0 || k.Text() != "" {
+		return false
+	}
+	t, ok := s.primaryConsoleSuggestion()
+	if !ok {
+		return false
+	}
+	k.SetText(t)
+	s.setConsoleDraft(t)
+	s.gemFocusComposer()
+	s.invalidate()
+	return true
+}
+
 func (s *Shell) activateConsoleSuggestion(it consoleSugItem) {
 	if it.fill {
 		s.setConsoleDraft(it.prompt)
@@ -318,6 +359,17 @@ func (s *Shell) activateConsoleSuggestion(it consoleSugItem) {
 	if strings.TrimSpace(it.prompt) != "" {
 		s.consoleSendIM(it.prompt)
 	}
+}
+
+// replyingToOlderMessage reports whether the user clicked Reply on an earlier
+// message rather than the latest completed assistant turn (so stale latest-turn
+// suggestions & pointer arrow should step out of the way).
+func (s *Shell) replyingToOlderMessage() bool {
+	if strings.TrimSpace(s.console.replyQuoteText) == "" || s.console.replyQuoteMsgID == 0 {
+		return false
+	}
+	latestID := s.latestCompletedAgentMsgID()
+	return latestID == 0 || s.console.replyQuoteMsgID != latestID
 }
 
 // renderSuggestionChipRow renders Amp-style dual-tone "(↑) Bold Lead + Muted Tail"
@@ -357,12 +409,29 @@ func (s *Shell) renderSuggestionChipRow(prefix string, sugs []consoleSugItem) {
 					borderCol = arrowCol.Alpha(0.45)
 				}
 				chip := ui.Row().Key(fmt.Sprintf("%s-chip-%d-%d-%s", prefix, seq, i, sug.label)).Style(
-					style.Height(32), style.Padding(0, 13, 0, 7), style.Radius(999), style.Gap(7), style.Align(style.Center),
+					style.Height(32), style.MaxWidth(336), style.MinWidth(0),
+					style.Padding(0, 13, 0, 7), style.Radius(999), style.Gap(7), style.Align(style.Center),
 					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(borderCol),
 					style.Hover(style.Background(theme.SurfaceHigh)),
 					style.Pressed(style.Scale(0.97)),
 					style.Cursor(style.CursorPointer),
 				)
+				switch {
+				case sug.fill:
+					if len([]rune(sug.label)) > 20 {
+						chip.Tooltip(sug.label)
+					}
+				case len([]rune(sug.label)) > 20:
+					chip.Tooltip(sug.label + "\n" + s.sugPillHint())
+				default:
+					chip.Tooltip(s.sugPillHint())
+				}
+				if !sug.fill {
+					chip.ContextMenu(func(m *ui.Menu) {
+						m.Item(s.tr("发送", "Send")).OnClick(func() { s.activateConsoleSuggestion(sug) })
+						m.Item(s.tr("编辑", "Edit")).OnClick(func() { s.editConsoleSuggestion(sug) })
+					})
+				}
 				if s.panel != nil {
 					delay := time.Duration(i) * 45 * time.Millisecond
 					chip.Style(
@@ -396,18 +465,20 @@ func (s *Shell) renderSuggestionChipRow(prefix string, sugs []consoleSugItem) {
 						})
 					}
 					if sug.lead != "" && sug.tail != "" {
-						ui.Row().Style(style.Align(style.Center), style.Gap(0)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(0), style.Shrink(1), style.MinWidth(0)).Children(func() {
 							ui.Text(sug.lead).Style(
-								style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+								style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink),
+								style.SingleLine(true), style.NoShrink(true),
 							)
 							ui.Text(sug.tail).Style(
-								style.FontSize(12.5), style.FontWeight(400), style.TextColor(theme.Ink3), style.SingleLine(true),
+								style.FontSize(12.5), style.FontWeight(400), style.TextColor(theme.Ink3),
+								style.SingleLine(true), style.Shrink(1), style.MinWidth(0),
 							)
 						})
 					} else {
 						ui.Text(sug.label).Style(
 							style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink),
-							style.SingleLine(true), style.Margin(style.AutoMargin, 0),
+							style.SingleLine(true), style.Shrink(1), style.MinWidth(0), style.Margin(style.AutoMargin, 0),
 						)
 					}
 				}).OnClick(func() {
@@ -441,8 +512,8 @@ func (s *Shell) renderConsoleComposerSuggestions(inSig *ui.Signal[string]) {
 			if s.chat.running || s.console.attachMenuOpen || s.needsSetup() {
 				return false
 			}
-			// Hide immediately the moment the user types anything or attaches a file.
-			if draft != "" || s.hasPendingAttachments() {
+			// Hide immediately when the user types, attaches a file, or quotes an older turn.
+			if draft != "" || s.hasPendingAttachments() || s.replyingToOlderMessage() {
 				return false
 			}
 			return len(s.consoleComposerSuggestions()) > 0
@@ -487,7 +558,7 @@ func (s *Shell) renderWorkbenchComposerSuggestions(inSig *ui.Signal[string]) {
 		if s.chat.running || s.console.attachMenuOpen || s.needsSetup() {
 			return false
 		}
-		if draft != "" || s.hasPendingAttachments() {
+		if draft != "" || s.hasPendingAttachments() || s.replyingToOlderMessage() {
 			return false
 		}
 		return len(s.consoleComposerSuggestions()) > 0

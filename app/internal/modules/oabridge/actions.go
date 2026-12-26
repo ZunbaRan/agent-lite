@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"agentlite/internal/lanhub"
+	"agentlite/internal/modules/oabridge/canvascore"
 	"agentlite/internal/modules/oabridge/designcore"
 	"agentlite/internal/modules/oabridge/docscore"
 	"agentlite/internal/modules/oabridge/dscore"
@@ -129,6 +130,12 @@ func (s *Server) Check(root string) (CheckResult, error) {
 	case TypeWhiteboard:
 		db := NewDbStore(proj)
 		for _, f := range wbcore.Check(db.ReadAllText()) {
+			findings = append(findings, CheckFinding{File: f.File, Level: f.Level, Message: f.Message, Line: f.Line})
+		}
+
+	case TypeCanvas:
+		db := NewCanvasDbStore(proj)
+		for _, f := range canvascore.Check(db.ReadAllText()) {
 			findings = append(findings, CheckFinding{File: f.File, Level: f.Level, Message: f.Message, Line: f.Line})
 		}
 
@@ -832,4 +839,107 @@ func (s *Server) AgentSlidesExport(root, outFile string) (string, error) {
 	}
 	art.EmitAgentTrajectory("slides_export", "", fileName, "导出了演示文稿 "+fileName, "done")
 	return dst, nil
+}
+
+// AgentCanvasSummary returns a token-efficient semantic overview of a Velvet Canvas artifact.
+func (s *Server) AgentCanvasSummary(root string) (map[string]any, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return nil, err
+	}
+	if art.Type != TypeCanvas {
+		return nil, fmt.Errorf("%s is not a canvas artifact", root)
+	}
+	return canvascore.Summarize(art.Root)
+}
+
+// AgentCanvasLint checks and optionally self-heals raw Agent-generated Velvet Canvas elements
+// (auto-grouping overlapping card primitives, snapping arrows to 4-edge magnetic ports, etc.).
+func (s *Server) AgentCanvasLint(root string, autoFix bool) (map[string]any, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return nil, err
+	}
+	if art.Type != TypeCanvas {
+		return nil, fmt.Errorf("%s is not a canvas artifact", root)
+	}
+	res, err := canvascore.LintAndFix(art.Root, autoFix)
+	if err != nil {
+		return nil, err
+	}
+	if autoFix {
+		art.MarkAgentDiskTouch()
+		s.NotifyExternalChange(art.Root)
+		art.EmitAgentTrajectory("canvas_lint", "", art.Title, "完成 Velvet 画布自动编组与连线吸附自检", "done")
+	}
+	return res, nil
+}
+
+// AgentCanvasLayout builds or appends a declarative topological diagram on a Velvet Canvas.
+func (s *Server) AgentCanvasLayout(root string, spec map[string]any, replace bool) (map[string]any, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return nil, err
+	}
+	if art.Type != TypeCanvas {
+		return nil, fmt.Errorf("%s is not a canvas artifact", root)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	res, err := canvascore.ApplyLayout(art.Root, raw, replace)
+	if err != nil {
+		return nil, err
+	}
+	art.MarkAgentDiskTouch()
+	s.NotifyExternalChange(art.Root)
+	art.EmitAgentTrajectory("canvas_layout", "", art.Title, "生成了 Velvet 拓扑架构画布", "done")
+	return res, nil
+}
+
+// AgentCanvasBriefing builds an entity-card briefing diagram on a Velvet Canvas.
+func (s *Server) AgentCanvasBriefing(root string, spec map[string]any, replace bool) (map[string]any, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return nil, err
+	}
+	if art.Type != TypeCanvas {
+		return nil, fmt.Errorf("%s is not a canvas artifact", root)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	res, err := canvascore.ApplyBriefing(art.Root, raw, replace)
+	if err != nil {
+		return nil, err
+	}
+	art.MarkAgentDiskTouch()
+	s.NotifyExternalChange(art.Root)
+	art.EmitAgentTrajectory("canvas_briefing", "", art.Title, "生成了 Velvet 实体关系简报图", "done")
+	return res, nil
+}
+
+// AgentCanvasTimeline builds a chronological timeline exhibit on a Velvet Canvas.
+func (s *Server) AgentCanvasTimeline(root string, spec map[string]any, replace bool) (map[string]any, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return nil, err
+	}
+	if art.Type != TypeCanvas {
+		return nil, fmt.Errorf("%s is not a canvas artifact", root)
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	res, err := canvascore.ApplyTimeline(art.Root, raw, replace)
+	if err != nil {
+		return nil, err
+	}
+	art.MarkAgentDiskTouch()
+	s.NotifyExternalChange(art.Root)
+	art.EmitAgentTrajectory("canvas_timeline", "", art.Title, "生成了 Velvet 时间轴演进图", "done")
+	return res, nil
 }

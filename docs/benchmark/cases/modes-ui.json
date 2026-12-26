@@ -1,0 +1,664 @@
+{
+  "suite": "modes-ui",
+  "version": "1.0",
+  "weight": 30,
+  "cases": [
+    {
+      "id": "BM-SYNC-01",
+      "category": "2A-mode-parity",
+      "title": "三模式切换状态机（Lite ↔ Chat ↔ Board ↔ Hidden）与草稿/附件/引用跨模式连续性",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪，位于仓库根目录"
+      ],
+      "input": "执行 Lite -> Chat -> Board -> Chat -> Lite -> Hidden 全链路切换与 ZoomUpMode/ZoomDownMode，同时携带主聊半截草稿、剪贴板附件与回复引用，并切换旁聊验证草稿隔离",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestUnifiedModeTransitionsAndZoom|TestUnifiedDraftContinuityAcrossModesAndSessions)$'",
+      "assertions": [
+        "NormalizeUIMode 正确映射 lite/chat/panel/board/console 并拒绝非法模式",
+        "ZoomUpMode 按 lite -> chat -> board -> chat 流转，ZoomDownMode 按 board -> chat -> lite -> hidden 流转",
+        "Lite -> Chat -> Board 切换后草稿文本、剪贴板附件与回复引用 100% 保留且在 PanelView 和 ConsoleView 正常渲染",
+        "切换至旁聊会话后草稿按 session ID 严格隔离，切回主聊后原草稿完整恢复，ClearDraft 同步清空所有视图"
+      ],
+      "metrics": {
+        "draft_preservation_rate": 1.0,
+        "mode_transition_error_count": 0
+      },
+      "failure_modes": [
+        "切换模式后输入框草稿被清空或附件/引用丢失",
+        "ZoomUp/ZoomDown 状态机陷入死循环或无法隐藏",
+        "旁聊与主聊草稿互相覆盖串线"
+      ]
+    },
+    {
+      "id": "BM-SYNC-02",
+      "category": "2A-mode-parity",
+      "title": "流式回答中途在 Lite / Chat / Board 间无缝切换不中断、不丢 Token",
+      "tier": "L2",
+      "priority": "P0",
+      "preconditions": [
+        "Agent Lite 桌面端已运行且 Unix control socket 就绪（可通过 agent-lite --live status --json 连接）",
+        "已配置可用模型或以 AGENT_LITE_FAKE=1 启动活体实例"
+      ],
+      "input": "通过 --live 非阻塞发送长回答提示词，在回答流式生成期间依次切换 Board -> Chat -> Lite -> Board，同时运行无头会话保活单测校验切换不中止活跃 Backend",
+      "runner": "cli_live",
+      "command": "cd app && go test -v ./internal/shell -run '^TestSwitchSessionNeverAbortsRunningOrBoundDedicatedBackend$' && agent-lite --live mode board --json && agent-lite --live chat send --no-wait '请用 5 条要点总结 Agent Lite 的三模式设计' --json && sleep 0.6 && agent-lite --live mode chat --json && sleep 0.6 && agent-lite --live mode lite --json && sleep 0.6 && agent-lite --live mode board --json && agent-lite --live chat history --limit 4 --json",
+      "assertions": [
+        "无头单测确认切换会话/视图绝不调用正在运行中 Backend 的 Abort()",
+        "流式回答进行中连续执行 mode board -> chat -> lite -> board 命令全部返回 ok:true",
+        "回答最终完整写入会话历史（chat history 包含完整 assistant 文本且无截断报错）",
+        "日志中无 crash.log 新增异常记录"
+      ],
+      "metrics": {
+        "mid_stream_abort_count": 0,
+        "token_loss_count": 0
+      },
+      "failure_modes": [
+        "切模式触发窗口关闭钩子意外中止当前 LLM 流式请求",
+        "切换视图后流式气泡停止刷新或出现重复消息",
+        "活跃运行状态标志 running 失同步导致发送按钮卡死在停止态"
+      ]
+    },
+    {
+      "id": "BM-SYNC-03",
+      "category": "2A-mode-parity",
+      "title": "内置表面（13 模块/项目/9 设置分类/22+ 设置项/内置应用）撕出浮卡与「放回看板」精准回落",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪，无需图形界面"
+      ],
+      "input": "校验 SurfaceCatalog 全量表面 ID 归一化，逐一撕出全部 Board 模块、活跃项目、设置分类与 22 个内置 Fragment，渲染并点击浮卡顶部「放回看板」验证精准回落目标视图",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestSurfaceNormalizeAndFragmentIDs|TestSurfaceCatalogAndBoardModulesTearOutAndDock|TestDockFragmentToBoardResolvesEveryBuiltinIncludingCatalog)$'",
+      "assertions": [
+        "SurfaceCatalog 完整暴露 13 个 Board 模块（chat/attention/inbox/files/projects/tasks/calendar/ideas/automations/extensions/hooks/skills/resources）、活跃 project:<id>、9 个 settings:<cat>、22 个静态 setting:<id>（含 setting:providers）与动态 setting:mcp-*",
+        "重复调用 TearOutSurface(id) 聚焦已有浮卡而不创建重复实例",
+        "每个撕出浮卡均渲染非空正文与「放回看板」按钮，点击后浮卡关闭、Board 自动显现并精准导航至对应 cView / activeProjectID / settingsTab",
+        "builtin:catalog 与 builtin:apps 回落至 Extensions -> App 子页签，未知 surface ID 明确返回错误"
+      ],
+      "metrics": {
+        "dock_routing_accuracy": 1.0,
+        "duplicate_fragment_count": 0
+      },
+      "failure_modes": [
+        "放回看板后错误落回默认对话页而非原模块/项目/设置分类",
+        "重复撕出同一表面产生多个重影浮卡",
+        "别名归一化（如 setting:model-thinking -> setting:default-model）失效"
+      ]
+    },
+    {
+      "id": "BM-SYNC-04",
+      "category": "2A-mode-parity",
+      "title": "撕出浮卡、Board 看板与 Control IPC 三端双向实时数据同步",
+      "tier": "L1",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪，允许在 t.TempDir() 创建临时 Unix Domain Socket"
+      ],
+      "input": "在撕出的单项设置浮卡（auto-approve-local / default-model / theme-skin / floating-ball / mcp-figma-dev）与 Live Unix Socket IPC 上双向修改状态，校验 Board 与内存状态实时一致",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestSurfaceIndividualSettingItemsLiveSyncAndBoardTearOutButton|TestSurfaceProgrammaticSettingsAPIAndJSONBridge|TestControlBridgeLiveUnixRoundTrip)$'",
+      "assertions": [
+        "紧凑设置浮卡尺寸精准为 380x210，Board 设置页不渲染多余的「拆出卡片」文字按钮",
+        "在浮卡中切换 auto-approve-local、模型、深墨皮肤、悬浮球或 MCP 暴露档位后，Board 页面与 GetSettingSnapshot 立即同步生效",
+        "浮卡点击「放回看板」后自动跳转对应设置分类并高亮目标 setting ID",
+        "通过真实 Unix Socket 调用 /v1/mode、/v1/surface/tear-out、/v1/surface/dock、/v1/settings/* 与 /v1/apps/todos 均与 Shell 状态实时一致"
+      ],
+      "metrics": {
+        "sync_consistency_rate": 1.0,
+        "ipc_roundtrip_ms_max": 50
+      },
+      "failure_modes": [
+        "浮卡修改设置后 Board 视图滞后或需重启才生效",
+        "API Key 经 GetSettingJSON 返回时未脱敏泄露明文",
+        "Live IPC 变更未触发对应运行时副作用（皮肤/模型/隔离域）"
+      ]
+    },
+    {
+      "id": "BM-SYNC-05",
+      "category": "2A-mode-parity",
+      "title": "内置工具应用双向打通与 Custom App（用户自建插件）严格隔离",
+      "tier": "L0",
+      "priority": "P1",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "测试 6+ 内置工具应用（todo:list/snippet:list/timer:list/note:list/reminder:list/clip:history 及 builtin:artifacts）停靠至 Board 与再次撕出，同时注册一个用户自建插件 custom-crm:main 验证其不参与 Board 打通",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^TestBuiltinAppsBidirectionalBoardAndCustomAppExcluded$'",
+      "assertions": [
+        "builtin:artifacts 显示「放回看板」并精准停靠至 cViewResources 且关闭原浮卡",
+        "全部内置工具应用映射为 app:<fragID>，停靠进入 cViewBuiltinApp 且支持再次 TearOutSurface 弹出独立浮卡",
+        "用户自建插件（!p.Builtin，如 custom-crm:main）经 isCustomAppFragment 判定为 true，fragmentDockSurfaceID 返回 false，不进入 Board 停靠逻辑"
+      ],
+      "metrics": {
+        "custom_app_leak_count": 0,
+        "builtin_app_roundtrip_rate": 1.0
+      },
+      "failure_modes": [
+        "用户自定义插件误显示「放回看板」按钮或点击后报错白屏",
+        "内置应用停靠回 Board 后状态丢失或无法重新撕出"
+      ]
+    },
+    {
+      "id": "BM-SYNC-06",
+      "category": "2A-mode-parity",
+      "title": "工作台会话切回 Lite 模式的安全路由保护与旁聊快速回主聊胶囊",
+      "tier": "L0",
+      "priority": "P1",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "在 Board 激活代码工作台（workbench）会话并写入草稿后切入 Lite 模式，以及在 Lite 中激活旁聊会话并点击「切回主聊」",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^TestUnifiedEnsureLiteSafeSessionAndBadge$'",
+      "assertions": [
+        "从 Workbench 切入 Lite 模式时 EnsureLiteSafeSession 自动路由至 main 会话，避免轻浮窗误发指令污染代码工作台",
+        "原 Workbench 会话草稿保持完整不被覆盖",
+        "普通旁聊允许停留在 Lite 模式并展示会话标题胶囊与一键「切回主聊」按钮，点击后即刻切回 main"
+      ],
+      "metrics": {
+        "workbench_hijack_count": 0
+      },
+      "failure_modes": [
+        "在 Lite 轻浮窗输入生活问题却错误发进正在跑代码的工作台会话",
+        "切回主聊后原工作台草稿被清空"
+      ]
+    },
+    {
+      "id": "BM-LOOK-01",
+      "category": "2B-adaptive-look-bento",
+      "title": "Adaptive Look 表达度单调递增、E=0.5 阶跃切色（Calm Board vs Expressive Card/Lite）与圆角公式",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "对 HostBoard/HostBoardSlot/HostChat/HostCard/HostLite 在宽/窄宽度下调用 theme.Resolve 与 Shell.resolveLook，验证表达度 E、Accent/Identity 阶跃、Wash 与圆角几何",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/theme -run '^(TestResolveExpressivenessMonotonic|TestResolveAccentSwitchesAtHalf|TestResolveRadii)$' && go test -v ./internal/shell -run '^TestResolveLookBoardVsFloating$'",
+      "assertions": [
+        "表达度按 HostBoard(0.00) < HostBoardSlot(0.15) < HostChat(0.55) < HostCard(0.80) < HostLite(1.00) 严格单调递增",
+        "非 Board 宿主在 Width < 420 时获得 +0.15 表达度加成（封顶 1.0），而 HostBoard 即使在窄屏也恒保持 E=0.0",
+        "E < 0.5 时 Accent 恒为 SeedSlate、Wash=false、TileBorderW=1；E >= 0.5 时 Accent 阶跃切换为 Identity Seed（无跨色相混色）、Wash=true、TileBorderW=0",
+        "圆角严格满足 ROuter=round(16+6E)、RInner=round(10+4E)、RField=round(10+2E)（E=0 为 16/10/10，E=1 为 22/14/12）"
+      ],
+      "metrics": {
+        "expressiveness_monotonic": 1,
+        "hue_muddy_interpolation_count": 0
+      },
+      "failure_modes": [
+        "Board 页面误染彩色大面积背景或丧失 1px 克制描边",
+        "浮卡标题与内容区 Seed 割裂，或跨色相插值导致色彩发灰"
+      ]
+    },
+    {
+      "id": "BM-LOOK-02",
+      "category": "2B-adaptive-look-bento",
+      "title": "三套皮肤（Paper / Dark / Glass）× 7 种 Seed 全矩阵 WCAG AA >= 4.5:1 与动态实时切换",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "遍历 paper/dark/glass 三套皮肤、7 种 Seed（slate/moss/iris/terracotta/ochre/teal/rose）与 HostBoard/HostCard/HostLite 全矩阵校验 WCAG 2.1 对比度，并验证 ApplyThemeSkin 运行期实时切换",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/theme -run '^TestResolveContrastAllSeedsAllSkins$' && go test -v ./internal/shell -run '^TestUnifiedThemeModelAndContextPillConsistency$'",
+      "assertions": [
+        "全部 3 皮肤 × 7 Seed × 3 宿主（63 组）组合中 SelFg/SelBg 与 OnPrimary/Primary 的 WCAG 2.1 对比度均 >= 4.5:1",
+        "Paper 皮肤下 Ink3 在纯白底上的对比度 >= 4.5:1，OnColor 辅助函数自动挑选更高对比度前景色",
+        "ApplyThemeSkin 对非法皮肤名返回错误，切换 paper/dark/glass 后实时同步 runtime theme.Skin()、Settings.Theme 与 themeSig"
+      ],
+      "metrics": {
+        "wcag_contrast_min": 4.5,
+        "matrix_combinations_tested": 63
+      },
+      "failure_modes": [
+        "深墨或毛玻璃皮肤下选中胶囊/主按钮文字对比度不足 4.5:1",
+        "切换皮肤后 ui.Dynamic 局部子树仍保留旧皮肤缓存色值"
+      ]
+    },
+    {
+      "id": "BM-LOOK-03",
+      "category": "2B-adaptive-look-bento",
+      "title": "One-Container Rule 单容器层次校验（无盒套盒）、LookStack 嵌套守恒与全表面 Seed 一致性",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "校验 tileChrome 在深度 0/1/2 下的扁平降级、多层 withLook/withContainerDepth 压栈恢复，以及 consoleViewSeed 与 SurfaceCatalog 的 Seed 映射一致性",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestTileChromeOneContainerRule|TestLookStackPushPopAndNesting|TestConsoleViewSeedAndSurfaceCatalogParity)$'",
+      "assertions": [
+        "深度 0 渲染为完整 Tile（背景 lk.Tile、描边 lk.TileBorderW、圆角 lk.ROuter）；深度 >= 1 强制扁平化（透明底、borderW=0、radius=0、padV=12、flat=true）",
+        "多层嵌套 withLook / withContainerDepth / withLookDepth 返回后 lookStack 长度精准归零、父级深度无泄漏",
+        "全部 15 个视图的 consoleViewSeed 与 SurfaceCatalog 中各模块 Spec.Seed 100% 一致"
+      ],
+      "metrics": {
+        "nested_box_violations": 0,
+        "look_stack_leak": 0
+      },
+      "failure_modes": [
+        "卡片内部子区块继续套用描边圆角框导致 3–4 层盒套盒",
+        "lookStack 未配对 pop 导致后续页面继承错误宿主或深度"
+      ]
+    },
+    {
+      "id": "BM-LOOK-04",
+      "category": "2B-adaptive-look-bento",
+      "title": "Bento 响应式布局引擎 4 档断点（4→3→2→1 列）、Mode A 命名区域校验与 Mode B 零重叠/无孤儿空隙",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "在 360/479/480/560/767/768/820/1023/1024/1120px 宽度下运行 Bento 断点分类、ParseBentoAreas 合法/非法模板校验、Mode A 命名区域解算与 Mode B 贪心装箱解算",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestBentoBreakpointsAll4Tiers|TestParseBentoAreasValidAndInvalid|TestSolveBentoLayoutModeANamedAreasAll4Breakpoints|TestSolveBentoLayoutModeBGreedyBinPackZeroOverlapsAndOrphanStretch)$'",
+      "assertions": [
+        "4 档断点精准映射：<480 Compact(1列)、480–767 Medium(2列)、768–1023 Wide(3列)、>=1024 Ultra(4列)",
+        "ParseBentoAreas 拒绝参差行、L 型非矩形与断开重复区域",
+        "Mode A 与 Mode B 在 4 档宽度下网格单元重叠数 = 0、像素 AABB 重叠数 = 0、水平越界 = 0",
+        "Mode B 自动拉伸尾行孤儿空隙（如 3 列第 4 块拉满 3 列、4 列 3 块自动吸收空列），每行 100% 填满"
+      ],
+      "metrics": {
+        "aabb_overlap_count": 0,
+        "horizontal_overflow_count": 0,
+        "orphan_gap_rows": 0
+      },
+      "failure_modes": [
+        "跨断点缩放时卡片重叠或超出容器右边界",
+        "尾行残留孤立小卡片和难看空白列"
+      ]
+    },
+    {
+      "id": "BM-LOOK-05",
+      "category": "2B-adaptive-look-bento",
+      "title": "双宿主 Bento 实时重排、Tile 降级折叠与 KPI 三态自适应（MetricStrip → MetricPills → MetricHidden <340px）",
+      "tier": "L0",
+      "priority": "P1",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "测试 Board 侧边栏/抽屉开合对可用宽度的动态扣减、任务/项目/成果库/日程在 Board(1120px) 与 Compact Card(360px) 双宿主重排、Tile CollapseDemote/CollapseHide 规则与 KPI MetricMode 切换",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/theme -run '^TestResolveMetricMode$' && go test -v ./internal/shell -run '^(TestCurrentSurfaceWidthBoardAndFloatingCard|TestBentoGridLiveReflowAcrossBoardAndFloatingCard|TestBentoTileCollapseDemoteAndHide)$'",
+      "assertions": [
+        "HostBoard 宽屏使用 MetricStrip；HostCard/HostLite/DensityCompact 降级为 MetricPills；Width < 340px 自动进入 MetricHidden 释放正文高度",
+        "Board 打开会话栏（238px）与右侧抽屉（372px）时 currentSurfaceWidth 动态扣减并触发 BentoUltra -> BentoWide -> BentoMedium 平滑降列",
+        "任务、项目列表、项目详情、成果库、日程 5 类真实业务页在 Board(1120px) 与 Compact Card(360px) 下均完整渲染关键内容无裁切",
+        "BentoTile 的 CollapseDemote 在 Medium 下沉至主区下方，CollapseHide 在 Compact 彻底隐藏"
+      ],
+      "metrics": {
+        "metric_hidden_threshold_px": 340,
+        "dual_host_views_verified": 5
+      },
+      "failure_modes": [
+        "极窄浮卡（<340px）仍渲染大号 KPI 条导致列表被挤出首屏",
+        "打开侧边栏后 Bento 未重新计算可用宽度导致横向溢出"
+      ]
+    },
+    {
+      "id": "BM-LOOK-06",
+      "category": "2B-adaptive-look-bento",
+      "title": "三套皮肤（Paper / Dark / Glass）与双宿主视觉回归基线快照及活体实时切肤审计",
+      "tier": "L2",
+      "priority": "P1",
+      "preconditions": [
+        "Go 环境就绪；活体切肤检查需运行中 Agent Lite 桌面端"
+      ],
+      "input": "执行 $AL_SNAP 离屏基线渲染（Panel / Lite / 内置卡 / Paper & Dark），并通过 --live CLI 实时循环切换 paper -> dark -> glass 并撕出 automations 浮卡比对 Calm Board 与 Expressive Card 视觉表现",
+      "runner": "cli_live",
+      "command": "cd app && AL_SNAP=/tmp/al-snap-bench go test -v ./internal/shell -run '^(TestSnapshots|TestV5Snapshots)$' && agent-lite --live surface tear-out automations --json && agent-lite --live setting set theme-skin dark --json && sleep 0.4 && agent-lite --live setting set theme-skin glass --json && sleep 0.4 && agent-lite --live setting set theme-skin paper --json && agent-lite --live surface dock automations --json",
+      "assertions": [
+        "TestSnapshots 与 TestV5Snapshots 成功输出全部基线 PNG 至 /tmp/al-snap-bench 且无渲染 panic",
+        "三套皮肤通过 CLI 实时切换均返回新 theme-skin 值，Board 与已撕出浮卡同帧切换无旧色残留",
+        "Calm Board 呈现浅灰画布 + 白卡 1px 描边，Expressive 浮卡呈现 Iris 种子色淡染无边框卡片",
+        "与历史 Golden Snapshot 对比非故意改动区域 SSIM >= 0.995"
+      ],
+      "metrics": {
+        "visual_ssim_min": 0.995,
+        "skins_verified": 3
+      },
+      "failure_modes": [
+        "切至 Glass 或 Dark 皮肤后局部弹窗/浮卡未订阅 themeSig 导致白底白字",
+        "静默样式回归导致页面布局偏移或阴影裁切"
+      ]
+    },
+    {
+      "id": "BM-MOTN-01",
+      "category": "2C-stream-motion",
+      "title": "四端（Board IM / Workbench / L2 Panel / L1 Lite）120Hz 流式增量输出零全窗重建",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "在 Board IM Chat、Workbench、L2 Floating Panel 与 L1 Lite 视图中分别模拟首 token 抵达、多段 TextDelta / ThinkDelta / ToolStart / ToolEnd、1s busySig 计时、后台会话流式事件及静默 show_chips",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleStreamSendRevealAndNoFullRebuild|TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds|TestPanelMotionLiveStreamZeroRebuildsAndStatusLineHandoff|TestLiteMotionZeroRebuildLiveStreamingAndPhasePillHandoff|TestWorkbenchStreamZeroRebuildsForThinkToolsAndTextDeltas)$'",
+      "assertions": [
+        "首 token 抵达后 Thinking 提示平滑交接至原生 markdown.Stream 气泡",
+        "后续全部 TextDelta、ThinkDelta、busySig 计时与静默 show_chips 期间全局 revSig 增量严格等于 0",
+        "show_chips 不得触发 markdown.Stream 重挂载白闪，也不得把 Thinking 提示重新闪烁出来",
+        "TurnDone 结算后无头测试中残留定时器 Timers() == 0 且 FrameRequested() == false"
+      ],
+      "metrics": {
+        "stream_full_rebuild_delta": 0,
+        "idle_timers_after_done": 0
+      },
+      "failure_modes": [
+        "每个 TextDelta 触发 s.invalidate() 导致整窗重排掉帧",
+        "结尾 show_chips 导致流式气泡闪白重绘",
+        "TurnDone 后残留后台 ticker 持续空转耗电"
+      ]
+    },
+    {
+      "id": "BM-MOTN-02",
+      "category": "2C-stream-motion",
+      "title": "发送单道光晕闪光、运行中双层流光环、结束果冻缓冲与全毫秒零 Keyframe Panic 稳定性",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "覆盖 Paper/Dark 皮肤验证发送光晕（870ms）、运行中双层流光环（2.5s/rev 单调角度不因重建回跳）、TurnDone 果冻弹性缓冲（540ms）以及 0–900ms 全毫秒 + 亚毫秒边界（含历史崩溃点 63ms）Keyframe 严格递增校验",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleStreamUserShimmerComposerSheenAndSharedWbHelpers|TestConsoleStreamMonotonicGlowAngleSurvivesMidTurnRebuilds|TestShimmerAndJellyKeyframesNeverPanicAcrossAllElapsed|TestConsoleUserBubbleCopyAndTurnJelly)$'",
+      "assertions": [
+        "buildUserBubbleShimmerFrames 与 buildTurnJellyFrames 在 0–900ms 全采样点（含 63ms/80ms/90ms 亚毫秒边界）均返回严格递增的 Keyframe 时间轴，safeKeyframes 永不 panic",
+        "streamGlowAngleDeg 锚定于单调 turnGlowStart，625ms≈90°、1250ms≈180°、2500ms 归 0°，中途中触发 notifyStreamRunStateChange 不重置相位",
+        "TurnDone 自动为刚完成的 assistant 气泡装配 jellyPending 并可正常执行用户气泡复制",
+        "无头模式下动效辅助函数产生 0 个残留定时器与 0 空闲帧"
+      ],
+      "metrics": {
+        "shimmer_duration_ms": 870,
+        "glow_period_ms": 2500,
+        "jelly_duration_ms": 540,
+        "keyframe_panic_count": 0
+      },
+      "failure_modes": [
+        "中途窗口重建切片出重复时间戳触发 ui.checkKeyframes panic 闪退",
+        "流光环在首 token 抵达时相位跳回 0° 产生视觉卡顿",
+        "发送光晕循环播放或历史消息反复重播"
+      ]
+    },
+    {
+      "id": "BM-MOTN-03",
+      "category": "2C-stream-motion",
+      "title": "Agent Loop 中间文本正常流式输出，绝不吞进折叠步骤或闪灭",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "模拟发送问题 -> Agent 先输出中间说明文本 -> 触发 bash 工具调用（ToolStart -> ToolEnd） -> 再输出最终结论与 TurnDone，同时检查 Board IM Chat 与 L2 Panel 视图",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^TestMidLoopAgentMessagesRenderVisiblyInIMChatAndPanel$'",
+      "assertions": [
+        "工具仍在执行期间（ToolStart 之后、ToolEnd 之前），中间说明文本已在 Console IM Chat 与 L2 Chat Panel 同时可见且不闪灭",
+        "TurnDone 之后，中间说明文本与最终回答结论均完整保留在对话流中，未被吞进折叠步骤"
+      ],
+      "metrics": {
+        "mid_loop_text_retention_rate": 1.0
+      },
+      "failure_modes": [
+        "ToolStart 到达时将先前的 provisional 中间文本隐藏或吞入折叠步骤",
+        "TurnDone 后仅保留最后一段结论导致用户丢失推理过程说明"
+      ]
+    },
+    {
+      "id": "BM-MOTN-04",
+      "category": "2C-stream-motion",
+      "title": "四端滚动容器跨重建零跳顶（免疫 y=0）、流式贴底跟随与用户上翻主动让权",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "在超出视口高度的长对话线程中，覆盖 Board IM Chat、Workbench、L2 Panel 与 L1 Lite 测试无关重建（Toast/卡片切页/首 token 重建）不回弹 y=0、流式增长自动贴底、用户上翻后 stickToBottom 让权、发送新消息重新贴底",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleStreamScrollPreservationAndYieldOnScrollUp|TestConsoleStreamRebuildZeroScrollReset|TestPanelMotionScrollRebuildImmunityAndYieldOnScrollUp|TestLiteMotionScrollRebuildImmunitySpringFollowAndYield|TestWorkbenchScrollRebuildImmunityAndMinimapJump)$'",
+      "assertions": [
+        "触发 Toast、内嵌多 Tab 卡片切换、首 token 挂载或 TurnDone 整窗重建时，ScrollState 保持贴底（maxY - y <= 2px）绝不闪回顶部 y=0",
+        "用户主动向上滚动阅读历史后 stickToBottom 立即置为 false，后续流式追加与重建均不强行将用户拉回底部",
+        "用户发送新一轮消息时自动重新激活 stickToBottom 并平滑回到最底部",
+        "Workbench Turn Minimap 点击 Turn #1 精准跳转顶部并同步 focusedTurnIdx"
+      ],
+      "metrics": {
+        "scroll_y0_flash_count": 0,
+        "bottom_pin_tolerance_px": 2
+      },
+      "failure_modes": [
+        "每次流式重建滚动条瞬间闪回 y=0 造成强烈频闪",
+        "用户上翻阅读历史时被持续输出不断强拉回底部"
+      ]
+    },
+    {
+      "id": "BM-MOTN-05",
+      "category": "2C-stream-motion",
+      "title": "卡片弹出/收起/滑行/缩放纯 2D 仿射无超调、单次失效合并与缓震折叠零空闲帧",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "检验 5 种卡片入场动效（hinge/fold/fade/pop/glide）100 采样点曲线单调性与纯 2D 属性、多窗滑行曲线、开关浮卡失效合并次数、实时拖拽缩放零全局刷新以及 Lite 胶囊/步骤组/工作台日志缓震折叠结算",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestMotionOptEntranceCurvesPure2DMonotonicAndZeroOvershoot|TestMotionOptGlideCurveMonotonicEaseOutAndDeduplicatedSteps|TestMotionOptSingleInvalidationOnOpenCloseAndZeroMidFlightRestart|TestMotionOptLiveResizeDimensionsAndZeroGlobalThrash|TestMotionOptPrePositionWindowRectAndSurfaceSpecCaching|TestLiteMotionCushionedCollapseSettle|TestPanelMotionStepGroupCushionedCollapseAndZeroRebuildToggle|TestWorkbenchWorklogAutoCollapseAndZeroRebuildToggle)$'",
+      "assertions": [
+        "全部 5 种卡片入场耗时位于 [180ms, 300ms]（实际 220–240ms），Transform.Is3D() 恒为 false，透明度与缩放严格单调递增无超调，p>=0.998 精准归位单位矩阵",
+        "openFragment 与 closeFragment 最多触发 1 次全局 revSig，入场途中无关 invalidate 不会递增 f.run 重启动画",
+        "实时拖拽卡片缩放（380->1040px）触发 0 次全局 revSig，closeFragment 彻底释放 rowPos 与 sizeSig 防止内存泄漏",
+        "Lite 胶囊收起/展开、Panel 步骤组折叠/展开与 Workbench 工作日志自动收起后零多余重建且无残留空闲帧"
+      ],
+      "metrics": {
+        "entrance_duration_max_ms": 300,
+        "is_3d_transform_count": 0,
+        "open_close_invalidation_max": 1,
+        "live_resize_global_invalidations": 0
+      },
+      "failure_modes": [
+        "3D 透视变换触发离屏光栅化导致卡片弹出尾帧掉帧卡顿",
+        "打开浮卡触发 3–5 次全局重建造成动画中途重启抖动",
+        "展开/折叠工作日志触发整窗重建引发闪烁"
+      ]
+    },
+    {
+      "id": "BM-MOTN-06",
+      "category": "2C-stream-motion",
+      "title": "连续多轮发送、运行中排队追问与点击「停止」0ms 解除确认阻塞零闪退",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "在 Board / Panel / Lite / Workbench 四端验证运行中挂起 confirmCard 时点击「停止」的 0ms 解锁与按钮形态回切（停止 -> 发送），以及 Lite 运行中按 Enter 排队追问不丢消息",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleStreamStopActiveTurnSettlesCleanly|TestPanelMotionUserShimmerComposerRingAndSendStopMorphHeadless|TestLiteMotionBubbleShimmerAndGlowRingReactiveToggleHeadless|TestWorkbenchBubbleShimmerComposerRingAndSendStopMorphHeadless|TestLiteEnterQueuesFollowUpWhileRunning)$'",
+      "assertions": [
+        "存在挂起 confirmCard 时点击「停止」，确认通道在 0ms 内收到 false 解除阻塞，绝不冻结 UI 线程",
+        "停止后保留已生成的局部回复文本，主按钮平滑从「停止」变回「发送」，Timers()==0 且 FrameRequested()==false",
+        "运行中在 Lite 输入追问按 Enter 正确排队而非吞字或引发并发竞态闪退"
+      ],
+      "metrics": {
+        "stop_unblock_latency_ms_max": 10,
+        "crash_count": 0
+      },
+      "failure_modes": [
+        "运行中挂起审批卡片点击停止导致死锁卡死",
+        "连续快速多轮发送导致并发状态竞争或崩溃"
+      ]
+    },
+    {
+      "id": "BM-MOTN-07",
+      "category": "2C-stream-motion",
+      "title": "真机 60/120fps 录屏抽帧审计：流式动效无尾帧卡顿、多轮不闪退与悬浮 Chat 顶栏上下文胶囊零遮挡",
+      "tier": "L2",
+      "priority": "P1",
+      "preconditions": [
+        "macOS 桌面环境已安装 ffmpeg，具备屏幕录制权限",
+        "Agent Lite 桌面端已启动且 --live 控制通道畅通"
+      ],
+      "input": "启动 60fps 屏幕录制，通过 --live 连续发送 3 轮对话并切换至悬浮 Chat（416x660）与撕出/放回卡片，随后使用 ffmpeg 按 60fps 抽帧检查动效尾帧、crash.log 与顶栏 hdr-status-row 上下文胶囊完整性",
+      "runner": "screen_record",
+      "command": "OUT=/tmp/al-motn07-$(date +%s); mkdir -p \"$OUT/frames\"; screencapture -v -k -V 14 \"$OUT/rec.mov\" & RPID=$!; sleep 0.5; agent-lite --live mode chat --json && agent-lite --live chat send '第1轮：测试单道光晕与流光环' --json && agent-lite --live chat send '第2轮：测试结束果冻缓冲与连续发送' --json && agent-lite --live surface tear-out automations --json && sleep 0.6 && agent-lite --live surface dock automations --json; wait $RPID; ffmpeg -y -i \"$OUT/rec.mov\" -vf fps=60 \"$OUT/frames/f_%04d.png\" && agent-lite logs --crash --tail 20 --json",
+      "assertions": [
+        "抽帧序列中发消息气泡仅出现单道 20° 斜切高光，运行期流光环单调旋转无回跳，结束果冻回弹 540ms 内完全静止",
+        "automations 浮卡弹出/收起全程无 3D 撕裂与最后 2 帧卡顿/跳变",
+        "悬浮 Chat（416x660）顶栏 hdr-status-row 中「上下文 XX% · X.Xk/96k」胶囊与状态文本同行完整展示，与上方图标栏及窗口边界零遮挡、零裁切",
+        "连续多轮后 crash.log 为空（0 闪退）"
+      ],
+      "metrics": {
+        "capture_fps": 60,
+        "tail_frame_hitch_count": 0,
+        "header_capsule_occlusion_px": 0,
+        "crash_log_lines": 0
+      },
+      "failure_modes": [
+        "L2 悬浮 Chat 顶栏上下文胶囊被右侧图标栏遮挡或文本溢出裁切",
+        "卡片弹出最后 2 帧出现阴影跳闪或位移抖动",
+        "连续多轮发送后出现 Keyframe panic 写入 crash.log"
+      ]
+    },
+    {
+      "id": "BM-IA-01",
+      "category": "2D-ia-discoverability",
+      "title": "成果库交互产物卡片默认折叠 + 卡片预览弹浮卡 +「定位」跳回产出原消息会话",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "向 Artifacts 写入交互产物卡片后进入成果库（cViewResources），校验默认折叠态、点击展开、点击「预览」弹出浮卡、点击「定位」跳回原会话，并验证对话流内多 Tab 交互卡片展开/收起",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestSideTaskStopButtonForkErrorAndQuickWins|TestConsoleViewRendersRoleCardInline)$'",
+      "assertions": [
+        "进入成果库时交互产物卡片区默认折叠（不直接展开铺满首屏）",
+        "点击「交互产物卡片（1）」展开后可见卡片标题及「预览」「定位」操作按钮",
+        "点击「预览」成功弹出独立浮卡（open fragment 数 +1），点击「定位」精准切换至 cViewChat 且激活产出该卡片的原 session ID",
+        "对话内多 Tab 交互卡片支持原位切换全部页签并支持「收起 / 展开」且保留当前激活页签"
+      ],
+      "metrics": {
+        "default_collapsed": 1,
+        "locate_session_accuracy": 1.0
+      },
+      "failure_modes": [
+        "成果库默认展开全部交互卡片导致文档/应用区域被推至首屏以下",
+        "点击「定位」跳错会话或未切换到对话视图",
+        "卡片预览未弹出浮卡或正文为空"
+      ]
+    },
+    {
+      "id": "BM-IA-02",
+      "category": "2D-ia-discoverability",
+      "title": "设置跨分类加权搜索、口语同义词命中、「最近与常用」定位、⌘K 探索直达与自然语言改设置撤销",
+      "tier": "L0",
+      "priority": "P0",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "测试设置关键词（mcp/剪贴板）与口语同义词（晚报）加权检索、⌘K 全局探索设置区块直达高亮、智能「← 返回对话」按钮、正向剪贴板开关及自然语言改设置消歧与一键撤销",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP|TestConsoleOverviewPortalsAndModelPopover|TestConsoleChatToSettingDisambiguationAndUndo|TestConsoleSettingNLDisambiguationAndAllBranches)$'",
+      "assertions": [
+        "搜索 'mcp' 时 mcp-* 条目稳居首位；口语同义词 '晚报' 首位精准命中 evening-review",
+        "⌘K 全局探索渲染一等「设置」区块并支持一键定位至目标 Tab 与高亮环，重开探索自动清空陈旧搜索词",
+        "从对话跳转设置后顶栏显示「← 返回对话」与「已定位」徽标，点击返回原视图",
+        "自然语言改设置严格消歧（绝不劫持 '帮我草拟验收确认邮件' / 'project 进度' / '变量改名' 等业务请求），显式修改指令立即生效且支持一键「撤销」与「前往定位 →」"
+      ],
+      "metrics": {
+        "search_top1_accuracy": 1.0,
+        "nl_false_hijack_count": 0
+      },
+      "failure_modes": [
+        "搜索口语词（晚报/剪贴板）无结果导致用户迷失多层设置",
+        "自然语言设置路由器误劫持普通业务写作或编程提问",
+        "切换设置项开关时卡片突然跳位（teleporting）"
+      ]
+    },
+    {
+      "id": "BM-IA-03",
+      "category": "2D-ia-discoverability",
+      "title": "顶栏信息架构清理、弹层互斥（Hub/Add Popover）、右侧抽屉场景隔离与窗口最大化防锁死",
+      "tier": "L0",
+      "priority": "P1",
+      "preconditions": [
+        "Go 测试环境就绪"
+      ],
+      "input": "验证顶栏已移除冗余「概览」标签与杂乱开关、Hub/Add 弹层互斥关闭、右侧抽屉仅在 IM Chat 可见（项目页/工作台自动隐藏）、会话栏时间序平铺检索及窗口最大化/还原边界恢复",
+      "runner": "go_test",
+      "command": "cd app && go test -v ./internal/shell -run '^(TestConsoleTopbarFeedXrayHubAndDrawerToggle|TestConsoleMaximizeRestoreNeverLocks|TestConsoleSubrailSearchUnreadModalAndDeleteSideChat)$'",
+      "assertions": [
+        "顶栏主导航仅保留简洁的「对话 / 项目 / 更多模块 ⌄」，不再显示已移除的「概览」或杂乱的架构透视开关",
+        "打开「更多模块」后再点击「新建对话或工作台」自动互斥关闭前者，不同时叠层遮挡",
+        "右侧抽屉开关仅在 IM Chat 渲染，切入项目详情或 Workbench 时自动隐藏",
+        "窗口从 WorkArea 持久化尺寸重启后点击最大化按钮仍可正确还原至居中默认尺寸（1220x780）绝不锁死"
+      ],
+      "metrics": {
+        "popover_overlap_count": 0,
+        "maximize_lock_count": 0
+      },
+      "failure_modes": [
+        "多个顶栏下拉浮层同时打开互相遮挡",
+        "窗口最大化后重启陷入无法还原的锁死状态"
+      ]
+    },
+    {
+      "id": "BM-IA-04",
+      "category": "2D-ia-discoverability",
+      "title": "顶部导航居中气泡不随侧边栏开合偏移（几何中心偏差 <= 1px）实测",
+      "tier": "L2",
+      "priority": "P1",
+      "preconditions": [
+        "macOS 桌面环境运行 Agent Lite Board 窗口（1220x780）"
+      ],
+      "input": "在 Board 对话页分别处于（A）左会话栏展开 + 右抽屉关闭、（B）左会话栏收起（⌘B）+ 右抽屉关闭、（C）左会话栏展开 + 右抽屉展开 3 种状态下截取窗口截图并测量 c-center-nav 胶囊中心 X 坐标",
+      "runner": "screen_record",
+      "command": "agent-lite --live mode board --json && screencapture -l $(osascript -e 'tell app \"Agent Lite\" to id of window 1' 2>/dev/null || echo 0) /tmp/al-ia04-stateA.png",
+      "assertions": [
+        "c-center-overlay 以绝对定位 Left(0)/Right(0)/Justify(Center) 挂载于 c-topbar-frame",
+        "对比 A/B/C 三态截图，顶栏主导航气泡中心 X 与窗口水平中线 W/2 的像素偏差均 <= 1px",
+        "左右工具区在最小窗口宽度下与居中气泡保持安全间距，无按钮文字重叠"
+      ],
+      "metrics": {
+        "center_nav_drift_px_max": 1.0
+      },
+      "failure_modes": [
+        "导航气泡放在 Flex 流式行中导致开关左会话栏（238px）或右抽屉（372px）时左右大幅跳动"
+      ]
+    },
+    {
+      "id": "BM-IA-05",
+      "category": "2D-ia-discoverability",
+      "title": "零上下文新用户盲测：5 大核心任务寻找步数上限 <= 3 步与任务完成率 >= 90%",
+      "tier": "L3",
+      "priority": "P1",
+      "preconditions": [
+        "测试者未阅读过 Agent Lite 使用手册或设计文档（零上下文）",
+        "使用全新隔离数据目录启动桌面端（AGENT_LITE_DATA=$(mktemp -d)），预置 1 条日程、1 张成果库交互卡片与 1 个 MCP 服务"
+      ],
+      "input": "要求零上下文用户依次独立完成 5 项任务并记录每项交互步数（点击/快捷键次数）与耗时：(1) 切换深墨皮肤；(2) 找到并关闭「晚间回顾」；(3) 将「日程」弹出为桌面浮卡再放回看板；(4) 在成果库预览历史交互卡片并定位回原对话；(5) 调整外部 MCP 服务的暴露策略为按需加载",
+      "runner": "zero_context_qa",
+      "command": "AGENT_LITE_DATA=$(mktemp -d) open -a 'Agent Lite' # 人工按 5 项任务脚本执行并记录每步点击数与完成耗时",
+      "assertions": [
+        "5 项核心任务总完成率 >= 90%（单人至少完成 5/5 或多人样本均值 >= 90%）",
+        "单任务中位交互步数 <= 3 步（借助顶栏快捷按钮、⌘K 全局搜索、设置搜索/最近与常用条达成）",
+        "单任务平均耗时 <= 30 秒，且无用户因「找不到入口」或「误触不可逆操作」放弃"
+      ],
+      "metrics": {
+        "max_steps_per_task": 3,
+        "task_completion_rate_min": 0.9,
+        "median_task_time_sec_max": 30
+      },
+      "failure_modes": [
+        "用户点击多层菜单仍找不到深墨皮肤或晚间回顾开关",
+        "用户不知道「放回看板」或成果库「定位」按钮的语义导致迷路",
+        "MCP 暴露策略藏得过深超过 3 步上限"
+      ]
+    }
+  ]
+}

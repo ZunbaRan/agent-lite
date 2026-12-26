@@ -33,8 +33,11 @@ func TestRound2ConsoleHubHooksAndAutomationsRouting(t *testing.T) {
 	}
 	settle(ct)
 	txt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(txt, "任务") || !strings.Contains(txt, "扩展") {
-		t.Fatalf("expected hub popover to include 任务 and 扩展, got: %s", txt)
+	if !strings.Contains(txt, "任务") {
+		t.Fatalf("expected hub popover to include 任务, got: %s", txt)
+	}
+	if _, ok := ct.Find("扩展"); ok {
+		t.Fatalf("the retired 扩展 view is still in the hub popover: %s", txt)
 	}
 
 	// Switch to 任务 (Tasks: 一次性任务 / 周期任务)
@@ -50,24 +53,22 @@ func TestRound2ConsoleHubHooksAndAutomationsRouting(t *testing.T) {
 		t.Fatalf("tasks view did not render one-shot/recurring tabs: %s", taskTxt)
 	}
 
-	// Open "更多模块" again and switch to 扩展 -> Hooks
-	if err := ct.Click("更多模块"); err != nil {
-		t.Fatalf("click 更多模块 second time: %v", err)
-	}
+	// Whatever still asks for the retired Extensions view gets Settings, and
+	// Hooks is one of its pages under 更多.
+	e.s.consoleSwitchView(cViewExtensions)
 	settle(ct)
-	if err := ct.Click("扩展"); err != nil {
-		t.Fatalf("click 扩展: %v", err)
-	}
-	settle(ct)
-	if e.s.console.view != cViewExtensions {
-		t.Fatalf("expected view %q, got %q", cViewExtensions, e.s.console.view)
+	if e.s.console.view != cViewSettings {
+		t.Fatalf("expected view %q, got %q", cViewSettings, e.s.console.view)
 	}
 	if err := ct.Click("Hooks"); err != nil {
-		t.Fatalf("click Hooks tab inside Extensions: %v", err)
+		t.Fatalf("click Hooks in the Settings nav: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "Hooks") {
-		t.Fatalf("hooks view did not render inside Extensions")
+	if got := viewsExt(e.s).settingsTab; got != "hooks" {
+		t.Fatalf("expected settings/hooks, got %q", got)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "已配置 Hooks") {
+		t.Fatalf("hooks page did not render inside Settings: %s", strings.Join(ct.Texts(), " | "))
 	}
 }
 
@@ -100,19 +101,33 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 	}
 	settle(ct)
 
+	// 消息渠道 is the six chat platforms and nothing else: the daemon, the
+	// A2A token and Memory Dreams each moved to the page they belong to.
 	txt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"飞书 Bot 渠道桥接", "macOS 后台常驻守护", "局域网 A2A 配对密钥", "Safe Memory Dreams"} {
-		if !strings.Contains(txt, want) {
-			t.Fatalf("missing expected settings card %q in: %s", want, txt)
+	for _, want := range []string{"Telegram", "飞书 / Lark", "微信", "钉钉", "Discord", "邮件"} {
+		if _, ok := ct.Find(want); !ok {
+			t.Fatalf("消息渠道 is missing the %q tab: %s", want, txt)
+		}
+	}
+	for _, gone := range []string{"飞书 Bot 渠道桥接", "macOS 后台常驻守护", "局域网 A2A 配对密钥", "Safe Memory Dreams"} {
+		if strings.Contains(txt, gone) {
+			t.Fatalf("%q must not be on 消息渠道 any more: %s", gone, txt)
 		}
 	}
 
-	// 1. A2A Pairing Token: switch left list to 局域网 A2A 配对密钥, click 随机生成, verify persisted + synced to A2A node
+	// 1. A2A Pairing Token lives on 团队与设备 (under 更多): click 随机生成, verify persisted + synced to A2A node
 	_ = e.s.A2ANode()
-	if err := ct.Click("局域网 A2A 配对密钥"); err != nil {
-		t.Fatalf("select 局域网 A2A 配对密钥 in left list: %v", err)
+	if err := ct.Click("更多"); err != nil {
+		t.Fatalf("open 更多: %v", err)
 	}
 	settle(ct)
+	if err := ct.Click("团队与设备"); err != nil {
+		t.Fatalf("open 团队与设备: %v", err)
+	}
+	settle(ct)
+	if teamTxt := strings.Join(ct.Texts(), " | "); !strings.Contains(teamTxt, "局域网 A2A 配对密钥") || !strings.Contains(teamTxt, "对外名称") {
+		t.Fatalf("团队与设备 should hold the pairing token beside the A2A identity: %s", teamTxt)
+	}
 	if err := ct.Click("随机生成"); err != nil {
 		t.Fatalf("click 随机生成: %v", err)
 	}
@@ -180,12 +195,15 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 		t.Fatalf("expected Feishu inbound message surfaced in My Attention")
 	}
 
-	// 3. Safe Memory Dreams: switch left list to Safe Memory Dreams, click 生成整理提案（不改原文件）, verify async proposal completes & live USER.md untouched, then Apply with backup
+	// 3. Safe Memory Dreams lives on 记忆: click 生成整理提案（不改原文件）, verify async proposal completes & live USER.md untouched, then Apply with backup
 	settle(ct)
-	if err := ct.Click("Safe Memory Dreams · 记忆整理审阅"); err != nil {
-		t.Fatalf("select Safe Memory Dreams in left list: %v", err)
+	if err := ct.Click("记忆"); err != nil {
+		t.Fatalf("open 记忆: %v", err)
 	}
 	settle(ct)
+	if e.s.pendingDreamCount() != 0 {
+		t.Fatalf("no proposal yet, but the nav counts %d", e.s.pendingDreamCount())
+	}
 	if err := ct.Click("生成整理提案（不改原文件）"); err != nil {
 		t.Fatalf("click 生成整理提案: %v", err)
 	}
@@ -204,6 +222,9 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 	if !strings.Contains(strings.Join(ct.Texts(), " | "), "审阅并应用（自动备份）") {
 		t.Fatalf("expected pending dream proposal actions in UI")
 	}
+	if e.s.pendingDreamCount() == 0 {
+		t.Fatal("a proposal waiting for review should count on the 记忆 nav row")
+	}
 	if err := ct.Click("审阅并应用（自动备份）"); err != nil {
 		t.Fatalf("click 审阅并应用: %v", err)
 	}
@@ -211,6 +232,9 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 	rawAfter, _ := os.ReadFile(filepath.Join(memDir, "USER.md"))
 	if strings.Count(string(rawAfter), "偏好中文回复") != 1 {
 		t.Fatalf("expected duplicate line removed after apply, got:\n%s", string(rawAfter))
+	}
+	if e.s.pendingDreamCount() != 0 {
+		t.Fatalf("applied, but the nav still counts %d", e.s.pendingDreamCount())
 	}
 }
 
@@ -278,17 +302,18 @@ func TestRound2ChannelsDreamsQuietM3ECompliance(t *testing.T) {
 	}
 }
 
-func TestChannelsMasterDetailLayoutAndNoOverflow(t *testing.T) {
+func TestChannelsTabStripLayoutAndNoOverflow(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
+	platforms := []string{"Telegram", "飞书 / Lark", "微信", "钉钉", "Discord", "邮件"}
 
 	for _, skin := range []string{theme.SkinPaper, theme.SkinDark} {
 		t.Run(skin, func(t *testing.T) {
 			theme.SetSkin(skin)
 			e := newEnv(t)
-			defer e.s.stopFeishuBridge()
+			defer e.s.closeChannels()
 			chDreamsExt(e.s).launchdPlistDir = t.TempDir()
 
-			ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 960)
+			ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 2000)
 			e.s.consoleSwitchView(cViewSettings)
 			settle(ct)
 			if err := ct.Click("消息渠道"); err != nil {
@@ -296,95 +321,107 @@ func TestChannelsMasterDetailLayoutAndNoOverflow(t *testing.T) {
 			}
 			settle(ct)
 
-			// Verify left list + right detail side-by-side geometry on default Feishu view.
-			leftFeishu, ok := ct.Find("飞书 Bot 渠道桥接")
-			if !ok {
-				t.Fatalf("missing Feishu item in left list")
+			// One horizontal strip of six tabs right of the Settings nav: no
+			// second sidebar inside the page.
+			var prev ui.Rect
+			for i, p := range platforms {
+				r, ok := ct.Find(p)
+				if !ok {
+					t.Fatalf("missing channel tab %q", p)
+				}
+				if r.X < sgNavW || r.X+r.W > float32(consoleDefaultW) {
+					t.Fatalf("tab %q is outside the page: %+v", p, r)
+				}
+				if i > 0 && (r.Y != prev.Y || r.X < prev.X+prev.W) {
+					t.Fatalf("tabs %q and %q are not side by side: %+v %+v", platforms[i-1], p, prev, r)
+				}
+				prev = r
 			}
-			saveBtn, ok := ct.Find("保存配置")
-			if !ok {
-				t.Fatalf("missing 保存配置 in right detail pane")
-			}
-			testBtn, ok := ct.Find("发送测试消息")
-			if !ok {
-				t.Fatalf("missing 发送测试消息 in right detail pane")
-			}
-			if saveBtn.X <= leftFeishu.X+leftFeishu.W {
-				t.Fatalf("expected master-detail side-by-side layout: left=%+v, detailSave=%+v", leftFeishu, saveBtn)
-			}
-			for _, pair := range []struct {
-				name string
-				r    ui.Rect
-			}{
-				{"保存配置", saveBtn},
-				{"发送测试消息", testBtn},
-			} {
-				if pair.r.X+pair.r.W > float32(consoleDefaultW) {
-					t.Fatalf("button %q overflows viewport width %d: %+v", pair.name, consoleDefaultW, pair.r)
+
+			// Each tab shows that platform's page under the strip.
+			for _, p := range platforms {
+				if err := ct.Click(p); err != nil {
+					t.Fatalf("click tab %q: %v", p, err)
+				}
+				settle(ct)
+				tab, _ := ct.Find(p)
+				btns := []string{"测试连接", "保存"}
+				if p == "微信" { // it pairs by QR alone: there is nothing to test
+					btns = btns[1:]
+				}
+				for _, lbl := range btns {
+					r, ok := ct.Find(lbl)
+					if !ok || r.Y <= tab.Y || r.X < sgNavW || r.X+r.W > float32(consoleDefaultW) {
+						t.Fatalf("%s: button %q missing, above the strip or clipped: ok=%v %+v", p, lbl, ok, r)
+					}
+				}
+				// The live QR card belongs to the two platforms that pair by scan.
+				_, qr := ct.Find("扫码登录")
+				if want := p == "飞书 / Lark" || p == "微信"; qr != want {
+					t.Fatalf("%s: QR card shown=%v, want %v", p, qr, want)
 				}
 			}
+			// A connected platform carries the green dot on its tab; the others do not.
+			if _, ok := ct.Find("Telegram 已连接"); ok {
+				t.Fatal("Telegram shows as connected before it is configured")
+			}
+			e.s.settings.update(func(x *Settings) {
+				x.Telegram.Enabled, x.Telegram.BotToken, x.Telegram.AllowedUserIDs = true, "777:T", []string{"1"}
+			})
+			e.s.invalidate()
+			settle(ct)
+			if _, ok := ct.Find("Telegram 已连接"); !ok {
+				t.Fatalf("a configured Telegram should carry the dot: %s", strings.Join(ct.Texts(), " | "))
+			}
+			if _, ok := ct.Find("钉钉 已连接"); ok {
+				t.Fatal("钉钉 carries a dot without being configured")
+			}
 
-			// Toggle OpenAPI credentials inside Feishu detail without overflow.
-			if err := ct.Click("OpenAPI 凭据 ▾"); err != nil {
-				t.Fatalf("click OpenAPI 凭据 ▾: %v", err)
+			// With the daemon off, one line links to 通用 · 后台运行, where the
+			// launchd card now lives.
+			if err := ct.Click("通用 · 后台运行 →"); err != nil {
+				t.Fatalf("follow the background link: %v", err)
 			}
 			settle(ct)
-			if hideBtn, ok := ct.Find("收起凭据 ▴"); !ok || hideBtn.X+hideBtn.W > float32(consoleDefaultW) {
-				t.Fatalf("OpenAPI toggle button clipped or missing: ok=%v rect=%+v", ok, hideBtn)
+			if got := viewsExt(e.s).settingsTab; got != "appearance" || !e.s.isSettingHighlighted("channels-launchd") {
+				t.Fatalf("the link should open 通用 on the launchd card, got tab=%q highlight=%q", got, iaExt(e.s).highlightSettingID)
+			}
+			inst, ok := ct.Find("安装常驻守护")
+			if !ok || inst.X < sgNavW || inst.X+inst.W > float32(consoleDefaultW) {
+				t.Fatalf("launchd install button missing or clipped on 通用: ok=%v %+v", ok, inst)
+			}
+			if _, ok := ct.Find("测试连接"); ok {
+				t.Fatal("a channel page is still on screen under 通用")
 			}
 
-			// Switch to macOS launchd daemon detail.
-			if err := ct.Click("macOS 后台常驻守护 (launchd)"); err != nil {
-				t.Fatalf("click launchd item: %v", err)
-			}
-			settle(ct)
-			if instBtn, ok := ct.Find("安装常驻守护"); !ok || instBtn.X <= leftFeishu.X+leftFeishu.W || instBtn.X+instBtn.W > float32(consoleDefaultW) {
-				t.Fatalf("launchd install button invalid geometry: ok=%v rect=%+v", ok, instBtn)
-			}
-			// Feishu detail action should no longer be rendered when launchd is active.
-			if _, ok := ct.Find("发送测试消息"); ok {
-				t.Fatalf("expected Feishu detail hidden while launchd detail is active")
-			}
-
-			// Switch to A2A Pairing Token detail.
-			if err := ct.Click("局域网 A2A 配对密钥"); err != nil {
-				t.Fatalf("click A2A item: %v", err)
-			}
-			settle(ct)
-			for _, lbl := range []string{"随机生成", "保存密钥"} {
-				r, ok := ct.Find(lbl)
-				if !ok || r.X <= leftFeishu.X+leftFeishu.W || r.X+r.W > float32(consoleDefaultW) {
-					t.Fatalf("A2A button %q invalid geometry: ok=%v rect=%+v", lbl, ok, r)
-				}
-			}
-
-			// Switch to Safe Memory Dreams detail.
-			if err := ct.Click("Safe Memory Dreams · 记忆整理审阅"); err != nil {
-				t.Fatalf("click Dreams item: %v", err)
-			}
-			settle(ct)
-			if buildBtn, ok := ct.Find("生成整理提案（不改原文件）"); !ok || buildBtn.X <= leftFeishu.X+leftFeishu.W || buildBtn.X+buildBtn.W > float32(consoleDefaultW) {
-				t.Fatalf("Dreams build button invalid geometry: ok=%v rect=%+v", ok, buildBtn)
-			}
-
-			// Portal highlight to channels-launchd automatically switches selection to launchd and shows 已定位.
+			// An old portal that names the channels page for the launchd card
+			// lands on 通用 too, and says so.
 			e.s.NavigateToConsoleSetting("channels", "channels-launchd", cViewOverview)
 			settle(ct)
-			if !strings.Contains(strings.Join(ct.Texts(), " | "), "已定位") {
-				t.Fatalf("expected 已定位 badge after NavigateToConsoleSetting(channels-launchd)")
+			if got := viewsExt(e.s).settingsTab; got != "appearance" {
+				t.Fatalf("channels-launchd should open 通用, got %q", got)
 			}
-			if _, ok := ct.Find("安装常驻守护"); !ok {
-				t.Fatalf("expected launchd detail auto-selected on channels-launchd portal jump")
+			if !strings.Contains(strings.Join(ct.Texts(), " | "), "已定位") {
+				t.Fatalf("expected 已定位 after NavigateToConsoleSetting(channels-launchd)")
+			}
+
+			// Once the daemon is installed and loaded the line goes away.
+			cd := chDreamsExt(e.s)
+			cd.launchdStatus.Installed, cd.launchdStatus.Loaded = true, true
+			e.s.NavigateToConsoleSetting("channels", "", cViewOverview)
+			settle(ct)
+			if _, ok := ct.Find("通用 · 后台运行 →"); ok {
+				t.Fatal("the background line should go once the daemon keeps the app running")
 			}
 		})
 	}
 }
 
-func TestChannelsCompactLayoutDegradation(t *testing.T) {
+func TestChannelsNarrowFloatingCardKeepsTheStrip(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	theme.SetSkin(theme.SkinPaper)
 	e := newEnv(t)
-	defer e.s.stopFeishuBridge()
+	defer e.s.closeChannels()
 	chDreamsExt(e.s).launchdPlistDir = t.TempDir()
 
 	// Render inside a narrow HostFloatingCard (420px wide -> DensityCompact)
@@ -392,25 +429,32 @@ func TestChannelsCompactLayoutDegradation(t *testing.T) {
 	ct := ui.NewTester(func() {
 		withLookCtx(theme.LookCtx{Host: theme.HostCard, Width: narrowW, Seed: theme.SeedSlate, Skin: theme.SkinPaper}, 0, func() {
 			e.s.renderWithSurfaceHost(HostFloatingCard, func() {
-				e.s.consoleSettingsChannelsDreamsTab()
+				e.s.renderSettingsCategoryTab("channels")
 			})
 		})
-	}, narrowW, 820)
+	}, narrowW, 2000)
 	settle(ct)
 
-	navBtn, ok := ct.Find("局域网 A2A 配对密钥")
-	if !ok {
-		t.Fatalf("missing compact nav pill for A2A")
+	first, ok1 := ct.Find("Telegram")
+	last, ok2 := ct.Find("邮件")
+	if !ok1 || !ok2 || first.Y != last.Y || first.X < 0 || last.X+last.W > narrowW {
+		t.Fatalf("the six tabs must stay on one row inside %dpx: first=%+v last=%+v", narrowW, first, last)
 	}
-	saveBtn, ok := ct.Find("保存配置")
+	saveBtn, ok := ct.Find("保存")
 	if !ok {
-		t.Fatalf("missing Feishu detail button in compact view")
+		t.Fatalf("missing the platform page in the narrow card")
 	}
-	// Detail must sit below the top compact selector (stacked, not squeezed side-by-side).
-	if saveBtn.Y <= navBtn.Y {
-		t.Fatalf("expected compact fallback to stack detail below selector: nav=%+v, detailSave=%+v", navBtn, saveBtn)
+	if saveBtn.Y <= first.Y {
+		t.Fatalf("the page must sit below the strip: tab=%+v save=%+v", first, saveBtn)
 	}
 	if saveBtn.X+saveBtn.W > narrowW {
-		t.Fatalf("compact detail button overflows narrow width %d: %+v", narrowW, saveBtn)
+		t.Fatalf("narrow page button overflows width %d: %+v", narrowW, saveBtn)
+	}
+	if err := ct.Click("钉钉"); err != nil {
+		t.Fatalf("switch tab in the narrow card: %v", err)
+	}
+	settle(ct)
+	if extUI(e.s).imPage != "dingtalk" {
+		t.Fatalf("tab click in the narrow card picked %q", extUI(e.s).imPage)
 	}
 }

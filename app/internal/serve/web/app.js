@@ -252,6 +252,7 @@
     loadServer();
     loadUsers(true);
     loadWorkspace();
+    loadCloudProjects();
     loadThreads();
     loadDevices();
     if (me.role === "admin") { loadInvites(); }
@@ -454,6 +455,108 @@
     }).catch(fail);
   });
 
+  // ---------- Cloud Projects (Mobile Claude Project Cockpit) ----------
+
+  var activeCloudProject = null;
+  var latestThreadsCache = [];
+
+  function loadCloudProjects() {
+    api("GET", "/v2/projects").then(function (res) {
+      var list = $("cloud-projects");
+      if (!list) { return; }
+      clear(list);
+      var projects = (res && res.projects) ? res.projects : (Array.isArray(res) ? res : []);
+      projects.forEach(function (p) {
+        var li = el("li");
+        var main = el("span", "grow", p.title || p.id);
+        var pThreads = latestThreadsCache.filter(function (t) { return t.anchor_project === p.id; });
+        var workingCnt = pThreads.filter(function (t) { return !!t.running; }).length;
+        main.appendChild(el("span", "sub", (p.kind || "project") + " · " + pThreads.length + " threads" + (workingCnt ? " (" + workingCnt + " working)" : "")));
+        li.appendChild(main);
+        var btn = el("button", "btn small", activeCloudProject && activeCloudProject.id === p.id ? "Selected" : "Cockpit");
+        btn.type = "button";
+        btn.addEventListener("click", function () {
+          activeCloudProject = p;
+          renderProjectCockpit();
+          loadCloudProjects();
+        });
+        li.appendChild(btn);
+        list.appendChild(li);
+      });
+      if (!projects.length) {
+        emptyRow(list, "No cloud projects published yet. Publish a project from Agent Lite desktop to orchestrate it here.");
+      }
+      if (activeCloudProject) { renderProjectCockpit(); }
+    }).catch(function () { /* server without shared projects keeps working */ });
+  }
+
+  function renderProjectCockpit() {
+    var box = $("project-cockpit");
+    if (!box) { return; }
+    if (!activeCloudProject) { box.hidden = true; return; }
+    box.hidden = false;
+    $("project-cockpit-title").textContent = (activeCloudProject.title || activeCloudProject.id) + " · Threads";
+    var ul = $("project-threads");
+    clear(ul);
+    var pThreads = latestThreadsCache.filter(function (t) { return t.anchor_project === activeCloudProject.id; });
+    pThreads.forEach(function (t) {
+      var li = el("li");
+      var badge = t.sync_mode === "device" ? "[Mac] " : "[Cloud] ";
+      var main = el("span", "grow", badge + (t.title || t.id));
+      main.appendChild(el("span", "sub", (t.running ? "Working" : "Idle / Ready") + " · " + fmtTime(t.updated_at)));
+      li.appendChild(main);
+      if (t.running) { li.appendChild(el("span", "pill on", "working")); }
+      var openBtn = el("button", "btn small", "Open");
+      openBtn.type = "button";
+      openBtn.addEventListener("click", function () { openThread(t.id, t.title); });
+      li.appendChild(openBtn);
+      ul.appendChild(li);
+    });
+    if (!pThreads.length) {
+      emptyRow(ul, "No threads in this project yet. Tap Main Chat or + Task thread.");
+    }
+  }
+
+  if ($("project-coord-btn")) {
+    $("project-coord-btn").addEventListener("click", function () {
+      if (!activeCloudProject) { return; }
+      var coordTitle = (activeCloudProject.title || activeCloudProject.id) + " · Coordinator";
+      var existing = latestThreadsCache.find(function (t) {
+        return t.anchor_project === activeCloudProject.id && (t.title || "").indexOf("Coordinator") !== -1;
+      });
+      if (existing) {
+        openThread(existing.id, existing.title);
+        return;
+      }
+      api("POST", "/v2/threads", {
+        kind: "workbench",
+        title: coordTitle,
+        sync_mode: "server",
+        anchor_project: activeCloudProject.id
+      }).then(function (t) {
+        loadThreads();
+        openThread(t.id, t.title);
+      }).catch(fail);
+    });
+  }
+
+  if ($("project-new-thread-btn")) {
+    $("project-new-thread-btn").addEventListener("click", function () {
+      if (!activeCloudProject) { return; }
+      var title = window.prompt("Task thread title:", "New task");
+      if (!title || !title.trim()) { return; }
+      api("POST", "/v2/threads", {
+        kind: "workbench",
+        title: title.trim(),
+        sync_mode: "server",
+        anchor_project: activeCloudProject.id
+      }).then(function (t) {
+        loadThreads();
+        openThread(t.id, t.title);
+      }).catch(fail);
+    });
+  }
+
   // ---------- Synced threads ----------
   //
   // The page reads a thread's event log over REST. A browser cannot put the
@@ -464,6 +567,8 @@
       var list = $("threads");
       clear(list);
       var threads = res.threads || [];
+      latestThreadsCache = threads;
+      if (activeCloudProject) { renderProjectCockpit(); }
       threads.forEach(function (t) {
         var li = el("li");
         var main = el("span", "grow", t.title || t.id);

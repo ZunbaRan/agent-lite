@@ -44,7 +44,6 @@ type teamProjState struct {
 	collab map[string]*collabData // shared items per project (guarded by mu)
 	cu     collabUI
 
-	draftOnly   bool   // "立即创建在 <server>" was unchecked
 	membersOpen string // project whose member manager is open
 	pickRole    string // role given to the next member added
 	users       []control.ServerUser
@@ -245,6 +244,7 @@ func (s *Shell) teamProjectHooks() project.TeamHooks {
 		},
 		Changed: func(id string) {
 			s.collabStale(id)
+			s.workStale(id)
 			st := teamProj(s)
 			st.mu.Lock()
 			st.availAt = time.Time{}
@@ -343,6 +343,7 @@ func (s *Shell) teamRekeyUI(oldID, newID string) {
 	if s.console.activeProjectID == oldID {
 		s.console.activeProjectID = newID
 	}
+	s.MigrateClaudeProjectOnPublish(oldID, newID)
 	s.teamSnapshotMounts()
 }
 
@@ -738,42 +739,18 @@ func (s *Shell) teamJoinProject(id string) {
 	s.viewsSetNotice(s.tr("已加入团队项目：", "Joined team project: ") + inf.Title)
 }
 
-// teamCreateNowToggle renders the "立即创建在 <server>" checkbox of the
-// creation form. It is shown for a shared project while a server is connected.
-func (s *Shell) teamCreateNowToggle() {
-	st := teamProj(s)
-	lk := curLook()
-	label := s.tr("立即创建在 ", "Create now on ") + s.teamServerName()
-	ui.Row().Key("np-publish-now").Style(
-		style.Gap(8), style.Align(style.Center), style.Cursor(style.CursorPointer),
-	).Role(ui.RoleButton).Label(label).Children(func() {
-		bg, bd := style.Transparent, theme.Outline
-		if !st.draftOnly {
-			bg, bd = lk.Accent.Primary, lk.Accent.Primary
-		}
-		ui.Box().Style(style.Width(16), style.Height(16), style.Radius(5), style.Background(bg), style.BorderWidth(1), style.BorderColor(bd), style.NoShrink(true)).Children(func() {
-			if !st.draftOnly {
-				ui.Icon(iconCheck).Style(style.FontSize(10), style.TextColor(lk.Accent.OnPrimary), style.Margin(style.AutoMargin))
-			}
-		})
-		ui.Text(label).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-		hint := s.tr("成员可见，实时同步", "Visible to members, synced live")
-		if st.draftOnly {
-			hint = s.tr("先保存为本机草稿，稍后可发布", "Kept on this Mac as a draft; publish later")
-		}
-		ui.Text(hint).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-	}).OnClick(func() {
-		st.draftOnly = !st.draftOnly
-		s.invalidate()
-	})
-}
-
 // teamCreateShared creates a Team Project on the server when the creation
 // form asks for it. created is false when the form should create a local
 // project as before.
 func (s *Shell) teamCreateShared(scope, title, kind, desc string) (meta memory.ProjectMeta, created bool, err error) {
 	t := s.teamProjects()
-	if scope != "shared" || t == nil || !t.Connected() || teamProj(s).draftOnly {
+	if (scope != "team" && scope != "shared") || t == nil {
+		return memory.ProjectMeta{}, false, nil
+	}
+	if !t.Connected() {
+		if scope == "team" { // the connection went away while the form was open
+			return memory.ProjectMeta{}, true, project.ErrOffline
+		}
 		return memory.ProjectMeta{}, false, nil
 	}
 	ctx, cancel := teamCtx(time.Minute)
@@ -860,9 +837,6 @@ func (s *Shell) teamMetaControls(p memory.ProjectMeta, scope string) {
 	}
 	if !s.teamConnected() || scope == "isolated" {
 		return
-	}
-	if scope == "shared" {
-		s.consolePill(s.tr("未发布", "Not Published"), theme.WaitBg, theme.WaitFg)
 	}
 	s.consoleTintedBtn("pd-publish-btn", s.tr("发布到团队服务器", "Publish to Team Server"), func() { s.teamPublishProject(p) })
 }

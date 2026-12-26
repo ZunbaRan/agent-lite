@@ -34,7 +34,15 @@ type CompileInput struct {
 	Sources map[string]string
 	// Instructions optionally adds developer/domain emphasis (matches Anthropic's <instructions>).
 	Instructions string
+	// SkipOrganizer leaves out Stage 2 (Organizer merges and cross-page
+	// conflicts). Auto-Dream sets it on every batch but the last of a run, so
+	// the Organizer runs once over everything the run wrote.
+	SkipOrganizer bool
 }
+
+// maxCompileBatchBytes is the most input one Analyzer call sees. Auto-Dream
+// splits transcripts on message boundaries to the same size.
+const maxCompileBatchBytes = 24 * 1024
 
 // AnalyzerPageOp describes one append/update operation emitted by an Analyzer.
 type AnalyzerPageOp struct {
@@ -145,7 +153,7 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 	var batches [][]batchItem
 	var cur []batchItem
 	curBytes := 0
-	const maxBatchBytes = 24 * 1024
+	const maxBatchBytes = maxCompileBatchBytes
 	for _, k := range keys {
 		txt := strings.TrimSpace(in.Sources[k])
 		if txt == "" {
@@ -219,12 +227,17 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 			summaries = append(summaries, strings.TrimSpace(parsed.Summary))
 		}
 		if in.Kind == CompileKindTranscript && strings.TrimSpace(parsed.ProfileFact) != "" {
-			_, _ = wiki.AppendFact("profile", WikiFrontmatter{
+			wrote, err := appendCompiledFact(wiki, "profile", WikiFrontmatter{
 				Name:        "profile",
 				Domain:      "Profile",
 				Description: "Durable personal preferences and working conventions.",
 			}, parsed.ProfileFact)
-			touchedSet["profile"] = true
+			if err != nil {
+				return CompileReport{}, fmt.Errorf("analyzer batch %d: save profile fact: %w", i+1, err)
+			}
+			if wrote {
+				touchedSet["profile"] = true
+			}
 		}
 		for _, op := range parsed.Pages {
 			slug := SanitizeSlug(op.Slug)
@@ -240,7 +253,11 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 				if strings.TrimSpace(fact) == "" {
 					continue
 				}
-				if _, err := wiki.AppendFact(slug, fm, fact); err == nil {
+				wrote, err := appendCompiledFact(wiki, slug, fm, fact)
+				if err != nil {
+					return CompileReport{}, fmt.Errorf("analyzer batch %d: save fact to [[%s]]: %w", i+1, slug, err)
+				}
+				if wrote {
 					touchedSet[slug] = true
 				}
 			}
@@ -255,7 +272,7 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 		Summary:    strings.Join(summaries, "; "),
 	}
 	pagesAfter := wiki.ListPages()
-	if len(pagesAfter) >= 2 {
+	if !in.SkipOrganizer && len(pagesAfter) >= 2 {
 		var orgPrompt strings.Builder
 		fmt.Fprintf(&orgPrompt, "Analyzers finished: %d batches.\n\n", len(batches))
 		if strings.TrimSpace(in.Instructions) != "" {
@@ -300,7 +317,11 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 					if !strings.HasPrefix(strings.ToUpper(line), "CONFLICT:") && !strings.HasPrefix(strings.ToUpper(line), "- CONFLICT:") {
 						line = "CONFLICT: " + line
 					}
-					if _, err := wiki.AppendFact(slug, WikiFrontmatter{Name: slug}, line); err == nil {
+					wrote, err := appendCompiledFact(wiki, slug, WikiFrontmatter{Name: slug}, line)
+					if err != nil {
+						return CompileReport{}, fmt.Errorf("organizer: save conflict to [[%s]]: %w", slug, err)
+					}
+					if wrote {
 						rep.ConflictsAdded++
 						touchedSet[slug] = true
 					}
@@ -319,6 +340,22 @@ func CompileWiki(ctx context.Context, wiki *WikiStore, llm LLMFunc, in CompileIn
 	sort.Strings(rep.PagesTouched)
 	rep.DurationMs = time.Since(t0).Milliseconds()
 	return rep, nil
+}
+
+// appendCompiledFact writes one compiled fact and reports whether it was
+// written. A fact the wiki refuses for what it says (a secret-looking value, a
+// page already at its size limit) is skipped: compiling the batch again would
+// be refused the same way, so it must not hold the batch back. Every other
+// failure (the page open in the editor, a write error) is returned, so the
+// caller does not count the batch as saved and runs it again later.
+func appendCompiledFact(wiki *WikiStore, slug string, fm WikiFrontmatter, fact string) (bool, error) {
+	if _, err := wiki.AppendFact(slug, fm, fact); err != nil {
+		if errors.Is(err, ErrSecretRejected) || errors.Is(err, ErrPageTooLarge) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // LoadProjectSources reads plain-text / Markdown / CSV / JSON files under

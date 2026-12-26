@@ -724,3 +724,102 @@ func (u *slowConfirmUI) Confirm(ctx context.Context, _ mcpserver.ConfirmRequest)
 		return false
 	}
 }
+
+func TestToolArgsRunaway_AbortsStreamBeforeToolRuns(t *testing.T) {
+	var callNum atomic.Int32
+	streamFn := func(ctx context.Context, model ai.Model, _ ai.TranscriptContext, _ ai.StreamOptions) *ai.EventStream {
+		s := ai.NewEventStream(16)
+		n := callNum.Add(1)
+		go func() {
+			if n == 1 {
+				partial := ai.Message{
+					Role: ai.RoleAssistant,
+					Content: []ai.ContentBlock{{
+						Type:      ai.ContentToolCall,
+						ID:        "tc-runaway-1",
+						Name:      "write",
+						Arguments: map[string]any{},
+					}},
+					ContentIsBlocks: true,
+					API:             model.API,
+					Provider:        model.Provider,
+					Model:           model.ID,
+					Timestamp:       ai.NowMillis(),
+				}
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventToolCallStart, Partial: &partial})
+				s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventToolCallDelta, Delta: `{"path": "out.txt", "content": "`, Partial: &partial})
+				unit := "garbage-row-repeat; "
+				for i := 0; i < 4000; i++ {
+					select {
+					case <-ctx.Done():
+						return
+					default:
+					}
+					s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventToolCallDelta, Delta: unit, Partial: &partial})
+				}
+				return
+			}
+			msg := ai.Message{
+				Role:            ai.RoleAssistant,
+				Content:         []ai.ContentBlock{ai.TextBlock("recovered cleanly")},
+				ContentIsBlocks: true,
+				API:             model.API,
+				Provider:        model.Provider,
+				Model:           model.ID,
+				StopReason:      ai.StopComplete,
+				Timestamp:       ai.NowMillis(),
+			}
+			s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventTextDelta, Delta: "recovered cleanly", Partial: &msg})
+			s.Push(ai.AssistantMessageEvent{Type: ai.AssistantEventDone, Reason: ai.StopComplete, Message: &msg})
+			s.End(&msg)
+		}()
+		return s
+	}
+
+	cwd := t.TempDir()
+	b := pigo.New(pigo.Config{
+		AgentDir:     t.TempDir(),
+		Cwd:          cwd,
+		NoSession:    true,
+		Provider:     "deepseek",
+		Model:        "deepseek-v4-flash",
+		Thinking:     "low",
+		SystemPrompt: "Tool-argument runaway test.",
+		StreamFn:     streamFn,
+	})
+	if err := b.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	if err := b.Prompt("write a file"); err != nil {
+		t.Fatalf("Prompt 1: %v", err)
+	}
+	evs := drainTurnDone(t, b.Events(), 5*time.Second)
+	sawRunaway := false
+	for _, ev := range evs {
+		if ev.Kind == agent.Error && strings.Contains(ev.Text, "Tool-argument runaway") {
+			sawRunaway = true
+		}
+	}
+	if !sawRunaway {
+		t.Fatalf("expected agent.Error for tool-argument runaway, got events: %+v", evs)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "out.txt")); !os.IsNotExist(err) {
+		t.Fatalf("runaway tool call must not run: stat err=%v", err)
+	}
+
+	if err := b.Prompt("follow up after runaway"); err != nil {
+		t.Fatalf("Prompt 2: %v", err)
+	}
+	evs2 := drainTurnDone(t, b.Events(), 5*time.Second)
+	var reply strings.Builder
+	for _, ev := range evs2 {
+		if ev.Kind == agent.TextDelta {
+			reply.WriteString(ev.Text)
+		}
+	}
+	if reply.String() != "recovered cleanly" {
+		t.Fatalf("expected recovery after runaway abort, got %q", reply.String())
+	}
+}

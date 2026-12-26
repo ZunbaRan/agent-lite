@@ -13,18 +13,61 @@ import (
 // --snap, --out) and the same keyframes, played once when something first
 // shows. MyGo poses only repaint, so this stays cheap (docs/ui/motion.md).
 
-// The prototype's curves.
+// The curves. Alma Calm (Wave 3B): default transitions never overshoot.
+// The prototype's --spring / --glide / --snap names stay, so every caller
+// keeps compiling, but they now land on strong ease-outs with no bounce;
+// the one overshoot left is curveSignature, for a single signature
+// entrance (the Lite capsule's follow-up chips dealing in).
 var (
-	curveSpring = ui.CubicBezier(0.2, 1.5, 0.35, 1)   // --spring: a visible overshoot
-	curveVelvet = ui.CubicBezier(0.22, 1, 0.36, 1)    // --velvet: critically-damped 120Hz settle, zero tail hitch
-	curveGlide  = ui.CubicBezier(0.22, 1.25, 0.36, 1) // --glide: windows sliding
-	curveSnap   = ui.CubicBezier(0.3, 1.25, 0.4, 1)   // --snap
-	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)    // --out: Alma/Radix expo-out landing
+	curveCalm      = ui.CubicBezier(0.23, 1, 0.32, 1)    // strong ease-out: hovers, menus in and out, never an ease-in
+	curveSpring    = ui.CubicBezier(0.22, 1, 0.36, 1)    // --spring, calmed: quick start, soft landing, zero overshoot
+	curveVelvet    = ui.CubicBezier(0.22, 1, 0.36, 1)    // --velvet: critically-damped 120Hz settle, zero tail hitch
+	curveGlide     = ui.CubicBezier(0.22, 1, 0.36, 1)    // --glide: windows sliding, no overshoot
+	curveSnap      = curveCalm                           // --snap: hover and press
+	curveSignature = ui.CubicBezier(0.2, 1.5, 0.35, 1)   // the prototype's old --spring: the single signature overshoot
+	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: Alma/Radix expo-out landing
 	curveIn        = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
-	curveRadixExit = ui.CubicBezier(0.4, 0, 0.7, 0.2)   // asymmetric crisp popover exit
-	curveEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)      // fast opacity ramp
-	curveMenuPop   = ui.CubicBezier(0.23, 1, 0.32, 1)   // quintic-out context menu pop
+	curveRadixExit = ui.CubicBezier(0.4, 0, 0.7, 0.2)    // asymmetric crisp popover exit
+	curveEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)       // fast opacity ramp
+	curveMenuPop   = curveCalm                           // context menu pop, in and out
 )
+
+// Alma Calm timings.
+const (
+	snapColorDur = 120 * time.Millisecond // a hover's colours
+	snapPoseDur  = 160 * time.Millisecond // a press or hover's pose
+	menuEnterDur = 180 * time.Millisecond // menus in
+	menuExitDur  = 120 * time.Millisecond // menus out: exits are quicker, on the same curve
+	foldDur      = 340 * time.Millisecond // folds: worklogs, drawers, step panels
+	thumbDur     = 360 * time.Millisecond // thumbs: switch knobs, tab and segment thumbs, chevrons
+)
+
+// foldCalm and thumbCalm are the zero-bounce springs folds and thumbs
+// settle with: they land once and stay.
+var (
+	foldCalm  = ui.Animation{Spring: ui.SpringOptions{Duration: foldDur, Bounce: 0}}
+	thumbCalm = ui.Animation{Spring: ui.SpringOptions{Duration: thumbDur, Bounce: 0}}
+)
+
+// snapMotion is the default hover/press transition: colours in 120ms and
+// the pose in 160ms, both on the strong ease-out.
+func snapMotion() style.Attr {
+	return style.Of(
+		ui.Animate(&ui.Transition{Pose: true, Animation: ui.Animation{Duration: snapPoseDur, Ease: curveCalm}}),
+		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: snapColorDur, Ease: curveCalm}}),
+	)
+}
+
+// easingOvershoots reports whether e ever leaves [0, 1] on its way: a
+// bounce. The calm curves must not.
+func easingOvershoots(e ui.Easing) bool {
+	for i := 0; i <= 200; i++ {
+		if v := e(float32(i) / 200); v > 1.0005 || v < -0.0005 {
+			return true
+		}
+	}
+	return false
+}
 
 // reduceMotion reports whether macOS / desktop Reduce Motion is active on a live window.
 // Safe to call outside a ui.View in headless unit tests (returns false when s.panel == nil).
@@ -59,7 +102,8 @@ func radixPopoverMotion(originX, originY, offsetY float32) style.Attr {
 	)
 }
 
-// menuPopMotion returns a crisp 180ms/120ms context/overflow menu transition.
+// menuPopMotion returns the menus' transition: 180ms in and 120ms out on
+// the same strong ease-out (.23, 1, .32, 1), never an ease-in.
 func menuPopMotion(originX, originY float32) style.Attr {
 	return style.Of(
 		style.Origin(originX, originY),
@@ -69,9 +113,9 @@ func menuPopMotion(originX, originY float32) style.Attr {
 			Pose:         true,
 			Opacity:      true,
 			Flip:         true,
-			Animation:    ui.Animation{Duration: 180 * time.Millisecond, Ease: curveMenuPop},
-			ExitDuration: 120 * time.Millisecond,
-			ExitEase:     curveRadixExit,
+			Animation:    ui.Animation{Duration: menuEnterDur, Ease: curveMenuPop},
+			ExitDuration: menuExitDur,
+			ExitEase:     curveMenuPop,
 		}),
 	)
 }
@@ -101,9 +145,9 @@ func curve(e ui.Easing, ms int) ui.Animation {
 
 // Durations of the prototype's keyframes.
 var (
-	springy = curve(curveSpring, 650) // dealIn, popCard and most entrances
-	glide   = curve(curveGlide, 700)  // windows moving
-	snap    = curve(curveSnap, 450)   // hover lifts
+	springy = curve(curveSpring, 420) // dealIn, popCard and most entrances: no overshoot
+	glide   = curve(curveGlide, 520)  // windows moving: no overshoot
+	snap    = curve(curveSnap, 160)   // hover lifts: the pose's 160ms (snapMotion splits colour to 120ms)
 	soft    = curve(curveOut, 500)    // fadeUp
 )
 

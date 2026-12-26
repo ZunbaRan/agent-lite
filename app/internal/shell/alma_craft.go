@@ -32,7 +32,6 @@ type almaCraftState struct {
 	navMoving  bool
 
 	// Hold-⌘ emergent shortcut overlay (⌘1..⌘9 on top sidebar items).
-	cmdHeldSig   *ui.Signal[bool]
 	cmdReleaseAt time.Time
 	quickTargets []string // ordered top-9 session IDs rendered in current sidebar pass
 
@@ -52,6 +51,18 @@ type almaCraftState struct {
 
 	// Track sessions already queued for 1s async TierFast auto-titling.
 	autoTitled map[string]bool
+
+	// Attention pings by session ID: when each started (on the paused
+	// clock) and the sidebar pass that last drew it.
+	pings    map[string]pingSeen
+	pingPass int
+}
+
+// pingSeen is one session's attention ping: its start on the decorations'
+// paused clock, and the sidebar pass that drew it last.
+type pingSeen struct {
+	start time.Duration
+	pass  int
 }
 
 var (
@@ -66,9 +77,9 @@ func craftExt(s *Shell) *almaCraftState {
 		return st
 	}
 	st := &almaCraftState{
-		cmdHeldSig:   ui.NewSignal(false),
 		msgWindowCap: map[string]int{},
 		autoTitled:   map[string]bool{},
+		pings:        map[string]pingSeen{},
 	}
 	craftExts[s] = st
 	return st
@@ -248,7 +259,105 @@ func (s *Shell) navigateSessionForward() {
 }
 
 func (s *Shell) resetQuickSidebarTargets() {
-	craftExt(s).quickTargets = craftExt(s).quickTargets[:0]
+	st := craftExt(s)
+	st.quickTargets = st.quickTargets[:0]
+	// A new sidebar pass: pings not drawn in the last one are gone, and
+	// start anew if their session asks for attention again.
+	st.pingPass++
+	for id, seen := range st.pings {
+		if seen.pass < st.pingPass-1 {
+			delete(st.pings, id)
+		}
+	}
+}
+
+// ==================== 3b. CALM STATUS: PINGS, LIVE DOTS, ⌘ BADGES ====================
+
+// attentionPingPulses caps an attention ping: four one-second pulses, then
+// the still dot remains (Alma's .herdr-blocked-ping iteration count).
+const attentionPingPulses = 4
+
+// pingAt is how far through its pulse a ping is after running for ran
+// (0-1); ok is false once its four pulses are over.
+func pingAt(ran time.Duration) (t float32, ok bool) {
+	if ran < 0 || ran >= attentionPingPulses*time.Second {
+		return 0, false
+	}
+	return float32(ran%time.Second) / float32(time.Second), true
+}
+
+// pingStart is when the attention ping of session id started, on the
+// decorations' paused clock. It is keyed by the session, not by the dot's
+// place in the row: a sibling badge coming or going, or the sidebar
+// building again, never restarts its four pulses.
+func (s *Shell) pingStart(id string, ran time.Duration) time.Duration {
+	st := craftExt(s)
+	seen, ok := st.pings[id]
+	if !ok {
+		seen.start = ran
+	}
+	seen.pass = st.pingPass
+	st.pings[id] = seen
+	return seen.start
+}
+
+// attentionPing pulses dot, a session's "needs you" mark, at most four
+// times: a ring of its colour spreading out as it fades. After that the
+// still dot remains and nothing asks for a frame. Headless, with reduced
+// motion, or behind another app there is no pulse.
+func (s *Shell) attentionPing(sessID string, dot ui.Element, col style.Color) ui.Element {
+	if s.panel == nil || sessID == "" {
+		return dot
+	}
+	start := s.pingStart(sessID, theme.MotionRan(ui.Current().Now()))
+	dot.Draw(func(p *ui.Painter, r ui.Rect) {
+		if p.ReduceMotion() {
+			return
+		}
+		t, ok := pingAt(theme.MotionRan(p.Now()) - start)
+		if !ok {
+			return
+		}
+		k := curveCalm(t)
+		p.Shadow(r, min(r.W, r.H)/2, 0, 0, 0, min(r.W, r.H)*0.9*k, col.Alpha(0.42*(1-k)))
+		s.requestLoopTick(p)
+	})
+	theme.RepaintOnMotionChange(dot)
+	return dot
+}
+
+// liveStatusDot is a working session's status dot: a still, neutral dot
+// whose halo breathes as a shadow spreading out and back (2s, on the
+// shared 30fps grid). Its geometry never changes, so the row's text does
+// not shimmer beside it; unfocused it holds its frame.
+func (s *Shell) liveStatusDot(key any, size float32) ui.Element {
+	col := theme.Ink2
+	dot := ui.Box().Key(key).Style(
+		style.Width(size), style.Height(size), style.Radius(size/2),
+		style.Background(col), style.NoShrink(true),
+	)
+	if s.panel == nil {
+		return dot
+	}
+	dot.Draw(func(p *ui.Painter, r ui.Rect) {
+		if p.ReduceMotion() {
+			return
+		}
+		now := p.Now()
+		t := float32(theme.MotionRan(now)%theme.BreathePeriod) / float32(theme.BreathePeriod)
+		k, alpha := theme.BreatheAt(t)
+		p.Shadow(r, min(r.W, r.H)/2, 0, 0, 0, max(2, size*0.6)*k, col.Alpha(alpha))
+		s.requestLoopTick(p)
+	})
+	theme.RepaintOnMotionChange(dot)
+	return dot
+}
+
+// holdCmdIcon draws a sidebar row's leading icon. The ⌘1..⌘9 jump still
+// works (registerQuickSidebarTarget + mountConsoleSessionShortcuts), but the
+// sidebar no longer draws any shortcut number: the icon is always the icon.
+func (s *Shell) holdCmdIcon(_ int, _ float32, icon func()) {
+	icon()
 }
 
 // registerQuickSidebarTarget assigns the next 1..9 quick-jump slot to sessID
@@ -270,29 +379,13 @@ func (s *Shell) registerQuickSidebarTarget(sessID string) int {
 	return len(st.quickTargets)
 }
 
-// renderHoldCmdBadge renders an emergent ⌘1..⌘9 keycap badge that stays
-// completely hidden at rest and illuminates smoothly only while ⌘ is held.
-func (s *Shell) renderHoldCmdBadge(slot int) {
-	if slot < 1 || slot > 9 {
-		return
-	}
-	st := craftExt(s)
-	ui.Show(st.cmdHeldSig.Get, func() {
-		ui.Box().Key(fmt.Sprintf("c-cmd-kbd-%d", slot)).Style(
-			style.Padding(1, 5), style.Radius(5),
-			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			style.NoShrink(true),
-			style.Enter(style.Opacity(0), style.Pose(style.Transform{Scale: 0.9})),
-			style.Exit(style.Opacity(0)),
-			ui.Animate(&ui.Transition{Opacity: true, Pose: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
-		).Children(func() {
-			ui.Text(fmt.Sprintf("⌘%d", slot)).Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2))
-		})
-	})
-}
+// renderHoldCmdBadge draws nothing: the sidebar shows no ⌘1..⌘9 badges
+// (they stuck on after ⌘Tab and squeezed row titles). The shortcuts
+// themselves stay registered and working in the background.
+func (s *Shell) renderHoldCmdBadge(_ int) {}
 
 // mountConsoleSessionShortcuts wires ⌘[ / ⌘] session Back/Forward, ⌘1..⌘9
-// quick session jump, and Hold-⌘ keycap reveal inside ConsoleView (zero extra buttons).
+// quick session jump inside ConsoleView (zero extra buttons, zero visible badges).
 func (s *Shell) mountConsoleSessionShortcuts(root ui.Element) {
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, s.navigateSessionBack)
 	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, s.navigateSessionForward)
@@ -311,34 +404,12 @@ func (s *Shell) mountConsoleSessionShortcuts(root ui.Element) {
 			}
 		})
 	}
-	if s.panel == nil {
-		return
-	}
-	st := craftExt(s)
-	root.OnKey(func(ev ui.KeyEvent) bool {
-		if ev.Mods == ui.Cmd && !st.cmdHeldSig.Peek() {
-			st.cmdHeldSig.Set(true)
-		}
-		return false
-	}).OnKeyUp(func(ev ui.KeyEvent) bool {
-		if ev.Mods&ui.Cmd == 0 && st.cmdHeldSig.Peek() {
-			st.cmdHeldSig.Set(false)
-		}
-		return false
-	})
+	// Type anywhere, ⌘V anywhere: a key no field took (the focus is in the
+	// messages, on a row, on a button) goes to the open chat's composer.
+	root.OnKey(s.gemStrayKey)
 }
 
 // ==================== 4. EMERGENT "WORKING N" SIDEBAR LIVE SECTION ====================
-
-func (s *Shell) collectWorkingSessions() []SessionRecord {
-	var out []SessionRecord
-	for _, r := range s.sess.records {
-		if s.isSessionActivelyRunning(r.ID) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
 
 func (s *Shell) isSessionActivelyRunning(sessID string) bool {
 	if sessID == "" {
@@ -350,62 +421,44 @@ func (s *Shell) isSessionActivelyRunning(sessID string) bool {
 	return s.isSessionRunningLocked(sessID)
 }
 
-// renderSubrailWorkingSection renders a live pinned "运行中 N" group at the top
-// of the sidebar ONLY while 1+ sessions/Bots/Workbenches are actively working.
-// It reports whether it drew anything.
-func (s *Shell) renderSubrailWorkingSection() bool {
-	working := s.collectWorkingSessions()
-	if len(working) == 0 {
+// runningCountAmong counts the sessions in ids that are working right now.
+func (s *Shell) runningCountAmong(ids []string) int {
+	n := 0
+	for _, id := range ids {
+		if s.isSessionActivelyRunning(id) && !s.gemSessionGone(id) {
+			n++
+		}
+	}
+	return n
+}
+
+// renderRowLiveDot draws the breathing live dot in a session row's trailing
+// status slot while that session is working, and nothing otherwise. It is
+// the row's own running signal now that the pinned "运行中 N" card is gone.
+func (s *Shell) renderRowLiveDot(sessID string) bool {
+	if !s.isSessionActivelyRunning(sessID) || s.gemSessionGone(sessID) {
 		return false
 	}
-	accent := s.consoleAccent()
-	ui.Column().Key("c-sr-working-sec").Style(
-		style.Padding(4, 4, 6, 4), style.Radius(14), style.Gap(2),
-		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-		staggeredSidebarRowMotion(0),
-	).Children(func() {
-		ui.Row().Style(style.Padding(3, 8), style.Gap(6), style.Align(style.Center)).Children(func() {
-			ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(theme.OkFg))
-			ui.Text(fmt.Sprintf(s.tr("运行中 %d", "Working %d"), len(working))).Style(
-				style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
-			)
-		})
-		for i, rec := range working {
-			rec := rec
-			isAct := s.console.view == cViewChat && s.activeSessID() == rec.ID
-			bg, fg := style.Transparent, theme.Ink
-			if isAct {
-				bg, fg = theme.SecContainer, theme.OnSecContainer
-			}
-			title := strings.TrimSpace(rec.Title)
-			if title == "" || rec.IsMainBot() {
-				title = s.settings.get().EffectiveAgentName()
-			}
-			row := ui.Row().Key("c-sr-wrk-" + rec.ID).Style(
-				style.Height(30), style.Padding(0, 9), style.Radius(10), style.Gap(7), style.Align(style.Center),
-				style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
-				style.Cursor(style.CursorPointer),
-				staggeredSidebarRowMotion(i),
-			).Role(ui.RoleButton).Label(title).Children(func() {
-				ico := lucide.MessageSquare()
-				switch rec.Kind {
-				case "workbench":
-					ico = lucide.Folder()
-				case "bot":
-					ico = lucide.Bot()
-				case "bot_group":
-					ico = lucide.Users()
-				}
-				ui.Icon(ico).Style(style.FontSize(12.5), style.TextColor(accent.Primary), style.NoShrink(true))
-				ui.Text(title).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
-			}).OnClick(func() {
-				s.switchSession(rec.ID)
-				s.consoleSwitchView(cViewChat)
-			})
-			s.attachSidebarLamp("wrk:"+rec.ID, 10, row)
-		}
-	})
+	s.liveStatusDot("c-live-"+sessID, 6).Label(s.tr("正在运行", "Running")).Tooltip(s.tr("运行中…", "Running…"))
 	return true
+}
+
+// renderCollapsedRunningBadge draws "● N" on a collapsed sidebar group header
+// (Bots, a workbench folder) while n sessions inside it are running: the one
+// case a row's own live dot cannot cover, because the row is not on screen.
+// It draws nothing for n == 0.
+func (s *Shell) renderCollapsedRunningBadge(key string, n int) {
+	if n <= 0 {
+		return
+	}
+	lbl := fmt.Sprintf(s.tr("%d 个运行中", "%d running"), n)
+	ui.Row().Key(key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(lbl).Tooltip(lbl).Children(func() {
+		s.liveStatusDot(key+"-dot", 6)
+		ui.Text(fmt.Sprint(n)).Style(
+			style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"),
+			style.TextColor(theme.Ink3), style.SingleLine(true),
+		)
+	})
 }
 
 // ==================== 5. 3-STATE FLOATING SCROLL-TO-BOTTOM PILL ====================
@@ -415,7 +468,11 @@ func (s *Shell) renderSubrailWorkingSection() bool {
 //   - "跟随实时输出" while streaming
 //   - "+N 条新消息" when unread messages arrived below
 //   - compact 32x32 circular down-chevron when idle.
-func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, unread int, onJump func()) {
+//
+// unread is read as the pill builds and whenever it changes what it reads
+// (a signal): the real count of agent messages that arrived below the fold
+// while the reader was scrolled up.
+func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, unread func() int, onJump func()) {
 	if scrollSt == nil {
 		return
 	}
@@ -433,13 +490,11 @@ func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, u
 				_ = busySig.Get()
 				_ = s.themeSig().Get()
 				isStreaming := s.chat.running
-				label := ""
-				switch {
-				case isStreaming:
-					label = s.tr("跟随实时输出", "Follow live reply")
-				case unread > 0:
-					label = fmt.Sprintf(s.tr("+%d 条新消息", "Jump to %d new"), unread)
+				n := 0
+				if unread != nil {
+					n = unread()
 				}
+				label := scrollPillLabel(s.isZH(), isStreaming, n)
 				isCircle := label == ""
 				pill := ui.Row().Key(key).Role(ui.RoleButton).Label(s.tr("回到底部", "Scroll to bottom")).Style(
 					style.Height(32),
@@ -448,22 +503,23 @@ func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, u
 					style.Radius(16), style.Align(style.Center),
 					style.Background(theme.SurfaceLowest),
 					style.BorderWidth(1), style.BorderColor(theme.Outline),
-					style.Shadow(theme.Elev2),
-					style.Hover(style.Background(theme.SurfaceHigh)),
-					style.Pressed(style.Scale(0.93)),
+					style.Shadow(theme.TipShadow),
+					style.Hover(style.Background(theme.SurfaceLowest.Mix(theme.Ink, 0.06))),
+					style.Pressed(style.Scale(0.96)),
 					style.Cursor(style.CursorPointer),
 					style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8, Scale: 0.92})),
 					style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: 6, Scale: 0.94})),
 					ui.Animate(&ui.Transition{
 						Opacity:   true,
 						Pose:      true,
-						Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.CubicBezier(0.4, 0, 0.2, 1)},
+						Animation:    ui.Animation{Duration: menuEnterDur, Ease: curveCalm},
+						ExitDuration: menuExitDur,
 					}),
 				)
 				pill.Children(func() {
 					ui.Icon(lucide.ArrowDown()).Style(style.FontSize(13.5), style.TextColor(theme.Ink), style.NoShrink(true))
 					if !isCircle {
-						ui.Text(label).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(theme.Ink), style.SingleLine(true))
 					}
 				}).OnClick(func() {
 					macos.PerformHaptic(macos.HapticAlignment)
@@ -474,6 +530,24 @@ func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, u
 			})
 		})
 	})
+}
+
+// scrollPillLabel is the floating scroll pill's label: an unread count
+// when agent messages arrived below the fold, "follow" while a reply
+// streams, and nothing (the bare arrow) otherwise. The count wins: it is
+// what the reader is missing.
+func scrollPillLabel(zh, streaming bool, unread int) string {
+	switch {
+	case unread > 0 && zh:
+		return fmt.Sprintf("+%d 条新消息", unread)
+	case unread > 0:
+		return fmt.Sprintf("Jump to %d new", unread)
+	case streaming && zh:
+		return "跟随实时输出"
+	case streaming:
+		return "Follow live reply"
+	}
+	return ""
 }
 
 // ==================== 6. WINDOWED MESSAGE VIRTUALIZATION & BITMAP TRIM ====================

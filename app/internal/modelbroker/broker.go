@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/acp"
+	"pi-go/pkg/ai/builtins"
 	"pi-go/pkg/ai/deepseek"
 )
 
@@ -41,6 +43,14 @@ type Config struct {
 	StreamFunc           ai.StreamFn // replaces Registry.Stream, with the same credential policy
 	FallbackFunc         FallbackFunc
 	Now                  func() time.Time
+
+	// AuthPath is <agentDir>/auth.json. When set, API keys and OAuth sign-ins stored there
+	// (Anthropic, Google, OpenRouter, OpenAI, Claude Subscription, GitHub Copilot) let a
+	// provider-qualified DefaultModel such as "anthropic/claude-sonnet-5-6" be served.
+	AuthPath string
+	// ProviderKeys are API keys by provider ID. They win over AuthPath. A value may hold
+	// several keys separated by commas or new lines; pi-go fails over between them.
+	ProviderKeys map[string]string
 }
 
 // HostBroker keeps credentials, admission and usage local to the host.
@@ -91,7 +101,25 @@ func NewHostBroker(cfg Config) *HostBroker {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	reg := deepseek.NewDefaultRegistry()
+	// Every built-in HTTP driver and provider, with Antigravity ACP between the core and the
+	// extended set, as in pi-go's own default registry.
+	reg := ai.NewRegistry()
+	builtins.RegisterCore(reg)
+	acp.Register(reg)
+	builtins.RegisterExtended(reg)
+	cfg.AuthPath = strings.TrimSpace(cfg.AuthPath)
+	if cfg.AuthPath != "" {
+		if store, err := ai.LoadAuthStorage(cfg.AuthPath); err == nil {
+			reg.SetAuthStorage(store)
+		}
+	}
+	keys := make(map[string]string, len(cfg.ProviderKeys))
+	for id, key := range cfg.ProviderKeys {
+		if id, key = strings.TrimSpace(id), normalizeKeys(key); id != "" && key != "" {
+			keys[id] = key
+		}
+	}
+	cfg.ProviderKeys = keys
 	if cfg.StreamFunc == nil {
 		cfg.StreamFunc = reg.Stream
 	}
@@ -115,6 +143,82 @@ func (b *HostBroker) SetAPIKey(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cfg.APIKey = strings.TrimSpace(key)
+}
+
+// SetProviderKey sets, or with an empty key removes, the API key used for providerID.
+func (b *HostBroker) SetProviderKey(providerID, key string) {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" {
+		return
+	}
+	if providerID == deepseek.ProviderID {
+		b.SetAPIKey(ai.PrimaryAPIKey(key))
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// Config values are handed out by copy, so the map is replaced, never changed in place.
+	next := make(map[string]string, len(b.cfg.ProviderKeys)+1)
+	for id, k := range b.cfg.ProviderKeys {
+		next[id] = k
+	}
+	if key = normalizeKeys(key); key == "" {
+		delete(next, providerID)
+	} else {
+		next[providerID] = key
+	}
+	b.cfg.ProviderKeys = next
+}
+
+// SetAuthPath points the broker at <agentDir>/auth.json (see Config.AuthPath).
+func (b *HostBroker) SetAuthPath(path string) {
+	path = strings.TrimSpace(path)
+	b.mu.Lock()
+	b.cfg.AuthPath = path
+	b.mu.Unlock()
+	if path == "" {
+		b.reg.SetAuthStorage(nil)
+		return
+	}
+	if store, err := ai.LoadAuthStorage(path); err == nil {
+		b.reg.SetAuthStorage(store)
+	}
+}
+
+// normalizeKeys turns a key field with several keys into pi-go's comma-separated form.
+func normalizeKeys(v string) string {
+	return strings.Join(ai.SplitAPIKeys(v), ",")
+}
+
+// providerKey returns the credential to send to providerID: a configured key, else what
+// auth.json holds (an API key, or an OAuth access token that has not expired). The process
+// environment is not consulted, so a stray variable never redirects host traffic.
+func (b *HostBroker) providerKey(cfg Config, providerID string) string {
+	if key := cfg.ProviderKeys[providerID]; key != "" {
+		return key
+	}
+	store := b.reg.AuthStorage()
+	if store == nil {
+		return ""
+	}
+	_ = store.Reload()
+	key, _ := store.ResolveKey(providerID, nil)
+	return key
+}
+
+// qualified resolves a "provider/model" ID of a provider other than DeepSeek that has a
+// credential. OpenRouter model IDs contain a slash themselves, so only the first one splits.
+func (b *HostBroker) qualified(cfg Config, id string) (ai.Model, string, bool) {
+	providerID, modelID, found := strings.Cut(strings.TrimSpace(id), "/")
+	if !found || providerID == "" || modelID == "" || providerID == deepseek.ProviderID {
+		return ai.Model{}, "", false
+	}
+	model, ok := b.reg.ResolveModel(providerID, modelID)
+	if !ok {
+		return ai.Model{}, "", false
+	}
+	key := b.providerKey(cfg, providerID)
+	return model, key, key != ""
 }
 
 func (b *HostBroker) SetDefaultModel(id string) {
@@ -167,6 +271,31 @@ func (cfg Config) dailyLimit(limit int) int {
 }
 
 func (b *HostBroker) resolve(cfg Config, tier Tier) (ai.Model, bool) {
+	model, _, ok := b.resolveWithKey(cfg, tier)
+	return model, ok
+}
+
+// resolveWithKey picks the model for tier and the credential to call it with. An empty key
+// with ok means the host fallback.
+//
+// The user's default model is served by its own provider when that provider has a
+// credential. The fast, quality and vision tiers stay on DeepSeek while it has a key, and
+// follow the default model's provider when it has none.
+func (b *HostBroker) resolveWithKey(cfg Config, tier Tier) (ai.Model, string, bool) {
+	if tier == TierDefault || cfg.APIKey == "" {
+		id := cfg.DefaultModel
+		if tier == TierVision && strings.TrimSpace(cfg.VisionModel) != "" {
+			id = cfg.VisionModel
+		}
+		if model, key, ok := b.qualified(cfg, id); ok && (tier != TierVision || model.SupportsImages()) {
+			return model, key, true
+		}
+	}
+	model, ok := b.resolveDeepSeek(cfg, tier)
+	return model, cfg.APIKey, ok
+}
+
+func (b *HostBroker) resolveDeepSeek(cfg Config, tier Tier) (ai.Model, bool) {
 	if cfg.APIKey == "" && cfg.FallbackFunc != nil {
 		return ai.Model{Provider: "host", ID: "fallback"}, true
 	}
@@ -504,7 +633,7 @@ func (b *HostBroker) run(ctx context.Context, c Caller, req ChatRequest, emit fu
 	if err != nil {
 		return resp, err
 	}
-	model, ok := b.resolve(cfg, req.Tier)
+	model, key, ok := b.resolveWithKey(cfg, req.Tier)
 	if !ok {
 		return resp, ErrModelUnavailable
 	}
@@ -523,11 +652,11 @@ func (b *HostBroker) run(ctx context.Context, c Caller, req ChatRequest, emit fu
 	defer func() { settle(resp.Usage.TotalTokens) }()
 
 	var stream *ai.EventStream
-	if cfg.APIKey == "" {
+	if key == "" {
 		stream = fallbackStream(ctx, cfg.FallbackFunc, tx, limit)
 	} else {
 		stream = cfg.StreamFunc(ctx, model, tx, ai.StreamOptions{
-			APIKey: cfg.APIKey, Temperature: req.Temperature, MaxTokens: limit, Reasoning: ai.ThinkingOff, Timeout: timeout,
+			APIKey: key, Temperature: req.Temperature, MaxTokens: limit, Reasoning: ai.ThinkingOff, Timeout: timeout,
 		})
 	}
 	if stream == nil {

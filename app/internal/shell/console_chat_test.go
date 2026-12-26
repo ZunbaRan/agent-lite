@@ -110,10 +110,13 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 	}
 	settle(ct)
 	hubTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"点子", "任务", "日程", "成果库", "扩展", "2"} {
+	for _, want := range []string{"点子", "任务", "日程", "成果库", "2"} {
 		if !strings.Contains(hubTxt, want) {
 			t.Fatalf("hub popover missing %q in %s", want, hubTxt)
 		}
+	}
+	if _, ok := ct.Find("扩展"); ok { // retired: its pages live in Settings
+		t.Fatalf("hub popover still lists 扩展: %s", hubTxt)
 	}
 
 	// Open standalone 「动态」 (Feed) view -> backed by scheduled monitoring tasks, strictly decoupled from 待办 (Inbox).

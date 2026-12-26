@@ -150,10 +150,13 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "思考深度", "auto-safe", "⌘1"} {
+	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "思考深度", "auto-safe"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("model popover missing %q in %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "⌘1") {
+		t.Fatalf("model popover must not print ⌘N badges: %s", joined)
 	}
 	// Strictly NO fake/unwired non-DeepSeek entries
 	for _, forbidden := range []string{"claude-sonnet-4", "claude-opus-4", "gemini-2.5-pro"} {

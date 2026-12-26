@@ -7,11 +7,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
 )
 
 // ErrNoForegroundWindow is returned when no eligible visible foreground window is found.
@@ -98,7 +104,7 @@ func CaptureForegroundAppShot(excludeAppName string) (AppShot, error) {
 	}
 	shot.AXSummary = buildAXSummary(shot.AppName, shot.WindowTitle, browserPage.URL, axText)
 
-	// Capture window PNG via screencapture -x -o -t png -l <wid>.
+	// Window pixels in memory, or screencapture when that is unavailable.
 	if !ScreenRecordingGranted() {
 		return shot, os.ErrPermission
 	}
@@ -114,7 +120,7 @@ func CaptureForegroundAppShot(excludeAppName string) (AppShot, error) {
 // is not excluded by name, not owned by selfPID, and not macOS system chrome.
 func selectForegroundWindow(frames []Frame, excludeAppName string, selfPID int) (Frame, bool) {
 	excl := strings.ToLower(strings.TrimSpace(excludeAppName))
-	for _, f := range frames {
+	for i, f := range frames {
 		if f.Layer != 0 || f.Number <= 0 {
 			continue
 		}
@@ -135,12 +141,100 @@ func selectForegroundWindow(frames []Frame, excludeAppName string, selfPID int) 
 		if excl != "" && (lowOwner == excl || strings.Contains(lowOwner, excl)) {
 			continue
 		}
-		return f, true
+		return frames[skipToolbarStrip(frames, i)], true
 	}
 	return Frame{}, false
 }
 
+var (
+	captureCGOnce sync.Once
+
+	cgWindowListCreateImage func(screenBounds cgRect, listOption uint32, windowID uint32, imageOption uint32) uintptr
+	cgImageGetWidth         func(image uintptr) uintptr
+	cgImageGetHeight        func(image uintptr) uintptr
+	cgImageGetBytesPerRow   func(image uintptr) uintptr
+	cgImageGetBitsPerComp   func(image uintptr) uintptr
+	cgImageGetBitsPerPixel  func(image uintptr) uintptr
+	cgImageGetBitmapInfo    func(image uintptr) uint32
+	cgImageGetDataProvider  func(image uintptr) uintptr
+	cgDataProviderCopyData  func(provider uintptr) uintptr
+	cfDataGetBytePtr        func(data uintptr) unsafe.Pointer
+	cfDataGetLength         func(data uintptr) int
+)
+
+func loadCaptureCG() bool {
+	load()
+	captureCGOnce.Do(func() {
+		if cg, err := purego.Dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", purego.RTLD_GLOBAL); err == nil {
+			// Obsoleted in the macOS 15 SDK but still exported at run time.
+			regOpt(&cgWindowListCreateImage, cg, "CGWindowListCreateImage")
+			regOpt(&cgImageGetWidth, cg, "CGImageGetWidth")
+			regOpt(&cgImageGetHeight, cg, "CGImageGetHeight")
+			regOpt(&cgImageGetBytesPerRow, cg, "CGImageGetBytesPerRow")
+			regOpt(&cgImageGetBitsPerComp, cg, "CGImageGetBitsPerComponent")
+			regOpt(&cgImageGetBitsPerPixel, cg, "CGImageGetBitsPerPixel")
+			regOpt(&cgImageGetBitmapInfo, cg, "CGImageGetBitmapInfo")
+			regOpt(&cgImageGetDataProvider, cg, "CGImageGetDataProvider")
+			regOpt(&cgDataProviderCopyData, cg, "CGDataProviderCopyData")
+		}
+		if cf, err := purego.Dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", purego.RTLD_GLOBAL); err == nil {
+			regOpt(&cfDataGetBytePtr, cf, "CFDataGetBytePtr")
+			regOpt(&cfDataGetLength, cf, "CFDataGetLength")
+		}
+	})
+	return cgWindowListCreateImage != nil && cgImageGetWidth != nil && cgImageGetHeight != nil &&
+		cgImageGetBytesPerRow != nil && cgImageGetBitsPerComp != nil && cgImageGetBitsPerPixel != nil &&
+		cgImageGetBitmapInfo != nil && cgImageGetDataProvider != nil && cgDataProviderCopyData != nil &&
+		cfDataGetBytePtr != nil && cfDataGetLength != nil
+}
+
+// captureWindowPixels reads one window's pixels straight from the window
+// server, without its shadow and without touching the disk. It reports false
+// when the call is unavailable or returns nothing usable.
+func captureWindowPixels(windowID int) (img *image.RGBA, ok bool) {
+	if windowID <= 0 || !loadCaptureCG() {
+		return nil, false
+	}
+	const (
+		includingWindow     = 1 << 3 // kCGWindowListOptionIncludingWindow
+		boundsIgnoreFraming = 1 << 0 // kCGWindowImageBoundsIgnoreFraming
+	)
+	pool(func() {
+		// CGRectNull asks for exactly the window's own bounds.
+		null := cgRect{X: math.Inf(1), Y: math.Inf(1)}
+		cgImg := cgWindowListCreateImage(null, includingWindow, uint32(windowID), boundsIgnoreFraming)
+		if cgImg == 0 {
+			return
+		}
+		defer cfRelease(cgImg)
+		data := cgDataProviderCopyData(cgImageGetDataProvider(cgImg)) // the provider is borrowed, the data is ours
+		if data == 0 {
+			return
+		}
+		defer cfRelease(data)
+		ptr, n := cfDataGetBytePtr(data), cfDataGetLength(data)
+		if ptr == nil || n <= 0 {
+			return
+		}
+		img, ok = decodeWindowPixels(unsafe.Slice((*byte)(ptr), n),
+			int(cgImageGetWidth(cgImg)), int(cgImageGetHeight(cgImg)), int(cgImageGetBytesPerRow(cgImg)),
+			int(cgImageGetBitsPerComp(cgImg)), int(cgImageGetBitsPerPixel(cgImg)), cgImageGetBitmapInfo(cgImg))
+	})
+	return img, ok
+}
+
+// captureWindowPNG returns a window as PNG at its native resolution.
 func captureWindowPNG(windowID int) ([]byte, error) {
+	if img, ok := captureWindowPixels(windowID); ok {
+		if data, err := encodePNGFast(img); err == nil {
+			return data, nil
+		}
+	}
+	return captureWindowPNGWithTool(windowID)
+}
+
+// captureWindowPNGWithTool is the fallback: screencapture and a temp file.
+func captureWindowPNGWithTool(windowID int) ([]byte, error) {
 	if windowID <= 0 {
 		return nil, fmt.Errorf("macos: invalid window id %d", windowID)
 	}

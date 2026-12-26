@@ -44,6 +44,7 @@ type consoleSettingDef struct {
 	MCPExposure string
 	GetBool     func() bool
 	SetBool     func(bool)
+	NavOnly     bool // a search / ⌘K destination with no setting item of its own
 }
 
 type inlineSettingCard struct {
@@ -92,6 +93,15 @@ type consoleIAState struct {
 	mcpAddTarget        string
 	mcpAddExpIdx        int
 	mcpAddErr           string
+	connQuery           string // 连接器 page search
+	mcpQuery            string // MCP 服务器 page search
+
+	// Settings sidebar: the 更多 fold (persisted) and one-shot deep-link marks
+	moreLoaded    bool
+	moreOpen      bool
+	moreSeenTab   string
+	channelSeenHL string
+	connSeenHL    string
 }
 
 var (
@@ -172,30 +182,58 @@ func (s *Shell) mcpExposureMeta(exp string) (short, desc string, bg, fg style.Co
 }
 
 func (s *Shell) settingsTabLabel(tab string) string {
-	switch tab {
-	case "models":
+	switch canonSettingsTabOrEmpty(tab) {
+	case setTabModels:
 		return s.tr("模型", "Models")
-	case "appearance":
+	case setTabGeneral:
 		return s.tr("通用", "General")
-	case "shortcuts":
+	case setTabShortcuts:
 		return s.tr("快捷键", "Shortcuts")
-	case "connectors":
-		return s.tr("连接器", "Connectors")
-	case "privacy":
+	case setTabPrivacy:
 		return s.tr("权限与隐私", "Permissions & Privacy")
-	case "bots":
+	case setTabBots:
 		return "Bots"
-	case "domains":
-		return s.tr("项目模板与调试", "Project Templates")
-	case "channels":
+	case setTabChannels:
 		return s.tr("消息渠道", "Channels")
-	case "team":
-		return s.tr("团队", "Team")
-	case "rules":
+	case setTabConnectors:
+		return s.tr("连接器", "Connectors")
+	case setTabMCP:
+		return s.tr("MCP 服务器", "MCP Servers")
+	case setTabSkills:
+		return s.tr("技能", "Skills")
+	case setTabRules:
 		return s.tr("规则", "Rules")
+	case setTabBriefings:
+		return s.tr("定时简报", "Briefings")
+	case setTabHooks:
+		return "Hooks"
+	case setTabMemory:
+		return s.tr("记忆", "Memory")
+	case setTabPlugins:
+		return s.tr("插件", "Plugins")
+	case setTabAgents:
+		return s.tr("子代理", "Agents")
+	case setTabApps:
+		return s.tr("应用", "Apps")
+	case setTabTeam:
+		return s.tr("团队与设备", "Team & Devices")
+	case setTabDeveloper:
+		return s.tr("开发者", "Developer")
 	default:
 		return s.tr("设置", "Settings")
 	}
+}
+
+// canonSettingsTabOrEmpty is canonSettingsTab that keeps "" for an unknown id.
+func canonSettingsTabOrEmpty(tab string) string {
+	if strings.TrimSpace(tab) == "" {
+		return ""
+	}
+	c := canonSettingsTab(tab)
+	if c == setTabModels && strings.TrimSpace(tab) != setTabModels {
+		return ""
+	}
+	return c
 }
 
 func (s *Shell) applyDefaultModelThinking(model, thinking string) {
@@ -288,42 +326,52 @@ func (s *Shell) clearConsoleSettingsQuery() {
 // It opens Console Settings on the canonical tab, highlights the exact row,
 // updates breadcrumbs, and stores returnView for 1-click return.
 func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
-	if tab == "" {
-		tab = "models"
-	}
 	ve := viewsExt(s)
 	ia := iaExt(s)
 	if returnView != "" && returnView != cViewSettings {
 		ia.returnView = returnView
 	}
+	// The catalog is the single source of where a setting lives: a caller's
+	// tab from before the IA moved it (快捷键 → 定时简报, 消息渠道 → 通用 …)
+	// still lands on the right page.
+	title := ""
+	if settingID != "" {
+		for _, def := range s.consoleSettingSearchCatalog() {
+			if def.ID == settingID {
+				tab, title = def.Tab, def.Title
+				break
+			}
+		}
+	}
+	switch {
+	case strings.HasPrefix(settingID, "mcp-"):
+		tab = setTabMCP
+	case strings.HasPrefix(settingID, "channel-"):
+		tab = setTabChannels
+	case strings.HasPrefix(settingID, "connector-"), strings.HasPrefix(settingID, "conn-"):
+		tab = setTabConnectors
+	}
+	tab = canonSettingsTab(tab)
 	ve.settingsTab = tab
-	if tab == "models" {
+	if tab == setTabModels {
 		if settingID == "api-key" {
 			providerUI(s).page = "deepseek"
 		} else if settingID != "providers" {
 			providerUI(s).page = ""
 		}
 	}
-	if tab == "connectors" {
-		if strings.HasPrefix(settingID, "mcp-") {
-			ia.connSubTab = "mcp"
-		} else {
-			ia.connSubTab = "all"
-		}
+	if tab == setTabChannels {
+		s.ensureChannelTab(strings.TrimPrefix(settingID, "channel-"))
+	}
+	if settingsTabFolded(tab) {
+		s.setSettingsMoreOpen(true)
 	}
 	ia.highlightSettingID = settingID
 	ia.highlightSettingAt = time.Now()
 	ia.modelPopOpen = false
 	ia.settingsQuery = ""
 	s.setStr("console:set:query", &ia.settingsQuery, "")
-
-	ia.lastBreadcrumbItem = ""
-	for _, def := range s.consoleSettingCatalog() {
-		if def.ID == settingID {
-			ia.lastBreadcrumbItem = def.Title
-			break
-		}
-	}
+	ia.lastBreadcrumbItem = title
 	if !s.IsConsoleVisible() {
 		s.ShowConsole("setting-portal")
 	}
@@ -504,8 +552,8 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			ID:       "conn-feishu",
 			Tab:      "connectors",
 			TabLabel: s.settingsTabLabel("connectors"),
-			Title:    s.tr("飞书 / Lark 与外部数据源连接器", "Feishu / Lark & External Connectors"),
-			Subtitle: s.tr("管理飞书、GitHub、Notion 等只读与可读写授权", "Manage read-only and read-write connector access"),
+			Title:    s.tr("连接器与权限清单", "Connectors & Permission Manifests"),
+			Subtitle: s.tr("管理飞书文档、GitHub、Notion 等数据与工具接入的只读 / 读写授权", "Manage read-only and read-write access for data and tool integrations"),
 			Synonyms: "connector feishu lark github notion linear 连接器 飞书 只读 读写 权限 外部数据源",
 		},
 		{
@@ -571,9 +619,9 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			ID:       "channels-launchd",
 			Tab:      "channels",
 			TabLabel: s.settingsTabLabel("channels"),
-			Title:    s.tr("开机自动启动、飞书渠道与记忆整理", "Launch at Login, Channels & Memory Dreams"),
-			Subtitle: s.tr("配置开机守护进程、飞书消息接入与夜间记忆归纳", "Configure launchd daemon, Feishu bot bridge & memory dreams"),
-			Synonyms: "launchd login autostart startup daemon channel dream 开机 自启 启动 守护 渠道 记忆",
+			Title:    s.tr("macOS 后台常驻守护（开机自启）", "macOS Background Daemon (Launch at Login)"),
+			Subtitle: s.tr("注册 LaunchAgent：登录自启与崩溃自动拉起，保障定时任务与消息渠道在线", "Register a LaunchAgent: start at login and keep alive for schedules and channels"),
+			Synonyms: "launchd login autostart startup daemon background 开机 自启 启动 守护 后台 常驻",
 		},
 		{
 			ID:       "bots-team",
@@ -623,6 +671,81 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 		}
 	}
 
+	// One source of truth for where a setting lives in the Settings IA.
+	for i := range defs {
+		if home, ok := settingHomeTab(defs[i].ID); ok {
+			defs[i].Tab = home
+		}
+		defs[i].Tab = canonSettingsTab(defs[i].Tab)
+		defs[i].TabLabel = s.settingsTabLabel(defs[i].Tab)
+	}
+	return defs
+}
+
+// settingHomeTab is the page a setting moved to in the unified Settings IA.
+func settingHomeTab(id string) (string, bool) {
+	switch id {
+	case "morning-brief", "evening-review":
+		return setTabBriefings, true // out of 快捷键
+	case "developer-mode", "domain-modules":
+		return setTabDeveloper, true
+	case "channels-launchd":
+		return setTabGeneral, true // 通用 · 后台运行
+	case "mcp-list":
+		return setTabMCP, true
+	}
+	if strings.HasPrefix(id, "mcp-") {
+		return setTabMCP, true
+	}
+	return "", false
+}
+
+// consoleSettingSearchCatalog is everything Settings search and ⌘K can land
+// on: the setting items, plus one entry for each chat channel, each
+// connector and each page that has no single setting item. The extra
+// entries only navigate (NavOnly): they have no value to read or set.
+func (s *Shell) consoleSettingSearchCatalog() []consoleSettingDef {
+	defs := s.consoleSettingCatalog()
+	nav := func(id, tab, title, sub, syn string) {
+		defs = append(defs, consoleSettingDef{
+			ID: id, Tab: tab, TabLabel: s.settingsTabLabel(tab), Title: title, Subtitle: sub, Synonyms: syn, NavOnly: true,
+		})
+	}
+	chSyn := map[string]string{
+		"telegram": "telegram tg bot botfather 电报 机器人 渠道 im",
+		"feishu":   "feishu lark 飞书 机器人 扫码 长连接 渠道 im",
+		"wechat":   "wechat weixin 微信 ilink 扫码 机器人 渠道 im",
+		"dingtalk": "dingtalk 钉钉 stream 机器人 渠道 im",
+		"discord":  "discord gateway 机器人 渠道 im",
+		"email":    "email mail imap smtp 邮件 邮箱 渠道 收信 回复",
+	}
+	for _, sp := range s.channelSpecs() {
+		nav("channel-"+sp.platform, setTabChannels, sp.title+s.tr(" 消息渠道", " channel"), sp.short,
+			chSyn[sp.platform]+" "+sp.platform+" channel 消息渠道 配对 允许名单")
+	}
+	if s.connStore != nil {
+		for _, c := range s.connStore.List() {
+			name, desc, _ := s.connectorDisplay(c)
+			nav("connector-"+c.ID, setTabConnectors, name+s.tr(" 连接器", " connector"), desc,
+				strings.ToLower(c.ID+" "+c.Name+" "+strings.Join(c.Aliases, " "))+" connector 连接器 权限 清单")
+		}
+	}
+	nav("a2a-pairing", setTabTeam, s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token"),
+		s.tr("为局域网同伴互访设置共享密钥", "A shared token for LAN peers"), "a2a pairing token lan 配对 密钥 局域网 鉴权")
+	nav("memory-dreams", setTabMemory, s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams"),
+		s.tr("审阅并应用记忆整理提案", "Review and apply memory upkeep proposals"), "memory dream dreams 记忆 整理 归纳 审阅 提案")
+	nav("page-hooks", setTabHooks, s.tr("Hooks 本地钩子", "Hooks"),
+		s.tr("会话与工具调用前后的本地 Shell 钩子", "Local shell hooks around sessions and tool calls"), "hook hooks pretooluse 钩子 拦截 shell")
+	nav("page-skills", setTabSkills, s.tr("技能", "Skills"),
+		s.tr("内置与团队共享的工作流技能", "Built-in and team workflow skills"), "skill skills 技能 工作流")
+	nav("page-plugins", setTabPlugins, s.tr("插件（Agent Plugins）", "Plugins"),
+		s.tr("标准 Agent Plugin 包", "Standard Agent Plugin bundles"), "plugin plugins 插件 扩展")
+	nav("page-agents", setTabAgents, s.tr("子代理与内置角色", "Agents & Subagents"),
+		s.tr("内置角色、后台专员与子代理", "Core roles, background worker and subagents"), "agent subagent bgworker 子代理 角色 后台专员")
+	nav("page-apps", setTabApps, s.tr("应用（内置与自定义 App）", "Apps"),
+		s.tr("自带小工具与对话生成的专属 App", "Built-in mini-apps and custom apps"), "app apps 应用 小工具 功能大全")
+	nav("page-modules", setTabDeveloper, s.tr("Harness 模块与扩展槽位", "Harness Modules & Slots"),
+		s.tr("模块商店、本地导入与架构透视", "Module marketplace, local import and X-Ray"), "module modules harness marketplace xray 模块 槽位 透视 调试")
 	return defs
 }
 
@@ -668,7 +791,7 @@ func (s *Shell) searchConsoleSettings(query string) []consoleSettingDef {
 		score int
 	}
 	var hits []scored
-	for _, def := range s.consoleSettingCatalog() {
+	for _, def := range s.consoleSettingSearchCatalog() {
 		if sc := scoreSettingMatch(def, query); sc > 0 {
 			hits = append(hits, scored{def: def, score: sc})
 		}
@@ -704,36 +827,6 @@ func (s *Shell) consoleSettingHighlightCardAny(settingIDs []string, key string, 
 }
 
 // ==================== NEW UNIFIED SETTINGS TABS ====================
-
-func (s *Shell) consoleSettingsModelsTab() {
-	host := s.currentSurfaceHost()
-	// DS-Bot-style focused sub-page: when editing a Custom API or managing
-	// OpenAI Auth / Antigravity ACP Google Auth inside Board Settings, give the
-	// sub-view the full pane instead of burying it below unrelated cards.
-	if host == HostBoard && providerUI(s).page != "" {
-		s.renderSettingItem("providers", host)
-		return
-	}
-	s.renderSettingItem("default-model", host)
-	s.renderSettingItem("smart-suggest", host)
-	s.renderSettingItem("providers", host)
-}
-
-func (s *Shell) consoleSettingsShortcutsTab() {
-	host := s.currentSurfaceHost()
-	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
-	s.renderSettingItem("global-hotkeys", host)
-	s.renderSettingItem("morning-brief", host)
-	s.renderSettingItem("evening-review", host)
-}
-
-func (s *Shell) consoleSettingsPrivacyTab() {
-	host := s.currentSurfaceHost()
-	// Fixed permanent order (never reorders/teleports cards mid-interaction!)
-	s.renderSettingItem("auto-approve-local", host)
-	s.renderSettingItem("perm-screen", host)
-	s.renderSettingItem("clip-record", host)
-}
 
 func friendlyClipExcludeName(s *Shell, bundleID string) string {
 	switch strings.ToLower(strings.TrimSpace(bundleID)) {
@@ -917,159 +1010,9 @@ func (s *Shell) consoleSettingsMCPSection() {
 	})
 }
 
-// ==================== SETTINGS STICKY HEADER + TOP BODY (FILTER / RECENT) ====================
-
-func settingsTabMaxWidth(tab string) float32 {
-	switch tab {
-	case "connectors", "rules", "channels", "bots":
-		return 1020
-	default:
-		return 840
-	}
-}
-
-// consoleSettingsStickyHeader stays permanently pinned above the Settings
-// ScrollView so Back button, Breadcrumb, and Cross-Category Filter never scroll
-// out of reach on long pages.
-func (s *Shell) consoleSettingsStickyHeader() {
-	ve := viewsExt(s)
-	ia := iaExt(s)
-	accent := s.consoleAccent()
-
-	// Clear stale search filter automatically when leaving Settings so
-	// re-entering Settings always opens clean without leftover search state.
-	ui.OnCleanup(func() {
-		if s.console.view != cViewSettings {
-			s.clearConsoleSettingsQuery()
-		}
-	})
-
-	ui.Column().Key("cset-sticky-wrap").Style(
-		style.Width(style.Fill), style.Background(theme.SurfaceLowest), style.NoShrink(true),
-	).Children(func() {
-		ui.Row().Key("cset-head-bar").Style(
-			style.MaxWidth(settingsTabMaxWidth(ve.settingsTab)), style.Width(style.Fill),
-			style.Padding(14, 28, 12, 28), style.Align(style.Center), style.Gap(10),
-		).Children(func() {
-			if ia.returnView != "" && ia.returnView != cViewSettings {
-				backLbl := s.tr("← 返回对话", "← Back to Chat")
-				s.consoleQuietBtn("cset-back-btn", backLbl, func() {
-					target := ia.returnView
-					ia.returnView = ""
-					ia.highlightSettingID = ""
-					s.clearConsoleSettingsQuery()
-					s.consoleSwitchView(target)
-				})
-			}
-
-			// Breadcrumb path
-			ui.Row().Key("cset-crumb").Style(style.Gap(5), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
-				ui.Text(s.tr("设置", "Settings")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-				ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				ui.Text(s.settingsTabLabel(ve.settingsTab)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-				if ia.lastBreadcrumbItem != "" && ia.highlightSettingID != "" {
-					ui.Text("/").Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					ui.Text(ia.lastBreadcrumbItem).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.Primary), style.SingleLine(true))
-				}
-			})
-
-			// Compact aligned filter input (width 240px, never fights global ⌘K)
-			ui.Row().Key("cset-filter-wrap").Style(
-				style.Width(240), style.Height(34), style.Padding(0, 10), style.Radius(999), style.Gap(6),
-				style.Align(style.Center), style.Background(theme.SurfaceContainer), style.NoShrink(true),
-			).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
-				s.bindInput("console:set:query", &ia.settingsQuery, func(string) { s.invalidate() }).
-					Placeholder(s.tr("筛选设置项（如 晚报/MCP/剪贴板）", "Filter settings…")).
-					Key("cset-filter-in").Style(
-						style.Grow(1), style.MinWidth(0), style.FontSize(12), style.TextColor(theme.Ink),
-						style.Background(style.Transparent), style.BorderWidth(0),
-					)
-				if strings.TrimSpace(ia.settingsQuery) != "" {
-					ui.Box().Key("cset-filter-clr").Style(style.Padding(1, 5), style.Radius(999), style.Cursor(style.CursorPointer)).
-						Role(ui.RoleButton).Label(s.tr("清空筛选", "Clear")).Children(func() {
-						ui.Text("×").Style(style.FontSize(13), style.TextColor(theme.Ink3))
-					}).OnClick(func() {
-						ia.settingsQuery = ""
-						s.setStr("console:set:query", &ia.settingsQuery, "")
-						s.invalidate()
-					})
-				}
-			})
-		})
-		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-	})
-}
-
-func (s *Shell) consoleSettingsTopControls() {
-	ia := iaExt(s)
-
-	// If filtering, render live cross-category weighted results immediately
-	if q := strings.TrimSpace(ia.settingsQuery); q != "" {
-		hits := s.searchConsoleSettings(q)
-		s.consoleFilledCard("cset-search-results", func() {
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(fmt.Sprintf(s.tr("跨分类匹配到 %d 项设置", "Matched %d settings across all categories"), len(hits))).
-					Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Spacer()
-				ui.Text(s.tr("按标题 > 同义词 > 分类排序", "Ranked by title & keyword")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-			})
-			if len(hits) == 0 {
-				ui.Text(s.tr("未找到匹配项，试试搜「模型」「晚报」「飞书」「MCP」「录屏」「剪贴板」。", "No match. Try model, briefing, MCP, permissions, or clipboard.")).
-					Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				return
-			}
-			s.consoleList("cset-hit-list", len(hits), func(i int) {
-				h := hits[i]
-				lk := curLook()
-				s.consoleRow("cset-hit-"+h.ID, nil, func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-							ui.Text(h.Title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-							s.consolePill(h.TabLabel, lk.TonalBg, theme.Ink2)
-						})
-						ui.Text(h.Subtitle).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3), style.SingleLine(true))
-						if h.MCPServer != "" && s.mcpStore != nil {
-							srvName := h.MCPServer
-							curExp := h.MCPExposure
-							ui.Row().Key("cset-hit-mcp-exps-"+srvName).Style(style.Gap(5), style.Align(style.Center), style.Wrap(true)).Children(func() {
-								for _, exp := range sysmgr.Exposures {
-									exp := exp
-									eShort, eDesc, _, _ := s.mcpExposureMeta(exp)
-									active := curExp == exp
-									bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
-									if active {
-										bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-									}
-									ui.Row().Key("cset-hit-mcp-exp-"+srvName+"-"+exp).Style(
-										style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
-										style.Background(bg), style.Cursor(style.CursorPointer),
-									).Role(ui.RoleButton).Label(srvName + " " + eShort).Tooltip(eDesc).Children(func() {
-										ui.Text(eShort).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-									}).OnClick(func() {
-										_ = s.mcpStore.SetExposure(srvName, exp)
-										s.recordSettingTouch("mcp-" + srvName)
-										s.reloadAgentAsync(fmt.Sprintf("%s → %s", srvName, eShort))
-									})
-								}
-							})
-						}
-					})
-					if h.GetBool != nil && h.SetBool != nil {
-						cur := h.GetBool()
-						s.consoleToggleSwitch("cset-hit-sw-"+h.ID, h.Title, cur, func() {
-							h.SetBool(!cur)
-						})
-					}
-					s.consoleTintedBtn("cset-hit-go-"+h.ID, s.tr("定位 →", "Locate →"), func() {
-						s.NavigateToConsoleSetting(h.Tab, h.ID, ia.returnView)
-					})
-				})
-			})
-		})
-		return
-	}
-}
+// settingsTabMaxWidth is the page column's widest: one width for every tab
+// (Alma's sgPageMaxW), so the content edge never jumps between tabs.
+func settingsTabMaxWidth(string) float32 { return sgPageMaxW }
 
 // ==================== CHAT-TO-SETTING NATURAL LANGUAGE ROUTER ====================
 

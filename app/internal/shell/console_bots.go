@@ -1179,27 +1179,41 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 		return false
 	}
 
+	toggleBots := func() {
+		bu.botsExpanded = !bu.botsExpanded
+		s.invalidate()
+	}
 	ui.Row().Key("c-bots-hd").Group().Style(
-		style.Padding(5, 8, 5, 11), style.Radius(999), style.Gap(6), style.Align(style.Center),
+		style.Padding(0, 8, 0, 0), style.Radius(999), style.Gap(4), style.Align(style.Center),
 		style.Background(style.Transparent),
 		style.Hover(style.Background(theme.SurfaceHigh)),
-	).Children(func() {
+		style.Cursor(style.CursorPointer),
+	).OnClick(toggleBots).Children(func() {
 		ui.Row().Key("c-bots-hd-toggle").Style(
 			style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
-			style.Padding(2, 0), style.Cursor(style.CursorPointer),
+			style.Padding(7, 4, 7, 11), style.Cursor(style.CursorPointer),
 		).Role(ui.RoleButton).Label("Bots").Children(func() {
 			ui.Icon(lucide.Bot()).Style(style.FontSize(13.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 			ui.Text("Bots").Style(
 				style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2),
 				style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 			)
-		}).OnClick(func() {
-			bu.botsExpanded = !bu.botsExpanded
-			s.invalidate()
-		})
+			// Collapsed with work going on inside: "● N" stands in for the
+			// rows that are not on screen.
+			if !bu.botsExpanded && q == "" {
+				var ids []string
+				for _, b := range specialistBots {
+					ids = append(ids, botSessionID(b.ID))
+				}
+				for _, g := range groups {
+					ids = append(ids, groupSessionID(g.ID))
+				}
+				s.renderCollapsedRunningBadge("c-bots-running", s.runningCountAmong(ids))
+			}
+		}).OnClick(toggleBots)
 
 		plusSt := style.Of(
-			style.Width(18), style.Height(18), style.Radius(999),
+			style.Width(20), style.Height(20), style.Radius(999),
 			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		)
@@ -1217,14 +1231,11 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 			chev = lucide.ChevronDown()
 		}
 		ui.Box().Key("c-bots-chev").Style(
-			style.Width(16), style.Height(16), style.Radius(999),
+			style.Width(18), style.Height(18), style.Radius(999),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Children(func() {
 			ui.Icon(chev).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-		}).OnClick(func() {
-			bu.botsExpanded = !bu.botsExpanded
-			s.invalidate()
-		})
+		}).OnClick(toggleBots)
 	})
 
 	if !bu.botsExpanded && q == "" {
@@ -1254,8 +1265,12 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 				bg, fg = theme.SecContainer, theme.OnSecContainer
 			}
 
+			openBot := func() {
+				s.switchSession(sid)
+				s.consoleSwitchView(cViewChat)
+			}
 			botRow := ui.Row().Key("c-bot-item-"+bp.ID).Group().Style(
-				style.Padding(5, 6, 5, 8), style.Radius(12), style.Gap(7), style.Align(style.Center),
+				style.Padding(0, 6, 0, 0), style.Radius(12), style.Gap(4), style.Align(style.Center),
 				style.Background(bg),
 				style.Hover(style.Background(func() style.Color {
 					if active {
@@ -1263,13 +1278,14 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 					}
 					return theme.SurfaceHigh
 				}())),
+				style.Cursor(style.CursorPointer),
 				staggeredSidebarRowMotion(bIdx),
-			)
+			).OnClick(openBot)
 			s.attachSidebarLamp("sr:bot:"+bp.ID, 12, botRow)
 			botRow.Children(func() {
 				ui.Row().Key("c-bot-open-"+bp.ID).Style(
 					style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
+					style.Padding(5, 4, 5, 8), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(bp.Name).Children(func() {
 					s.mascotAvatar(bp, 24, s.botMotion(bp))
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(0)).Children(func() {
@@ -1287,25 +1303,19 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 						}
 						ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					})
-					if running {
-						ui.Box().Style(
-							style.Width(7), style.Height(7), style.Radius(4),
-							style.Background(accent.Primary), style.NoShrink(true),
-						)
+					if running || s.isSessionActivelyRunning(sid) {
+						s.renderRowLiveDot(sid)
 					} else if rec != nil && rec.Unread {
 						ui.Box().Style(
 							style.Width(6), style.Height(6), style.Radius(3),
 							style.Background(accent.Primary), style.NoShrink(true),
 						)
 					}
-				}).OnClick(func() {
-					s.switchSession(sid)
-					s.consoleSwitchView(cViewChat)
-				})
+				}).OnClick(openBot)
 
 				s.renderHoldCmdBadge(botSlot)
 				ui.Box().Key("c-bot-del-"+bp.ID).Style(
-					style.Width(18), style.Height(18), style.Radius(999),
+					style.Width(20), style.Height(20), style.Radius(999),
 					style.Opacity(0), style.GroupHover(style.Opacity(1)),
 					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1332,8 +1342,12 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 				modeTag = "Everyone"
 			}
 
+			openGrp := func() {
+				s.switchSession(sid)
+				s.consoleSwitchView(cViewChat)
+			}
 			grpRow := ui.Row().Key("c-grp-item-"+grp.ID).Group().Style(
-				style.Padding(5, 6, 5, 8), style.Radius(12), style.Gap(7), style.Align(style.Center),
+				style.Padding(0, 6, 0, 0), style.Radius(12), style.Gap(4), style.Align(style.Center),
 				style.Background(bg),
 				style.Hover(style.Background(func() style.Color {
 					if active {
@@ -1341,13 +1355,14 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 					}
 					return theme.SurfaceHigh
 				}())),
+				style.Cursor(style.CursorPointer),
 				staggeredSidebarRowMotion(len(specialistBots)+gIdx),
-			)
+			).OnClick(openGrp)
 			s.attachSidebarLamp("sr:grp:"+grp.ID, 12, grpRow)
 			grpRow.Children(func() {
 				ui.Row().Key("c-grp-open-"+grp.ID).Style(
 					style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center),
-					style.Cursor(style.CursorPointer),
+					style.Padding(5, 4, 5, 8), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(grp.Name).Children(func() {
 					ui.Box().Style(
 						style.Width(22), style.Height(22), style.Radius(7),
@@ -1368,14 +1383,12 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 							style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true),
 						)
 					})
-				}).OnClick(func() {
-					s.switchSession(sid)
-					s.consoleSwitchView(cViewChat)
-				})
+					s.renderRowLiveDot(sid)
+				}).OnClick(openGrp)
 
 				s.renderHoldCmdBadge(grpSlot)
 				ui.Box().Key("c-grp-del-"+grp.ID).Style(
-					style.Width(18), style.Height(18), style.Radius(999),
+					style.Width(20), style.Height(20), style.Radius(999),
 					style.Opacity(0), style.GroupHover(style.Opacity(1)),
 					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),

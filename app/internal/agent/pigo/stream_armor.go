@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"pi-go/pkg/agent"
 	"pi-go/pkg/ai"
@@ -36,6 +37,20 @@ const (
 	CircuitBreakerErrorThreshold  = 3
 	CircuitBreakerRepeatThreshold = 6
 	CircuitBreakerBlockReason     = "Circuit breaker: identical tool call repeated without progress; change approach or ask the user."
+
+	// Tool-argument runaway detector thresholds (AssistantEventToolCallDelta).
+	// Once one tool call's streamed arguments pass ToolArgsRunawayMinBytes, the
+	// last ToolArgsRunawayTailBytes are checked (every
+	// ToolArgsRunawayCheckEveryBytes) for a unit of at most
+	// ToolArgsRunawayMaxUnitRunes runes repeating over the whole window, with
+	// at most 1/ToolArgsRunawayMismatchDivisor positions deviating.
+	ToolArgsRunawayMinBytes        = 16 * 1024
+	ToolArgsRunawayTailBytes       = 8 * 1024
+	ToolArgsRunawayCheckEveryBytes = 1024
+	ToolArgsRunawayMaxUnitRunes    = 256
+	ToolArgsRunawayMinRepeats      = 8
+	ToolArgsRunawayMismatchDivisor = 64
+	toolArgsRunawayErrorText       = "Tool-argument runaway loop detected: model kept repeating the same fragment inside a tool call's arguments; stopped stream before the tool ran so you can retry or rephrase."
 )
 
 var (
@@ -152,7 +167,11 @@ func scrubMessageDSML(msg *ai.Message) bool {
 //   - strips Markdown ```json ... ``` / ``` ... ``` fences (even unclosed trailing fences)
 //   - escapes raw control characters / invalid backslashes inside JSON string literals
 //   - removes trailing commas before `}` or `]` outside string literals
-//   - balances a single missing trailing `}` (or unclosed quote + `}`)
+//   - balances a single missing trailing `}` (or `]}`) after a closed value
+//
+// It never closes an unterminated string literal (PM-043): a string cut off
+// mid-value means the model's output was truncated, and "repairing" it would
+// run the tool with silently shortened content (e.g. a half-written file).
 func RepairLooseToolJSON(raw string) (string, map[string]any, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -195,11 +214,13 @@ func RepairLooseToolJSON(raw string) (string, map[string]any, error) {
 		return s, m, nil
 	}
 
-	// 4. Balance missing closing quote / single missing trailing `}` (or `]}`), then re-strip trailing commas.
-	balanced := balanceSingleMissingClose(s)
-	balanced = stripTrailingJSONCommas(balanced)
-	if m, ok := tryParseObj(balanced); ok {
-		return balanced, m, nil
+	// 4. Balance a single missing trailing `}` (or `]}`), then re-strip
+	// trailing commas. Refused when the text ends inside a string literal.
+	if balanced, ok := balanceSingleMissingClose(s); ok {
+		balanced = stripTrailingJSONCommas(balanced)
+		if m, ok := tryParseObj(balanced); ok {
+			return balanced, m, nil
+		}
 	}
 
 	// Final fallback: trim trailing junk after the last `}` if extra commentary followed.
@@ -277,7 +298,10 @@ func stripTrailingJSONCommas(s string) string {
 	return out.String()
 }
 
-func balanceSingleMissingClose(s string) string {
+// balanceSingleMissingClose appends a single missing `}` (or `]}`) to s. It
+// reports false, leaving s unchanged, when s ends inside an unclosed string
+// literal (escapes honored): closing it would hide a truncated value (PM-043).
+func balanceSingleMissingClose(s string) (string, bool) {
 	var stack []byte
 	inString := false
 	escaped := false
@@ -312,23 +336,19 @@ func balanceSingleMissingClose(s string) string {
 		}
 	}
 
-	out := strings.TrimRight(s, " \t\n\r")
 	if inString {
-		if escaped && strings.HasSuffix(out, `\`) {
-			out = out[:len(out)-1]
-		}
-		out += `"`
+		return s, false
 	}
-	out = strings.TrimRight(out, " \t\n\r,")
+	out := strings.TrimRight(s, " \t\n\r,")
 
 	// Balance up to a missing inner `]` + missing outer `}` (including the common single missing `}`).
 	if len(stack) == 1 && stack[0] == '}' {
-		return out + "}"
+		return out + "}", true
 	}
 	if len(stack) == 2 && stack[1] == ']' && stack[0] == '}' {
-		return out + "]}"
+		return out + "]}", true
 	}
-	return out
+	return out, true
 }
 
 func extractRawFromArgumentsError(argErr string) string {
@@ -487,6 +507,96 @@ func (d *rollingRepeatDetector) AppendAndCheck(delta string) bool {
 		}
 	}
 	return false
+}
+
+// --- Tool-Argument Runaway Detector ---
+
+// DetectToolArgsRunaway reports whether the tail of args is dominated by one
+// repeating unit of at most maxUnitRunes runes: every rune of the window
+// equals the rune one unit earlier, except for at most
+// len(window)/ToolArgsRunawayMismatchDivisor positions, and the unit repeats
+// at least ToolArgsRunawayMinRepeats times. Args shorter than
+// ToolArgsRunawayMinBytes never trip.
+func DetectToolArgsRunaway(args string, maxUnitRunes int) bool {
+	if len(args) < ToolArgsRunawayMinBytes {
+		return false
+	}
+	if maxUnitRunes <= 0 {
+		maxUnitRunes = ToolArgsRunawayMaxUnitRunes
+	}
+	return hasDominantRepeatingUnit(toolArgsTailRunes([]byte(args)), maxUnitRunes)
+}
+
+// toolArgsTailRunes returns the last ToolArgsRunawayTailBytes of b as runes,
+// starting on a rune boundary.
+func toolArgsTailRunes(b []byte) []rune {
+	if len(b) > ToolArgsRunawayTailBytes {
+		cut := len(b) - ToolArgsRunawayTailBytes
+		for cut < len(b) && !utf8.RuneStart(b[cut]) {
+			cut++
+		}
+		b = b[cut:]
+	}
+	return []rune(string(b))
+}
+
+func hasDominantRepeatingUnit(window []rune, maxUnitRunes int) bool {
+	n := len(window)
+	if n == 0 {
+		return false
+	}
+	budget := n / ToolArgsRunawayMismatchDivisor
+	maxP := min(maxUnitRunes, n/ToolArgsRunawayMinRepeats)
+	for p := 1; p <= maxP; p++ {
+		mismatches := 0
+		for i := p; i < n; i++ {
+			if window[i] != window[i-p] {
+				mismatches++
+				if mismatches > budget {
+					break
+				}
+			}
+		}
+		if mismatches <= budget {
+			return true
+		}
+	}
+	return false
+}
+
+// toolArgsRunawayDetector accumulates one streaming tool call's argument
+// deltas, keeping only a bounded tail.
+type toolArgsRunawayDetector struct {
+	total      int
+	sinceCheck int
+	tail       []byte
+}
+
+func (d *toolArgsRunawayDetector) Reset() {
+	d.total = 0
+	d.sinceCheck = 0
+	d.tail = d.tail[:0]
+}
+
+func (d *toolArgsRunawayDetector) AppendAndCheck(delta string) bool {
+	if delta == "" {
+		return false
+	}
+	d.total += len(delta)
+	d.sinceCheck += len(delta)
+	d.tail = append(d.tail, delta...)
+	if len(d.tail) > 2*ToolArgsRunawayTailBytes {
+		cut := len(d.tail) - ToolArgsRunawayTailBytes
+		for cut < len(d.tail) && !utf8.RuneStart(d.tail[cut]) {
+			cut++
+		}
+		d.tail = append(d.tail[:0], d.tail[cut:]...)
+	}
+	if d.total < ToolArgsRunawayMinBytes || d.sinceCheck < ToolArgsRunawayCheckEveryBytes {
+		return false
+	}
+	d.sinceCheck = 0
+	return hasDominantRepeatingUnit(toolArgsTailRunes(d.tail), ToolArgsRunawayMaxUnitRunes)
 }
 
 // --- Within-Turn Circuit Breaker & Stream Armor State ---
@@ -714,6 +824,7 @@ func (sa *streamArmor) Extension() extensions.InlineExtension {
 //  1. Live DSML orphan tag scrubbing across streaming TextDelta chunks + final Message
 //  2. Automatic loose JSON repair on finished assistant ToolCall blocks
 //  3. Degenerate reasoning/text repetition loop detection (>=96 runes x >=5 repeats -> Abort + Error)
+//     and tool-argument runaway detection (>16 KB args dominated by a <=256-rune unit -> Abort + Error)
 //  4. 95s stream-idle stall watchdog (paused while any tool/HITL confirmation card is running)
 func (b *Backend) wrapStreamFn(base ai.StreamFn) ai.StreamFn {
 	return func(sCtx context.Context, model ai.Model, tx ai.TranscriptContext, sOpts ai.StreamOptions) *ai.EventStream {
@@ -765,6 +876,7 @@ func (b *Backend) wrapStreamFn(base ai.StreamFn) ai.StreamFn {
 			var dsml dsmlStreamScrubber
 			var thinkLoop rollingRepeatDetector
 			var textLoop rollingRepeatDetector
+			var toolArgs toolArgsRunawayDetector
 			var lastPartial *ai.Message
 
 			var lastActivity atomic.Int64
@@ -915,6 +1027,14 @@ func (b *Backend) wrapStreamFn(base ai.StreamFn) ai.StreamFn {
 							continue
 						}
 						ev.Delta = cleaned
+					case ai.AssistantEventToolCallStart, ai.AssistantEventToolCallEnd:
+						// Tool calls stream one after another; each gets its own budget.
+						toolArgs.Reset()
+					case ai.AssistantEventToolCallDelta:
+						if toolArgs.AppendAndCheck(ev.Delta) {
+							abortWithWatchdogError(toolArgsRunawayErrorText)
+							return
+						}
 					case ai.AssistantEventTextEnd, ai.AssistantEventDone:
 						if rem := dsml.Flush(); rem != "" {
 							guarded.Push(ai.AssistantMessageEvent{

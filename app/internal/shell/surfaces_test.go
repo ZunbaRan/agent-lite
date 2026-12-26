@@ -507,8 +507,8 @@ func TestDockFragmentToBoardResolvesEveryBuiltinIncludingCatalog(t *testing.T) {
 			t.Fatalf("DockFragmentToBoard(%q) must open/show Board Console", fragID)
 		}
 		if fragID == "builtin:catalog" || fragID == "builtin:apps" {
-			if e.s.console.view != cViewExtensions || extUI(e.s).tab != "apps" {
-				t.Fatalf("expected %q to dock into Extensions -> App, got view=%q tab=%q", fragID, e.s.console.view, extUI(e.s).tab)
+			if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "apps" {
+				t.Fatalf("expected %q to dock into 设置 → 应用, got view=%q tab=%q", fragID, e.s.console.view, viewsExt(e.s).settingsTab)
 			}
 		}
 	}

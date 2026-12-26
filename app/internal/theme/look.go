@@ -386,6 +386,10 @@ func Resolve(c LookCtx) Look {
 		}
 	}
 
+	// Monochrome hover guard: a row's hover is a neutral wash, never a tint
+	// of the surface's seed.
+	lk.RowHover = neutralHoverFor(lk.RowHover, skin)
+
 	return lk
 }
 

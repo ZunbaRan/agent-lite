@@ -140,6 +140,43 @@ func (st *streamAnimState) ensureMsgSigs(m *message) *msgStreamSigs {
 	return sigs
 }
 
+// Alma's streaming reveal: words wait at most 180ms and fade in over
+// 320ms, a little slower than the 120/220 it was, so a fast model's reply
+// reads as one calm flow rather than a flicker of words. (MyGo beta.2's
+// Reveal has no Ease of its own; its fade is the framework's ease-out.)
+const (
+	streamRevealCatchUp = 180 * time.Millisecond
+	streamRevealFade    = 320 * time.Millisecond
+	blockAppearDur      = 500 * time.Millisecond // a streamed code block's 4px rise
+	sfQuietEvery        = 500 * time.Millisecond // how often an off-screen stream's deltas reach its views
+)
+
+func almaStreamReveal() *markdown.Reveal {
+	return &markdown.Reveal{
+		Unit:    markdown.ByWord,
+		CatchUp: streamRevealCatchUp,
+		Fade:    streamRevealFade,
+	}
+}
+
+// calmBlockAppear gives a code block streamed into a live reply Alma's
+// gentle block appear: it rises 4px into place as it fades in, 500ms on a
+// strong ease-out, where its words alone would pop the whole well in at
+// once. Only the live streaming options carry it, so history never
+// replays it.
+func calmBlockAppear(opts *markdown.Options) {
+	if opts == nil || opts.CodeBlock != nil {
+		return
+	}
+	opts.CodeBlock = func(b *markdown.CodeBlockView) {
+		ui.Column().Style(
+			style.Width(style.Fill), style.MinWidth(0),
+			style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 4})),
+			ui.Animate(&ui.Transition{Pose: true, Opacity: true, Animation: ui.Animation{Duration: blockAppearDur, Ease: curveCalm}}),
+		).Children(func() { markdown.DefaultCodeBlock(b) })
+	}
+}
+
 // imStreamMarkdownOpts returns a shared *markdown.Options configured for Alma's
 // liquid per-word/CJK-ideograph fade on live desktop windows, and synchronous
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
@@ -152,11 +189,8 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.imMarkdownOpts()
 	if live {
-		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    220 * time.Millisecond,
-		}
+		opts.Reveal = almaStreamReveal()
+		calmBlockAppear(opts)
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,
@@ -180,11 +214,8 @@ func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.wbMarkdownOpts()
 	if live {
-		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    200 * time.Millisecond,
-		}
+		opts.Reveal = almaStreamReveal()
+		calmBlockAppear(opts)
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,
@@ -681,6 +712,12 @@ func (s *Shell) notifyStreamTextDelta(m *message) {
 	if m == nil {
 		return
 	}
+	// No window shows this chat: keep the delta and bring the views up to
+	// date at most every sfQuietEvery, instead of once a token.
+	if !s.streamOnScreen() {
+		s.gemQuietDelta(m)
+		return
+	}
 	st := streamExt(s)
 	sigs := st.ensureMsgSigs(m)
 	wasEmpty := sigs.text.Peek() == ""
@@ -744,6 +781,7 @@ func (s *Shell) notifyStreamTurnDone() {
 	}
 	s.stopBusyTicker()
 	st.busySig.Set(st.busySig.Peek() + 1)
+	s.gemNoteTurnEnded()
 }
 
 // ensureBusyTicker runs a lightweight 1-second timer ONLY while s.chat.running
@@ -871,7 +909,8 @@ func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.
 		opts = s.imStreamMarkdownOpts()
 	}
 	if m.done {
-		markdown.View(s.highlightedAgentText(m), opts)
+		marked := s.highlightedAgentText(m)
+		markdown.View(marked, s.highlightedMarkdownOpts(m, marked, opts))
 		return nil, nil
 	}
 	st := streamExt(s)
@@ -966,10 +1005,13 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 			st.turnGlowStart = time.Now()
 		}
 		const inset = -composerGlowPad
-		ui.Box().Key("c-comp-sheen-ring").Style(
+		ring := ui.Box().Key("c-comp-sheen-ring").Style(
 			style.Position(style.Absolute),
 			style.Top(inset), style.Right(inset), style.Bottom(inset), style.Left(inset),
 		).PassThrough(true).Draw(s.composerRingPainter(st, radius))
+		// Unfocused, the ring holds its frame and asks for none: paint it
+		// again when the focus comes back.
+		theme.RepaintOnMotionChange(ring)
 	})
 }
 
@@ -977,6 +1019,7 @@ func (s *Shell) consoleComposerSheen(radius float32) {
 // stops active streaming cleanly, clears running state, and aborts the backend
 // asynchronously so clicking the Stop button NEVER freezes the UI.
 func (s *Shell) stopActiveTurn() {
+	s.gemNoteManualStop()
 	for _, m := range s.chat.msgs {
 		if m.confirm != nil && m.confirm.state == confirmPending {
 			s.answerConfirm(m.confirm, false)
@@ -1659,7 +1702,8 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 
 	// Historical / already-finished messages render directly with static markdown.View.
 	if m.done {
-		markdown.View(s.highlightedAgentText(m), staticOpts)
+		marked := s.highlightedAgentText(m)
+		markdown.View(marked, s.highlightedMarkdownOpts(m, marked, staticOpts))
 		return nil, nil
 	}
 
@@ -1674,11 +1718,7 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 
 	opts := s.wbMarkdownOpts()
 	if enableFade && !s.reduceMotion() {
-		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    200 * time.Millisecond,
-		}
+		opts.Reveal = almaStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,

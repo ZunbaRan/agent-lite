@@ -5,7 +5,12 @@
 //   - GET  /a2a/identity : expose this agent's name, ID, host, IP/port & status
 //   - POST /a2a/receive  : receive an A2A message from another Agent Lite node
 //   - POST /a2a/send     : send an A2A message to a peer by ID, name, or ip:port
+//     (loopback callers only)
 //   - GET  /a2a/peers    : inspect discovered / verified LAN peers
+//
+// /a2a/receive, /a2a/send and /a2a/peers require the shared pairing token and
+// fail closed when none is configured. The listener sits behind originguard,
+// which refuses DNS-rebinding Host headers and browser cross-origin requests.
 //
 // Peer discovery combines a UDP LAN broadcast beacon (port 19821) with a fast
 // bounded HTTP /a2a/identity sweep of the local /24 subnet (plus manual ip:port
@@ -31,6 +36,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"agentlite/internal/originguard"
 )
 
 const (
@@ -38,7 +45,16 @@ const (
 	DefaultDiscoveryPort = 19821
 	HeaderPairingToken   = "X-AgentLite-Token"
 	discoverMagic        = "AGENTLITE_A2A_DISCOVER"
+
+	// MaxHop caps the autonomous reply hop depth carried by A2A messages.
+	// Agent Lite stops auto-replying at hop >= 2, so a legitimate message never
+	// exceeds hop 2; anything above MaxHop is a loop or a forged message and is
+	// refused on /a2a/receive, /a2a/send and SendWithHop.
+	MaxHop = 3
 )
+
+// ErrHopLimit is returned when an A2A message exceeds MaxHop.
+var ErrHopLimit = fmt.Errorf("a2a hop exceeds the limit of %d", MaxHop)
 
 // Identity describes an Agent Lite node exposed over the LAN.
 type Identity struct {
@@ -180,8 +196,9 @@ func NewNodeWithConfig(cfg NodeConfig) *Node {
 }
 
 // SetPairingToken configures the shared pairing token required on protected
-// incoming A2A endpoints and attached to outbound A2A requests. An empty token
-// disables pairing-token enforcement for backward compatibility.
+// incoming A2A endpoints and attached to outbound A2A requests. With an empty
+// token the protected endpoints (/a2a/receive, /a2a/send, /a2a/peers) refuse
+// every request: an unpaired node never accepts unauthenticated messages.
 func (n *Node) SetPairingToken(token string) {
 	n.mu.Lock()
 	n.pairingToken = strings.TrimSpace(token)
@@ -199,13 +216,27 @@ func (n *Node) PairingToken() string {
 	return n.pairingToken
 }
 
+// verifyPairingToken reports whether r carries the configured pairing token.
+// It fails closed: no configured token, or no presented token, never verifies.
 func (n *Node) verifyPairingToken(r *http.Request) bool {
 	tok := n.PairingToken()
 	if tok == "" {
-		return true
+		return false
 	}
 	got := strings.TrimSpace(r.Header.Get(HeaderPairingToken))
+	if got == "" {
+		return false
+	}
 	return subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1
+}
+
+// writeUnauthorized explains why a protected endpoint refused the request.
+func (n *Node) writeUnauthorized(w http.ResponseWriter) {
+	if n.PairingToken() == "" {
+		http.Error(w, "unauthorized: LAN A2A pairing token is not configured on this node", http.StatusUnauthorized)
+		return
+	}
+	http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
 }
 
 func (n *Node) attachPairingHeader(req *http.Request) {
@@ -265,7 +296,9 @@ func (n *Node) Start(port int) error {
 	mux.HandleFunc("/a2a/peers", n.handlePeers)
 
 	srv := &http.Server{
-		Handler:           mux,
+		// The guard refuses DNS-rebinding Hosts and browser cross-origin
+		// requests; LAN peers and local tools send no Origin and pass.
+		Handler:           originguard.Middleware(originguard.Config{AllowedHosts: localHostAliases()}, mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	stopCh := make(chan struct{})
@@ -546,6 +579,9 @@ func (n *Node) SendWithHop(ctx context.Context, target, subject, body, kind, thr
 	if hop < 0 {
 		hop = 0
 	}
+	if hop > MaxHop {
+		return Message{}, ReceiveAck{}, ErrHopLimit
+	}
 	peer, err := n.resolveTarget(ctx, target)
 	if err != nil {
 		return Message{}, ReceiveAck{}, err
@@ -646,7 +682,7 @@ func (n *Node) handlePeers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !n.verifyPairingToken(r) {
-		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
+		n.writeUnauthorized(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -662,7 +698,7 @@ func (n *Node) handleReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !n.verifyPairingToken(r) {
-		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
+		n.writeUnauthorized(w)
 		return
 	}
 	var msg Message
@@ -673,6 +709,13 @@ func (n *Node) handleReceive(w http.ResponseWriter, r *http.Request) {
 	msg.Body = strings.TrimSpace(msg.Body)
 	if msg.Body == "" {
 		http.Error(w, "message body is required", http.StatusBadRequest)
+		return
+	}
+	if msg.Hop < 0 {
+		msg.Hop = 0
+	}
+	if msg.Hop > MaxHop {
+		http.Error(w, ErrHopLimit.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	if msg.ID == "" {
@@ -739,8 +782,14 @@ func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// /a2a/send makes this node speak for its owner, so only local processes
+	// may drive it, never a LAN peer.
+	if !originguard.IsLoopbackRemote(r) {
+		http.Error(w, "forbidden: /a2a/send only accepts requests from this machine", http.StatusForbidden)
+		return
+	}
 	if !n.verifyPairingToken(r) {
-		http.Error(w, "unauthorized: invalid or missing pairing token", http.StatusUnauthorized)
+		n.writeUnauthorized(w)
 		return
 	}
 	var req struct {
@@ -754,6 +803,10 @@ func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Hop < 0 || req.Hop > MaxHop {
+		http.Error(w, ErrHopLimit.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	msg, ack, err := n.SendWithHop(r.Context(), req.Target, req.Subject, req.Body, req.Kind, req.ThreadID, req.ReplyTo, req.Hop)
@@ -989,6 +1042,30 @@ func normalizePeerAddr(raw string, defaultPort int) string {
 		defaultPort = DefaultHTTPPort
 	}
 	return net.JoinHostPort(s, strconv.Itoa(defaultPort))
+}
+
+// localHostAliases lists this machine's own names (hostname and its mDNS
+// ".local" form) so peers that address the node by name pass the Host check.
+// mDNS names resolve only on the LAN, so they can't be used for DNS rebinding
+// from the internet.
+func localHostAliases() []string {
+	host, err := os.Hostname()
+	if err != nil {
+		return nil
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" {
+		return nil
+	}
+	out := []string{host}
+	if short, _, found := strings.Cut(host, "."); found && short != "" {
+		host = short
+		out = append(out, short)
+	}
+	if !strings.HasSuffix(host, ".local") {
+		out = append(out, host+".local")
+	}
+	return out
 }
 
 func detectLocalIPv4() string {

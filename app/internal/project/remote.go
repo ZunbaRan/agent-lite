@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -63,7 +64,12 @@ type wireConflict struct {
 	CurrentHash string `json:"current_hash"`
 	CurrentBy   string `json:"current_by"`
 	CurrentAt   int64  `json:"current_at"`
+	ProposalID  string `json:"proposal_id"`
 }
+
+// keptProposalRE finds the proposal ID in the message of a ConflictError,
+// for a server whose 409 body does not carry it as a field.
+var keptProposalRE = regexp.MustCompile(`kept as proposal (prop-[a-z0-9-]+)`)
 
 // serverError turns a failed answer back into the errors of this package, so
 // a caller cannot tell a Remote from a Local by the errors it gets.
@@ -78,7 +84,10 @@ func serverError(status int, body []byte) error {
 	case http.StatusConflict:
 		var d wireConflict
 		if len(env.Data) > 0 && json.Unmarshal(env.Data, &d) == nil && d.Path != "" {
-			ce := &ConflictError{Path: d.Path, CurrentHash: d.CurrentHash, CurrentBy: d.CurrentBy}
+			ce := &ConflictError{Path: d.Path, CurrentHash: d.CurrentHash, CurrentBy: d.CurrentBy, ProposalID: d.ProposalID}
+			if m := keptProposalRE.FindStringSubmatch(msg); ce.ProposalID == "" && m != nil {
+				ce.ProposalID = m[1]
+			}
 			if d.CurrentAt > 0 {
 				ce.CurrentAt = time.Unix(d.CurrentAt, 0)
 			}
@@ -822,4 +831,92 @@ func (r *Remote) PutModuleData(ctx context.Context, id, moduleID string, data []
 			ModuleDataRequest{Data: data, ExpectedHash: strings.TrimSpace(expected)}, &res)
 	})
 	return res.SHA256, err
+}
+
+// ---------- The claim board and the memory log ----------
+//
+// The server answers these from the caller's own tenant, under
+// /v1/projects/{id}/, next to the rest of the control contract. They are
+// server state: nothing is claimed or recorded while it cannot be reached.
+
+var _ WorkLog = (*Team)(nil)
+
+func workPath(slug string, rest ...string) string {
+	return "/v1/projects/" + url.PathEscape(slug) + "/" + strings.Join(rest, "/")
+}
+
+func (t *Team) workCall(ctx context.Context, id, method string, in, out any, rest ...string) (string, error) {
+	slug := t.mem.ResolveProjectAlias(id)
+	if !TeamProjectID(slug) {
+		return "", fmt.Errorf("%w: %s", ErrLocalOnly, id)
+	}
+	c, err := t.client()
+	if err != nil {
+		return "", err
+	}
+	err = c.call(ctx, method, workPath(slug, rest...), in, out)
+	if errors.Is(err, ErrNotFound) && strings.Contains(err.Error(), "unknown endpoint") {
+		err = errors.New("project: the team server does not support work claims and the shared memory log yet; it needs a newer agent-lite")
+	}
+	return slug, t.noteErr(err)
+}
+
+// WorkItems returns the claim board of a Team Project.
+func (t *Team) WorkItems(ctx context.Context, id string) ([]WorkItem, error) {
+	var res WorkItemsResponse
+	_, err := t.workCall(ctx, id, http.MethodGet, nil, &res, "claims")
+	return res.Items, err
+}
+
+// UpsertWorkItem creates or changes an item of the board.
+func (t *Team) UpsertWorkItem(ctx context.Context, id string, in WorkItemInput) (WorkItem, error) {
+	var out WorkItem
+	_, err := t.workCall(ctx, id, http.MethodPut, in, &out, "claims")
+	return out, err
+}
+
+// ClaimWorkItem claims an item; ClaimResult.Conflict says somebody else
+// holds it.
+func (t *Team) ClaimWorkItem(ctx context.Context, id string, req WorkClaimRequest) (ClaimResult, error) {
+	var out ClaimResult
+	_, err := t.workCall(ctx, id, http.MethodPost, req, &out, "claims")
+	return out, err
+}
+
+// ReleaseWorkItem ends a claim.
+func (t *Team) ReleaseWorkItem(ctx context.Context, id, itemID string, req WorkReleaseRequest) (WorkItem, error) {
+	itemID, err := cleanWorkID(itemID)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	var out WorkItem
+	_, err = t.workCall(ctx, id, http.MethodPost, req, &out, "claims", url.PathEscape(itemID), "release")
+	return out, err
+}
+
+// MemoryLog returns the memory entries after afterSeq and the compaction.
+func (t *Team) MemoryLog(ctx context.Context, id string, afterSeq uint64) (MemoryLogResponse, error) {
+	var out MemoryLogResponse
+	_, err := t.workCall(ctx, id, http.MethodGet, nil, &out, "memory?after="+strconv.FormatUint(afterSeq, 10))
+	return out, err
+}
+
+// AppendMemory records a memory entry and pulls the rendered MEMORY.md.
+func (t *Team) AppendMemory(ctx context.Context, id string, in MemoryEntryInput) (MemoryEntry, error) {
+	var out MemoryEntry
+	slug, err := t.workCall(ctx, id, http.MethodPost, in, &out, "memory")
+	if err == nil && t.isReplica(slug) {
+		err = t.pullAfterWrite(ctx, slug)
+	}
+	return out, err
+}
+
+// CompactMemory replaces the entries up to req.ThroughSeq in MEMORY.md with a
+// summary.
+func (t *Team) CompactMemory(ctx context.Context, id string, req MemoryCompactRequest) error {
+	slug, err := t.workCall(ctx, id, http.MethodPost, req, nil, "memory", "compact")
+	if err == nil && t.isReplica(slug) {
+		err = t.pullAfterWrite(ctx, slug)
+	}
+	return err
 }

@@ -38,6 +38,7 @@ const (
 	OpAddSource      = "add_source"
 	OpSetRules       = "set_rules"
 	OpWikiWrite      = "wiki_write"
+	OpWriteFile      = "write_file" // any other Markdown file of the shared tree
 )
 
 // Viewer write modes: what becomes of a viewer's write to shared knowledge.
@@ -167,6 +168,15 @@ func normalizeProposal(p Proposal) (Proposal, error) {
 			return p, fmt.Errorf("%w: %s cannot be the target of %s", ErrInvalid, rel, p.Op)
 		}
 		p.Path = rel
+	case OpWriteFile:
+		rel, err := cleanRelPath(p.Path)
+		if err != nil {
+			return p, invalid(err)
+		}
+		if !SharedPath(rel) || TypedOnlyPath(rel) || !isMarkdown(rel) || ProposalOpForPath(rel) != "" {
+			return p, fmt.Errorf("%w: %s cannot be the target of %s", ErrInvalid, rel, p.Op)
+		}
+		p.Path = rel
 	default:
 		return p, fmt.Errorf("%w: unknown proposal operation %q", ErrInvalid, p.Op)
 	}
@@ -290,6 +300,12 @@ func (s *Shared) Propose(a Actor, pid string, in Proposal) (Proposal, error) {
 	if err != nil {
 		return Proposal{}, err
 	}
+	return s.addProposal(r, a, role, in)
+}
+
+// addProposal stores a proposal. The caller holds the lock and has checked
+// access.
+func (s *Shared) addProposal(r projectRow, a Actor, role Role, in Proposal) (Proposal, error) {
 	p, err := normalizeProposal(in)
 	if err != nil {
 		return Proposal{}, err
@@ -401,6 +417,7 @@ func (s *Shared) applyProposal(r projectRow, a Actor, p Proposal, force bool) er
 			return s.conflict(r.id, err)
 		}
 	}
+	s.keepBlobOf(abs) // the version being replaced stays available as a merge base
 	verb := "更新"
 	switch p.Op {
 	case OpUpdateOverview:
@@ -416,6 +433,10 @@ func (s *Shared) applyProposal(r projectRow, a Actor, p Proposal, force bool) er
 		if wiki, werr := s.mem.ProjectWiki(r.id); werr == nil {
 			_ = wiki.RebuildIndex()
 		}
+	case OpWriteFile:
+		if err := writeFileAtomic(abs, []byte(p.Content)); err != nil {
+			return err
+		}
 	case OpAddSource:
 		verb = "添加"
 		data, derr := p.Data()
@@ -429,6 +450,7 @@ func (s *Shared) applyProposal(r projectRow, a Actor, p Proposal, force bool) er
 	if err != nil {
 		return invalid(err)
 	}
+	s.keepBlobOf(abs)
 	stamp := fmt.Sprintf("合入提议 %s：%s %s", p.ID, verb, rel)
 	text := stamp
 	if p.Note != "" {

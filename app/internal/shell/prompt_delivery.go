@@ -59,7 +59,11 @@ func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queu
 		var err error
 		multi, _ := b.(agent.SteeringController)
 		switch {
-		case steer:
+		case b == nil:
+			// The session's runtime failed to spawn; never fall back to
+			// another session's runtime.
+			err = s.sessionBackendUnavailable(sid)
+		case steer && multi != nil:
 			err = multi.Steer(wire, req.imgs)
 		case queued && multi != nil:
 			err = multi.FollowUp(wire, req.imgs)

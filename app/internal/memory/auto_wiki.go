@@ -95,12 +95,12 @@ func (e *AutoWikiEngine) SetClock(fn func() time.Time) {
 	}
 }
 
-func (e *AutoWikiEngine) saveStateLocked() {
+func (e *AutoWikiEngine) saveStateLocked() error {
 	b, err := json.MarshalIndent(e.state, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	_ = writeFileAtomic(e.statePath, b)
+	return writeFileAtomic(e.statePath, b)
 }
 
 // BuildAutoRecall runs fast (~2-5ms, 0 LLM cost) automatic recall before a user
@@ -246,31 +246,79 @@ func (e *AutoWikiEngine) MaybeAutoDream(ctx context.Context, llm LLMFunc) (bool,
 		e.mu.Unlock()
 	}()
 
-	tr, maxID, msgCount, charCount, err := e.sdb.UncompiledMainMessages(afterID, e.cfg.TailProtectMsgs)
-	if err != nil || tr == "" {
+	batches, msgCount, charCount, err := e.sdb.UncompiledMainBatches(afterID, e.cfg.TailProtectMsgs, maxCompileBatchBytes)
+	if err != nil || len(batches) == 0 {
 		return false, CompileReport{}, err
 	}
 	if msgCount < e.cfg.MinUncompiledMsgs && charCount < e.cfg.MinUncompiledChars {
 		return false, CompileReport{}, nil
 	}
 
-	rep, err := CompileWiki(ctx, e.store.PersonalWiki(), llm, CompileInput{
-		Kind:        CompileKindTranscript,
-		SourceLabel: fmt.Sprintf("auto-dream:%s", now.Format("2006-01-02")),
-		Sources:     map[string]string{"main_session_delta.txt": tr},
-	})
-	if err != nil {
-		return true, CompileReport{}, err
+	// One compile per batch of whole messages. The watermark moves past each
+	// batch as soon as it is saved, so a failure resumes from the first batch
+	// that was not.
+	var total CompileReport
+	touched := map[string]bool{}
+	var summaries []string
+	for i, b := range batches {
+		label := fmt.Sprintf("auto-dream:%s", now.Format("2006-01-02"))
+		if len(batches) > 1 {
+			label = fmt.Sprintf("%s (part %d/%d)", label, i+1, len(batches))
+		}
+		rep, err := CompileWiki(ctx, e.store.PersonalWiki(), llm, CompileInput{
+			Kind:          CompileKindTranscript,
+			SourceLabel:   label,
+			Sources:       map[string]string{"main_session_delta.txt": b.Text},
+			SkipOrganizer: i < len(batches)-1,
+		})
+		if err != nil {
+			return true, mergeCompileReports(total, touched, summaries), fmt.Errorf("auto-dream batch %d/%d (messages %d-%d): %w", i+1, len(batches), b.FirstID, b.MaxID, err)
+		}
+		e.mu.Lock()
+		prevID, prevAt := e.state.LastDreamMsgID, e.state.LastDreamAt
+		if b.MaxID > e.state.LastDreamMsgID {
+			e.state.LastDreamMsgID = b.MaxID
+		}
+		if i == len(batches)-1 {
+			e.state.LastDreamAt = e.now()
+		}
+		serr := e.saveStateLocked()
+		if serr != nil {
+			// Not on disk: keep memory in step with the file, so the batch is
+			// compiled again rather than skipped after a restart.
+			e.state.LastDreamMsgID, e.state.LastDreamAt = prevID, prevAt
+		}
+		e.mu.Unlock()
+		if serr != nil {
+			return true, mergeCompileReports(total, touched, summaries), fmt.Errorf("auto-dream batch %d/%d: save progress: %w", i+1, len(batches), serr)
+		}
+		total.Kind = rep.Kind
+		total.WikiRoot = rep.WikiRoot
+		total.BatchesRun += rep.BatchesRun
+		total.MergesApplied += rep.MergesApplied
+		total.ConflictsAdded += rep.ConflictsAdded
+		total.StubsPruned += rep.StubsPruned
+		total.IndexEntries = rep.IndexEntries
+		total.DurationMs += rep.DurationMs
+		for _, sl := range rep.PagesTouched {
+			touched[sl] = true
+		}
+		if sum := strings.TrimSpace(rep.Summary); sum != "" {
+			summaries = append(summaries, sum)
+		}
 	}
+	return true, mergeCompileReports(total, touched, summaries), nil
+}
 
-	e.mu.Lock()
-	if maxID > e.state.LastDreamMsgID {
-		e.state.LastDreamMsgID = maxID
+// mergeCompileReports finishes the report of a multi-batch Auto-Dream run.
+func mergeCompileReports(total CompileReport, touched map[string]bool, summaries []string) CompileReport {
+	total.PagesTouched = nil
+	for sl := range touched {
+		total.PagesTouched = append(total.PagesTouched, sl)
 	}
-	e.state.LastDreamAt = e.now()
-	e.saveStateLocked()
-	e.mu.Unlock()
-	return true, rep, nil
+	sort.Strings(total.PagesTouched)
+	total.Summary = strings.Join(summaries, "; ")
+	return total
 }
 
 // MaybeAutoCompileProjects scans active projects' sources/ directories and
@@ -322,7 +370,16 @@ func (e *AutoWikiEngine) MaybeAutoCompileProjects(ctx context.Context, llm LLMFu
 		delete(e.compiling, p.ID)
 		if err == nil {
 			e.state.ProjectFingerprints[p.ID] = fp
-			e.saveStateLocked()
+			if serr := e.saveStateLocked(); serr != nil {
+				// Not recorded on disk: compile again next time.
+				if prev == "" {
+					delete(e.state.ProjectFingerprints, p.ID)
+				} else {
+					e.state.ProjectFingerprints[p.ID] = prev
+				}
+				e.mu.Unlock()
+				return reports, fmt.Errorf("auto-compile %s: save state: %w", p.ID, serr)
+			}
 			reports = append(reports, rep)
 		}
 		e.mu.Unlock()

@@ -1080,8 +1080,8 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 					s.consoleResourcesView()
 				case cViewAutomations:
 					s.consoleAutomationsView()
-				case cViewExtensions:
-					s.consoleExtensionsView()
+				case cViewExtensions: // retired: its tabs are Settings pages
+					s.consoleSettingsView()
 				case cViewHooks:
 					s.consoleHooksView()
 				case cViewModulePage:
@@ -1146,28 +1146,12 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 
 // renderSettingsCategoryTab renders the canonical body of a single Settings category.
 func (s *Shell) renderSettingsCategoryTab(tab string) {
-	switch tab {
-	case "models":
-		s.consoleSettingsModelsTab()
-	case "appearance":
-		s.consoleSettingsAppearanceTab()
-	case "shortcuts":
-		s.consoleSettingsShortcutsTab()
-	case "privacy":
-		s.consoleSettingsPrivacyTab()
-	case "channels":
-		s.consoleSettingsChannelsDreamsTab()
-	case "team":
-		s.consoleSettingsTeamTab()
-	case "rules":
-		s.consoleSettingsRulesTab()
-	case "connectors":
-		s.consoleSettingsConnectorsTab()
-	case "bots":
-		s.consoleSettingsBotsTab()
-	default:
-		s.consoleSettingsDomainsTab()
-	}
+	// A torn-out Settings category is the same page with the same kit.
+	withSettingsKit(func() {
+		ui.Column().Key("c-set-cat-"+tab).Style(style.Width(style.Fill), style.Gap(sgCardGap)).Children(func() {
+			s.consoleSettingsPage(canonSettingsTab(tab))
+		})
+	})
 }
 
 // ==================== SHARED BOARD HEADER TEAR-OUT BUTTON ====================

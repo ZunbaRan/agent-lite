@@ -36,7 +36,43 @@ const (
 	bytesPerImageTok  = 750
 	maxThumbDim       = 64
 	maxThumbCacheSize = 256
+
+	// compactionOpenItemMaxRunes bounds one open work item in anchors/footers.
+	compactionOpenItemMaxRunes = 140
+
+	// compactionFooterHeader opens the gap-backstop footer appended to
+	// compaction summaries; compactionArchiveLinePrefix is its archive line.
+	compactionFooterHeader      = "[Key Context Preserved]"
+	compactionArchiveLinePrefix = "- Lossless archive: "
 )
+
+// compactionFooterLinePrefixes are the item lines buildCompactionGapFooter
+// writes under compactionFooterHeader. Only these are stripped on re-patch so
+// genuine summary bullets after a stale footer survive.
+var compactionFooterLinePrefixes = []string{
+	"- Files: ",
+	"- Projects: ",
+	"- URLs: ",
+	"- Context markers: ",
+	"- Open work items: ",
+	compactionArchiveLinePrefix,
+}
+
+// truncateRunes returns s cut to at most maxRunes runes, with "…" appended
+// when it was cut. It never splits a multi-byte UTF-8 sequence.
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i] + "…"
+		}
+		n++
+	}
+	return s
+}
 
 var (
 	compactionURLRe  = regexp.MustCompile(`https?://[^\s)\]>,"'` + "`" + `]+`)
@@ -71,6 +107,11 @@ type tokenEconState struct {
 	lastArchivePath string
 	lastGapVerified bool
 	pendingAnchors  compactionAnchors
+
+	// lastPatchedEntryID is the compaction entry whose summary was last
+	// patched; a repeated OnSessionCompact for it must not re-strip the footer
+	// after pendingAnchors were consumed.
+	lastPatchedEntryID string
 }
 
 func newTokenEconState(cfg Config) *tokenEconState {
@@ -651,10 +692,7 @@ func extractCompactionAnchors(branch []session.Entry) compactionAnchors {
 			}
 		}
 		for _, td := range compactionTodoRe.FindAllString(txt, -1) {
-			item := strings.TrimSpace(td)
-			if len(item) > 140 {
-				item = item[:140] + "…"
-			}
+			item := truncateRunes(strings.TrimSpace(td), compactionOpenItemMaxRunes)
 			if item != "" && !seenOpen[item] {
 				seenOpen[item] = true
 				openItems = append(openItems, item)
@@ -837,12 +875,12 @@ func buildCompactionGapFooter(summary string, anchors compactionAnchors, archive
 	missMarkers := missingOf(anchors.Markers, 4)
 	missOpen := missingOf(anchors.OpenItems, 4)
 
-	if len(missFiles) == 0 && len(missProjs) == 0 && len(missURLs) == 0 && len(missMarkers) == 0 && len(missOpen) == 0 {
+	if len(missFiles) == 0 && len(missProjs) == 0 && len(missURLs) == 0 && len(missMarkers) == 0 && len(missOpen) == 0 && archivePath == "" {
 		return ""
 	}
 
 	var lines []string
-	lines = append(lines, "[Key Context Preserved]")
+	lines = append(lines, compactionFooterHeader)
 	if len(missFiles) > 0 {
 		lines = append(lines, "- Files: "+strings.Join(missFiles, ", "))
 	}
@@ -858,10 +896,60 @@ func buildCompactionGapFooter(summary string, anchors compactionAnchors, archive
 	if len(missOpen) > 0 {
 		lines = append(lines, "- Open work items: "+strings.Join(missOpen, " | "))
 	}
+	// The archive pointer is written even when the summarizer kept every
+	// anchor: it is the only way back to the verbatim pre-compaction turns.
 	if archivePath != "" {
-		lines = append(lines, "- Lossless archive: "+archivePath)
+		lines = append(lines, compactionArchiveLinePrefix+archivePath)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func isCompactionFooterLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, prefix := range compactionFooterLinePrefixes {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripCompactionGapFooter removes every footer block a previous compaction
+// appended (the header line plus its item lines). A 2nd+ compaction's summary
+// often carries the earlier footer forward; leaving it would hide anchors that
+// are only in that stale footer and keep an outdated archive path.
+func stripCompactionGapFooter(summary string) string {
+	if !strings.Contains(summary, compactionFooterHeader) {
+		return summary
+	}
+	lines := strings.Split(summary, "\n")
+	out := make([]string, 0, len(lines))
+	for i := 0; i < len(lines); i++ {
+		if !strings.HasPrefix(strings.TrimSpace(lines[i]), compactionFooterHeader) {
+			out = append(out, lines[i])
+			continue
+		}
+		for i+1 < len(lines) && isCompactionFooterLine(lines[i+1]) {
+			i++
+		}
+	}
+	return strings.TrimRight(strings.Join(out, "\n"), " \t\r\n")
+}
+
+// patchCompactionSummary replaces any stale footer in summary with a fresh one
+// for anchors and archivePath. It returns the summary unchanged and an empty
+// footer when there is nothing to add.
+func patchCompactionSummary(summary string, anchors compactionAnchors, archivePath string) (patched, footer string) {
+	base := stripCompactionGapFooter(summary)
+	footer = buildCompactionGapFooter(base, anchors, archivePath)
+	if footer == "" {
+		return summary, ""
+	}
+	base = strings.TrimRight(base, "\n")
+	if strings.TrimSpace(base) == "" {
+		return footer, footer
+	}
+	return base + "\n\n" + footer, footer
 }
 
 func (b *Backend) writeCompactionArchive(sm *session.Manager) string {
@@ -874,7 +962,9 @@ func (b *Backend) writeCompactionArchive(sm *session.Manager) string {
 	archiveDir := b.resolveCompactionArchiveDir(sm)
 	var writtenPath string
 	if archiveDir != "" && len(branch) > 0 {
-		if err := os.MkdirAll(archiveDir, 0o700); err == nil {
+		if err := os.MkdirAll(archiveDir, 0o700); err != nil {
+			b.cfg.Logf("pigo: create compaction archive dir failed: %v", err)
+		} else {
 			now := time.Now()
 			ms := now.UnixMilli()
 			candidate := filepath.Join(archiveDir, fmt.Sprintf("compact-%d.md", ms))
@@ -907,17 +997,21 @@ func (b *Backend) verifyAndPatchCompactionSummary(sm *session.Manager, compEntry
 		return compEntry.Summary
 	}
 	b.tokenEcon.mu.Lock()
+	if compEntry.ID != "" && compEntry.ID == b.tokenEcon.lastPatchedEntryID {
+		b.tokenEcon.mu.Unlock()
+		return compEntry.Summary
+	}
 	anchors := b.tokenEcon.pendingAnchors
 	archPath := b.tokenEcon.lastArchivePath
 	b.tokenEcon.lastGapVerified = true
 	b.tokenEcon.pendingAnchors = compactionAnchors{}
+	b.tokenEcon.lastPatchedEntryID = compEntry.ID
 	b.tokenEcon.mu.Unlock()
 
-	footer := buildCompactionGapFooter(compEntry.Summary, anchors, archPath)
-	if footer == "" || strings.Contains(compEntry.Summary, "[Key Context Preserved]") {
+	updatedSummary, footer := patchCompactionSummary(compEntry.Summary, anchors, archPath)
+	if footer == "" || updatedSummary == compEntry.Summary {
 		return compEntry.Summary
 	}
-	updatedSummary := strings.TrimRight(compEntry.Summary, "\n") + "\n\n" + footer
 
 	if sm != nil {
 		if sessFile := sm.SessionFile(); sessFile != "" {
@@ -931,12 +1025,14 @@ func (b *Backend) verifyAndPatchCompactionSummary(sm *session.Manager, compEntry
 				}
 			}
 			if patched {
-				if err := writeSessionJSONLFile(sessFile, sm.Header(), entries, ""); err == nil {
-					_ = sm.SetSessionFile(sessFile)
+				if err := writeSessionJSONLFile(sessFile, sm.Header(), entries, ""); err != nil {
+					b.cfg.Logf("pigo: persist patched compaction summary failed: %v", err)
+				} else if err := sm.SetSessionFile(sessFile); err != nil {
+					b.cfg.Logf("pigo: reload patched session file failed: %v", err)
 				}
 			}
-		} else {
-			_, _ = sm.AppendCustomMessageEntry("compaction_gap_backstop", footer, false, nil)
+		} else if _, err := sm.AppendCustomMessageEntry("compaction_gap_backstop", footer, false, nil); err != nil {
+			b.cfg.Logf("pigo: append compaction gap backstop failed: %v", err)
 		}
 	}
 	return updatedSummary

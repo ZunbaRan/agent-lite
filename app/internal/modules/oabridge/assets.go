@@ -1,7 +1,7 @@
 // Package oabridge implements Agent Lite's 100% self-owned, zero-Node, pure-Go
-// (`CGO_ENABLED=0`) Design & Office Collaborative Studio runtime across 7 Studio
+// (`CGO_ENABLED=0`) Design & Office Collaborative Studio runtime across 8 Studio
 // project types: `docs`, `design`, `design-system`, `slides`, `sheets`,
-// `whiteboard`, and `verify`.
+// `whiteboard`, `canvas` (Velvet Infinite Canvas), and `verify`.
 package oabridge
 
 import (
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentlite/internal/modules"
+	"agentlite/internal/modules/oabridge/canvascore"
 	"agentlite/internal/modules/oabridge/designcore"
 	"agentlite/internal/modules/oabridge/docscore"
 	"agentlite/internal/modules/oabridge/dscore"
@@ -29,11 +30,11 @@ var embeddedBuiltinModuleFS embed.FS
 
 const (
 	BuiltinModuleID      = "artifact-studio"
-	BuiltinModuleVersion = "2.1.0"
+	BuiltinModuleVersion = "2.2.0"
 )
 
 // EditorHTMLForType returns the self-owned single-file Chinese 4-skin Web editor
-// HTML for one of the 7 Studio artifact types.
+// HTML for one of the 8 Studio artifact types.
 func EditorHTMLForType(artType string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(artType)) {
 	case TypeDocs:
@@ -42,6 +43,8 @@ func EditorHTMLForType(artType string) (string, bool) {
 		return sheetscore.EditorHTML(), true
 	case TypeWhiteboard:
 		return wbcore.EditorHTML(), true
+	case TypeCanvas:
+		return canvascore.EditorHTML(), true
 	case TypeDesign:
 		return designcore.EditorHTML(), true
 	case TypeSlides:

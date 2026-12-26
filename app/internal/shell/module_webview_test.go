@@ -84,15 +84,15 @@ func TestModuleWebViewConsoleAndSurface(t *testing.T) {
 	}
 	card := ui.NewTester(f.view, 720, 540)
 	requireWebViewText(t, card, "销售概览", "零售模块", "web/index.html", "当前环境不支持 WebView")
-	if card.HasText("← 返回扩展") {
+	if card.HasText("← 返回模块") {
 		t.Fatal("floating card contains console controls")
 	}
 	settle(ct)
-	if err := ct.Click("← 返回扩展"); err != nil {
+	if err := ct.Click("← 返回模块"); err != nil {
 		t.Fatal(err)
 	}
 	settle(ct)
-	if s.console.view != cViewExtensions || !s.IsSurfaceTornOut(sid) {
+	if s.console.view != cViewSettings || viewsExt(s).settingsTab != "developer" || !s.IsSurfaceTornOut(sid) {
 		t.Fatal("back should leave the separate surface open")
 	}
 	if err := s.DockSurfaceToBoard(sid); err != nil {

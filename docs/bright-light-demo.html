@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Lite 亮色清爽化示例 · 首屏</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: Inter, "PingFang SC", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    background: #E8EAEE; color: #1F2329; -webkit-font-smoothing: antialiased;
+  }
+  svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+
+  /* ---------- 外层控制条 ---------- */
+  .stage { max-width: 1440px; margin: 0 auto; padding: 22px 28px 40px; }
+  .ctrl { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
+  .ctrl h1 { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+  .ctrl .hint { font-size: 12.5px; color: #6B7280; }
+  .seg { margin-left: auto; display: flex; background: #fff; border-radius: 12px; padding: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  .seg button { border: 0; background: transparent; font: inherit; font-size: 13px; padding: 7px 14px; border-radius: 9px; color: #4B5563; cursor: pointer; }
+  .seg button.on { background: #1F2329; color: #fff; }
+  .seg kbd { font-family: inherit; font-size: 10.5px; opacity: .55; margin-left: 6px; }
+
+  .wrap { display: flex; gap: 22px; align-items: flex-start; }
+
+  /* ---------- 主题变量 ---------- */
+  .win {
+    /* 当前：Quiet M3E 暖纸 */
+    --canvas: #F7F7F5;
+    --glow: none;
+    --side: #F3F4F6;
+    --side-line: transparent;
+    --ink: #16181D; --ink2: #525866; --ink3: #7D8391;
+    --line: rgba(22,24,29,.08);
+    --accent: #435B8C; --accent-soft: #E6ECF7; --accent-on: #27395E;
+    --ai-bg: #FFFFFF; --ai-border: rgba(22,24,29,.08); --ai-shadow: 0 6px 18px -10px rgba(22,24,29,.16);
+    --ai-pad: 14px 18px;
+    --user-bg: #E6ECF7; --user-fg: #27395E; --user-border: transparent;
+    --strong: 700;
+    --nav-track: #EEF0F3; --nav-border: rgba(22,24,29,.08); --nav-active: #FFFFFF; --nav-active-fg: #435B8C; --nav-active-shadow: 0 1px 3px rgba(22,24,29,.12);
+    --main-card: #FFFFFF; --main-card-shadow: 0 2px 8px -2px rgba(22,24,29,.10);
+    --comp-bg: #FFFFFF; --comp-border: rgba(22,24,29,.08); --comp-shadow: 0 6px 22px -10px rgba(22,24,29,.14);
+    --pill-bg: #FFFFFF; --pill-border: rgba(22,24,29,.10); --pill-fg: #525866;
+    --avatar: #435B8C;
+    --send-bg: #EEF0F3; --send-fg: #7D8391;
+    --top-line: rgba(22,24,29,.07);
+    --time: #9AA0AC;
+  }
+  .win[data-v="a"] {
+    /* 方案 A：极简白（推荐） */
+    --canvas: #FFFFFF;
+    --glow: none;
+    --side: #F7F8FA;
+    --side-line: #EEF0F3;
+    --ink: #1F2329; --ink2: #4E5561; --ink3: #8A909C;
+    --line: #EEF0F3;
+    --accent: #3B6EF5; --accent-soft: #EEF3FF; --accent-on: #2453D6;
+    --ai-bg: #F5F7FA; --ai-border: transparent; --ai-shadow: none;
+    --ai-pad: 13px 17px;
+    --user-bg: #EAF1FF; --user-fg: #1C3D8C; --user-border: transparent;
+    --strong: 600;
+    --nav-track: #F4F5F7; --nav-border: transparent; --nav-active: #FFFFFF; --nav-active-fg: #1F2329; --nav-active-shadow: 0 1px 2px rgba(31,35,41,.08), 0 0 0 1px rgba(31,35,41,.04);
+    --main-card: #FFFFFF; --main-card-shadow: 0 0 0 1px #EBEEF2;
+    --comp-bg: #FFFFFF; --comp-border: #E4E7EC; --comp-shadow: 0 12px 32px -18px rgba(31,35,41,.22);
+    --pill-bg: #F5F7FA; --pill-border: transparent; --pill-fg: #4E5561;
+    --avatar: linear-gradient(140deg, #6A97FF, #3B6EF5);
+    --send-bg: #F2F4F7; --send-fg: #A0A6B1;
+    --top-line: #F0F2F5;
+    --time: #A3A9B4;
+  }
+  .win[data-v="b"] {
+    /* 方案 B：明亮 IM */
+    --canvas: #F8FAFD;
+    --glow: radial-gradient(900px 340px at 55% -140px, rgba(88,140,255,.13), transparent 72%);
+    --side: #FFFFFF;
+    --side-line: #EDF0F5;
+    --ink: #1F2329; --ink2: #4E5561; --ink3: #8A909C;
+    --line: #EDF0F5;
+    --accent: #2F6BFF; --accent-soft: #EDF3FF; --accent-on: #1F55E0;
+    --ai-bg: #FFFFFF; --ai-border: #EAEEF4; --ai-shadow: 0 1px 2px rgba(31,35,41,.04);
+    --ai-pad: 13px 17px;
+    --user-bg: linear-gradient(135deg, #4B83FF, #2F6BFF); --user-fg: #FFFFFF; --user-border: transparent;
+    --strong: 600;
+    --nav-track: rgba(255,255,255,.75); --nav-border: #E8ECF3; --nav-active: #EDF3FF; --nav-active-fg: #1F55E0; --nav-active-shadow: none;
+    --main-card: #EDF3FF; --main-card-shadow: none;
+    --comp-bg: #FFFFFF; --comp-border: #E3E8F0; --comp-shadow: 0 10px 30px -16px rgba(47,107,255,.28);
+    --pill-bg: #FFFFFF; --pill-border: #E3E8F0; --pill-fg: #3D4655;
+    --avatar: linear-gradient(140deg, #6A97FF, #2F6BFF);
+    --send-bg: #EEF2F8; --send-fg: #9AA3B2;
+    --top-line: transparent;
+    --time: #A3A9B4;
+  }
+
+  /* ---------- 窗口 ---------- */
+  .win {
+    flex: 1; min-width: 900px; height: 720px; display: flex; overflow: hidden;
+    border-radius: 12px; background: var(--canvas);
+    box-shadow: 0 30px 70px -30px rgba(15,23,42,.35), 0 0 0 1px rgba(15,23,42,.08);
+    color: var(--ink);
+  }
+  .win, .win * { transition: background .35s ease, color .35s ease, border-color .35s ease, box-shadow .35s ease; }
+
+  .side { width: 248px; flex-shrink: 0; background: var(--side); border-right: 1px solid var(--side-line); display: flex; flex-direction: column; padding: 12px 12px; gap: 6px; }
+  .search { height: 34px; border-radius: 10px; background: var(--comp-bg); box-shadow: 0 0 0 1px var(--line); display: flex; align-items: center; gap: 8px; padding: 0 11px; font-size: 12.5px; color: var(--ink3); }
+  .main-chat { margin-top: 4px; height: 42px; border-radius: 11px; background: var(--main-card); box-shadow: var(--main-card-shadow); display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 13.5px; font-weight: var(--strong); }
+  .main-chat .ic { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-on); font-size: 13px; }
+  .sep { display: flex; align-items: center; gap: 8px; margin: 10px 4px 2px; color: var(--ink3); font-size: 15px; }
+  .sep i { flex: 1; height: 1px; background: var(--line); }
+  .grp { display: flex; align-items: center; gap: 10px; padding: 8px 8px; border-radius: 10px; }
+  .grp .ic { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-on); font-size: 13px; }
+  .grp b { display: block; font-size: 13px; font-weight: var(--strong); }
+  .grp small { font-size: 11px; color: var(--ink3); }
+  .grp .chev { margin-left: auto; color: var(--ink3); font-size: 13px; }
+  .item { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px 7px 34px; border-radius: 9px; font-size: 12.5px; color: var(--ink2); }
+  .item small { font-size: 11px; color: var(--ink3); }
+  .item.new { color: var(--ink3); gap: 6px; justify-content: flex-start; }
+  .side-h { margin: 12px 8px 4px; font-size: 12.5px; font-weight: var(--strong); color: var(--ink2); }
+
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; background-image: var(--glow); background-repeat: no-repeat; }
+  .top { height: 56px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--top-line); }
+  .top .l, .top .r { flex: 1 1 0; display: flex; align-items: center; gap: 8px; }
+  .top .r { justify-content: flex-end; color: var(--ink2); font-size: 12.5px; gap: 2px; white-space: nowrap; }
+  .lights { display: flex; gap: 8px; margin-right: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .ibtn { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--ink2); font-size: 15px; }
+  .tbtn { display: flex; align-items: center; gap: 5px; padding: 6px 8px; border-radius: 9px; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  .nav { display: flex; align-items: center; gap: 2px; padding: 4px; border-radius: 13px; background: var(--nav-track); box-shadow: 0 0 0 1px var(--nav-border); }
+  .nav span { padding: 6px 15px; border-radius: 9px; font-size: 13px; color: var(--ink2); display: flex; align-items: center; gap: 5px; }
+  .nav span.on { background: var(--nav-active); color: var(--nav-active-fg); font-weight: var(--strong); box-shadow: var(--nav-active-shadow); }
+  .nav .more { padding: 6px 10px; color: var(--ink3); }
+
+  .chat { flex: 1; overflow: hidden; padding: 22px 0 8px; }
+  .col { width: min(760px, 100% - 64px); margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+  .time { text-align: center; font-size: 11.5px; color: var(--time); }
+  .msg { display: flex; gap: 12px; align-items: flex-start; }
+  .av { width: 30px; height: 30px; border-radius: 50%; background: var(--avatar); display: grid; place-items: center; color: #fff; font-size: 14px; flex-shrink: 0; margin-top: 2px; }
+  .ai { max-width: 600px; background: var(--ai-bg); border: 1px solid var(--ai-border); box-shadow: var(--ai-shadow); border-radius: 16px 16px 16px 6px; padding: var(--ai-pad); font-size: 13.5px; line-height: 1.72; color: var(--ink); }
+  .ai b { font-weight: var(--strong); }
+  .ai p + p, .ai p + ol, .ai ol + p { margin-top: 8px; }
+  .ai ol { padding-left: 20px; }
+  .ai ol li::marker { color: var(--ink3); }
+  .ai code { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: .86em; background: var(--line); padding: 1px 5px; border-radius: 5px; }
+  .user { align-self: flex-end; max-width: 560px; background: var(--user-bg); color: var(--user-fg); border-radius: 16px 16px 5px 16px; padding: 10px 16px; font-size: 13.5px; line-height: 1.65; }
+
+  .foot { padding: 6px 0 18px; }
+  .pills { display: flex; gap: 8px; margin-bottom: 10px; }
+  .pills span { font-size: 12.5px; padding: 6px 12px; border-radius: 999px; background: var(--pill-bg); box-shadow: 0 0 0 1px var(--pill-border); color: var(--pill-fg); }
+  .comp { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 9px 0 12px; border-radius: 16px; background: var(--comp-bg); border: 1px solid var(--comp-border); box-shadow: var(--comp-shadow); }
+  .comp .ph { flex: 1; font-size: 13.5px; color: var(--ink3); }
+  .comp .plus { color: var(--ink2); font-size: 16px; display: grid; place-items: center; width: 28px; height: 28px; }
+  .comp .send { width: 30px; height: 30px; border-radius: 50%; background: var(--send-bg); color: var(--send-fg); display: grid; place-items: center; font-size: 14px; }
+  .comp.typing .ph { color: var(--ink); }
+  .comp.typing .send { background: var(--accent); color: #fff; }
+
+  /* ---------- 说明面板 ---------- */
+  .notes { width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px; }
+  .card { background: #fff; border-radius: 14px; padding: 16px 18px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .card h2 { font-size: 14px; font-weight: 650; margin-bottom: 8px; }
+  .card h3 { font-size: 12px; font-weight: 600; color: #6B7280; margin: 12px 0 6px; }
+  .card p, .card li { font-size: 12.5px; line-height: 1.7; color: #374151; }
+  .card ul { padding-left: 16px; }
+  .card li + li { margin-top: 3px; }
+  .card .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 6px; background: #EEF3FF; color: #2453D6; margin-left: 6px; vertical-align: 1px; }
+  .sw { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+  .sw div { height: 34px; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); position: relative; }
+  .sw div::after { content: attr(data-l); position: absolute; left: 0; right: 0; bottom: -15px; font-size: 9.5px; color: #8A909C; text-align: center; font-family: "SF Mono", Menlo, monospace; }
+  .swwrap { padding-bottom: 14px; }
+  pre { margin-top: 8px; background: #F6F7F9; border-radius: 10px; padding: 10px 12px; font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.6; color: #374151; overflow-x: auto; white-space: pre; }
+  .v { display: none; }
+  .v.on { display: block; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="ctrl">
+    <h1>亮色清爽化 · 首屏对比</h1>
+    <span class="hint">同一份内容，只换 token。点切换或按 1 / 2 / 3；按 T 模拟输入状态。</span>
+    <div class="seg" id="seg">
+      <button data-v="cur" class="on">当前 暖纸<kbd>1</kbd></button>
+      <button data-v="a">A 极简白<kbd>2</kbd></button>
+      <button data-v="b">B 明亮 IM<kbd>3</kbd></button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="win" id="win" data-v="cur">
+      <aside class="side">
+        <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>搜索会话或工作台</div>
+        <div class="main-chat"><span class="ic"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>主聊天</div>
+        <div class="sep"><i></i><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
+        <div class="grp"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1z"/></svg></span><div><b>工作台</b><small>工作台会话 1</small></div><span class="chev"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></div>
+        <div class="item new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新会话</div>
+        <div class="item">工作台会话 1<small>10:20</small></div>
+        <div class="item">工作台会话 2<small>09:03</small></div>
+        <div class="side-h">新旁聊</div>
+      </aside>
+
+      <section class="main">
+        <div class="top">
+          <div class="l">
+            <div class="lights"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i></div>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></span>
+          </div>
+          <div class="nav">
+            <span class="on">对话</span><span>项目</span><span>文件</span><span>待办 <i class="dot"></i></span>
+            <span class="more"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
+          </div>
+          <div class="r">
+            <span class="tbtn"><svg viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>动态</span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></span>
+            <span class="tbtn"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>轻浮窗</span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></span>
+            <span class="ibtn"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></span>
+          </div>
+        </div>
+
+        <div class="chat">
+          <div class="col">
+            <div class="time">今天 09:03</div>
+            <div class="msg"><span class="av">✦</span><div class="ai">要不要我先把授权这块处理掉？</div></div>
+            <div class="user">检查当前 Agent Lite 的屏幕录制权限状态；若仍未生效，给我一步步的重启与重新授权清单，并在生效后立即重新分析我的桌面活跃窗口、输出 3 条关键下一步。</div>
+            <div class="msg"><span class="av">✦</span><div class="ai">
+              <p><b>结论：仍未生效。</b>10:53 实测截图直接失败（<code>could not create image from display</code>），说明开关没真正打开——Agent Lite 进程 10:43 已启动过，所以不是“没重启”的问题。</p>
+              <p>按这个顺序走：</p>
+              <ol>
+                <li>系统设置 → 隐私与安全性 → <b>屏幕录制</b></li>
+                <li>找到 <b>Agent Lite</b>，把右侧开关打开（若已经是开的，点 − 移除后重新添加）</li>
+                <li>从菜单栏图标 <b>退出</b> Agent Lite（⌘Q，关窗口不算）</li>
+                <li>重新打开 Agent Lite</li>
+              </ol>
+              <p>授权<b>只对重启后的进程生效</b>，所以第 3、4 步不能省。弄完跟我说一句，我立刻复测截图。</p>
+            </div></div>
+            <div class="user">重新打开设置需要我授权的</div>
+          </div>
+        </div>
+
+        <div class="foot">
+          <div class="col" style="gap:0">
+            <div class="pills"><span>汇总今天待办与优先项</span><span>打开一个工作台会话做代码评审</span><span>检查所有项目进展</span></div>
+            <div class="comp" id="comp">
+              <span class="plus"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>
+              <span class="ph" id="ph">直接说想推进的事，Enter 发送，Shift+Enter 换行…</span>
+              <span class="send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="notes">
+      <div class="card">
+        <h2>为什么现在不够“亮”</h2>
+        <ul>
+          <li><b>面积最大的颜色不是白</b>：主区 #F7F7F5 偏暖灰，侧栏 #F3F4F6 偏冷灰，冷暖混在一起显脏。</li>
+          <li><b>边缘太多</b>：AI 气泡同时有白底 + 描边 + 投影，每条消息都像一张卡片。</li>
+          <li><b>主色偏闷</b>：石板蓝 #435B8C 饱和度低、明度低，用在选中态和头像上会压暗画面。</li>
+          <li><b>字偏重</b>：近黑 #16181D 配 700 字重，在大段正文里显得紧。</li>
+        </ul>
+      </div>
+
+      <div class="card v" data-n="cur">
+        <h2>当前：Quiet M3E 暖纸</h2>
+        <p>温和、安静，适合长时间盯着看，但亮度和通透感不够，截图里容易显得灰。</p>
+        <div class="swwrap"><div class="sw">
+          <div style="background:#F7F7F5" data-l="F7F7F5"></div>
+          <div style="background:#F3F4F6" data-l="F3F4F6"></div>
+          <div style="background:#FFFFFF" data-l="FFFFFF"></div>
+          <div style="background:#E6ECF7" data-l="E6ECF7"></div>
+          <div style="background:#435B8C" data-l="435B8C"></div>
+          <div style="background:#16181D" data-l="16181D"></div>
+        </div></div>
+      </div>
+
+      <div class="card v" data-n="a">
+        <h2>A 极简白 <span class="tag">推荐</span></h2>
+        <p>方向接近 Claude / Notion：大面积纯白，靠留白和细线分区，颜色只出现在需要注意的地方。</p>
+        <h3>改了什么</h3>
+        <ul>
+          <li>主区纯白，侧栏 #F7F8FA，中间一根 1px 细线</li>
+          <li>AI 气泡去掉描边和投影，只留极浅底 #F5F7FA</li>
+          <li>主色提亮成 #3B6EF5，只用于发送、选中、链接、未读点</li>
+          <li>文字三档：#1F2329 / #4E5561 / #8A909C，粗体 700 → 600</li>
+          <li>全屏只有输入框一处投影</li>
+        </ul>
+        <div class="swwrap"><div class="sw">
+          <div style="background:#FFFFFF" data-l="FFFFFF"></div>
+          <div style="background:#F7F8FA" data-l="F7F8FA"></div>
+          <div style="background:#F5F7FA" data-l="F5F7FA"></div>
+          <div style="background:#EAF1FF" data-l="EAF1FF"></div>
+          <div style="background:#3B6EF5" data-l="3B6EF5"></div>
+          <div style="background:#1F2329" data-l="1F2329"></div>
+        </div></div>
+        <h3>落到 Go 代码（theme.go 的 SkinPaper 分支）</h3>
+<pre>Ink    = style.Hex("#1F2329")
+Ink2   = style.Hex("#4E5561")
+Ink3   = style.Hex("#8A909C")
+Paper  = style.Hex("#FFFFFF")
+Paper2 = style.Hex("#F5F7FA") // AI 气泡/胶囊
+Paper3 = style.Hex("#EDF0F4") // hover
+Line   = style.Hex("#EEF0F3")
+Blue   = style.Hex("#3B6EF5")
+// seeds.go Slate:
+// Primary #3B6EF5, Container #EAF1FF,
+// OnContainer #1C3D8C</pre>
+        <h3>组件层另需两处</h3>
+        <ul>
+          <li>侧栏背景从写死的 #F3F4F6 改成 token（建议新增 <code>Sidebar</code>）</li>
+          <li>AI 气泡去掉 <code>BorderWidth</code> 和 <code>Shadow</code>，背景改用 Paper2</li>
+        </ul>
+      </div>
+
+      <div class="card v" data-n="b">
+        <h2>B 明亮 IM</h2>
+        <p>方向接近飞书 / iMessage：用户消息用实心蓝气泡，AI 为白卡片，顶部一层很淡的蓝色光晕。对话感更强，但颜色面积更大，长时间用可能略吵。</p>
+        <h3>改了什么</h3>
+        <ul>
+          <li>画布 #F8FAFD + 顶部淡蓝光晕，侧栏纯白</li>
+          <li>用户气泡实心渐变蓝 #4B83FF → #2F6BFF，白字</li>
+          <li>AI 气泡白底 + 极细描边 #EAEEF4，几乎没有投影</li>
+          <li>导航选中态改为浅蓝底蓝字，不再用白色浮起</li>
+        </ul>
+        <div class="swwrap"><div class="sw">
+          <div style="background:#F8FAFD" data-l="F8FAFD"></div>
+          <div style="background:#FFFFFF" data-l="FFFFFF"></div>
+          <div style="background:#EDF3FF" data-l="EDF3FF"></div>
+          <div style="background:#4B83FF" data-l="4B83FF"></div>
+          <div style="background:#2F6BFF" data-l="2F6BFF"></div>
+          <div style="background:#1F2329" data-l="1F2329"></div>
+        </div></div>
+        <p style="margin-top:6px;color:#6B7280">mygo 目前不支持渐变背景时，用户气泡直接用纯色 #2F6BFF，光晕可以去掉，观感差别不大。</p>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+  const win = document.getElementById('win');
+  const seg = document.getElementById('seg');
+  const comp = document.getElementById('comp');
+  const ph = document.getElementById('ph');
+  const PH = ph.textContent;
+  function setV(v) {
+    win.dataset.v = v;
+    seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    document.querySelectorAll('.v').forEach(n => n.classList.toggle('on', n.dataset.n === v));
+  }
+  seg.addEventListener('click', e => { const b = e.target.closest('button'); if (b) setV(b.dataset.v); });
+  document.addEventListener('keydown', e => {
+    if (e.key === '1') setV('cur');
+    if (e.key === '2') setV('a');
+    if (e.key === '3') setV('b');
+    if (e.key.toLowerCase() === 't') {
+      const on = comp.classList.toggle('typing');
+      ph.textContent = on ? '好的，我已经打开了，帮我复测一下截图' : PH;
+    }
+  });
+  setV(new URLSearchParams(location.search).get('v') || 'cur');
+</script>
+</body>
+</html>

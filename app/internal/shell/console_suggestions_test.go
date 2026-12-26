@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -232,5 +233,119 @@ func TestHighlightCallout_RenderedInChatAndWorkbench(t *testing.T) {
 				t.Fatalf("[%s] workbench suggestions should vanish immediately on typing", skin)
 			}
 		})
+	}
+}
+
+func TestHighlightCallout_HandDrawnAnchorCompactPillsAndReplyBarOrdering(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+
+	e, _ := newConsoleViewsTestEnv(t)
+	e.s.uiChinese = true
+	ct := ui.NewTester(e.s.ConsoleView, 1240, 860)
+
+	// Turn 1: earlier assistant reply (to verify quoting an older turn).
+	e.s.consoleSendIM("主会话的 session 切换机制是什么？")
+	e.s.applyEvent(agent.Event{Kind: agent.TextDelta, Text: "对，“主会话”的 session 确实有切换机制，工作区会在主聊天与子会话之间保持独立草稿。"})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	settle(ct)
+
+	var turn1AgentID int
+	for _, m := range e.s.chat.msgs {
+		if m.role == roleAgent {
+			turn1AgentID = m.id
+		}
+	}
+	if turn1AgentID == 0 {
+		t.Fatal("missing turn 1 agent message")
+	}
+
+	// Turn 2: latest assistant reply with highlighted question + long suggested prompts.
+	p1 := "按折中方案改：默认只展开有问题的项，顶部固定“5 项 / 1 项有问题”，并加“展开全部”按钮"
+	p2 := "保持全部展开，只增加通过/失败徽标和问题项高亮，方便一眼定位异常"
+	p3 := "先别改 UI，把快检列表所在的页面和文件找出来给我确认"
+	sug := &stubNextSuggester{
+		highlight: "要不要我按这个折中方案改？",
+		items: []agent.NextStep{
+			{Prompt: p1, Lead: "按折中方案改", Tail: "：默认只展开有问题的项，顶部固定“5 项 / 1 项有问题”，并加“展开全部”按钮", Recommended: true},
+			{Prompt: p2, Lead: "保持全部展开", Tail: "，只增加通过/失败徽标和问题项高亮，方便一眼定位异常"},
+			{Prompt: p3, Lead: "先别改 UI", Tail: "，把快检列表所在的页面和文件找出来给我确认"},
+		},
+	}
+	e.s.suggester = sug
+
+	e.s.consoleSendIM("快检列表怎么改比较清晰？")
+	e.s.applyEvent(agent.Event{
+		Kind: agent.TextDelta,
+		Text: "我的建议：**折中**，默认只展开有问题的项，并提供一个 `展开全部` 按钮。\n\n要不要我按这个折中方案改？另外，这份列表在哪个页面或文件里？",
+	})
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		settle(ct)
+		if e.s.sug.highlightQuote != "" && len(e.s.sug.nextItems) == 3 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	settle(ct)
+
+	turn2AgentID := e.s.latestCompletedAgentMsgID()
+	if turn2AgentID == 0 || turn2AgentID == turn1AgentID {
+		t.Fatalf("expected distinct turn 2 agent ID, got turn1=%d turn2=%d", turn1AgentID, turn2AgentID)
+	}
+
+	// 1. Hand-drawn highlighter paragraph recorded live window-DIP coordinates for dynamic arrow bridging.
+	if e.s.sug.hlMsgID != turn2AgentID || e.s.sug.hlRightWinX <= e.s.sug.hlLeftWinX || e.s.sug.hlBottomWinY <= 0 {
+		t.Fatalf("expected hand-drawn highlighter anchor captured for msg %d, got msg=%d X=[%.1f..%.1f] botY=%.1f",
+			turn2AgentID, e.s.sug.hlMsgID, e.s.sug.hlLeftWinX, e.s.sug.hlRightWinX, e.s.sug.hlBottomWinY)
+	}
+
+	// 2. Compact pill cap (MaxWidth 336): Pill 1 and Pill 2 fit side-by-side on Row 1 instead of stacking 3 full-width rows!
+	pill1Node, ok1 := ct.AccessNamed(p1)
+	pill2Node, ok2 := ct.AccessNamed(p2)
+	if !ok1 || !ok2 {
+		t.Fatalf("expected accessible suggestion pills ok1=%v ok2=%v", ok1, ok2)
+	}
+	if math.Abs(float64(pill1Node.Bounds.Y-pill2Node.Bounds.Y)) > 2.0 {
+		t.Fatalf("expected pill 1 and pill 2 side-by-side on row 1, got Y1=%.1f Y2=%.1f (W1=%.1f W2=%.1f)",
+			pill1Node.Bounds.Y, pill2Node.Bounds.Y, pill1Node.Bounds.W, pill2Node.Bounds.W)
+	}
+	if pill2Node.Bounds.X <= pill1Node.Bounds.X+pill1Node.Bounds.W {
+		t.Fatalf("expected pill 2 to the right of pill 1, got B1=%+v B2=%+v", pill1Node.Bounds, pill2Node.Bounds)
+	}
+	if e.s.sug.hlBottomWinY >= pill1Node.Bounds.Y {
+		t.Fatalf("expected highlighted text (botY=%.1f) above pill row (Y=%.1f)", e.s.sug.hlBottomWinY, pill1Node.Bounds.Y)
+	}
+
+	// 3. Quoting the latest assistant message places c-reply-bar BELOW the suggestions (hugging the input box), NEVER above the arrow/pills!
+	e.s.SetDraftReplyQuote(e.s.DraftSessionID(), "Agent Lite", "要不要我按这个折中方案改？", turn2AgentID)
+	settle(ct)
+
+	pill1AfterReply, ok1After := ct.AccessNamed(p1)
+	replyClearNode, okReply := ct.AccessNamed("取消引用回复")
+	if !ok1After || !okReply {
+		t.Fatalf("expected both suggestion pills and reply bar visible when quoting latest msg: pills=%v reply=%v", ok1After, okReply)
+	}
+	if replyClearNode.Bounds.Y <= pill1AfterReply.Bounds.Y+pill1AfterReply.Bounds.H-2 {
+		t.Fatalf("c-reply-bar must sit BELOW suggestion pills (hugging input capsule), got replyY=%.1f pillBottom=%.1f",
+			replyClearNode.Bounds.Y, pill1AfterReply.Bounds.Y+pill1AfterReply.Bounds.H)
+	}
+
+	// 4. Quoting an OLDER message (Turn 1) hides Turn 2's stale suggestions/arrow cleanly, and clearing the quote restores them.
+	e.s.SetDraftReplyQuote(e.s.DraftSessionID(), "Agent Lite", "对，“主会话”的 session 确实有切换机制...", turn1AgentID)
+	settle(ct)
+	if _, stillShown := ct.AccessNamed(p1); stillShown {
+		t.Fatal("stale turn-2 suggestions should hide when user explicitly quotes an older turn-1 message")
+	}
+	if _, okOldReply := ct.AccessNamed("取消引用回复"); !okOldReply {
+		t.Fatal("expected reply quote bar visible for turn-1 quote")
+	}
+
+	e.s.ClearDraftReplyQuote(e.s.DraftSessionID())
+	settle(ct)
+	if _, restored := ct.AccessNamed(p1); !restored {
+		t.Fatal("expected turn-2 suggestions to reappear after clearing older reply quote")
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"agentlite/internal/control"
 	"agentlite/internal/exec"
 	"agentlite/internal/hybrid/remote"
+	"agentlite/internal/project"
 	"agentlite/internal/promptlayer"
 	"agentlite/internal/theme"
 )
@@ -122,6 +123,23 @@ func applySummary(rec *SessionRecord, sum control.SessionSummary) {
 	rec.ForkedFrom, rec.ForkedFromTitle = sum.ForkedFrom, sum.ForkedFromTitle
 }
 
+// StripPersonalRunnerOnFork detaches a forked or cloned session from the
+// device its source ran on. A fork belongs to whoever made it: its tools must
+// never tunnel to another person's Mac. A synced fork goes on as a server-only
+// session, any other one as Local Only.
+func StripPersonalRunnerOnFork(rec *SessionRecord) {
+	if rec == nil {
+		return
+	}
+	rec.BoundDevice = ""
+	if rec.SyncMode == control.SyncModeDevice {
+		rec.SyncMode = ""
+		if rec.Home == control.HomeServer {
+			rec.SyncMode = control.SyncModeServer
+		}
+	}
+}
+
 func recordFromStub(sum control.SessionSummary) SessionRecord {
 	rec := SessionRecord{
 		ID: sum.ID, Kind: sum.Kind, MsgCount: sum.MsgCount, Model: sum.Model, Thinking: sum.Thinking, CreatedAt: sum.CreatedAt,
@@ -142,6 +160,14 @@ func (s *Shell) applyThread(rec *SessionRecord, t control.ThreadInfo) bool {
 	before := sessionSummaryFromRecord(*rec)
 	after := sessionSummaryFromRecord(*rec)
 	control.ApplyThreadInfo(&after, t)
+	if t.ForkedFrom != "" && t.BoundDevice != "" && t.DeviceName == "" {
+		// The server names a thread's device when it is one of the user's
+		// own. A fork bound to any other one keeps its source's runner.
+		fork := *rec
+		applySummary(&fork, after)
+		StripPersonalRunnerOnFork(&fork)
+		after = sessionSummaryFromRecord(fork)
+	}
 	if reflect.DeepEqual(before, after) {
 		return false
 	}
@@ -182,6 +208,9 @@ func (s *Shell) mergeSyncedThreads(list []control.ThreadInfo) {
 			continue
 		}
 		if r.ServerID == "" {
+			if r.RelationKind == RelProjectThread || project.TeamProjectID(r.Project) {
+				continue // it was sent to the server on purpose: never run it here
+			}
 			if list == nil { // chosen but never sent: it is a local session again
 				s.resetScope(r, "")
 				changed = true
@@ -471,7 +500,7 @@ func (s *Shell) sessionHasTurns(rec *SessionRecord) bool {
 // That is nil while no server is connected, and for bots, groups and child
 // sessions, which are always local.
 func (s *Shell) scopeDevice(rec *SessionRecord) *control.TeamDevice {
-	if rec == nil || rec.RelationKind == "side_task" || rec.RelationKind == "delegated" {
+	if rec == nil || rec.RelationKind == "side_task" || rec.RelationKind == "delegated" || isClaudeProjectInternalRelation(rec.RelationKind) {
 		return nil
 	}
 	if rec.ID != mainSessionID && rec.Kind != "side" && rec.Kind != "workbench" {

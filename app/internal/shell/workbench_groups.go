@@ -164,11 +164,12 @@ func (s *Shell) renderWorkbenchGroupHeader(g workbenchGroup, open bool) {
 		s.invalidate()
 	}
 	ui.Row().Key("c-wbg-hd-"+g.key).Group().Style(
-		style.Padding(4, 6, 4, 8), style.Radius(999), style.Gap(4), style.Align(style.Center),
-		style.Hover(style.Background(theme.SurfaceHigh)),
-	).Children(func() {
+		style.Padding(0, 6, 0, 0), style.Radius(999), style.Gap(2), style.Align(style.Center),
+		style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+	).OnClick(toggle).Children(func() {
 		ui.Row().Key("c-wbg-toggle").Style(
-			style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center), style.Cursor(style.CursorPointer),
+			style.Grow(1), style.MinWidth(0), style.Gap(6), style.Align(style.Center),
+			style.Padding(4, 4, 4, 8), style.Cursor(style.CursorPointer),
 		).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("文件夹 %s", "Folder %s"), g.label)).Tooltip(g.path).Children(func() {
 			ico := lucide.Folder()
 			if open {
@@ -179,6 +180,13 @@ func (s *Shell) renderWorkbenchGroupHeader(g workbenchGroup, open bool) {
 				style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink3),
 				style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 			)
+			if !open {
+				ids := make([]string, 0, len(g.items))
+				for _, rec := range g.items {
+					ids = append(ids, rec.ID)
+				}
+				s.renderCollapsedRunningBadge("c-wbg-running-"+g.key, s.runningCountAmong(ids))
+			}
 			if !open && g.unread > 0 {
 				ui.Box().Key("c-wbg-unread").Style(
 					style.Padding(1, 6), style.Radius(999), style.Background(accent.Container), style.NoShrink(true),
@@ -189,7 +197,7 @@ func (s *Shell) renderWorkbenchGroupHeader(g workbenchGroup, open bool) {
 		}).OnClick(toggle)
 		if g.device == "" { // the folder of another device cannot be opened here
 			ui.Box().Key("c-wbg-new").Style(
-				style.Width(18), style.Height(18), style.Radius(999),
+				style.Width(20), style.Height(20), style.Radius(999),
 				style.Opacity(0), style.GroupHover(style.Opacity(1)),
 				style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -202,7 +210,7 @@ func (s *Shell) renderWorkbenchGroupHeader(g workbenchGroup, open bool) {
 			chev = lucide.ChevronDown()
 		}
 		ui.Box().Key("c-wbg-chev").Style(
-			style.Width(16), style.Height(16), style.Radius(999), style.Cursor(style.CursorPointer), style.NoShrink(true),
+			style.Width(18), style.Height(18), style.Radius(999), style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Children(func() {
 			ui.Icon(chev).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 		}).OnClick(toggle)
@@ -266,22 +274,29 @@ func (s *Shell) renderWorkbenchRow(wb SessionRecord, q string) {
 		return
 	}
 
+	openWB := func() {
+		s.switchSession(wb.ID)
+		s.consoleSwitchView(cViewChat)
+		s.wbInvalidateGitCache()
+		s.refreshWorkbenchDiff()
+	}
 	wbSlot := s.registerQuickSidebarTarget(wb.ID)
 	wbRow := ui.Row().Key("c-wbs-"+wb.ID).Group().Style(
-		style.Padding(5, 6, 5, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
+		style.Padding(0, 6, 0, 0), style.Radius(999), style.Gap(2), style.Align(style.Center),
 		style.Background(bg), style.Hover(style.Background(func() style.Color {
 			if active {
 				return bg
 			}
 			return theme.SurfaceHigh
 		}())),
+		style.Cursor(style.CursorPointer),
 		staggeredSidebarRowMotion(0),
-	)
+	).OnClick(openWB)
 	s.attachSidebarLamp("sr:wb:"+wb.ID, 999, wbRow)
 	wbRow.Children(func() {
 		ui.Row().Key("c-wbs-open-"+wb.ID).Style(
 			style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center),
-			style.Padding(1, 0), style.Cursor(style.CursorPointer),
+			style.Padding(6, 4, 6, 10), style.Cursor(style.CursorPointer),
 		).Role(ui.RoleButton).Label(wb.Title).Children(func() {
 			ui.Text(wb.Title).Style(
 				style.FontSize(12.5), style.FontWeight(func() style.Weight {
@@ -292,6 +307,7 @@ func (s *Shell) renderWorkbenchRow(wb SessionRecord, q string) {
 				}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 			)
 			s.renderSessionBadge(&wb)
+			s.renderRowLiveDot(wb.ID)
 			if wbShared {
 				ui.Box().Key("c-th-shared-"+wb.ID).Style(
 					style.Width(6), style.Height(6), style.Radius(3),
@@ -304,15 +320,10 @@ func (s *Shell) renderWorkbenchRow(wb SessionRecord, q string) {
 					style.Background(accent.Primary), style.NoShrink(true),
 				)
 			}
-		}).OnClick(func() {
-			s.switchSession(wb.ID)
-			s.consoleSwitchView(cViewChat)
-			s.wbInvalidateGitCache()
-			s.refreshWorkbenchDiff()
-		})
+		}).OnClick(openWB)
 
 		ui.Box().Key("c-wbs-ren-"+wb.ID).Style(
-			style.Width(18), style.Height(18), style.Radius(999),
+			style.Width(20), style.Height(20), style.Radius(999),
 			style.Opacity(0), style.GroupHover(style.Opacity(1)),
 			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -325,14 +336,14 @@ func (s *Shell) renderWorkbenchRow(wb SessionRecord, q string) {
 		})
 		s.renderHoldCmdBadge(wbSlot)
 		ui.Box().Key("c-wbs-del-"+wb.ID).Style(
-			style.Width(18), style.Height(18), style.Radius(999),
+			style.Width(20), style.Height(20), style.Radius(999),
 			style.Opacity(0), style.GroupHover(style.Opacity(1)),
 			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
 		).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
 			ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
 		}).OnClick(func() {
-			s.deleteWorkbenchSession(wb.ID)
+			s.requestDeleteWorkbenchSession(wb.ID)
 		})
 	})
 	s.renderSidebarChildTree(wb.ID, 1, q)

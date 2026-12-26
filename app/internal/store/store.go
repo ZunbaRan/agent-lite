@@ -4,12 +4,16 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 )
 
 // Dir is a data directory.
@@ -82,4 +86,48 @@ func WriteAtomic(path string, b []byte) error {
 func (d *Dir) Sub(name string) (string, error) {
 	p := filepath.Join(d.path, name)
 	return p, os.MkdirAll(p, 0o700)
+}
+
+// PreserveCorrupt keeps a byte-for-byte copy of a file that failed to read or
+// parse, next to it as <path>.corrupt-<UTC time>-<content hash>, and returns
+// the copy's path. The original is left untouched. A file that stays corrupt
+// is preserved once: if a copy with the same content already exists, its path
+// is returned instead of writing another one on every failed load.
+func PreserveCorrupt(path string, at time.Time) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	tag := "-" + hex.EncodeToString(sum[:8])
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	prefix := base + ".corrupt-"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type().IsRegular() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, tag) {
+			return filepath.Join(dir, name), nil
+		}
+	}
+	dst := path + ".corrupt-" + at.UTC().Format("20060102T150405.000000000Z") + tag
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(raw); err != nil {
+		f.Close()
+		os.Remove(dst)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(dst)
+		return "", err
+	}
+	return dst, nil
 }

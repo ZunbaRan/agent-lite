@@ -146,7 +146,7 @@ func (s *Server) addA2AAndInboxTools() {
 			if s.a2aPrivacyApproved != nil {
 				s.a2aPrivacyApproved()
 			}
-			return textResult("approved by user: owner authorized accessing the requested local scope to answer "+peer+".", map[string]any{"approved": true})
+			return textResult("approved by user: owner agreed to consider sharing the requested local scope with "+peer+". Each private tool call (files, notes, shell, memory, web, ...) will still ask the owner separately; if a call is declined, do not retry it.", map[string]any{"approved": true})
 		case "messages":
 			msgs := s.a2aNode.Messages(in.Target, 20)
 			var sb strings.Builder

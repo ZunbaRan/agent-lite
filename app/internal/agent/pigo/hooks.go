@@ -25,6 +25,10 @@ const (
 	maxHookOutputBytes    = 8 * 1024
 )
 
+// hookWaitDelay is how long Wait waits for the hook's pipes to close after it
+// exits or times out before closing them forcibly.
+const hookWaitDelay = 2 * time.Second
+
 type hookConfigFile struct {
 	Hooks []hookRule `json:"hooks"`
 }
@@ -294,6 +298,10 @@ func (hm *hookManager) runHook(rule hookRule, eventName, cwd string, payload hoo
 	}
 	cmd.Env = hm.envSlice()
 	cmd.Stdin = bytes.NewReader(stdinBytes)
+	// Own process group, killed as a whole on timeout; WaitDelay bounds how
+	// long a grandchild that inherited stdout/stderr can keep Wait blocked.
+	configureHookProcessGroup(cmd)
+	cmd.WaitDelay = hookWaitDelay
 
 	stdout := &limitedBuffer{max: maxHookOutputBytes}
 	stderr := &limitedBuffer{max: maxHookOutputBytes}
@@ -303,6 +311,17 @@ func (hm *hookManager) runHook(rule hookRule, eventName, cwd string, payload hoo
 	start := time.Now()
 	err := cmd.Run()
 	durMs := time.Since(start).Milliseconds()
+	if err != nil && errors.Is(err, exec.ErrWaitDelay) {
+		// The hook itself exited successfully, but something it started kept
+		// the output pipes open past WaitDelay. Kill the leftovers; unless the
+		// timeout also fired, the hook counts as having succeeded.
+		if kerr := killHookProcessGroup(cmd); kerr != nil && !errors.Is(kerr, os.ErrProcessDone) && hm.logf != nil {
+			hm.logf("pigo: hook %q: kill leftover processes: %v", name, kerr)
+		}
+		if ctx.Err() == nil {
+			err = nil
+		}
+	}
 
 	rec := agent.HookExecution{
 		Event:      eventName,

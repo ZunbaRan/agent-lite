@@ -15,6 +15,7 @@ import (
 
 	"agentlite/internal/artifact"
 	"agentlite/internal/memory"
+	"agentlite/internal/store"
 )
 
 // Shared is the server side of Team Projects: the single writer of
@@ -46,7 +47,7 @@ type Shared struct {
 // SharedOptions configures a Shared. Every field is optional.
 type SharedOptions struct {
 	Now      func() time.Time
-	OnChange func(ChangeEvent)       // called after a change is committed, with no lock held
+	OnChange func(ChangeEvent)      // called after a change is committed, with no lock held
 	Online   func() map[string]bool // user ID → online
 }
 
@@ -92,6 +93,11 @@ func OpenShared(root string, db *sql.DB, opts SharedOptions) (*Shared, error) {
 	s := &Shared{root: root, mem: memory.Open(root), db: db, opts: opts, stats: map[string]map[string]fileStat{}}
 	if opts.Now != nil {
 		s.mem.SetClock(opts.Now)
+	}
+	for _, schema := range []string{workItemsSchema, memoryLogSchema} {
+		if _, err := db.Exec(schema); err != nil {
+			return nil, fmt.Errorf("project: create the shared tables: %w", err)
+		}
 	}
 	s.repair()
 	return s, nil
@@ -657,8 +663,14 @@ func (s *Shared) Info(a Actor, pid string) (Info, error) {
 func (s *Shared) writeMeta(dir string, change func(m *memory.ProjectMeta)) error {
 	p := filepath.Join(dir, "_meta", "project.json")
 	var meta memory.ProjectMeta
-	if b, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(b, &meta)
+	b, err := readStateFile(p)
+	if err != nil {
+		return err
+	}
+	if len(b) > 0 {
+		if err := json.Unmarshal(b, &meta); err != nil {
+			return corruptStateError(p, s.now(), fmt.Errorf("%w: _meta/project.json is not valid JSON: %v", ErrInvalid, err))
+		}
 	}
 	meta.Dir = ""
 	meta.Origin = nil
@@ -667,11 +679,11 @@ func (s *Shared) writeMeta(dir string, change func(m *memory.ProjectMeta)) error
 		change(&meta)
 	}
 	meta.UpdatedAt = s.now()
-	b, err := json.MarshalIndent(meta, "", "  ")
+	out, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(p, b)
+	return writeFileAtomic(p, out)
 }
 
 // create makes the directory and the rows of a new project owned by a.
@@ -890,6 +902,7 @@ func (s *Shared) Purge(a Actor, pid string) error {
 		}
 	}
 	delete(s.stats, r.id)
+	s.dropBlobs(r.id)
 	now := s.now().Unix()
 	var seq uint64
 	err = s.inTx(func(tx *sql.Tx) error {
@@ -901,6 +914,9 @@ func (s *Shared) Purge(a Actor, pid string) error {
 			`DELETE FROM project_files WHERE project_id = ?`,
 			`DELETE FROM snapshots WHERE project_id = ?`,
 			`DELETE FROM proposals WHERE project_id = ?`,
+			`DELETE FROM project_work_items WHERE project_id = ?`,
+			`DELETE FROM project_memory_entries WHERE project_id = ?`,
+			`DELETE FROM project_memory_compactions WHERE project_id = ?`,
 		} {
 			if _, err := tx.Exec(q, r.id); err != nil {
 				return err
@@ -1132,7 +1148,8 @@ func (s *Shared) finish(r projectRow, a Actor, rel string) (WriteResult, error) 
 
 // PutFile writes a file. expected is the hash the caller last saw; "" means
 // the file must not exist yet. Files with a typed endpoint are refused, and
-// the rules file is the owners'.
+// the rules file is the owners'. A Markdown file that changed since is merged,
+// see mergeWrite.
 func (s *Shared) PutFile(a Actor, pid, relPath string, data []byte, expected string) (WriteResult, error) {
 	s.lock()
 	defer s.unlock()
@@ -1150,13 +1167,9 @@ func (s *Shared) PutFile(a Actor, pid, relPath string, data []byte, expected str
 	if rel == "AGENTS.md" && !role.CanManage() {
 		return WriteResult{}, fmt.Errorf("%w: only an owner can change the project rules", ErrForbidden)
 	}
-	if err := checkExpected(abs, rel, strings.TrimSpace(expected)); err != nil {
-		return WriteResult{}, s.conflict(r.id, err)
-	}
-	if err := writeFileAtomic(abs, data); err != nil {
-		return WriteResult{}, err
-	}
-	return s.finish(r, a, rel)
+	return s.mergeWrite(r, a, role, rel, abs, data, expected, func(content []byte) error {
+		return writeFileAtomic(abs, content)
+	})
 }
 
 // DeleteFile removes a file whose current hash is expected.
@@ -1186,6 +1199,9 @@ func (s *Shared) DeleteFile(a Actor, pid, relPath, expected string) (WriteResult
 	if err := checkExpected(abs, rel, strings.TrimSpace(expected)); err != nil {
 		return WriteResult{}, s.conflict(r.id, err)
 	}
+	if isMarkdown(rel) {
+		s.keepBlobOf(abs)
+	}
 	if err := os.Remove(abs); err != nil {
 		return WriteResult{}, err
 	}
@@ -1193,22 +1209,20 @@ func (s *Shared) DeleteFile(a Actor, pid, relPath, expected string) (WriteResult
 }
 
 // PutOverview replaces OVERVIEW.md. The store's own rules (line discipline,
-// no secrets) apply as they do locally.
+// no secrets) apply as they do locally. A page that changed since the caller
+// read it is merged, see mergeWrite.
 func (s *Shared) PutOverview(a Actor, pid, content, expected string) (WriteResult, error) {
 	s.lock()
 	defer s.unlock()
-	r, _, err := s.access(a, pid, needEdit)
+	r, role, err := s.access(a, pid, needEdit)
 	if err != nil {
 		return WriteResult{}, err
 	}
 	abs := filepath.Join(s.dir(r), "OVERVIEW.md")
-	if err := checkExpected(abs, "OVERVIEW.md", strings.TrimSpace(expected)); err != nil {
-		return WriteResult{}, s.conflict(r.id, err)
-	}
-	if _, err := s.mem.UpdateProjectOverview(r.id, content, ""); err != nil {
-		return WriteResult{}, invalid(err)
-	}
-	return s.finish(r, a, "OVERVIEW.md")
+	return s.mergeWrite(r, a, role, "OVERVIEW.md", abs, pageBytes(content), expected, func(b []byte) error {
+		_, err := s.mem.UpdateProjectOverview(r.id, string(b), "")
+		return invalid(err)
+	})
 }
 
 // PutRules replaces AGENTS.md (the UI's RULES.md). Owner only: these are
@@ -1240,11 +1254,12 @@ func SubpageFile(name string) (string, error) {
 	return slug + ".md", nil
 }
 
-// PutSubpage creates or replaces a topic subpage.
+// PutSubpage creates or replaces a topic subpage. A page that changed since
+// the caller read it is merged, see mergeWrite.
 func (s *Shared) PutSubpage(a Actor, pid, name, content, expected string) (WriteResult, error) {
 	s.lock()
 	defer s.unlock()
-	r, _, err := s.access(a, pid, needEdit)
+	r, role, err := s.access(a, pid, needEdit)
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -1252,13 +1267,10 @@ func (s *Shared) PutSubpage(a Actor, pid, name, content, expected string) (Write
 	if err != nil {
 		return WriteResult{}, err
 	}
-	if err := checkExpected(filepath.Join(s.dir(r), fname), fname, strings.TrimSpace(expected)); err != nil {
-		return WriteResult{}, s.conflict(r.id, err)
-	}
-	if _, err := s.mem.WriteProjectSubpage(r.id, name, content, ""); err != nil {
-		return WriteResult{}, invalid(err)
-	}
-	return s.finish(r, a, fname)
+	return s.mergeWrite(r, a, role, fname, filepath.Join(s.dir(r), fname), pageBytes(content), expected, func(b []byte) error {
+		_, err := s.mem.WriteProjectSubpage(r.id, name, string(b), "")
+		return invalid(err)
+	})
 }
 
 // AppendNote appends a note to notes.md. The author is the caller's @handle,
@@ -1344,7 +1356,10 @@ func (s *Shared) Todos(a Actor, pid string) ([]Todo, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, _ := os.ReadFile(filepath.Join(s.dir(r), "todos.json"))
+	b, err := readStateFile(filepath.Join(s.dir(r), "todos.json"))
+	if err != nil {
+		return nil, err
+	}
 	return ParseTodos(b)
 }
 
@@ -1362,8 +1377,7 @@ func (s *Shared) ApplyTodoOp(a Actor, pid string, op TodoOp) (TodoResponse, erro
 		return TodoResponse{Todo: t, Seq: r.seq}, nil
 	}
 	p := filepath.Join(s.dir(r), "todos.json")
-	b, _ := os.ReadFile(p)
-	todos, err := ParseTodos(b)
+	todos, err := loadTodosFile(p, s.now())
 	if err != nil {
 		return TodoResponse{}, err
 	}
@@ -1396,7 +1410,10 @@ func (s *Shared) Biz(a Actor, pid string) (BizResponse, error) {
 	if err != nil {
 		return BizResponse{}, err
 	}
-	b, _ := os.ReadFile(filepath.Join(s.dir(r), "biz.json"))
+	b, err := readStateFile(filepath.Join(s.dir(r), "biz.json"))
+	if err != nil {
+		return BizResponse{}, err
+	}
 	res := BizResponse{Seq: r.seq}
 	if len(b) > 0 {
 		res.Data, res.SHA256 = b, hashBytes(b)
@@ -1415,7 +1432,10 @@ func (s *Shared) ApplyBizOp(a Actor, pid string, op BizOp) (BizResponse, error) 
 		return BizResponse{}, err
 	}
 	p := filepath.Join(s.dir(r), "biz.json")
-	cur, _ := os.ReadFile(p)
+	cur, err := readStateFile(p)
+	if err != nil {
+		return BizResponse{}, err
+	}
 	if len(cur) == 0 {
 		cur = nil
 	}
@@ -1428,7 +1448,7 @@ func (s *Shared) ApplyBizOp(a Actor, pid string, op BizOp) (BizResponse, error) 
 	}
 	data, err := ParseBiz(cur)
 	if err != nil {
-		return BizResponse{}, err
+		return BizResponse{}, corruptStateError(p, s.now(), err)
 	}
 	if _, err := ApplyBizOpTo(&data, op, a.Name(), s.now()); err != nil {
 		return BizResponse{}, err
@@ -1447,6 +1467,53 @@ func (s *Shared) ApplyBizOp(a Actor, pid string, op BizOp) (BizResponse, error) 
 		return BizResponse{}, err
 	}
 	return BizResponse{Data: out, SHA256: hashBytes(out), Seq: seq}, nil
+}
+
+// readStateFile reads a structured state file (todos.json, biz.json,
+// _meta/project.json) before it is changed. Only a missing file reads as
+// empty: any other error is returned, so a file that could not be read is
+// never replaced by a fresh, empty one.
+func readStateFile(p string) ([]byte, error) {
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("project: read %s (left untouched): %w", filepath.Base(p), err)
+	}
+	return b, nil
+}
+
+// corruptStateError keeps a copy of the state file at p, which failed to
+// parse with perr, at <p>.corrupt-<time> and returns an error that stops the
+// caller from writing over it. The original is not changed.
+func corruptStateError(p string, at time.Time, perr error) error {
+	backup, err := preserveCorrupt(p, at)
+	if err != nil {
+		return fmt.Errorf("%w (left untouched; backup failed: %v)", perr, err)
+	}
+	return fmt.Errorf("%w (left untouched; a copy was kept at %s)", perr, backup)
+}
+
+// preserveCorrupt copies the file at path aside via store.PreserveCorrupt (one copy
+// per distinct corrupt content, never one per failed load).
+func preserveCorrupt(path string, at time.Time) (string, error) {
+	return store.PreserveCorrupt(path, at)
+}
+
+// loadTodosFile reads todos.json at p for a change. A missing file is an
+// empty list; an unreadable or malformed one is an error, and a malformed one
+// is copied aside first.
+func loadTodosFile(p string, at time.Time) ([]Todo, error) {
+	b, err := readStateFile(p)
+	if err != nil {
+		return nil, err
+	}
+	todos, err := ParseTodos(b)
+	if err != nil {
+		return nil, corruptStateError(p, at, err)
+	}
+	return todos, nil
 }
 
 func sharedModulePath(moduleID string) (string, error) {

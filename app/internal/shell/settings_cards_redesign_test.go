@@ -10,52 +10,65 @@ import (
 	"agentlite/internal/theme"
 )
 
-func TestSettingsConnectorsCardGridPaperAndDark(t *testing.T) {
+func TestSettingsConnectorsListPaperAndDark(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 
 	for _, skin := range []string{theme.SkinPaper, theme.SkinDark} {
 		t.Run("skin="+skin, func(t *testing.T) {
 			theme.SetSkin(skin)
 			e, ct := newConsoleViewsTestEnv(t)
+			ct.Resize(consoleDefaultW, 2400)
 
 			e.s.NavigateToConsoleSetting("connectors", "", cViewChat)
 			settle(ct)
 
+			// One categorized column: a toolbar, then a group per kind.
 			txt := strings.Join(ct.Texts(), " | ")
 			for _, want := range []string{
-				"全部", "连接器", "MCP",
-				"受控接入边界", "+ 自定义连接器",
-				"飞书 / Lark", "GitHub", "Notion",
-				"8 项能力", "权限与清单", "连接 (只读)",
+				"+ 自定义连接器", "办公协作", "开发", "知识库", "本机",
+				"飞书文档与日历", "企业微信群推送", "邮箱工具", "GitHub", "Notion",
 			} {
 				if !strings.Contains(txt, want) {
-					t.Fatalf("[%s] connectors card grid missing %q; got: %s", skin, want, txt)
+					t.Fatalf("[%s] connectors list missing %q; got: %s", skin, want, txt)
 				}
 			}
+			// No filter chips, no MCP servers, no chat-bot wording on this page.
+			for _, gone := range []string{"全部", "受控接入边界", "权限与清单", "连接 (只读)", "iLink", "扫码"} {
+				if strings.Contains(txt, gone) {
+					t.Fatalf("[%s] connectors list still shows %q; got: %s", skin, gone, txt)
+				}
+			}
+			if _, ok := ct.Find("已连接"); ok {
+				t.Fatalf("[%s] nothing is connected yet, but the list says 已连接", skin)
+			}
+			// The rows stack in one column, right of the sidebar.
+			fs, ok1 := ct.Find("飞书文档与日历")
+			gh, ok2 := ct.Find("GitHub / GitHub Enterprise")
+			if !ok1 || !ok2 || fs.X != gh.X || gh.Y <= fs.Y || fs.X < sgNavW {
+				t.Fatalf("[%s] rows are not one column beside the nav: feishu=%+v github=%+v", skin, fs, gh)
+			}
 
-			// Clicking "权限与清单" opens the full-width manifest drawer below the row.
-			if err := ct.Click("权限与清单"); err != nil {
-				t.Fatalf("[%s] click 权限与清单: %v", skin, err)
+			// A row opens in place: the cross-link to 消息渠道 and the manifest.
+			if err := ct.Click("飞书文档与日历"); err != nil {
+				t.Fatalf("[%s] open the feishu row: %v", skin, err)
 			}
 			settle(ct)
 			expTxt := strings.Join(ct.Texts(), " | ")
-			for _, want := range []string{"权限与能力清单", "动作权限清单", "允许", "询问", "禁止", "收起"} {
+			for _, want := range []string{"要在飞书里和助理对话，请前往 消息渠道", "权限与能力清单", "动作权限清单", "允许", "询问", "禁止", "收起"} {
 				if !strings.Contains(expTxt, want) {
-					t.Fatalf("[%s] expanded connector manifest missing %q; got: %s", skin, want, expTxt)
+					t.Fatalf("[%s] open connector row missing %q; got: %s", skin, want, expTxt)
 				}
 			}
-
-			// Collapse manifest drawer.
 			if err := ct.Click("收起"); err != nil {
 				t.Fatalf("[%s] click 收起: %v", skin, err)
 			}
 			settle(ct)
 			if iaExt(e.s).connExpandedID != "" {
-				t.Fatalf("[%s] expected manifest collapsed, got expandedID=%q", skin, iaExt(e.s).connExpandedID)
+				t.Fatalf("[%s] expected row closed, got expandedID=%q", skin, iaExt(e.s).connExpandedID)
 			}
 
-			// Verify full connector lifecycle clicks on the card footer.
-			if err := ct.Click("连接 (只读)"); err != nil {
+			// The row's one button connects read-only; the row moves under 已连接.
+			if err := ct.Click("连接"); err != nil {
 				t.Fatalf("[%s] connect feishu: %v", skin, err)
 			}
 			settle(ct)
@@ -63,8 +76,11 @@ func TestSettingsConnectorsCardGridPaperAndDark(t *testing.T) {
 			if !ok || c.Status != sysmgr.ConnConnected || c.Permission != sysmgr.PermReadOnly {
 				t.Fatalf("[%s] expected feishu connected read_only, got %+v", skin, c)
 			}
-			if !strings.Contains(strings.Join(ct.Texts(), " | "), "已连接") {
-				t.Fatalf("[%s] expected 已连接 pill after connect", skin)
+			head, ok1 := ct.Find("已连接")
+			fs, ok2 = ct.Find("飞书文档与日历")
+			ws, ok3 := ct.Find("办公协作")
+			if !ok1 || !ok2 || !ok3 || fs.Y < head.Y || fs.Y > ws.Y {
+				t.Fatalf("[%s] a connected row belongs under 已连接, above 办公协作: head=%+v row=%+v next=%+v", skin, head, fs, ws)
 			}
 
 			if err := ct.Click("升为读写"); err != nil {
@@ -91,6 +107,16 @@ func TestSettingsConnectorsCardGridPaperAndDark(t *testing.T) {
 				t.Fatalf("[%s] expected connected after resume, got %q", skin, c.Status)
 			}
 
+			// Closed and connected, the row's one button is 管理.
+			if err := ct.Click("收起"); err != nil {
+				t.Fatalf("[%s] close the connected row: %v", skin, err)
+			}
+			settle(ct)
+			if err := ct.Click("管理"); err != nil {
+				t.Fatalf("[%s] a connected row should offer 管理: %v", skin, err)
+			}
+			settle(ct)
+
 			if err := ct.Click("断开"); err != nil {
 				t.Fatalf("[%s] disconnect connector: %v", skin, err)
 			}
@@ -99,7 +125,28 @@ func TestSettingsConnectorsCardGridPaperAndDark(t *testing.T) {
 				t.Fatalf("[%s] expected disconnected, got %q", skin, c.Status)
 			}
 
-			// Verify "+ 自定义连接器" form opens cleanly.
+			// The cross-link goes to the chat channel of the same service.
+			if err := ct.Click("前往 →"); err != nil {
+				t.Fatalf("[%s] follow the cross-link: %v", skin, err)
+			}
+			settle(ct)
+			if viewsExt(e.s).settingsTab != "channels" || extUI(e.s).imPage != "feishu" {
+				t.Fatalf("[%s] cross-link opened %s / %s", skin, viewsExt(e.s).settingsTab, extUI(e.s).imPage)
+			}
+
+			// Search narrows the list; "+ 自定义连接器" opens its form.
+			e.s.NavigateToConsoleSetting("connectors", "", cViewChat)
+			ia := iaExt(e.s)
+			e.s.setStr("console:conn:q", &ia.connQuery, "notion")
+			e.s.invalidate()
+			settle(ct)
+			if _, ok := ct.Find("Notion"); !ok {
+				t.Fatalf("[%s] search dropped its match: %s", skin, strings.Join(ct.Texts(), " | "))
+			}
+			if _, ok := ct.Find("GitHub / GitHub Enterprise"); ok {
+				t.Fatalf("[%s] search kept a non-match", skin)
+			}
+			e.s.setStr("console:conn:q", &ia.connQuery, "")
 			if err := ct.Click("+ 自定义连接器"); err != nil {
 				t.Fatalf("[%s] open custom connector form: %v", skin, err)
 			}
@@ -111,25 +158,27 @@ func TestSettingsConnectorsCardGridPaperAndDark(t *testing.T) {
 	}
 }
 
-func TestSettingsConnectorsCardGridNarrowFloatingFallback(t *testing.T) {
+func TestSettingsConnectorsListNarrowFloatingCard(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	e, _ := newConsoleViewsTestEnv(t)
 
-	// Narrow floating card host (420px) renders cleanly as 1-column card stack.
+	// A narrow floating card host (420px) shows the same one-column list.
 	ft := ui.NewTester(func() {
 		e.s.withSurfaceWidth(420, func() {
 			e.s.renderSettingItem("conn-feishu", HostFloatingCard)
 		})
-	}, 420, 900)
+	}, 420, 2400)
 	settle(ft)
 
-	txt := strings.Join(ft.Texts(), " | ")
-	for _, want := range []string{"连接器", "飞书 / Lark", "权限与清单", "连接 (只读)"} {
-		if !strings.Contains(txt, want) {
-			t.Fatalf("floating card connector stack missing %q; got: %s", want, txt)
-		}
+	row, ok := ft.Find("飞书文档与日历")
+	if !ok || row.X+row.W > 420 {
+		t.Fatalf("floating connector row missing or clipped: ok=%v %+v; got: %s", ok, row, strings.Join(ft.Texts(), " | "))
 	}
-	if err := ft.Click("连接 (只读)"); err != nil {
+	btn, ok := ft.Find("连接")
+	if !ok || btn.X+btn.W > 420 {
+		t.Fatalf("floating connect button missing or clipped: ok=%v %+v", ok, btn)
+	}
+	if err := ft.Click("连接"); err != nil {
 		t.Fatalf("click connect in narrow floating card: %v", err)
 	}
 	settle(ft)
@@ -334,14 +383,10 @@ func TestRulesMarkdownParsersPure(t *testing.T) {
 }
 
 func TestSettingsTabMaxWidthAnd3ColGridBreakpoints(t *testing.T) {
-	for _, tab := range []string{"bots", "channels", "connectors", "rules"} {
-		if got := settingsTabMaxWidth(tab); got != 1020 {
-			t.Fatalf("settingsTabMaxWidth(%q) = %v, want 1020", tab, got)
-		}
-	}
-	for _, tab := range []string{"models", "appearance", "shortcuts", "privacy"} {
-		if got := settingsTabMaxWidth(tab); got != 840 {
-			t.Fatalf("settingsTabMaxWidth(%q) = %v, want 840", tab, got)
+	// Every Settings page shares one centered column.
+	for _, tab := range []string{"bots", "channels", "connectors", "rules", "models", "appearance", "shortcuts", "privacy", "mcp", "developer"} {
+		if got := settingsTabMaxWidth(tab); got != 880 {
+			t.Fatalf("settingsTabMaxWidth(%q) = %v, want 880", tab, got)
 		}
 	}
 

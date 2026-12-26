@@ -307,7 +307,28 @@ func (h *TeamDevice) RemoveProjectMember(ctx context.Context, id, uid string) ([
 	return members, ProjectAPIError(err)
 }
 
+// ProjectWorkLogBackend is implemented by a Backend that serves the claim
+// board and the memory log of Team Projects. It is optional, so it is not
+// part of TeamBackend.
+type ProjectWorkLogBackend interface {
+	ProjectWorkLog() (project.WorkLog, error)
+}
+
 // ---------- Headless ----------
+
+// ProjectWorkLog returns the claim board and memory log: the server's own
+// when this Headless is a member's tenant on it, otherwise those of the
+// connected server.
+func (h *Headless) ProjectWorkLog() (project.WorkLog, error) {
+	if o := project.MemberOverlayOf(h.mem); o != nil {
+		return o, nil
+	}
+	team, err := h.team.connectedTeam()
+	if err != nil {
+		return nil, err
+	}
+	return team, nil
+}
 
 func (h *Headless) ProjectInfo(ctx context.Context, id string) (project.Info, error) {
 	return h.team.ProjectInfo(ctx, id)

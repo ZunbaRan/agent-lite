@@ -798,7 +798,11 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 			if who == "" {
 				who = "其他成员"
 			}
-			return true, restore(rel, "已被 "+who+" 修改，服务器版本已恢复")
+			why := "已被 " + who + " 修改，服务器版本已恢复"
+			if ce.ProposalID != "" {
+				why += "，你的版本已提交为待审提议 " + ce.ProposalID
+			}
+			return true, restore(rel, why)
 		case errors.Is(err, ErrForbidden), errors.Is(err, ErrInvalid):
 			return true, restore(rel, "不能由你修改，已恢复为服务器版本")
 		}
@@ -847,6 +851,18 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 		f.UpdatedBy, f.UpdatedAt = "@"+t.Conn().Handle, time.Now()
 		if f.Type == "" {
 			f.Type = fileType(filepath.Base(rel))
+		}
+		if res.Merged {
+			// The server combined this version with somebody else's: take the
+			// result, unless the file changed again meanwhile. Local stays
+			// empty until it is here, so an edit of the unmerged text is never
+			// pushed as if it were based on the merged one.
+			f.Local = ""
+			st.Files[rel] = f
+			if sum, herr := hashFile(filepath.Join(dir, filepath.FromSlash(rel))); herr == nil && sum == lf.sum {
+				_ = t.fetchInto(ctx, c, slug, rel, &st, true)
+			}
+			f = st.Files[rel]
 		}
 		st.Files[rel], dirtyState = f, true
 	}

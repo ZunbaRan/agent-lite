@@ -47,14 +47,19 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"全部 (2)", "团队共享 (1)", "个人 (0)", "严格隔离 (1)", "Nova 研发主线", "合规保密专项", "研", "密"} {
+	for _, want := range []string{"全部 (2)", "我的项目 (1)", "仅本机隔离 (1)", "Nova 研发主线", "合规保密专项", "研", "密"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("Projects view missing %q; got: %s", want, joined)
 		}
 	}
 
-	// Filter to 严格隔离 (1)
-	if err := ct.Click("严格隔离 (1)"); err != nil {
+	// There is no team tab without a server and without team projects
+	if strings.Contains(joined, "团队项目 (") {
+		t.Fatalf("offline Projects view shows a team tab: %s", joined)
+	}
+
+	// Filter to 仅本机隔离 (1)
+	if err := ct.Click("仅本机隔离 (1)"); err != nil {
 		t.Fatalf("click isolated filter: %v", err)
 	}
 	settle(ct)
@@ -76,14 +81,16 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 	if !strings.Contains(formTxt, "无需选择本地路径") {
 		t.Fatalf("expected no-local-path-picker note in new project form; got: %s", formTxt)
 	}
+	if !strings.Contains(formTxt, "连接服务器后可创建多人团队项目") {
+		t.Fatalf("offline form does not explain team projects; got: %s", formTxt)
+	}
+	if got := viewsExt(e.s).newProjScope; got != "my" {
+		t.Fatalf("default scope of a new project = %q", got)
+	}
 
-	// Create a Personal + client-delivery project
+	// Create a 我的项目 (the default) + client-delivery project
 	e.s.setStr("console:newproj:name", &e.s.console.newProjName, "华东银行交付项目")
 	e.s.setStr("console:newproj:desc", &e.s.console.newProjDesc, "私有化部署与验收")
-	if err := ct.Click("个人项目"); err != nil {
-		t.Fatalf("select personal scope: %v", err)
-	}
-	settle(ct)
 	if err := ct.Click("客户交付"); err != nil {
 		t.Fatalf("select client-delivery module: %v", err)
 	}
@@ -95,6 +102,9 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 
 	if e.s.console.view != cViewProjectDetail {
 		t.Fatalf("expected redirect to project detail, got %q", e.s.console.view)
+	}
+	if made, err := e.s.mem.GetProject(e.s.console.activeProjectID); err != nil || made.Scope != "personal" {
+		t.Fatalf("stored scope: %+v, %v", made, err)
 	}
 	detTxt := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{"华东银行交付项目", "客户交付", "交付里程碑推进"} {
@@ -684,11 +694,17 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	e.s.consoleSwitchView(cViewSettings)
 	settle(ct)
 
-	// Default Settings navigation is clean (Bots, 连接器, 团队, 规则; developer slots hidden unless DeveloperMode=true)
+	// Default Settings navigation: the two everyday groups, with the rest
+	// (团队与设备, 开发者 …) folded under 更多 until it is opened.
 	navTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Bots", "团队", "规则", "连接器"} {
-		if !strings.Contains(navTxt, want) {
+	for _, want := range []string{"通用", "模型", "快捷键", "权限与隐私", "Bots", "消息渠道", "连接器", "MCP 服务器", "技能", "规则", "更多"} {
+		if _, ok := ct.Find(want); !ok {
 			t.Fatalf("Settings nav missing %q; got: %s", want, navTxt)
+		}
+	}
+	for _, folded := range []string{"团队与设备", "开发者", "定时简报"} {
+		if _, ok := ct.Find(folded); ok {
+			t.Fatalf("%q should stay folded under 更多; got: %s", folded, navTxt)
 		}
 	}
 	if strings.Contains(navTxt, "工作模块") {
@@ -706,7 +722,7 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	// Tab 2: 团队 (Team Server cards + A2A identity & status)
 	ct.Resize(consoleDefaultW, 1600)
 	defer ct.Resize(consoleDefaultW, consoleDefaultH)
-	if err := ct.Click("团队"); err != nil {
+	if err := ct.Click("团队与设备"); err != nil { // the jump to 开发者 opened 更多
 		t.Fatalf("switch to team tab: %v", err)
 	}
 	settle(ct)
@@ -765,14 +781,14 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	}
 	settle(ct)
 	connTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(connTxt, "飞书 / Lark") || !strings.Contains(connTxt, "GitHub") {
+	if !strings.Contains(connTxt, "飞书文档与日历") || !strings.Contains(connTxt, "GitHub") {
 		t.Fatalf("Settings connectors tab missing curated connectors; got: %s", connTxt)
 	}
-	if err := ct.Click("连接 (只读)"); err != nil {
+	if err := ct.Click("连接"); err != nil {
 		t.Fatalf("connect first connector: %v", err)
 	}
 	settle(ct)
-	// First curated connector sorted alphabetically when disconnected is "feishu"
+	// The first row of the first category (办公协作) is "feishu"; it connects read-only and opens in place.
 	c, ok := e.s.connStore.Get("feishu")
 	if !ok || c.Status != sysmgr.ConnConnected || c.Permission != sysmgr.PermReadOnly {
 		t.Fatalf("expected feishu connected read_only, got %+v", c)

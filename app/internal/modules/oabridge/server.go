@@ -31,6 +31,7 @@ import (
 	"agentlite/internal/modules/oabridge/docscore"
 	"agentlite/internal/modules/oabridge/sheetscore"
 	"agentlite/internal/modules/oabridge/slidescore"
+	"agentlite/internal/modules/oabridge/canvascore"
 	"agentlite/internal/modules/oabridge/wbcore"
 	"github.com/google/uuid"
 )
@@ -569,7 +570,7 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		artType = detected
 	}
 	if !IsStudioType(artType) {
-		return OpenResult{}, fmt.Errorf("unknown or missing studio artifact type %q (expected docs, design, design-system, slides, sheets, whiteboard, or verify)", artType)
+		return OpenResult{}, fmt.Errorf("unknown or missing studio artifact type %q (expected docs, design, design-system, slides, sheets, whiteboard, canvas, or verify)", artType)
 	}
 
 	title := strings.TrimSpace(req.Title)
@@ -626,6 +627,9 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		art.History = NewHistoryStore(proj)
 	case TypeWhiteboard:
 		art.DB = NewDbStore(proj)
+		art.History = NewHistoryStore(proj)
+	case TypeCanvas:
+		art.DB = NewCanvasDbStore(proj)
 		art.History = NewHistoryStore(proj)
 	case TypeSheets:
 		sh, serr := sheetscore.NewHost(absRoot)
@@ -1866,7 +1870,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		uploadMax := int64(25 << 20)
 		if art.Type == TypeDesign {
 			uploadMax = 200 << 20
-		} else if art.Type == TypeSlides || art.Type == TypeWhiteboard {
+		} else if art.Type == TypeSlides || art.Type == TypeWhiteboard || art.Type == TypeCanvas {
 			uploadMax = 32 << 20
 		}
 		stores := map[string]any{
@@ -2747,18 +2751,26 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			"generated": written,
 		})
 
-	// ---------- Whiteboard Standalone SVG Export Route ----------
-	case "_api/wb/export.svg":
+	// ---------- Whiteboard / Velvet Canvas Standalone SVG Export Routes ----------
+	case "_api/wb/export.svg", "_api/canvas/export.svg":
 		if art.DB == nil {
-			return newHTTPError(404, "not_found", "This artifact is not a Whiteboard.", nil)
+			return newHTTPError(404, "not_found", "This artifact has no canvas/whiteboard store.", nil)
 		}
-		svgBytes, err := wbcore.ExportSVG(art.DB.ReadAllText())
+		var svgBytes []byte
+		var err error
+		fileName := "whiteboard.svg"
+		if art.Type == TypeCanvas {
+			svgBytes, err = canvascore.ExportSVG(art.DB.ReadAllText())
+			fileName = "velvet-canvas.svg"
+		} else {
+			svgBytes, err = wbcore.ExportSVG(art.DB.ReadAllText())
+		}
 		if err != nil {
 			return err
 		}
 		setBaseHeaders(w)
 		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="whiteboard.svg"`)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, fileName))
 		w.Header().Set("Content-Length", strconv.Itoa(len(svgBytes)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -2941,6 +2953,9 @@ func (s *Server) deliverCommentWake(art *OpenArtifact, thread CommentThread, vie
 		if sb, err := json.Marshal(selSnapshot); err == nil && len(sb) > 2 && len(sb) < 2000 {
 			lines = append(lines, fmt.Sprintf("- 选中元素快照: `%s`", string(sb)))
 		}
+	}
+	if art.Type == TypeCanvas {
+		lines = append(lines, "- Velvet 画布结构提示: 图层顺序位于 `db/canvas/meta.json` (`{\"v\":1,\"title\":\"...\",\"order\":[...]}`)，每个图元独立存储在 `db/elements/<id>.json`（支持 `type`: `geo` / `arrow` / `note` / `text` / `frame` / `image` / `draw`；多图元拼合的卡片/横幅必须共用同一个 `groupId`；大底板设置 `\"lockedBackground\":true`；箭头通过 `startBinding`/`endBinding`: `{\"shapeId\":\"<cardId>\",\"anchor\":[0.5,0.5],\"side\":\"top|right|bottom|left\",\"offset\":0.5}` 吸附到卡片四边端口，支持 `routing`: `curved` | `elbow` | `straight`）。优先调用 `artifact_studio` 的 `canvas_summary` / `canvas_layout` / `canvas_briefing` / `canvas_timeline`，手写或改完图元后调用 `canvas_lint`（设 `auto_fix: true`）自动完成编组与端口吸附自检。")
 	}
 	lines = append(lines, "说明：若用户仅提问或咨询，请勿修改产物文件，直接调用 `artifact_studio` 的 `comments_reply`（设 `resolve: false`）在当前评论线程内回复解答；若用户要求修改画布/文档/表格/幻灯片/设计稿，请精准编辑上方产物目录内的对应文件（或对 docs 使用 `doc_suggest` 提交修订建议），随后调用 `artifact_studio` 的 `comments_reply` 回复处理结果。")
 

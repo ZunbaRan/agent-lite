@@ -344,3 +344,61 @@ func TestStrictOfficeServer_AnnotateDocx_CommentWakeup_And_AgentLiteBranding(t *
 		t.Fatalf("unexpected thread after AgentReplyComment: %+v", threadAfter)
 	}
 }
+
+func TestServerListenersRejectRebindingAndCrossOrigin(t *testing.T) {
+	srv, err := NewServer(t.TempDir(), "", nil)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	base, err := srv.ensureLoopbackListener()
+	if err != nil {
+		t.Fatalf("ensureLoopbackListener: %v", err)
+	}
+
+	do := func(method, path, host string, hdr map[string]string) int {
+		req, err := http.NewRequest(method, base+path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	self := strings.TrimPrefix(base, "http://")
+
+	// Legit: non-browser client and the SPA's own origin pass the shield.
+	if code := do(http.MethodGet, "/api/office/files", "", nil); code == http.StatusForbidden {
+		t.Fatalf("plain local client was rejected")
+	}
+	if code := do(http.MethodGet, "/api/office/files", "", map[string]string{"Origin": base, "Sec-Fetch-Site": "same-origin"}); code == http.StatusForbidden {
+		t.Fatalf("same-origin SPA request was rejected")
+	}
+	// DNS rebinding: attacker domain resolving to 127.0.0.1.
+	if code := do(http.MethodGet, "/api/office/files", "office.attacker.example:"+strings.Split(self, ":")[1], nil); code != http.StatusForbidden {
+		t.Fatalf("rebinding Host status = %d, want 403", code)
+	}
+	// Drive-by CSRF from a foreign page.
+	if code := do(http.MethodPost, "/api/office/files/create", "", map[string]string{"Origin": "https://attacker.example", "Content-Type": "text/plain"}); code != http.StatusForbidden {
+		t.Fatalf("cross-origin create status = %d, want 403", code)
+	}
+	if code := do(http.MethodPost, "/api/v1/agent/reset", "", map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty"}); code != http.StatusForbidden {
+		t.Fatalf("no-cors cross-site agent reset status = %d, want 403", code)
+	}
+	// Foreign WebSocket into a collaboration room.
+	if code := do(http.MethodGet, "/rooms/any/ws", "", map[string]string{
+		"Origin": "https://attacker.example", "Upgrade": "websocket", "Connection": "Upgrade",
+		"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+	}); code != http.StatusForbidden {
+		t.Fatalf("foreign websocket status = %d, want 403", code)
+	}
+}

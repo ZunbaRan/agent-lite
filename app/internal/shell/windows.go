@@ -85,9 +85,11 @@ func (s *Shell) Run() {
 	s.startAutoUpdateCheck()
 	s.initA2A()
 	s.initFeishuBridge()
+	s.initTelegramBridge()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		s.stopDoubleTapCmdWatcher()
 		s.stopFeishuBridge()
+		s.stopTelegramBridge()
 		s.stopA2A()
 	})
 

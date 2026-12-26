@@ -22,20 +22,32 @@ import (
 type Settings struct {
 	ConsoleLeftWidth  float32 `json:"console_left_width,omitempty"`
 	ConsoleRightWidth float32 `json:"console_right_width,omitempty"`
+	SettingsMoreOpen  bool    `json:"settings_more_open,omitempty"` // Settings sidebar: the 更多 fold is open
 
-	DeepSeekAPIKey  string                 `json:"deepseek_api_key,omitempty"`
-	ActiveProvider  string                 `json:"active_provider,omitempty"`  // "deepseek" | "openai-auth" | "antigravity-acp" | custom provider ID
-	CustomProviders []CustomProviderConfig `json:"custom_providers,omitempty"` // user-defined custom API providers (DS-Bot style)
-	OpenAIAuth      ProviderOAuthState     `json:"openai_auth,omitempty"`      // OpenAI / ChatGPT OAuth session metadata (no raw tokens)
-	AntigravityACP  AntigravityACPConfig   `json:"antigravity_acp,omitempty"`  // Antigravity ACP + Google Auth account profiles
+	DeepSeekAPIKey     string                 `json:"deepseek_api_key,omitempty"`
+	AnthropicAPIKey    string                 `json:"anthropic_api_key,omitempty"`
+	GoogleAPIKey       string                 `json:"google_api_key,omitempty"`
+	OpenRouterAPIKey   string                 `json:"openrouter_api_key,omitempty"`
+	ActiveProvider     string                 `json:"active_provider,omitempty"`     // "deepseek" | "openai-auth" | "claude-subscription" | "github-copilot" | "antigravity-acp" | "anthropic" | "google" | "openrouter" | custom provider ID
+	CustomProviders    []CustomProviderConfig `json:"custom_providers,omitempty"`    // user-defined custom API providers (DS-Bot style)
+	OpenAIAuth         ProviderOAuthState     `json:"openai_auth,omitempty"`         // OpenAI / ChatGPT OAuth session metadata (no raw tokens)
+	ClaudeSubscription ProviderOAuthState     `json:"claude_subscription,omitempty"` // Claude Pro/Max OAuth session metadata
+	GitHubCopilot      ProviderOAuthState     `json:"github_copilot,omitempty"`      // GitHub Copilot device OAuth session metadata
+	AntigravityACP     AntigravityACPConfig   `json:"antigravity_acp,omitempty"`     // Antigravity ACP + Google Auth account profiles
+	NetworkProxy       NetworkProxySettings   `json:"network_proxy,omitempty"`       // HTTP/HTTPS/SOCKS5/system proxy with private-LAN bypass
+	SpeechASR          SpeechASRSettings      `json:"speech_asr,omitempty"`          // Cloud Speech Recognition & Streaming ASR models
 	AgentName            string            `json:"agent_name,omitempty"`             // customizable display name for this Agent (default "Agent Lite")
 	AgentID              string            `json:"agent_id,omitempty"`               // stable local node ID for LAN A2A discovery
-	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = enabled by default (LAN A2A auto-starts)
+	A2AEnabled           *bool             `json:"a2a_enabled,omitempty"`            // nil = disabled by default (LAN A2A is opt-in)
 	A2AAutoHandle        *bool             `json:"a2a_auto_handle,omitempty"`        // nil = enabled by default (autonomously wake agent to read Inbox & reply)
 	A2APort              int                   `json:"a2a_port,omitempty"`               // default 19820
 	A2APairingToken      string                `json:"a2a_pairing_token,omitempty"`      // optional shared secret for LAN A2A endpoints
-	Feishu               imbridge.FeishuConfig         `json:"feishu,omitempty"`                 // optional Feishu/Lark Bot OpenAPI & webhook bridge
+	Feishu               imbridge.FeishuConfig         `json:"feishu,omitempty"`                 // optional Feishu/Lark Bot long-connection & OpenAPI bridge
 	Telegram             imbridge.TelegramConfig       `json:"telegram,omitempty"`               // optional Telegram Bot API bridge
+	WeChat               imbridge.WeChatConfig         `json:"wechat,omitempty"`                 // optional WeChat official iLink QR Bot bridge
+	DingTalk             imbridge.DingTalkConfig       `json:"dingtalk,omitempty"`               // optional DingTalk Stream WebSocket bridge
+	Discord              imbridge.DiscordConfig        `json:"discord,omitempty"`                // optional Discord Gateway v10 WebSocket bridge
+	EmailChannel         imbridge.EmailChannelConfig   `json:"email_channel,omitempty"`          // optional IMAP IDLE + SMTP conversational email channel
 	GitHub               sysmgr.GitHubConnectorConfig  `json:"github,omitempty"`                 // optional GitHub REST API v3 connector
 	Email                sysmgr.EmailConnectorConfig   `json:"email,omitempty"`                  // optional IMAP/SMTP Email connector
 	UpdateAlerts         *bool             `json:"update_alerts,omitempty"`          // nil = enabled by default (auto-pop upgrade card on new version)
@@ -75,6 +87,7 @@ type Settings struct {
 	AutoApproveLocal *bool             `json:"auto_approve_local,omitempty"` // nil = enabled (skip local bash/read popups; still confirm A2A/outbound/catastrophic)
 	DeveloperMode    bool              `json:"developer_mode,omitempty"`     // show cache %, event dots, GPU/architecture diagnostics
 	NestedDelegation bool              `json:"nested_delegation,omitempty"`  // allow delegated child sessions to create further child sessions (default false)
+	UnattendedDailySpendCapUSD float64 `json:"unattended_daily_spend_cap_usd,omitempty"` // daily budget for cron/background turns: 0 = default ($5.00), negative = no cap (see spend_cap.go)
 	ProjectPrefixLayout *bool          `json:"project_prefix_layout,omitempty"` // nil = enabled: new project threads use the 4-layer prompt layout (p2/p2v); false restores v0.10.1 behaviour
 	WorkSource     string            `json:"work_source,omitempty"`      // user's daily work inbox: "feishu", "wechat", "other"
 	PermPromptSeen bool              `json:"perm_prompt_seen,omitempty"` // permission onboarding card shown
@@ -118,29 +131,59 @@ type CustomProviderConfig struct {
 	Enabled     bool                  `json:"enabled"`
 }
 
+// NetworkProxySettings configures HTTP/HTTPS/SOCKS5/system proxy routing with automatic private-LAN bypass.
+type NetworkProxySettings struct {
+	Mode   string `json:"mode,omitempty"`   // "" / "system" (default), "custom", or "direct"
+	URL    string `json:"url,omitempty"`    // e.g. "http://127.0.0.1:7890" or "socks5://127.0.0.1:7891"
+	Bypass string `json:"bypass,omitempty"` // optional comma-separated host/CIDR bypass list (private LAN is always bypassed)
+}
+
+// SpeechASRSettings persists cloud Speech Recognition & Streaming ASR model settings.
+type SpeechASRSettings struct {
+	Provider         string `json:"provider,omitempty"`
+	CustomProviderID string `json:"custom_provider_id,omitempty"`
+	BaseURL          string `json:"base_url,omitempty"`
+	APIKey           string `json:"api_key,omitempty"`
+	AppID            string `json:"app_id,omitempty"`
+	Model            string `json:"model,omitempty"`
+	StreamingModel   string `json:"streaming_model,omitempty"`
+	StreamingURL     string `json:"streaming_url,omitempty"`
+	Language         string `json:"language,omitempty"`
+}
+
+// ProviderQuotaBucket holds remaining/used percentages and reset time for a 5h or weekly quota window.
+type ProviderQuotaBucket struct {
+	Label        string `json:"label"`
+	RemainingPct int    `json:"remaining_pct"`
+	UsedPct      int    `json:"used_pct"`
+	ResetsAt     string `json:"resets_at,omitempty"`
+}
+
 // ProviderOAuthState persists non-secret UI status for OAuth providers (e.g.
-// OpenAI Auth / ChatGPT Plan). Raw OAuth tokens stay strictly in pi-go's auth store.
+// OpenAI Auth / ChatGPT Plan, Claude Subscription, GitHub Copilot). Raw OAuth tokens stay strictly in pi-go's auth store.
 type ProviderOAuthState struct {
-	State         string   `json:"state,omitempty"` // "signed-out" | "signing-in" | "connected" | "plan-usage-off" | "needs-sign-in" | "temporarily-unavailable"
-	AccountName   string   `json:"account_name,omitempty"`
-	AccountEmail  string   `json:"account_email,omitempty"`
-	PlanUsage     bool     `json:"plan_usage,omitempty"`
-	Models        []string `json:"models,omitempty"`
-	LastCheckedAt string   `json:"last_checked_at,omitempty"`
+	State         string                `json:"state,omitempty"` // "signed-out" | "signing-in" | "connected" | "plan-usage-off" | "needs-sign-in" | "temporarily-unavailable"
+	AccountName   string                `json:"account_name,omitempty"`
+	AccountEmail  string                `json:"account_email,omitempty"`
+	PlanUsage     bool                  `json:"plan_usage,omitempty"`
+	Models        []string              `json:"models,omitempty"`
+	Quota         []ProviderQuotaBucket `json:"quota,omitempty"`
+	LastCheckedAt string                `json:"last_checked_at,omitempty"`
 }
 
 // AntigravityACPAccount persists a Global or named Google account profile for
 // Antigravity ACP (mirrors DS-Bot's local-agent account profile UX).
 type AntigravityACPAccount struct {
-	ID        string   `json:"id"`                   // "global" or named slug e.g. "work"
-	Label     string   `json:"label"`                // e.g. "全局账号", "Work"
-	Email     string   `json:"email,omitempty"`      // signed-in Google email
-	ConfigDir string   `json:"config_dir,omitempty"` // optional isolated config folder
-	State     string   `json:"state,omitempty"`      // "signed-out" | "waiting" | "connected" | "expired" | "failed"
-	Plan      string   `json:"plan,omitempty"`       // e.g. "Google AI Pro"
-	QuotaPct  int      `json:"quota_pct,omitempty"`  // 0-100 remaining quota indicator
-	Models    []string `json:"models,omitempty"`
-	IsGlobal  bool     `json:"is_global,omitempty"`
+	ID        string                `json:"id"`                   // "global" or named slug e.g. "work"
+	Label     string                `json:"label"`                // e.g. "全局账号", "Work"
+	Email     string                `json:"email,omitempty"`      // signed-in Google email
+	ConfigDir string                `json:"config_dir,omitempty"` // optional isolated config folder
+	State     string                `json:"state,omitempty"`      // "signed-out" | "waiting" | "connected" | "expired" | "failed"
+	Plan      string                `json:"plan,omitempty"`       // e.g. "Google AI Pro"
+	QuotaPct  int                   `json:"quota_pct,omitempty"`  // 0-100 remaining quota indicator
+	Quota     []ProviderQuotaBucket `json:"quota,omitempty"`      // detailed 5h / weekly quota buckets from `agy usage`
+	Models    []string              `json:"models,omitempty"`
+	IsGlobal  bool                  `json:"is_global,omitempty"`
 }
 
 // AntigravityACPConfig holds Antigravity ACP CLI settings and Google Auth accounts.
@@ -264,10 +307,11 @@ func (s Settings) EffectiveProjectPrefixLayout() bool {
 }
 
 // EffectiveA2AEnabled reports whether LAN A2A should start automatically.
-// Defaults to true when unset (nil) so LAN testing works out of the box.
+// Defaults to false when unset (nil): the LAN listener is opt-in, so a fresh
+// install exposes nothing on the network until the owner turns it on.
 func (s Settings) EffectiveA2AEnabled() bool {
 	if s.A2AEnabled == nil {
-		return true
+		return false
 	}
 	return *s.A2AEnabled
 }

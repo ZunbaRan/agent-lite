@@ -329,6 +329,11 @@ func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 			}
 		}
 		if len(existing) > 0 {
+			// One ⌘V can reach a composer twice (the Edit menu's Paste and the
+			// paste-anywhere redirect): the second one is taken and dropped.
+			if s.gemPasteAgain(s.consoleDraftSessionID(), []byte(strings.Join(existing, "\x00"))) {
+				return true
+			}
 			s.AttachPaths(existing)
 			return true
 		}
@@ -340,7 +345,11 @@ func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 	if text != "" && !imageClipboardLabel(text) {
 		return false
 	}
-	return s.AttachClipboardImage(clipboardReadImage())
+	img := clipboardReadImage()
+	if len(img) > 0 && s.gemPasteAgain(s.consoleDraftSessionID(), img) {
+		return true
+	}
+	return s.AttachClipboardImage(img)
 }
 
 func imageClipboardLabel(text string) bool {

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -46,11 +47,40 @@ var (
 
 const composerGlowPad = 9
 
+// canAnimateShader reports whether a decorative shader moves: a live
+// window, a turn running, motion allowed, a GPU painter, and an Agent Lite
+// window focused. Unfocused, every decoration rests on its held frame.
 func (s *Shell) canAnimateShader(p *ui.Painter) bool {
-	return s.panel != nil && s.chat.running && !p.ReduceMotion() && p.Accelerated()
+	return s.panel != nil && s.chat.running && !p.ReduceMotion() && p.Accelerated() && s.decorRunning()
+}
+
+// calmFocusState is the true unfocused freeze's bookkeeping: the windows
+// whose focus is watched, and a test's override.
+type calmFocusState struct {
+	hooked map[*mygo.Window]bool
+	forced *bool // tests: pretend focused / unfocused without windows
+}
+
+var (
+	calmFocusMu  sync.Mutex
+	calmFocusExt = map[*Shell]*calmFocusState{}
+)
+
+func calmFocus(s *Shell) *calmFocusState {
+	calmFocusMu.Lock()
+	defer calmFocusMu.Unlock()
+	st := calmFocusExt[s]
+	if st == nil {
+		st = &calmFocusState{hooked: map[*mygo.Window]bool{}}
+		calmFocusExt[s] = st
+	}
+	return st
 }
 
 func (s *Shell) isAnyShellWindowFocused() bool {
+	if f := calmFocus(s).forced; f != nil {
+		return *f
+	}
 	if s.panel == nil {
 		return true
 	}
@@ -66,15 +96,67 @@ func (s *Shell) isAnyShellWindowFocused() bool {
 	return false
 }
 
-// requestShaderTick requests full-rate 60/120Hz frames when any Agent Lite window
-// is focused, and throttles natively to 20fps via p.AnimationFrameRate(20) when
-// unfocused to save GPU/battery while an agent works in the background.
-func (s *Shell) requestShaderTick(p *ui.Painter) {
-	if s.isAnyShellWindowFocused() {
-		p.AnimationFrame()
+// decorRunning reports whether the endless decorations run: an Agent Lite
+// window has the focus. It also watches the windows' focus (once each), so
+// the decorations hear of the change.
+func (s *Shell) decorRunning() bool {
+	s.watchCalmFocus()
+	return s.isAnyShellWindowFocused()
+}
+
+// watchCalmFocus hooks the focus of the shell's chat windows, each once.
+// On every change it moves the shared paused clock (theme.SetMotionActive):
+// the decorations hold their frame while unfocused and repaint once on
+// focus, from where they stopped. Nothing is asked of a window in between.
+func (s *Shell) watchCalmFocus() {
+	if s.panel == nil {
 		return
 	}
-	p.AnimationFrameRate(20)
+	st := calmFocus(s)
+	for _, w := range []*mygo.Window{s.panel, s.console.win, s.lite.win} {
+		if w == nil || st.hooked[w] {
+			continue
+		}
+		st.hooked[w] = true
+		w.OnFocus(s.syncCalmFocus)
+		w.OnBlur(s.syncCalmFocus)
+		w.OnClosed(func() { delete(st.hooked, w) })
+	}
+}
+
+// syncCalmFocus applies the windows' focus to the decorations. A blur is
+// read a beat later: focus passing from one Agent Lite window to another
+// blurs the first before it focuses the second.
+func (s *Shell) syncCalmFocus() {
+	if s.isAnyShellWindowFocused() {
+		theme.SetMotionActive(true)
+		return
+	}
+	time.AfterFunc(60*time.Millisecond, func() {
+		if s.quitting {
+			return
+		}
+		s.onMainNoInv(func() { theme.SetMotionActive(s.isAnyShellWindowFocused()) })
+	})
+}
+
+// requestShaderTick asks for a decoration's next frame: at the display's
+// rate while an Agent Lite window is focused, and none at all while it is
+// not. (It was 20fps in the background: a working agent kept the GPU
+// awake behind another app for as long as it worked.)
+func (s *Shell) requestShaderTick(p *ui.Painter) {
+	if s.decorRunning() {
+		p.AnimationFrame()
+	}
+}
+
+// requestLoopTick asks for the next frame of an endless, slow decoration
+// (shimmer, breathe) on the shared 30fps wall-clock grid, and none while
+// unfocused.
+func (s *Shell) requestLoopTick(p *ui.Painter) {
+	if s.decorRunning() {
+		p.RepaintAfter(theme.LoopNext(p.Now()))
+	}
 }
 
 func ringValues(radius float32, accent theme.SeedPalette) *shader.Values {
@@ -96,44 +178,60 @@ func (s *Shell) composerRingPainter(st *streamAnimState, radius float32) func(*u
 		if r.W <= 2*pad || r.H <= 2*pad {
 			return
 		}
-		if !s.canAnimateShader(p) {
+		live := s.panel != nil && s.chat.running && !p.ReduceMotion() && p.Accelerated()
+		if !live {
 			box := ui.Rect{X: r.X + pad, Y: r.Y + pad, W: r.W - 2*pad, H: r.H - 2*pad}
 			p.Border(box, accent.Primary.Alpha(0.35), 1.6, radius)
 			return
 		}
+		// The comet rides the paused clock: behind another app it holds its
+		// frame (and asks for none), and goes on from there on focus.
 		now := p.Now()
-		phase := st.streamGlowAngleDeg(now) / 360
+		phase := ringPhaseAt(theme.MotionRan(now))
 		// Fade once per turn, even when the view is remounted mid-stream.
 		t := min(1, max(0, float32(now.Sub(st.turnGlowStart))/float32(220*time.Millisecond)))
+		if !s.decorRunning() {
+			t = 1
+		}
 		values.Float(ringPhase, phase).Float(ringStrength, t*(2-t))
 		composerRing.Draw(p, r, shader.Options{Values: values})
 		s.requestShaderTick(p)
 	}
 }
 
+// ringPhaseAt is the composer comet's turn (0-1) after it has run for ran:
+// 2.5s a revolution.
+func ringPhaseAt(ran time.Duration) float32 {
+	const rev = 2500 * time.Millisecond
+	return float32(ran%rev) / float32(rev)
+}
+
+// shimmerRestAlpha is a status label's ink while its shimmer rests
+// (unfocused, or motion reduced): the foreground at 45%, as the band's
+// base is while it sweeps.
+const shimmerRestAlpha = 0.45
+
 // streamStatusLabel keeps the native text's wrapping and accessibility.
 // Fill uses the same shaped glyphs (including the Workbench mono face)
 // until the label or its available width changes.
+//
+// The shimmer is monochrome (Alma's .shimmer-text): the foreground ink at
+// 45% under a band of the full foreground, never the accent, swept every
+// 2s on the shared wall-clock phase and painted on the shared 30fps grid.
+// While no Agent Lite window is focused, or with reduced motion, the
+// label rests at foreground 45% and asks for no frames.
 func (s *Shell) streamStatusLabel(label func() string, font style.Attr, base style.Color) ui.Element {
 	if s.panel == nil {
 		return ui.Text(label).Style(font, style.TextColor(base))
 	}
-	started := streamExt(s).turnGlowStart
-	if started.IsZero() {
-		started = ui.Current().Now()
-	}
-	ink, shine := base, s.consoleAccent().Primary
-	if base == theme.InvFg {
-		// Lite's pill has the opposite contrast to the paper behind it.
-		shine = base
-		ink = base.Mix(s.consoleAccent().Primary, 0.2).Alpha(0.78)
-	}
-	values := statusShimmer.NewValues().Color(shimmerBase, ink).Color(shimmerShine, shine)
+	fg := shimmerInk(base)
+	rest := fg.Alpha(shimmerRestAlpha)
+	values := statusShimmer.NewValues().Color(shimmerBase, rest).Color(shimmerShine, fg)
 	text := ui.NewMemo(label)
 	prev := text.Peek()
 	layout := ui.Current().ShapeText(prev, font, 0)
 	width := layout.Width
-	return ui.Text(text).Style(font, style.TextColor(style.Transparent)).DrawOver(func(p *ui.Painter, r ui.Rect) {
+	el := ui.Text(text).Style(font, style.TextColor(style.Transparent)).DrawOver(func(p *ui.Painter, r ui.Rect) {
 		v := text.Peek()
 		if v == "" || r.W <= 0 || r.H <= 0 {
 			return
@@ -142,17 +240,31 @@ func (s *Shell) streamStatusLabel(label func() string, font style.Attr, base sty
 			prev, width = v, r.W
 			layout = p.ShapeText(v, font, width+0.5) // tolerate subpixel layout rounding
 		}
-		if !s.canAnimateShader(p) {
+		if !s.chat.running {
 			p.Text(layout, r.X, r.Y, base)
 			return
 		}
-		const period = 1600 * time.Millisecond
-		phase := float32(p.Now().Sub(started)%period) / float32(period)
-		statusShimmer.Fill(p, r, shader.Options{Values: values.Float(shimmerPhase, phase)}, func() {
+		if !s.canAnimateShader(p) {
+			p.Text(layout, r.X, r.Y, rest)
+			return
+		}
+		statusShimmer.Fill(p, r, shader.Options{Values: values.Float(shimmerPhase, theme.ShimmerAt(p.Now()))}, func() {
 			p.Text(layout, r.X, r.Y, theme.PureWhite)
 		})
-		s.requestShaderTick(p)
+		s.requestLoopTick(p)
 	})
+	theme.RepaintOnMotionChange(el)
+	return el
+}
+
+// shimmerInk is the foreground a status label shimmers in: the skin's
+// ink, or the pill's own foreground on Lite's inverse pill, whose
+// contrast is the opposite of the paper's behind it.
+func shimmerInk(base style.Color) style.Color {
+	if base == theme.InvFg && base != theme.Ink {
+		return base
+	}
+	return theme.Ink
 }
 
 type lampTrackState struct {

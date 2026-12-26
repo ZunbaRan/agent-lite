@@ -30,9 +30,14 @@ import (
 
 	"pi-go/ext/bgproc"
 	"pi-go/ext/bgworker"
+	"pi-go/ext/contextguard"
+	"pi-go/ext/hashline"
 	"pi-go/ext/subagent"
 	piagent "pi-go/pkg/agent"
 	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/acp"
+	"pi-go/pkg/ai/builtins"
+	"pi-go/pkg/ai/copilot"
 	"pi-go/pkg/ai/oauth"
 	"pi-go/pkg/compaction"
 	"pi-go/pkg/extensions"
@@ -45,7 +50,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.9.2 (built-in)"
+const Version = "pi-go 1.11.0 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {
@@ -129,6 +134,13 @@ type Config struct {
 	// CacheKey optionally names the prompt prefix this session shares with
 	// others. Providers that route by session ID receive it as such.
 	CacheKey string
+
+	// EnableHashlineEdit registers pi-go ext/hashline: hashline_read tags
+	// every line LINE#HASH:TEXT and hashline_edit edits by those anchors,
+	// next to the built-in read and edit. Off by default. The tools read and
+	// write this machine's disk, so they are left out when RoutedBuiltins
+	// routes the session's file tools elsewhere.
+	EnableHashlineEdit bool
 }
 
 type statsCache struct {
@@ -170,6 +182,22 @@ type Backend struct {
 	closed            bool
 	done              chan struct{}
 	managedCustomProv map[string]bool
+
+	// copilotSyncMark names the registry and sign-in whose GitHub Copilot models were last
+	// synced; copilotSyncAfter delays the retry of a failed sync. Both are guarded by mu.
+	copilotSyncMark  string
+	copilotSyncAfter time.Time
+
+	// compactMu guards compactRun. It is separate from mu so Abort never waits
+	// on unrelated backend bookkeeping while a compaction is in flight.
+	compactMu  sync.Mutex
+	compactRun *compactHandle
+}
+
+// compactHandle is one in-flight Compact call. The pointer identity lets
+// Compact clear only its own registration (func values are not comparable).
+type compactHandle struct {
+	cancel context.CancelFunc
 }
 
 // New constructs a Backend. Call Start before sending prompts.
@@ -494,6 +522,42 @@ func New(cfg Config) *Backend {
 	hooks := newHookManager(cfg.AgentDir, cfg.Env, cfg.Logf)
 	inlineExts = append(inlineExts, hooks.Extension())
 
+	// Context guard (pi-go ext/contextguard): between turns it clears old
+	// tool outputs and offloads the oldest 8 of 16 inline images to disk,
+	// leaving notes that name the saved files, and after a compaction it
+	// prepends the deterministic 8-field "## Active work" header to the
+	// summary. Every change is an append-only context_edit session entry
+	// (AppendContextEdit) made in batches, so the prompt prefix stays
+	// byte-identical between batches (KV-cache safe). It is registered before
+	// the token-economy extension so that its context hook sees the messages
+	// as the session recorded them.
+	{
+		guardOpts := contextguard.Options{
+			OnReport: func(r contextguard.Report) {
+				if r.ClearedToolResults > 0 || r.OffloadedImages > 0 {
+					stats.invalidate()
+				}
+				if len(r.Errors) > 0 {
+					cfg.Logf("pigo: contextguard: %s", strings.Join(r.Errors, "; "))
+				}
+			},
+		}
+		if cfg.AgentDir != "" {
+			// Else the guard archives next to the session file.
+			guardOpts.ArchiveDir = filepath.Join(cfg.AgentDir, "compaction_archives")
+		}
+		inlineExts = append(inlineExts, contextguard.New(guardOpts))
+	}
+
+	// Hash-anchored file edits (pi-go ext/hashline), opt-in.
+	if cfg.EnableHashlineEdit {
+		if len(cfg.RoutedBuiltins) == 0 {
+			inlineExts = append(inlineExts, hashline.New(hashline.Options{}))
+		} else {
+			cfg.Logf("pigo: EnableHashlineEdit ignored: the session's file tools are routed, and hashline edits the local disk")
+		}
+	}
+
 	b := &Backend{
 		cfg:             cfg,
 		bgCtrl:          bgCtrl,
@@ -586,7 +650,10 @@ func New(cfg Config) *Backend {
 		Registry:           cfg.Registry,
 		BeforeStart:        beforeStart,
 		TrimToolPrefix:     "mcp__lite__",
-		Logf:               cfg.Logf,
+		// A message the user sends mid-turn is acted on at once: the tool
+		// calls of the turn that have not started yet are skipped.
+		SkipRemainingToolsOnSteer: true,
+		Logf:                      cfg.Logf,
 	})
 	go b.pumpEvents()
 	return b
@@ -654,6 +721,12 @@ func (b *Backend) attachRuntimeSubscriptions() {
 								ev.Text = ce.Summary
 								break
 							}
+						}
+						if ev.Text != sev.CompactionResult.Summary {
+							// The gap-backstop footer (archive path, preserved
+							// anchors) grew the persisted summary after pi-go's
+							// estimate; report what the next turn really sends.
+							ev.TokensAfter = compaction.EstimateProjectedContextTokens(sm.BuildProjection(), sm.GetBranch("")).Tokens
 						}
 					}
 				}
@@ -867,7 +940,23 @@ func (b *Backend) Start() error {
 func (b *Backend) Prompt(text string) error { return b.inner.Prompt(text) }
 
 // Abort cancels the active run.
-func (b *Backend) Abort() error { return b.inner.Abort() }
+// Abort also cancels an in-flight Compact so a user stop never leaves a
+// summarization request running in the background.
+func (b *Backend) Abort() error {
+	b.cancelCompaction()
+	return b.inner.Abort()
+}
+
+// cancelCompaction cancels the in-flight Compact call, if any.
+func (b *Backend) cancelCompaction() {
+	b.compactMu.Lock()
+	run := b.compactRun
+	b.compactRun = nil
+	b.compactMu.Unlock()
+	if run != nil {
+		run.cancel()
+	}
+}
 
 // NewSession starts a fresh conversation.
 func (b *Backend) NewSession() error {
@@ -926,6 +1015,13 @@ func (b *Backend) ReloadAuth() error {
 		reg.SetAuthStorage(store)
 	}
 
+	// A registry this backend did not receive from its caller carries every pi-go built-in:
+	// DeepSeek, OpenAI and Codex, Antigravity ACP, then Anthropic, Claude Subscription,
+	// Gemini, OpenRouter, Azure, GitHub Copilot and the presets.
+	if b.cfg.Registry == nil {
+		registerMissingBuiltins(reg)
+	}
+
 	modelsPath := filepath.Join(agentDir, "models.json")
 	currentCustom := readModelsJSONProviderIDs(modelsPath)
 	b.mu.Lock()
@@ -940,7 +1036,80 @@ func (b *Backend) ReloadAuth() error {
 	if err := reg.LoadModelsJSON(modelsPath); err != nil {
 		return err
 	}
+	b.syncCopilotModels(reg, modelsPath)
 	return nil
+}
+
+// registerMissingBuiltins installs the built-in drivers and providers reg lacks, in the
+// order of pi-go's default registry. pi-go's runtime registers them itself when it builds
+// the registry, so this only acts on one that predates a provider family.
+func registerMissingBuiltins(reg *ai.Registry) {
+	if _, ok := reg.Provider(ai.ProviderDeepSeek); !ok {
+		builtins.RegisterCore(reg)
+	}
+	if _, ok := reg.Provider(acp.ProviderID); !ok {
+		acp.Register(reg)
+	}
+	if _, ok := reg.Provider(ai.ProviderOpenRouter); !ok {
+		builtins.RegisterExtended(reg)
+	}
+}
+
+// builtinProviderIDs lists the providers pi-go ships, which models.json may override but
+// never owns.
+var builtinProviderIDs = sync.OnceValue(func() map[string]bool {
+	reg := ai.NewRegistry()
+	builtins.Register(reg)
+	ids := map[string]bool{acp.ProviderID: true}
+	for _, m := range reg.AllModels() {
+		ids[m.Provider] = true
+	}
+	return ids
+})
+
+// copilotSyncRetry is how long a failed model sync waits before the next attempt.
+const copilotSyncRetry = 2 * time.Minute
+
+// syncCopilotModels replaces the registry's stock GitHub Copilot models with the ones the
+// signed-in account may use. It runs once per registry and sign-in, in the background, and
+// reapplies models.json afterwards because the sync re-registers the provider.
+func (b *Backend) syncCopilotModels(reg *ai.Registry, modelsPath string) {
+	store := reg.AuthStorage()
+	if store == nil {
+		return
+	}
+	cred, ok := store.ReadType(copilot.ProviderID, ai.CredentialOAuth)
+	if !ok {
+		return
+	}
+	sum := sha256.Sum256([]byte(cred.Refresh + "\x00" + cred.AccountID))
+	mark := fmt.Sprintf("%p:%s", reg, hex.EncodeToString(sum[:8]))
+
+	b.mu.Lock()
+	if b.copilotSyncMark == mark || time.Now().Before(b.copilotSyncAfter) {
+		b.mu.Unlock()
+		return
+	}
+	b.copilotSyncMark = mark
+	b.mu.Unlock()
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := copilot.RefreshModels(ctx, reg); err != nil {
+			b.mu.Lock()
+			if b.copilotSyncMark == mark {
+				b.copilotSyncMark = ""
+				b.copilotSyncAfter = time.Now().Add(copilotSyncRetry)
+			}
+			b.mu.Unlock()
+			b.cfg.Logf("pigo: GitHub Copilot model sync: %v", err)
+			return
+		}
+		if err := reg.LoadModelsJSON(modelsPath); err != nil {
+			b.cfg.Logf("pigo: reloading models.json after the GitHub Copilot model sync: %v", err)
+		}
+	}()
 }
 
 // AvailableModels returns all models currently callable with configured auth
@@ -1017,12 +1186,8 @@ func (b *Backend) SetModel(model, thinking string) error {
 }
 
 func isBuiltinProviderID(id string) bool {
-	switch strings.ToLower(strings.TrimSpace(id)) {
-	case "deepseek", "openai", "openai-codex", "antigravity":
-		return true
-	default:
-		return false
-	}
+	id = strings.ToLower(strings.TrimSpace(id))
+	return ai.IsReservedProviderID(id) || builtinProviderIDs()[id]
 }
 
 func readModelsJSONProviderIDs(path string) map[string]bool {
@@ -1478,7 +1643,23 @@ func (b *Backend) Compact(customInstructions string) error {
 		return fmt.Errorf("agent runtime is not started")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
+	run := &compactHandle{cancel: cancel}
+	b.compactMu.Lock()
+	prev := b.compactRun
+	b.compactRun = run
+	b.compactMu.Unlock()
+	if prev != nil {
+		// A newer Compact supersedes an older one still waiting on the model.
+		prev.cancel()
+	}
+	defer func() {
+		b.compactMu.Lock()
+		if b.compactRun == run {
+			b.compactRun = nil
+		}
+		b.compactMu.Unlock()
+		cancel()
+	}()
 	_, err := rt.Compact(ctx, customInstructions)
 	b.invalidateStats()
 	return err
@@ -2156,6 +2337,7 @@ func stripInternalDirectives(txt string) string {
 
 // Close shuts down the in-process runtime and stops event forwarding.
 func (b *Backend) Close() error {
+	b.cancelCompaction()
 	b.mu.Lock()
 	unsub := b.unsubRT
 	b.unsubRT = nil

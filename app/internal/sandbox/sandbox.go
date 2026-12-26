@@ -83,20 +83,17 @@ func ClassifyToolCallWithRoots(mode Mode, workspaceRoot string, mountedRoots []s
 	tool := strings.ToLower(strings.TrimSpace(toolName))
 
 	switch tool {
-	case "read", "read_file", "view_file", "list_dir", "glob", "grep", "search":
+	case "read", "read_file", "view_file", "list_dir", "glob", "grep", "search", "ls", "find":
 		return classifyReadTool(m, workspaceRoot, roots, input)
 	case "write", "write_file", "edit", "edit_file", "patch", "replace_file_content", "multi_edit":
 		return classifyWriteTool(m, workspaceRoot, roots, input)
-	case "bash", "shell", "exec", "run_command", "terminal":
+	case "bash", "shell", "exec", "run_command", "terminal", "bg_proc_start":
+		// bg_proc_start runs its "command" through a shell exactly like bash,
+		// so it gets the same deny/ask/allow treatment in every mode.
 		cmd := extractString(input, "command", "cmd", "script")
 		return classifyBashCommand(m, workspaceRoot, roots, cmd)
 	default:
-		switch m {
-		case ModeFull:
-			return allow(RiskMedium, fmt.Sprintf("full mode allows tool %q", toolName))
-		default:
-			return ask(RiskMedium, fmt.Sprintf("unclassified tool %q requires confirmation in %s mode", toolName, m))
-		}
+		return classifyNonBuiltinTool(m, toolName, input)
 	}
 }
 

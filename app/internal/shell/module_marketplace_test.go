@@ -30,8 +30,12 @@ func openTestHub(t *testing.T) hubTest {
 	t.Helper()
 	e, ct := newConsoleViewsTestEnv(t)
 	t.Cleanup(func() { theme.SetSkin(theme.SkinPaper); moduleHubs.Delete(e.s) })
-	e.s.openExtensionsTab("modules")
+	e.s.openExtensionsTab("modules") // now 设置 → 开发者, below its other cards
+	ct.Resize(consoleDefaultW, 2600)
 	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "developer" {
+		t.Fatalf("modules opened %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
 	h := hubTest{t, ct, e.s}
 	h.expect("重新扫描 modules/", "已安装 (", "前往商店")
 	return h
@@ -135,7 +139,7 @@ func TestModuleMarketplaceInstallUpdateAndUninstall(t *testing.T) {
 	h.click("授予LLM")
 	h.click("确认安装")
 	h.waitFor("重新扫描 modules/")
-	h.Resize(consoleDefaultW, 1800)
+	h.Resize(consoleDefaultW, 3200)
 	settle(h.Tester)
 	h.expect("田野笔记", "notes · RO", "立即可用")
 	if m, ok := s.moduleRegistry().Lookup("field-notes"); !ok || m.SourceKind != modules.SourceMarketplace {
@@ -215,7 +219,7 @@ func TestModuleLocalImport(t *testing.T) {
 			h.click("授予项目读取")
 			h.click("导入并安装")
 			h.waitFor("重新扫描 modules/")
-			h.Resize(consoleDefaultW, 1800)
+			h.Resize(consoleDefaultW, 3200)
 			settle(h.Tester)
 			h.expect("notes · RO", "田野笔记")
 			want := modules.SourceLocalZip

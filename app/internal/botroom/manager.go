@@ -13,12 +13,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"agentlite/internal/botcoord"
 	"agentlite/internal/botroster"
 )
 
-var mentionTokenRe = regexp.MustCompile(`[@＠]([\p{L}\p{N}_-]+)`)
+// mentionTokenAtRe matches one @handle token starting exactly at a marker.
+// It is the fallback when no member label is a prefix of the text after the
+// marker (e.g. a handle the roster normalizes differently).
+var mentionTokenAtRe = regexp.MustCompile(`^[@＠]([\p{L}\p{N}_-]+)`)
 
 type groupsDisk struct {
 	Groups []GroupProfile `json:"groups"`
@@ -442,27 +447,131 @@ func (m *Manager) DissolveGroup(groupID string) error {
 	return err
 }
 
-// extractRoomMentions matches @handle / @Name tokens against active members of g.
-func (m *Manager) extractRoomMentions(g *GroupProfile, text string) []string {
-	matches := mentionTokenRe.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	var out []string
-	seen := map[string]bool{}
-	for _, sm := range matches {
-		if len(sm) < 2 {
-			continue
-		}
-		tok := sm[1]
-		bp, ok := m.roster.Get(tok, false)
+// mentionCandidate is one label (name, handle or ID) a member answers to.
+type mentionCandidate struct {
+	label string
+	botID string
+	runes int
+}
+
+// roomMentionCandidates lists every label of g's active, mentionable members,
+// longest first, so "@磐石二号" prefers 磐石二号 over 磐石 (PM-454).
+func (m *Manager) roomMentionCandidates(g *GroupProfile) []mentionCandidate {
+	var cands []mentionCandidate
+	for _, mid := range g.MemberIDs {
+		bp, ok := m.roster.Get(mid, false)
 		if !ok || bp.Stopped {
 			continue
 		}
-		if slices.Contains(g.MemberIDs, bp.ID) && !seen[bp.ID] {
-			seen[bp.ID] = true
-			out = append(out, bp.ID)
+		seen := map[string]bool{}
+		for _, label := range []string{bp.Name, bp.Handle, bp.ID} {
+			label = strings.TrimSpace(strings.TrimLeft(label, "@＠"))
+			key := strings.ToLower(label)
+			if label == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			cands = append(cands, mentionCandidate{label: label, botID: bp.ID, runes: utf8.RuneCountInString(label)})
 		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].runes != cands[j].runes {
+			return cands[i].runes > cands[j].runes
+		}
+		return cands[i].label < cands[j].label
+	})
+	return cands
+}
+
+// foldPrefixLen reports whether s starts with prefix under Unicode simple case
+// folding, and how many bytes of s the prefix covers.
+func foldPrefixLen(s, prefix string) (int, bool) {
+	i := 0
+	for _, pr := range prefix {
+		if i >= len(s) {
+			return 0, false
+		}
+		sr, size := utf8.DecodeRuneInString(s[i:])
+		if sr != pr && !equalFoldRune(sr, pr) {
+			return 0, false
+		}
+		i += size
+	}
+	return i, true
+}
+
+func equalFoldRune(a, b rune) bool {
+	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
+		if r == b {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIWordRune(r rune) bool {
+	return r < utf8.RuneSelf && (r == '_' || r == '-' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z'))
+}
+
+// mentionBoundaryOK rejects a label match that cuts an ASCII word in half
+// ("@fe" must not match inside "@feature"). CJK text needs no separator, so
+// "@磐石你看下" still resolves to 磐石.
+func mentionBoundaryOK(label, after string) bool {
+	if after == "" {
+		return true
+	}
+	next, _ := utf8.DecodeRuneInString(after)
+	last, _ := utf8.DecodeLastRuneInString(label)
+	return !(isASCIIWordRune(last) && isASCIIWordRune(next))
+}
+
+// extractRoomMentions resolves @Name / @handle mentions against active members
+// of g. At each marker the longest member label that prefixes the following
+// text wins, so a mention needs no trailing space or punctuation (PM-454).
+func (m *Manager) extractRoomMentions(g *GroupProfile, text string) []string {
+	if !strings.ContainsAny(text, "@＠") {
+		return nil
+	}
+	cands := m.roomMentionCandidates(g)
+	var out []string
+	seen := map[string]bool{}
+	add := func(botID string) {
+		if !seen[botID] {
+			seen[botID] = true
+			out = append(out, botID)
+		}
+	}
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r != '@' && r != '＠' {
+			i += size
+			continue
+		}
+		rest := text[i+size:]
+		matched := false
+		for _, c := range cands {
+			n, ok := foldPrefixLen(rest, c.label)
+			if !ok || !mentionBoundaryOK(c.label, rest[n:]) {
+				continue
+			}
+			add(c.botID)
+			i += size + n
+			matched = true
+			break
+		}
+		if matched {
+			continue
+		}
+		loc := mentionTokenAtRe.FindStringSubmatchIndex(text[i:])
+		if loc == nil {
+			i += size
+			continue
+		}
+		tok := text[i+loc[2] : i+loc[3]]
+		if bp, ok := m.roster.Get(tok, false); ok && !bp.Stopped && slices.Contains(g.MemberIDs, bp.ID) {
+			add(bp.ID)
+		}
+		i += loc[1]
 	}
 	return out
 }

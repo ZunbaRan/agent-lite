@@ -475,13 +475,16 @@ func TestHubDedupNoticeAutoClearWorkbenchManagePanelTitleAndFeishuReply(t *testi
 	e := newEnv(t)
 	e.s.ShowConsole("test")
 
-	// 1. Hub Popover has unified "任务" (not duplicate "定时任务") and "扩展"
+	// 1. Hub Popover has unified "任务" (not duplicate "定时任务"); "扩展" moved into Settings
 	e.s.console.hubMenuOpen = true
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, consoleDefaultH)
 	settle(ct)
 	hubTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(hubTxt, "任务") || !strings.Contains(hubTxt, "扩展") {
-		t.Fatalf("Hub popover missing unified 任务 / 扩展: %s", hubTxt)
+	if !strings.Contains(hubTxt, "任务") {
+		t.Fatalf("Hub popover missing unified 任务: %s", hubTxt)
+	}
+	if _, ok := ct.Find("扩展"); ok {
+		t.Fatalf("Hub popover must not list the retired 扩展 view: %s", hubTxt)
 	}
 	if strings.Contains(hubTxt, "定时任务") {
 		t.Fatalf("Hub popover must not contain legacy 定时任务 entry: %s", hubTxt)

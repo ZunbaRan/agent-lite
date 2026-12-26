@@ -1,12 +1,16 @@
 package project
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 
 	"agentlite/internal/memory"
 )
@@ -30,13 +34,38 @@ var (
 	_ memory.ProjectOriginOverlay = (*MemberOverlay)(nil)
 	_ memory.ProjectBackend       = (*MemberOverlay)(nil)
 	_ memory.WikiFiles            = (*MemberOverlay)(nil)
+	_ WorkLog                     = (*MemberOverlay)(nil)
 )
 
 // NewMemberOverlay returns the overlay of member uid for their store mem.
 // actor returns the member as they are now, or an error once the account may
 // not act any more.
 func NewMemberOverlay(shared *Shared, mem *memory.Store, uid, serverID string, actor func() (Actor, error)) *MemberOverlay {
-	return &MemberOverlay{Store: mem, shared: shared, uid: uid, serverID: serverID, actor: actor}
+	o := &MemberOverlay{Store: mem, shared: shared, uid: uid, serverID: serverID, actor: actor}
+	if mem != nil {
+		key := weak.Make(mem)
+		memberOverlays.Store(key, weak.Make(o))
+		goruntime.AddCleanup(mem, func(key weak.Pointer[memory.Store]) { memberOverlays.Delete(key) }, key)
+	}
+	return o
+}
+
+// memberOverlays finds the overlay of a member's store. A memory.Store does
+// not show its overlay, and the claim board and memory log are not part of
+// the store's own interface. Both sides are weak, so an unloaded tenant is
+// collected as before.
+var memberOverlays sync.Map // weak.Pointer[memory.Store] → weak.Pointer[MemberOverlay]
+
+// MemberOverlayOf returns the overlay made for mem, or nil: on every device,
+// and for every store outside the team server.
+func MemberOverlayOf(mem *memory.Store) *MemberOverlay {
+	if mem == nil {
+		return nil
+	}
+	if v, ok := memberOverlays.Load(weak.Make(mem)); ok {
+		return v.(weak.Pointer[MemberOverlay]).Value()
+	}
+	return nil
 }
 
 // ---------- memory.ProjectOverlay ----------
@@ -336,4 +365,63 @@ func (o *MemberOverlay) RemoveWikiFile(slug, rel string) error {
 	rel = "wiki/" + rel
 	_, err = o.shared.DeleteFile(a, slug, rel, o.sha(slug, rel))
 	return err
+}
+
+// ---------- WorkLog ----------
+
+func (o *MemberOverlay) WorkItems(_ context.Context, id string) ([]WorkItem, error) {
+	a, err := o.actor()
+	if err != nil {
+		return nil, err
+	}
+	return o.shared.ListWorkItems(a, id)
+}
+
+func (o *MemberOverlay) UpsertWorkItem(_ context.Context, id string, in WorkItemInput) (WorkItem, error) {
+	a, err := o.actor()
+	if err != nil {
+		return WorkItem{}, err
+	}
+	return o.shared.UpsertWorkItem(a, id, in)
+}
+
+func (o *MemberOverlay) ClaimWorkItem(_ context.Context, id string, req WorkClaimRequest) (ClaimResult, error) {
+	a, err := o.actor()
+	if err != nil {
+		return ClaimResult{}, err
+	}
+	return o.shared.ClaimOrCreateWorkItem(a, id, req.WorkItemInput, req.ThreadID, req.Lease())
+}
+
+func (o *MemberOverlay) ReleaseWorkItem(_ context.Context, id, itemID string, req WorkReleaseRequest) (WorkItem, error) {
+	a, err := o.actor()
+	if err != nil {
+		return WorkItem{}, err
+	}
+	return o.shared.ReleaseWorkItem(a, id, itemID, req.ThreadID, req.NextStatus)
+}
+
+func (o *MemberOverlay) MemoryLog(_ context.Context, id string, afterSeq uint64) (MemoryLogResponse, error) {
+	a, err := o.actor()
+	if err != nil {
+		return MemoryLogResponse{}, err
+	}
+	entries, c, err := o.shared.ListMemoryEntries(a, id, afterSeq)
+	return MemoryLogResponse{Entries: entries, Compaction: c}, err
+}
+
+func (o *MemberOverlay) AppendMemory(_ context.Context, id string, in MemoryEntryInput) (MemoryEntry, error) {
+	a, err := o.actor()
+	if err != nil {
+		return MemoryEntry{}, err
+	}
+	return o.shared.AppendMemoryEntry(a, id, in)
+}
+
+func (o *MemberOverlay) CompactMemory(_ context.Context, id string, req MemoryCompactRequest) error {
+	a, err := o.actor()
+	if err != nil {
+		return err
+	}
+	return o.shared.CompactMemoryThrough(a, id, req.ThroughSeq, req.Summary)
 }

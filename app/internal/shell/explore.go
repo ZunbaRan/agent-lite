@@ -1541,7 +1541,7 @@ func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
 	var out []exploreActionItem
 	switch tab {
 	case 7: // Settings
-		for _, sh := range s.consoleSettingCatalog() {
+		for _, sh := range s.consoleSettingSearchCatalog() {
 			sh := sh
 			out = append(out, exploreActionItem{
 				key:      "setting:" + sh.ID,

@@ -151,3 +151,34 @@ func TestSoftDarkAndCodeBlockTokens(t *testing.T) {
 		t.Errorf("Dark CodeBlockBg luminance should sit strictly between Surface and SurfaceContainer")
 	}
 }
+
+// A row's hover is a neutral wash on every seed, skin and host: an accent
+// seed must never tint what the pointer passes over.
+func TestResolveRowHoverIsNeverChromatic(t *testing.T) {
+	for _, skin := range Skins {
+		for _, seed := range SeedNames {
+			for _, host := range []Host{HostBoard, HostCard, HostLite} {
+				lk := Resolve(LookCtx{Host: host, Width: 500, Seed: seed, Skin: skin})
+				c := lk.RowHover
+				if spread := int(max(c.R, c.G, c.B)) - int(min(c.R, c.G, c.B)); spread > 24 {
+					t.Errorf("skin=%s seed=%s host=%d RowHover %+v is chromatic (channel spread %d > 24)", skin, seed, host, c, spread)
+				}
+			}
+		}
+	}
+	// The guard itself: greys pass, hues do not, and a hue comes back as
+	// the skin's neutral wash (6% ink on light, 9% on dark).
+	if Chromatic(style.Hex("#808080")) || Chromatic(style.Hex("#E7E9F0")) {
+		t.Errorf("near-grey fills must pass the chromatic guard")
+	}
+	if !Chromatic(style.Hex("#E85D4A")) {
+		t.Errorf("a tomato fill must trip the chromatic guard")
+	}
+	light, dark := neutralHoverFor(style.Hex("#E85D4A"), SkinPaper), neutralHoverFor(style.Hex("#E85D4A"), SkinDark)
+	if light != style.Hex("#1A1C21").Alpha(0.06) || dark != style.Hex("#F2F3F7").Alpha(0.09) {
+		t.Errorf("neutral hover = %+v light / %+v dark, want 6%% ink and 9%% paper", light, dark)
+	}
+	if kept := neutralHoverFor(style.Hex("#E7E9F0"), SkinPaper); kept != style.Hex("#E7E9F0") {
+		t.Errorf("a neutral hover must be kept as given, got %+v", kept)
+	}
+}

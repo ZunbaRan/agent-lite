@@ -2,6 +2,7 @@ package lanhub
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"agentlite/internal/originguard"
 )
 
 const (
@@ -427,11 +430,17 @@ func (h *Hub) Close() error {
 // Handler returns the Hub's HTTP/WebSocket handler so callers can mount it on a shared server.
 func (h *Hub) Handler() http.Handler { return h.httpHandler() }
 
+// httpHandler serves the shared LAN listener. It sits behind originguard
+// (local Host only, same-origin browsers only), so no wildcard CORS: the only
+// Origin echoed back is one the guard already accepted as this listener's own.
 func (h *Hub) httpHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-AgentLite-Actor-Kind, X-AgentLite-Actor-Name")
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-AgentLite-Actor-Kind, X-AgentLite-Actor-Name")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -441,7 +450,7 @@ func (h *Hub) httpHandler() http.Handler {
 			return
 		}
 		if p == "rooms" && r.Method == http.MethodGet {
-			writeJSON(w, http.StatusOK, map[string]any{"rooms": h.ListRooms(r.URL.Query().Get("module"))})
+			writeJSON(w, http.StatusOK, map[string]any{"rooms": h.listRoomsFor(r, r.URL.Query().Get("module"))})
 			return
 		}
 		// /rooms/<roomID>/info | /rooms/<roomID>/ws
@@ -455,7 +464,7 @@ func (h *Hub) httpHandler() http.Handler {
 				}
 				switch parts[1] {
 				case "info":
-					writeJSON(w, http.StatusOK, rm.Summary())
+					writeJSON(w, http.StatusOK, rm.summaryFor(r))
 					return
 				case "ws":
 					rm.ServeWS(w, r, "")
@@ -465,6 +474,93 @@ func (h *Hub) httpHandler() http.Handler {
 		}
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
 	})
+	return originguard.Middleware(originguard.Config{}, inner)
+}
+
+// listRoomsFor is ListRooms as an HTTP caller may see it: share tokens (and
+// the tokenized WSURL / InviteURL) appear only for rooms the caller is
+// authorized for.
+func (h *Hub) listRoomsFor(req *http.Request, moduleFilter string) []RoomSummary {
+	h.mu.RLock()
+	rooms := make([]*Room, 0, len(h.rooms))
+	for _, rm := range h.rooms {
+		if moduleFilter == "" || rm.spec.ModuleID == moduleFilter {
+			rooms = append(rooms, rm)
+		}
+	}
+	h.mu.RUnlock()
+	out := make([]RoomSummary, 0, len(rooms))
+	for _, rm := range rooms {
+		out = append(out, rm.summaryFor(req))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RoomID < out[j].RoomID })
+	return out
+}
+
+// summaryFor returns Summary() with the share token kept only when req is
+// authorized for this room (see requestAuthorized); otherwise the token is
+// stripped from WSURL and InviteURL.
+func (r *Room) summaryFor(req *http.Request) RoomSummary {
+	sum := r.Summary()
+	if r.requestAuthorized(req) {
+		return sum
+	}
+	sum.WSURL = stripTokenParam(sum.WSURL)
+	sum.InviteURL = stripTokenParam(sum.InviteURL)
+	return sum
+}
+
+// requestAuthorized reports whether an HTTP caller may learn this room's
+// share token: it comes from this machine (loopback peer address; browsers
+// there are held back by originguard) or it already presents the token, as
+// ?token= or "Authorization: Bearer <token>".
+func (r *Room) requestAuthorized(req *http.Request) bool {
+	if req == nil {
+		return false
+	}
+	if originguard.IsLoopbackRemote(req) {
+		return true
+	}
+	return r.tokenMatches(presentedRoomToken(req))
+}
+
+// tokenMatches compares a presented token with the room's share token in
+// constant time. Empty tokens never match.
+func (r *Room) tokenMatches(tok string) bool {
+	if tok == "" || r.shareToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(tok), []byte(r.shareToken)) == 1
+}
+
+func presentedRoomToken(req *http.Request) string {
+	if tok := strings.TrimSpace(req.URL.Query().Get("token")); tok != "" {
+		return tok
+	}
+	auth := strings.TrimSpace(req.Header.Get("Authorization"))
+	if len(auth) > len("Bearer ") && strings.EqualFold(auth[:len("Bearer ")], "Bearer ") {
+		return strings.TrimSpace(auth[len("Bearer "):])
+	}
+	return ""
+}
+
+// stripTokenParam removes the token query parameter from a room URL. A URL
+// that does not parse is dropped entirely rather than leaked.
+func stripTokenParam(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	if !q.Has("token") {
+		return raw
+	}
+	q.Del("token")
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -574,7 +670,8 @@ func (r *Room) cursorsLocked() []CursorState {
 
 // ServeWS upgrades an incoming HTTP connection into a live Room participant session.
 // If `verifiedRole` is non-empty (e.g. pre-authenticated by oabridge owner/guest cookie),
-// token validation is skipped and `verifiedRole` is used directly.
+// token validation is skipped and `verifiedRole` is used directly. Otherwise the
+// request must carry the room's share token (?token=), compared in constant time.
 func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole string) {
 	q := req.URL.Query()
 	var who Participant
@@ -587,9 +684,10 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 		verifiedRole = roomRole(who.Role)
 	}
 	if verifiedRole == "" {
-		tok := strings.TrimSpace(q.Get("token"))
-		if tok != "" && tok != r.shareToken {
-			http.Error(w, "invalid room token", http.StatusForbidden)
+		// Nobody vouched for this connection, so it must present the room's
+		// share token. A missing token is refused, not let in as DefaultRole.
+		if !r.tokenMatches(strings.TrimSpace(q.Get("token"))) {
+			http.Error(w, "invalid or missing room token", http.StatusForbidden)
 			return
 		}
 	}

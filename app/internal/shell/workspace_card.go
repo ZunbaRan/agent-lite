@@ -526,15 +526,23 @@ func (f *fragment) workspaceSessionsTab() {
 								s.promoteSideChatToMemory(r.ID)
 							})
 
+							// Risky worktree sessions arm on the first click and delete on
+							// the second (requestDeleteSideChat); others delete at once.
+							delBg := style.Transparent
+							delTip := s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")
+							if s.isSideDeleteArmed(r.ID) {
+								delBg = theme.TomatoD.Alpha(0.16)
+								delTip = s.tr("worktree 有未保存的工作，再次点击确认删除", "Worktree has unsaved work; click again to confirm delete")
+							}
 							ui.Box().Key("ws-del-"+r.ID).Style(
 								style.Width(24), style.Height(24), style.Radius(12),
-								style.Hover(style.Background(theme.Elevated)),
+								style.Background(delBg), style.Hover(style.Background(theme.Elevated)),
 								style.Cursor(style.CursorPointer), style.NoShrink(true),
 							).Role(ui.RoleButton).
-								Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(s.tr("删除此旁聊（保留已沉淀记忆）", "Delete side chat (keeps saved memory)")).Children(func() {
+								Label(s.tr("删除旁聊", "Delete side chat")).Tooltip(delTip).Children(func() {
 								ui.Icon(iconTrash).Style(style.FontSize(12), style.TextColor(theme.TomatoD), style.Margin(style.AutoMargin))
 							}).OnClick(func() {
-								s.deleteSideChat(r.ID)
+								s.requestDeleteSideChat(r.ID, false)
 							})
 						})
 					})

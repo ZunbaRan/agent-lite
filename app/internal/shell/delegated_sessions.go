@@ -102,6 +102,32 @@ func (s *Shell) CheckDelegationPolicyForSession(sessionID, toolName string, inpu
 			action = strings.ToLower(strings.TrimSpace(a))
 		}
 	}
+	if base == "project_thread" {
+		if sessionID == "" {
+			sessionID = mainSessionID
+		}
+		if input != nil {
+			if cur, _ := input["caller_session_id"].(string); strings.TrimSpace(cur) == "" {
+				input["caller_session_id"] = sessionID
+			}
+		}
+		if action == "spawn" || action == "create" {
+			var callerRel string
+			var nestedAllowed bool
+			s.runOnUI(func() {
+				if r := s.sessionByID(sessionID); r != nil {
+					callerRel = r.RelationKind
+				}
+				if s.settings != nil {
+					nestedAllowed = s.settings.get().NestedDelegation
+				}
+			})
+			if callerRel == RelProjectThread && !nestedAllowed {
+				return true, "Project sub-threads cannot spawn nested sub-threads unless nested delegation is enabled; complete the task directly or report back to the Project Coordinator."
+			}
+		}
+		return false, ""
+	}
 	isCreate := base == "create_chat_session" || (base == "chat_session" && (action == "create" || action == "spawn"))
 	isSend := base == "send_message_to_chat_session" || (base == "chat_session" && (action == "send" || action == "message"))
 	if !isCreate && !isSend {
@@ -712,12 +738,28 @@ func (s *Shell) StopChatSession(ctx context.Context, sessionID string) (mcpserve
 	return info, nil
 }
 
+// delegatedTurnStatus is the 执行结果 line of a [监督回调]. errText is the
+// error the child's turn reported (see takeTurnError); a turn that reported
+// one is never "成功完成", even when it was also cut short.
+func delegatedTurnStatus(aborted bool, errText string) string {
+	switch {
+	case strings.TrimSpace(errText) != "":
+		return "执行出错: " + oneLine(errText, 120)
+	case aborted:
+		return "已中止"
+	default:
+		return "成功完成"
+	}
+}
+
 // onDelegatedTurnFinishedLocked must be called on the UI thread whenever a
-// session finishes a turn (TurnDone or Error). It notifies WaitChatSessions
+// session finishes a turn (at TurnDone, with the error the turn reported, or
+// when dispatching the turn failed). It notifies WaitChatSessions
 // waiters, marks unread if backgrounded, and fires a [监督回调] wakeup into the
 // parent session when CallbackMode == "supervise".
 func (s *Shell) onDelegatedTurnFinishedLocked(sessID string, aborted bool, errText string) {
 	s.broadcastDelegatedChange()
+	s.onClaudeProjectTurnFinishedLocked(sessID, aborted, errText)
 
 	rec := s.sessionByID(sessID)
 	if rec == nil || rec.RelationKind != "delegated" {
@@ -739,12 +781,7 @@ func (s *Shell) onDelegatedTurnFinishedLocked(sessID string, aborted bool, errTe
 		return
 	}
 
-	statusStr := "成功完成"
-	if errText != "" {
-		statusStr = "执行出错: " + oneLine(errText, 120)
-	} else if aborted {
-		statusStr = "已中止"
-	}
+	statusStr := delegatedTurnStatus(aborted, errText)
 
 	excerpt := ""
 	msgs := s.sessionMsgsLocked(sessID)

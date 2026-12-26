@@ -256,7 +256,7 @@ func (s *Shell) sendGreetingWithContext(text, origin string, alreadyAddedUserBub
 		s.onMain(func() {
 			s.pro.pendingGreeting = false
 		})
-		if err := targetBackend.Prompt(ctxPrefix + greetBlock + text); err != nil {
+		if err := s.promptSessionBackend(targetBackend, activeSessID, ctxPrefix+greetBlock+text); err != nil {
 			s.returnSnapshotSeed(activeSessID, ctxPrefix)
 			retryText := text
 			s.onMain(func() {
@@ -479,7 +479,7 @@ func (s *Shell) sendProactive(dec agent.ProactiveDecision) {
 	s.invalidate()
 	targetBackend := s.backendForSession(activeSessID)
 	go func() {
-		if err := targetBackend.Prompt(ctxBlock + langPrefix + scopePrefix + directive); err != nil {
+		if err := s.promptSessionBackend(targetBackend, activeSessID, ctxBlock+langPrefix+scopePrefix+directive); err != nil {
 			s.onMain(func() {
 				if s.sess.activeID == activeSessID {
 					s.pro.activeTurn = false

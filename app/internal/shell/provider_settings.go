@@ -13,6 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"pi-go/pkg/ai"
+
 	"agentlite/internal/theme"
 )
 
@@ -82,6 +84,9 @@ var providerProtocolOptions = []providerProtocolOption{
 	{ID: "openai-responses", ShortLabel: "OpenAI Responses", FullLabel: "OpenAI Responses", EndpointPh: "https://api.openai.com/v1"},
 	{ID: "anthropic-messages", ShortLabel: "Anthropic", FullLabel: "Anthropic Messages", EndpointPh: "https://api.anthropic.com"},
 	{ID: "google-generative-ai", ShortLabel: "Google Gemini", FullLabel: "Google Gemini", EndpointPh: "https://generativelanguage.googleapis.com/v1beta"},
+	{ID: "openrouter", ShortLabel: "OpenRouter", FullLabel: "OpenRouter", EndpointPh: "https://openrouter.ai/api/v1"},
+	{ID: "azure-openai", ShortLabel: "Azure Chat", FullLabel: "Azure OpenAI Chat Completions", EndpointPh: "https://<resource>.openai.azure.com"},
+	{ID: "azure-openai-responses", ShortLabel: "Azure Responses", FullLabel: "Azure OpenAI Responses", EndpointPh: "https://<resource>.openai.azure.com"},
 }
 
 var deepSeekBuiltinModels = []string{"deepseek-v4-flash", "deepseek-v4-pro"}
@@ -96,7 +101,15 @@ type providerUIState struct {
 	//   "custom:<id>"      -> edit existing Custom API
 	//   "openai-auth"      -> OpenAI / ChatGPT OAuth page
 	//   "antigravity-acp"  -> Antigravity ACP Google Auth page
+	//   "claude-subscription" -> Claude Pro/Max OAuth page
+	//   "github-copilot"   -> GitHub Copilot device sign-in page
+	//   "apikey:<id>"      -> Anthropic / Google Gemini / OpenRouter API key page
+	//   "network-proxy"    -> network proxy page
 	page string
+
+	// busy holds the keys of the bridge calls in flight (see providerAsync). Like the rest
+	// of this struct it is touched on the main thread only.
+	busy map[string]bool
 
 	// DeepSeek secondary page transient state
 	dsKeyDraft   string
@@ -144,6 +157,35 @@ type providerUIState struct {
 	acpArgsDraft       string
 	acpAdvancedSynced  bool
 
+	// Claude Subscription transient UI state
+	claudeChallenge  *AuthChallenge
+	claudeCodeDraft  string
+	claudeNotice     string
+	claudeError      string
+	claudeConfirmOut bool
+
+	// GitHub Copilot transient UI state
+	copilotChallenge  *AuthChallenge
+	copilotNotice     string
+	copilotError      string
+	copilotConfirmOut bool
+
+	// First-party API key pages, by provider ID
+	akDraftAnthropic  string
+	akDraftGoogle     string
+	akDraftOpenRouter string
+	akShow            map[string]bool
+	akNotice          map[string]string
+	akError           map[string]string
+	orCatalog         []string // the OpenRouter catalog, once synced
+
+	// Network proxy page
+	proxyMode        string // "system" | "custom" | "direct"
+	proxyURLDraft    string
+	proxyBypassDraft string
+	proxyNotice      string
+	proxyError       string
+
 	bridge ProviderAuthBridge
 }
 
@@ -160,6 +202,11 @@ func providerUI(s *Shell) *providerUIState {
 		st = &providerUIState{
 			draftProtocol: "openai-completions",
 			acpChallenges: map[string]*AuthChallenge{},
+			busy:          map[string]bool{},
+			akShow:        map[string]bool{},
+			akNotice:      map[string]string{},
+			akError:       map[string]string{},
+			proxyMode:     "system",
 		}
 		providerUIMap[s] = st
 	}
@@ -257,7 +304,7 @@ func (s *Shell) openCustomProviderDraft(existing *CustomProviderConfig) {
 	p.draftKeyCleared = false
 	p.draftNewModelRsn = false
 	s.setStr("prov:custom:newmodel", &p.draftNewModelID, "")
-	s.setStr("prov:custom:newctx", &p.draftNewModelCtx, "128")
+	s.setStr("prov:custom:newctx", &p.draftNewModelCtx, "")
 
 	if existing == nil {
 		p.page = "custom:new"
@@ -299,9 +346,19 @@ func (s *Shell) providersSummarySubtitle(st Settings) string {
 			break
 		}
 	}
+	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
+		if oa.State == "connected" {
+			connected++
+		}
+	}
+	for _, spec := range builtinKeySpecs {
+		if normalizeAPIKeys(spec.get(st)) != "" {
+			connected++
+		}
+	}
 	customN := len(st.CustomProviders)
 	return fmt.Sprintf(
-		s.tr("%d 个已就绪 · %d 个自定义 API（支持 OpenAI Auth / Antigravity ACP Google Auth）", "%d connected · %d custom APIs (OpenAI Auth / Antigravity ACP Google Auth)"),
+		s.tr("%d 个已就绪 · %d 个自定义 API（OpenAI / Claude 订阅 / GitHub Copilot / Antigravity / API Key）", "%d connected · %d custom APIs (OpenAI / Claude Subscription / GitHub Copilot / Antigravity / API keys)"),
 		connected+customN, customN,
 	)
 }
@@ -315,7 +372,7 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 		st = s.settings.get()
 	}
 
-	s.renderSettingCardChrome("providers", "c-set-providers", host, func() {
+	detail := func() {
 		switch {
 		case p.page == "deepseek":
 			s.renderDeepSeekProviderView(st, p)
@@ -326,35 +383,73 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 		case p.page == "antigravity-acp":
 			s.renderAntigravityACPView(st, p)
 		default:
-			s.renderProvidersOverview(st, p, host)
+			if !s.renderProviderExtraPage(st, p) {
+				s.renderProvidersOverview(st, p, host)
+			}
 		}
+	}
+	if !inSettingsKit() || host != HostBoard {
+		s.renderSettingCardChrome("providers", "c-set-providers", host, detail)
+		return
+	}
+	// Settings → 模型: Alma's split. A 208px list card of every provider
+	// beside the selected provider's detail card; with none selected the
+	// detail card says what the list is for.
+	ui.Row().Key("c-set-providers").Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(sgCardGap)).Children(func() {
+		ui.Column().Key("prov-split-list").Style(
+			sgCardBoxStyle(false), style.Width(sgProvListW), style.NoShrink(true), style.Padding(6), style.Gap(1),
+		).Children(func() {
+			provListCompact = true
+			defer func() { provListCompact = false }()
+			withContainerDepth(1, func() { s.renderProvidersOverview(st, p, host) })
+		})
+		ui.Column().Key("prov-split-detail").Style(
+			sgCardBoxStyle(s.isSettingHighlighted("providers") || s.isSettingHighlighted("api-key")),
+			style.Grow(1), style.MinWidth(0), style.Padding(sgCardPadY, sgCardPadX), style.Gap(sgStackY),
+		).Children(func() {
+			withContainerDepth(1, func() {
+				if p.page != "" {
+					detail()
+					return
+				}
+				ui.Row().Style(style.Align(style.Center), style.Gap(sgRowGapX)).Children(func() {
+					sgRowText(s.tr("模型服务商与认证", "Model Providers & Auth"),
+						s.tr("管理 API 密钥、订阅登录（OpenAI / Claude / GitHub Copilot / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Claude / GitHub Copilot / Antigravity), Custom APIs and the network proxy."))
+					s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
+						s.openCustomProviderDraft(nil)
+					})
+				})
+				sgRuleLine()
+				ui.Text(s.tr("从左侧选择一个服务商，查看或修改它的密钥、登录状态与模型。", "Pick a provider on the left to see or change its key, sign-in and models.")).
+					Style(style.FontSize(sgTextDesc), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+			})
+		})
 	})
 }
+
+// sgProvListW is the provider list card's width in the 模型 page's split.
+const sgProvListW = 208
+
+// provListCompact is on while renderProvidersOverview draws the split's
+// narrow list card: rows are one line (monogram, name, a status dot) and
+// the overview's own heading is left to the detail card.
+var provListCompact bool
 
 // ==================== 1. PROVIDERS OVERVIEW LIST ====================
 
 func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host SurfaceHost) {
 	lk := curLook()
+	compact := provListCompact
 
-	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			if host != HostFloatingCard {
-				ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
-			}
-			ui.Text(s.tr("管理自定义 API、OpenAI OAuth 与 Antigravity ACP Google 账号认证。", "Manage Custom APIs, OpenAI Auth, and Antigravity ACP Google Auth.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
-		})
-		s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
-			s.openCustomProviderDraft(nil)
-		})
-	})
-
-	type provRowSpec struct {
-		key, monogram, title, subtitle, badgeText string
-		badgeBg, badgeFg                          style.Color
-		extraMeta                                 string
-		onClick                                   func()
+	if !compact {
+		s.renderProvidersOverviewHead(host)
 	}
+
 	renderProvRow := func(r provRowSpec) {
+		if compact {
+			s.renderProviderCompactRow(r, p)
+			return
+		}
 		s.consoleRow(r.key, r.onClick, func() {
 			ui.Box().Style(
 				style.Width(32), style.Height(32), style.Radius(lk.RInner),
@@ -480,9 +575,12 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 				s.setStr("prov:acp:args", &p.acpArgsDraft, args)
 				p.acpAdvancedSynced = true
 				s.invalidate()
+				// Quota comes from `agy usage`, a subprocess: read it in the background.
+				s.refreshAntigravityQuotas()
 			},
 		},
 	}
+	rows = append(rows, s.providerExtraRows(st, p)...)
 
 	s.consoleList("prov-builtin-list", len(rows), func(i int) {
 		renderProvRow(rows[i])
@@ -519,6 +617,55 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 				},
 			})
 		})
+	}
+}
+
+// renderProvidersOverviewHead is the overview's heading and "+ 自定义 API".
+func (s *Shell) renderProvidersOverviewHead(host SurfaceHost) {
+	lk := curLook()
+	ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			if host != HostFloatingCard {
+				ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			}
+			ui.Text(s.tr("管理 API 密钥、订阅登录（OpenAI / Claude / GitHub Copilot / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Claude / GitHub Copilot / Antigravity), Custom APIs and the network proxy.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+		})
+		s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
+			s.openCustomProviderDraft(nil)
+		})
+	})
+}
+
+// renderProviderCompactRow is one provider in the split's 208px list card:
+// a 20px monogram, the name on one line, and a green dot when configured.
+// The row of the provider whose detail is open is filled.
+func (s *Shell) renderProviderCompactRow(r provRowSpec, p *providerUIState) {
+	id := strings.TrimPrefix(r.key, "prov-row-")
+	active := p.page != "" && (p.page == id || "custom-"+strings.TrimPrefix(p.page, "custom:") == id)
+	bg, hover := style.Transparent, theme.RowHover()
+	if active {
+		bg, hover = theme.SurfaceContainer, theme.SurfaceContainer
+	}
+	row := ui.Row().Key(r.key).Style(
+		style.Width(style.Fill), style.Height(sgNavRowH), style.Padding(0, 8), style.Radius(sgNavRadius), style.Gap(8),
+		style.Align(style.Center), style.Background(bg), style.Hover(style.Background(hover)), style.Cursor(style.CursorPointer),
+	).Role(ui.RoleButton).Label(r.title).Tooltip(r.badgeText + " · " + r.subtitle).Children(func() {
+		ui.Box().Style(
+			style.Width(20), style.Height(20), style.Radius(5), style.Background(theme.SurfaceContainer),
+			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+		).Children(func() {
+			ui.Text(r.monogram).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+		})
+		ui.Text(r.title).Style(
+			style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink),
+			style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+		)
+		if r.badgeBg == theme.OkBg {
+			sgDot(theme.OkFg, 6)
+		}
+	})
+	if r.onClick != nil {
+		row.OnClick(r.onClick)
 	}
 }
 
@@ -671,6 +818,9 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 	// Provider ID + Display Name row
 	idVal := strings.TrimSpace(s.strSig("prov:custom:id", &p.draftID).Peek())
 	badID := creating && idVal != "" && !providerRouteIDRe.MatchString(idVal)
+	// A built-in provider ID ("openai", "anthropic", "openrouter", …) would shadow pi-go's
+	// own provider and its sign-in.
+	reservedID := creating && idVal != "" && ai.IsReservedProviderID(idVal)
 	dupID := false
 	if creating && idVal != "" {
 		for _, cp := range st.CustomProviders {
@@ -697,6 +847,8 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 			}
 			if badID {
 				ui.Text(s.tr("仅支持小写字母、数字、- 和 _，且以字母或数字开头", "Use lowercase letters, digits, - or _")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
+			} else if reservedID {
+				ui.Text(s.tr("该 ID 是内置服务商的保留名称，请换一个（如 my-", "This ID is reserved for a built-in provider; pick another (e.g. my-") + idVal + s.tr("）", ")")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
 			} else if dupID {
 				ui.Text(s.tr("该服务商 ID 已存在", "Provider ID already exists")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
 			}
@@ -747,9 +899,9 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 
 	// API Key with show/hide eye toggle + masked preview + clear
 	ui.Column().Style(style.Gap(4)).Children(func() {
-		keyLabel := s.tr("API 密钥（可选，部分本地网关免密钥）", "API Key (optional for local gateways)")
+		keyLabel := s.tr("API 密钥（可选，部分本地网关免密钥；多个密钥用逗号分隔，自动故障转移）", "API Key (optional for local gateways; separate several keys with commas for failover)")
 		if existing != nil && strings.TrimSpace(existing.APIKey) != "" && !p.draftKeyCleared {
-			keyLabel = s.tr("API 密钥（已保存：", "API Key (saved: ") + maskAPIKey(existing.APIKey) + s.tr("，留空保持不变）", ", leave blank to keep)")
+			keyLabel = s.tr("API 密钥（已保存：", "API Key (saved: ") + maskAPIKeys(existing.APIKey) + s.tr("，留空保持不变）", ", leave blank to keep)")
 		}
 		ui.Text(keyLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
@@ -783,7 +935,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 		if !creating {
 			effID = p.draftEditingID
 		}
-		effKey := strings.TrimSpace(s.strSig("prov:custom:key", &p.draftAPIKey).Peek())
+		effKey := normalizeAPIKeys(s.strSig("prov:custom:key", &p.draftAPIKey).Peek())
 		if effKey == "" && existing != nil && !p.draftKeyCleared {
 			effKey = existing.APIKey
 		}
@@ -799,7 +951,9 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 	}
 
 	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-		s.consoleQuietBtn("prov-test-conn", s.tr("测试连接", "Test connection"), func() {
+		// Both buttons reach the provider over the network, so they run off the main thread
+		// and the window stays responsive however slow the endpoint is.
+		s.consoleQuietBtn("prov-test-conn", p.busyLabel("custom-test", s.tr("测试连接", "Test connection"), s.tr("测试中…", "Testing…")), func() {
 			cfg := buildDraftConfig()
 			if cfg.BaseURL == "" {
 				p.probeResult = &ProviderProbeResult{OK: false, Error: s.tr("请先填写接口地址（Endpoint）", "Enter the endpoint first")}
@@ -811,11 +965,12 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 			if len(cfg.Models) > 0 {
 				firstModel = cfg.Models[0].ID
 			}
-			res := bridge.TestCustomProvider(cfg, firstModel)
-			p.probeResult = &res
-			s.invalidate()
+			s.providerAsync("custom-test", func() func() {
+				res := bridge.TestCustomProvider(cfg, firstModel)
+				return func() { p.probeResult = &res }
+			})
 		})
-		s.consoleQuietBtn("prov-discover-models", s.tr("拉取远程模型", "Fetch models"), func() {
+		s.consoleQuietBtn("prov-discover-models", p.busyLabel("custom-discover", s.tr("拉取远程模型", "Fetch models"), s.tr("拉取中…", "Fetching…")), func() {
 			cfg := buildDraftConfig()
 			if cfg.BaseURL == "" {
 				p.probeResult = &ProviderProbeResult{OK: false, Error: s.tr("请先填写接口地址（Endpoint）", "Enter the endpoint first")}
@@ -823,25 +978,32 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				return
 			}
 			bridge := s.ensureProviderBridge()
-			list, err := bridge.DiscoverCustomModels(cfg)
-			if err != nil {
-				p.probeResult = &ProviderProbeResult{OK: false, Error: err.Error()}
-			} else {
-				added := 0
-				seen := map[string]bool{}
-				for _, m := range p.draftModels {
-					seen[m.ID] = true
-				}
-				for _, m := range list {
-					if !seen[m.ID] {
-						p.draftModels = append(p.draftModels, m)
-						seen[m.ID] = true
-						added++
+			editing := p.page
+			s.providerAsync("custom-discover", func() func() {
+				list, err := bridge.DiscoverCustomModels(cfg)
+				return func() {
+					if p.page != editing {
+						return // the editor was closed or reopened for another provider
 					}
+					if err != nil {
+						p.probeResult = &ProviderProbeResult{OK: false, Error: err.Error()}
+						return
+					}
+					added := 0
+					seen := map[string]bool{}
+					for _, m := range p.draftModels {
+						seen[m.ID] = true
+					}
+					for _, m := range list {
+						if !seen[m.ID] {
+							p.draftModels = append(p.draftModels, m)
+							seen[m.ID] = true
+							added++
+						}
+					}
+					p.probeResult = &ProviderProbeResult{OK: true, Models: list, Error: fmt.Sprintf(s.tr("已发现 %d 个模型，新增 %d 个", "Found %d models, added %d"), len(list), added)}
 				}
-				p.probeResult = &ProviderProbeResult{OK: true, Models: list, Error: fmt.Sprintf(s.tr("已发现 %d 个模型，新增 %d 个", "Found %d models, added %d"), len(list), added)}
-			}
-			s.invalidate()
+			})
 		})
 	})
 
@@ -890,15 +1052,15 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 					return
 				}
 			}
-			ctxK, _ := strconv.Atoi(strings.TrimSpace(s.strSig("prov:custom:newctx", &p.draftNewModelCtx).Peek()))
-			if ctxK <= 0 {
-				ctxK = 128
+			// A blank context field takes the window known for the model ID, and a model
+			// known to reason starts with reasoning on; both stay editable in the list.
+			ctxWin := 0
+			if ctxK, _ := strconv.Atoi(strings.TrimSpace(s.strSig("prov:custom:newctx", &p.draftNewModelCtx).Peek())); ctxK > 0 {
+				ctxWin = ctxK * 1000
 			}
-			p.draftModels = append(p.draftModels, CustomProviderModel{
-				ID:            mid,
-				ContextWindow: ctxK * 1000,
-				Reasoning:     p.draftNewModelRsn,
-			})
+			added := discoveredModel(mid, "", ctxWin)
+			added.Reasoning = added.Reasoning || p.draftNewModelRsn
+			p.draftModels = append(p.draftModels, added)
 			p.draftError = ""
 			s.setStr("prov:custom:newmodel", &p.draftNewModelID, "")
 			s.invalidate()
@@ -911,7 +1073,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				Key("prov-in-model-id").Label(s.tr("新模型 ID", "New model ID")).
 				Style(style.Grow(1), s.consoleInputStyle())
 			s.bindInput("prov:custom:newctx", &p.draftNewModelCtx, nil).
-				Placeholder("128").Key("prov-in-model-ctx").Label(s.tr("上下文(K)", "Context (K)")).
+				Placeholder(s.tr("自动", "auto")).Key("prov-in-model-ctx").Label(s.tr("上下文(K)", "Context (K)")).
 				Style(style.Width(58), s.consoleInputStyle())
 			rsnBg, rsnFg := theme.SurfaceLowest, theme.Ink2
 			if p.draftNewModelRsn {
@@ -977,7 +1139,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 	if len(p.draftModels) == 0 {
 		missing = append(missing, s.tr("至少 1 个模型", "At least 1 model"))
 	}
-	canSave := len(missing) == 0 && !badID && !dupID
+	canSave := len(missing) == 0 && !badID && !dupID && !reservedID
 
 	if p.draftError != "" {
 		ui.Text(p.draftError).Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
@@ -1035,6 +1197,11 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 			s.invalidate()
 		})
 		s.consolePrimaryBtn("prov-save-commit", s.tr("保存服务商", "Save provider"), func() {
+			if reservedID {
+				p.draftError = s.tr("服务商 ID 与内置服务商冲突：", "Provider ID is reserved for a built-in provider: ") + idVal
+				s.invalidate()
+				return
+			}
 			if !canSave {
 				p.draftError = s.tr("请补全必填项：", "Please fill required fields: ") + strings.Join(missing, "、")
 				s.invalidate()
@@ -1108,7 +1275,7 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 	accent := s.consoleAccent()
 	oa := effectiveOpenAIState(st)
 	// Recover cleanly from a stale "signing-in" state if no live challenge exists.
-	if oa.State == "signing-in" && p.openAIChallenge == nil {
+	if oa.State == "signing-in" && p.openAIChallenge == nil && !p.busy["oa-signin"] {
 		oa.State = "signed-out"
 	}
 	badgeText, badgeBg, badgeFg := openAIStatePill(s, oa.State)
@@ -1141,20 +1308,28 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 		p.openAINotice = ""
 		p.openAIConfirmOut = false
 		s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
-		next, ch, err := bridge.OpenAISignIn(consent)
-		if err != nil {
-			p.openAIChallenge = nil
-			p.openAIError = err.Error()
-			s.invalidate()
-			return
-		}
-		if next.State == "connected" {
-			p.openAIChallenge = nil
-		} else if ch.State != "" {
-			chCopy := ch
-			p.openAIChallenge = &chCopy
-		}
-		updateOA(next)
+		// Starting the sign-in binds a loopback listener and can wait seconds for it: off
+		// the main thread.
+		s.providerAsync("oa-signin", func() func() {
+			next, ch, err := bridge.OpenAISignIn(consent)
+			return func() {
+				if err != nil {
+					p.openAIChallenge = nil
+					p.openAIError = err.Error()
+					return
+				}
+				if next.State != "connected" && s.settings != nil && s.settings.get().OpenAIAuth.State == "connected" {
+					return // the browser callback already completed the sign-in
+				}
+				if next.State == "connected" {
+					p.openAIChallenge = nil
+				} else if ch.State != "" {
+					chCopy := ch
+					p.openAIChallenge = &chCopy
+				}
+				updateOA(next)
+			}
+		})
 	}
 
 	// Account status card (DS-Bot ChatGPTControls parity)
@@ -1195,7 +1370,7 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 					if oa.State == "needs-sign-in" {
 						lbl = s.tr("重新登录", "Sign in again")
 					}
-					s.consolePrimaryBtn("prov-oa-signin", lbl, func() { startSignIn(false) })
+					s.consolePrimaryBtn("prov-oa-signin", p.busyLabel("oa-signin", lbl, s.tr("正在打开浏览器…", "Opening browser…")), func() { startSignIn(false) })
 				case "signing-in":
 					s.consoleQuietBtn("prov-oa-cancel", s.tr("取消", "Cancel"), func() {
 						_ = bridge.OpenAICancelSignIn()
@@ -1210,19 +1385,28 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 				case "temporarily-unavailable":
 					s.consoleQuietBtn("prov-oa-retry", s.tr("重试", "Retry"), func() { startSignIn(oa.PlanUsage) })
 				case "connected":
-					s.consoleQuietBtn("prov-oa-refresh", s.tr("刷新模型", "Refresh models"), func() {
+					s.consoleQuietBtn("prov-oa-refresh", p.busyLabel("oa-refresh", s.tr("刷新模型", "Refresh models"), s.tr("刷新中…", "Refreshing…")), func() {
 						p.openAIError = ""
-						models, err := bridge.OpenAIRefreshModels()
-						if err != nil {
-							p.openAIError = err.Error()
-							s.invalidate()
-							return
-						}
-						next := oa
-						next.Models = models
-						next.LastCheckedAt = time.Now().Format("15:04:05")
-						p.openAINotice = fmt.Sprintf(s.tr("已同步 %d 个可用模型", "Synced %d available models"), len(models))
-						updateOA(next)
+						s.providerAsync("oa-refresh", func() func() {
+							models, err := bridge.OpenAIRefreshModels()
+							return func() {
+								if err != nil {
+									p.openAIError = err.Error()
+									return
+								}
+								next := oa
+								if s.settings != nil {
+									next = effectiveOpenAIState(s.settings.get())
+								}
+								if next.State != "connected" {
+									return // signed out while the refresh was in flight
+								}
+								next.Models = models
+								next.LastCheckedAt = time.Now().Format("15:04:05")
+								p.openAINotice = fmt.Sprintf(s.tr("已同步 %d 个可用模型", "Synced %d available models"), len(models))
+								updateOA(next)
+							}
+						})
 					})
 				}
 
@@ -1241,21 +1425,19 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 							p.openAIConfirmOut = false
 							p.openAIChallenge = nil
 							s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
-							next, err := bridge.OpenAISignOut()
-							if err != nil {
-								p.openAIError = err.Error()
-								s.invalidate()
-								return
-							}
-							p.openAINotice = ""
-							p.openAIError = ""
-							if s.settings != nil {
-								curM := s.settings.get().Model
-								if strings.HasPrefix(curM, "openai/") || strings.HasPrefix(curM, "openai-codex/") {
-									s.applyDefaultModelThinking(deepSeekBuiltinModels[0], s.settings.get().Thinking)
+							s.providerAsync("oa-signout", func() func() {
+								next, err := bridge.OpenAISignOut()
+								return func() {
+									if err != nil {
+										p.openAIError = err.Error()
+										return
+									}
+									p.openAINotice = ""
+									p.openAIError = ""
+									s.leaveProviderModels(openAIAuthModeChatGPT, openAIAuthModeCodex)
+									updateOA(next)
 								}
-							}
-							updateOA(next)
+							})
 						})
 					} else {
 						s.consoleGhostBtn("prov-oa-signout", s.tr("退出登录", "Sign out"), func() {
@@ -1548,22 +1730,8 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							upsertAccount(next)
 						})
 					case "connected":
-						s.consoleQuietBtn("prov-acp-ref-"+acc.ID, s.tr("刷新", "Refresh"), func() {
-							p.acpError = ""
-							next, err := s.ensureProviderBridge().AntigravityRefresh(acc.ID)
-							if err != nil {
-								p.acpError = err.Error()
-								s.invalidate()
-								return
-							}
-							if next.Label == "" {
-								next.Label = acc.Label
-							}
-							if next.ConfigDir == "" {
-								next.ConfigDir = acc.ConfigDir
-							}
-							upsertAccount(next)
-							p.acpNotice = s.tr("已刷新模型与配额状态", "Refreshed models & quota")
+						s.consoleQuietBtn("prov-acp-ref-"+acc.ID, p.busyLabel("acp-refresh:"+acc.ID, s.tr("刷新", "Refresh"), s.tr("刷新中…", "Refreshing…")), func() {
+							s.refreshAntigravityAccount(acc.ID, false)
 						})
 						if p.acpConfirmOutID == acc.ID {
 							s.consoleQuietBtn("prov-acp-out-keep-"+acc.ID, s.tr("保留", "Keep"), func() {
@@ -1578,17 +1746,23 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							}).OnClick(func() {
 								p.acpConfirmOutID = ""
 								delete(p.acpChallenges, acc.ID)
-								next, err := s.ensureProviderBridge().AntigravitySignOut(acc.ID)
-								if err != nil {
-									p.acpError = err.Error()
-									s.invalidate()
-									return
-								}
-								if next.Label == "" {
-									next.Label = acc.Label
-								}
-								next.ConfigDir = acc.ConfigDir
-								upsertAccount(next)
+								p.acpError = ""
+								bridge := s.ensureProviderBridge()
+								// `agy logout` is a subprocess: off the main thread.
+								s.providerAsync("acp-signout:"+acc.ID, func() func() {
+									next, err := bridge.AntigravitySignOut(acc.ID)
+									return func() {
+										if err != nil {
+											p.acpError = err.Error() // the account stays connected
+											return
+										}
+										if next.ID == "" {
+											next.ID = acc.ID
+										}
+										s.leaveProviderModels("antigravity")
+										s.mergeACPAccount(next)
+									}
+								})
 							})
 						} else {
 							s.consoleGhostBtn("prov-acp-out-"+acc.ID, s.tr("退出", "Sign out"), func() {
@@ -1597,25 +1771,33 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							})
 						}
 					default:
-						s.consolePrimaryBtn("prov-acp-login-"+acc.ID, s.tr("Google 登录", "Sign in with Google"), func() {
+						s.consolePrimaryBtn("prov-acp-login-"+acc.ID, p.busyLabel("acp-signin:"+acc.ID, s.tr("Google 登录", "Sign in with Google"), s.tr("正在启动…", "Starting…")), func() {
 							p.acpError = ""
 							p.acpNotice = ""
-							next, challenge, err := s.ensureProviderBridge().AntigravitySignIn(acc.ID, acc.ConfigDir)
-							if err != nil {
-								p.acpError = err.Error()
-								s.invalidate()
-								return
-							}
-							if next.Label == "" {
-								next.Label = acc.Label
-							}
-							if next.State == "connected" {
-								delete(p.acpChallenges, acc.ID)
-							} else if challenge.State != "" {
-								cCopy := challenge
-								p.acpChallenges[acc.ID] = &cCopy
-							}
-							upsertAccount(next)
+							bridge := s.ensureProviderBridge()
+							// Starting `agy acp --login` waits up to seconds for its sign-in URL.
+							s.providerAsync("acp-signin:"+acc.ID, func() func() {
+								next, challenge, err := bridge.AntigravitySignIn(acc.ID, acc.ConfigDir)
+								return func() {
+									if err != nil {
+										p.acpError = err.Error()
+										return
+									}
+									if next.ID == "" {
+										next.ID = acc.ID
+									}
+									if next.State != "connected" && s.acpAccountState(acc.ID) == "connected" {
+										return // the sign-in already finished
+									}
+									if next.State == "connected" {
+										delete(p.acpChallenges, acc.ID)
+									} else if challenge.State != "" {
+										cCopy := challenge
+										p.acpChallenges[acc.ID] = &cCopy
+									}
+									s.mergeACPAccount(next)
+								}
+							})
 						})
 					}
 
@@ -1649,18 +1831,18 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 
 			// Quota strip + model tags when connected (DS-Bot QuotaHoverRow parity)
 			if acc.State == "connected" {
-				if acc.QuotaPct > 0 {
-					pct := acc.QuotaPct
-					if pct > 100 {
-						pct = 100
-					}
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(s.tr("额度余量", "Quota")).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
-						ui.Box().Style(style.Grow(1), style.Height(6), style.Radius(999), style.Background(theme.SurfaceLowest)).Children(func() {
-							ui.Box().Style(style.Width(style.Percent(float32(pct))), style.Height(6), style.Radius(999), style.Background(accent.Primary))
-						})
-						ui.Text(fmt.Sprintf("%d%%", pct)).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink2), style.NoShrink(true))
+				// Fill-to-remaining quota bars: the 5-hour and weekly windows `agy usage`
+				// reports, or the single remaining figure of an older profile.
+				switch {
+				case len(acc.Quota) > 0:
+					s.renderQuotaBars("prov-acp-quota-"+acc.ID, acc.Quota)
+				case acc.QuotaPct > 0:
+					s.renderQuotaBars("prov-acp-quota-"+acc.ID, []ProviderQuotaBucket{
+						quotaBucket(s.tr("额度余量", "Quota"), float64(100-min(100, acc.QuotaPct)), ""),
 					})
+				case p.busy["acp-refresh:"+acc.ID]:
+					ui.Text(s.tr("正在读取 5 小时 / 每周额度…", "Reading 5-hour / weekly quota…")).
+						Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				}
 				if len(acc.Models) > 0 {
 					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {

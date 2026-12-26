@@ -166,6 +166,15 @@ func maskAPIKey(raw string) string {
 	return k[:3] + "…" + k[len(k)-4:]
 }
 
+// settingTitleStyle is a setting row's title: the Board's 14px semibold, or
+// inside Settings the Alma row title (12.5px / 500).
+func settingTitleStyle() style.Attr {
+	if inSettingsKit() {
+		return style.Of(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink))
+	}
+	return style.Of(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+}
+
 // ==================== SHARED SETTING CARD CHROME ====================
 
 // renderSettingCardChrome wraps any setting item body:
@@ -176,8 +185,19 @@ func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost,
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(10)).Children(body)
 		return
 	}
-	lk := curLook()
 	hl := settingID != "" && s.isSettingHighlighted(settingID)
+	if inSettingsKit() {
+		// Alma grid: inside an sGroup the item is one row of the group's card;
+		// on its own it is one sgCard. A search / deep-link target is ringed
+		// (card) or tinted (row) instead of carrying a "已定位" banner.
+		if sgInGroup() {
+			sgGroupItem(key, hl, body)
+		} else {
+			sgCardHL(key, hl, body)
+		}
+		return
+	}
+	lk := curLook()
 	borderCol := lk.TileBorder
 	borderW := lk.TileBorderW
 	if hl {
@@ -230,7 +250,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		levels := wbSupportedThinkingLevels(curModel)
 
 		s.renderSettingCardChrome("default-model", "c-set-models", host, func() {
-			if host == HostBoard {
+			if host == HostBoard && !inSettingsKit() {
 				ui.Text(s.tr("默认模型与思考深度", "Default Model & Thinking Depth")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Text(s.tr("全局默认模型会同步应用于轻卡概览、主对话与新会话；思考深度按模型能力自动对齐。", "Default model syncs across Overview, Chat, and new sessions; thinking levels align to the selected model.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			}
@@ -336,7 +356,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("api-key", "c-set-apikey", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("DeepSeek API 密钥", "DeepSeek API key")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("DeepSeek API 密钥", "DeepSeek API key")).Style(settingTitleStyle())
 					ui.Text(keyStatus).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
 				btnLbl := s.tr("更换", "Replace")
@@ -369,7 +389,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("smart-suggest", "c-set-suggest", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("智能建议与 Tab 补全", "Smart Suggestions & Tab Completion")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("智能建议与 Tab 补全", "Smart Suggestions & Tab Completion")).Style(settingTitleStyle())
 					ui.Text(s.tr("在输入框中根据当前上下文提供一键补全与后续建议芯片。", "Provide context-aware ghost completions and follow-up chips while typing.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("sw-smart-suggest", s.tr("智能建议与 Tab 补全", "Smart Suggestions"), on, func() {
@@ -381,7 +401,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 
 	case "theme-skin":
 		s.renderSettingCardChrome("theme-skin", "c-set-ui", host, func() {
-			if host == HostBoard {
+			if host == HostBoard && !inSettingsKit() {
 				ui.Text(s.tr("外观主题与默认呼出形态", "Appearance Theme & Launch Mode")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			}
@@ -430,7 +450,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("language", "c-set-lang", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("语言 / Language", "Language / 语言")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("语言 / Language", "Language / 语言")).Style(settingTitleStyle())
 					ui.Text(s.tr("界面与新会话默认回复语言（当前会话保持原语言）", "Default UI and new-session reply language")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 				})
 				langIDs := []string{LangZH, LangEN}
@@ -454,7 +474,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("make-room", "c-set-makeroom", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards")).Style(settingTitleStyle())
 					ui.Text(s.tr("关闭后桌面卡片保持固定坐标，方便形成空间记忆", "Turn off to anchor desktop cards in place")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("cset-makeroom-sw", s.tr("卡片自动避让其他窗口", "Auto Make-Room for Cards"), st.MakeRoom, func() {
@@ -468,7 +488,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("floating-ball", "c-set-ball", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("桌面悬浮球与 Dock 图标", "Floating Ball & Dock Icon")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("桌面悬浮球与 Dock 图标", "Floating Ball & Dock Icon")).Style(settingTitleStyle())
 					ui.Text(s.tr("在桌面角落保留一键呼出轻浮窗的常驻悬浮球", "Keep the desktop floating ball for quick access")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("cset-ball-sw", s.tr("显示桌面悬浮球", "Show Floating Ball"), st.Ball, func() {
@@ -483,7 +503,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("update-alerts", "c-set-upd", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("新版本提醒与自动更新", "Update Alerts & In-Place Updates")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("新版本提醒与自动更新", "Update Alerts & In-Place Updates")).Style(settingTitleStyle())
 					ui.Text(s.tr("检测到新版本时提示原地更新，不丢失系统授权", "Notify on new versions with in-place TCC-safe updates")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("cset-upd-sw", s.tr("新版本提醒与自动更新", "Update Alerts"), updOn, func() {
@@ -524,7 +544,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("developer-mode", "c-set-devmode", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("开发者模式", "Developer Mode")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("开发者模式", "Developer Mode")).Style(settingTitleStyle())
 					ui.Text(s.tr("显示执行轨迹、缓存命中率、MyGo 调试器与详细运行日志", "Show trace, cache hit rate, MyGo Inspector & diagnostic logs")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("cset-devmode-sw", s.tr("开发者模式", "Developer Mode"), st.DeveloperMode, func() {
@@ -594,7 +614,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("morning-brief", "c-set-morning", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("晨间简报（每日 09:00）", "Morning Briefing (09:00)")).Style(settingTitleStyle())
 					ui.Text(s.tr("每天早上自动整理今日日程、未完成高优待办与重点提醒。", "Summarize today's schedule, top todos, and reminders each morning.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("sw-morning-brief", s.tr("晨间简报", "Morning Briefing"), st.TodayBrief, func() {
@@ -612,7 +632,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		s.renderSettingCardChrome("evening-review", "c-set-evening", host, func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (After 18:00)")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("晚间回顾（18:00 后）", "Evening Review (After 18:00)")).Style(settingTitleStyle())
 					ui.Text(s.tr("傍晚自动汇总当日产出与未闭环事项，关闭后不再晚间推送打扰。", "Wrap up the day after 18:00. Turn off to stop evening pushes.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 				})
 				s.consoleToggleSwitch("sw-evening-review", s.tr("晚间回顾", "Evening Review"), st.TodayReview, func() {
@@ -632,7 +652,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(s.tr("本地操作免审批模式", "Auto-Approve Local Actions")).Style(settingTitleStyle())
 						if autoLocal {
 							s.consolePill(s.tr("已开启 · 免打扰", "Enabled"), theme.OkBg, theme.OkFg)
 						} else {
@@ -712,7 +732,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text(s.tr("记录剪贴板历史", "Record Clipboard History")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(s.tr("记录剪贴板历史", "Record Clipboard History")).Style(settingTitleStyle())
 						if recording {
 							s.consolePill(s.tr("记录中", "Recording"), theme.OkBg, theme.OkFg)
 						} else {
@@ -826,7 +846,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-							ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+							ui.Text(s.tr("局域网 A2A 协同节点", "LAN A2A Collaboration Node")).Style(settingTitleStyle())
 							if snap.Running {
 								s.consolePill(s.tr("在线 · ", "Online · ")+snap.ListenAddr, theme.OkBg, theme.OkFg)
 							} else {
@@ -893,7 +913,7 @@ func (s *Shell) renderSingleMCPSettingItem(srvName string, host SurfaceHost) boo
 
 	s.renderSettingCardChrome(itemID, "c-set-"+itemID, host, func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Text("MCP · "+srv.Name).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text("MCP · "+srv.Name).Style(settingTitleStyle())
 			s.consolePill(short+" · "+desc, pBg, pFg)
 			ui.Spacer()
 			s.consoleToggleSwitch("cset-mcp-single-en-"+srv.Name, srv.Name, enabled, func() {
@@ -959,7 +979,7 @@ func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
 		style.Grow(1),
 		style.MinWidth(0),
 		style.Padding(13, 14),
-		style.Radius(lk.ROuter),
+		style.Radius(settingsGridCardRadius(lk)),
 		style.Gap(9),
 		style.Background(lk.Tile),
 		style.BorderWidth(borderW),
@@ -971,22 +991,19 @@ func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
 	)
 }
 
-// Compact card-footer buttons tailored for 3-column settings cards (~280px inner width).
-func (s *Shell) consoleCardTintedBtn(key, label string, onClick func()) ui.Element {
-	lk := curLook()
-	bg := lk.Accent.Container.Over(lk.Tile)
-	fg := lk.Accent.OnContainer
-	hoverBg := bg.Mix(theme.Ink, 0.06)
-	return ui.Row().Key(key).Style(
-		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
-		style.Background(bg), style.Hover(style.Background(hoverBg)),
-		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
-	}).OnClick(onClick)
+// settingsGridCardRadius is a grid card's corners: the Alma card radius
+// inside Settings, the Look's outer radius elsewhere.
+func settingsGridCardRadius(lk theme.Look) float32 {
+	if inSettingsKit() {
+		return sgRadius
+	}
+	return lk.ROuter
 }
 
 func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgOutline, true, onClick)
+	}
 	lk := curLook()
 	bdCol := theme.Outline
 	fg := theme.Ink2
@@ -1005,6 +1022,9 @@ func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Elemen
 }
 
 func (s *Shell) consoleCardGhostBtn(key, label string, onClick func()) ui.Element {
+	if inSettingsKit() {
+		return mgBtn(key, label, mgGhost, true, onClick)
+	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(26), style.Padding(0, 7), style.Radius(999), style.Align(style.Center),
@@ -1016,6 +1036,13 @@ func (s *Shell) consoleCardGhostBtn(key, label string, onClick func()) ui.Elemen
 }
 
 func (s *Shell) consoleCardMutedGhostBtn(key, label string, danger bool, onClick func()) ui.Element {
+	if inSettingsKit() {
+		v := mgGhost
+		if danger {
+			v = mgDanger
+		}
+		return mgBtn(key, label, v, true, onClick)
+	}
 	lk := curLook()
 	hoverBg := lk.RowHover
 	if danger {
@@ -1414,64 +1441,11 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 	})
 }
 
-func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
-	accent := s.consoleAccent()
-	ia := iaExt(s)
+// renderCustomConnectorForm is the card "+ 自定义连接器" opens.
+func (s *Shell) renderCustomConnectorForm(ia *consoleIAState) {
 	lk := curLook()
-
-	var conns []sysmgr.Connector
-	connectedCnt := 0
-	if s.connStore != nil {
-		conns = s.connStore.List()
-		for _, c := range conns {
-			if c.Status == sysmgr.ConnConnected {
-				connectedCnt++
-			}
-		}
-	}
-
-	// Render directly on the canvas (no outer wrapper box — strict One-Container Rule).
-	ui.Column().Key("c-set-conns").Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-		s.renderSettingHighlightBanner("conn-feishu", "c-set-conns-hl")
-
-		// Header row: Title + connected count + subtitle + "+ 自定义连接器"
-		ui.Row().Key("c-set-conns-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-					ui.Text(s.tr("连接器", "Connectors")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-					if len(conns) > 0 {
-						if connectedCnt > 0 {
-							s.consolePill(fmt.Sprintf(s.tr("%d / %d 已连接", "%d / %d connected"), connectedCnt, len(conns)), theme.OkBg, theme.OkFg)
-						} else {
-							cntFg := theme.Ink3
-							if theme.IsDark() {
-								cntFg = theme.Ink2
-							}
-							s.consolePill(fmt.Sprintf(s.tr("%d 个可用", "%d available"), len(conns)), theme.SurfaceContainer, cntFg)
-						}
-					}
-				})
-				ui.Text(s.tr("受控接入边界：每个连接器由固定能力清单、逐动作批准档位（允许 / 询问 / 禁止）、后台开关、配额与审计组成。",
-					"Bounded integrations: closed action manifest, per-action Allow / Ask / Deny policies, background gate, quotas & audit.")).
-					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-			})
-			addLbl := s.tr("+ 自定义连接器", "+ Custom Connector")
-			if ia.customConnOpen {
-				addLbl = s.tr("取消", "Cancel")
-			}
-			s.consoleQuietBtn("cset-conn-custom-btn", addLbl, func() {
-				ia.customConnOpen = !ia.customConnOpen
-				ia.customConnErr = ""
-				if ia.customConnAuth == "" {
-					ia.customConnAuth = "api_key"
-				}
-				s.invalidate()
-			})
-		})
-
-		if ia.customConnOpen && s.connStore != nil {
 			ui.Column().Key("cset-custom-conn-form").Style(
-				style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
+				style.Width(style.Fill), style.Padding(sgCardPadY, sgCardPadX), style.Radius(sgRadius), style.Gap(10),
 				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)),
 			).Children(func() {
 				ui.Text(s.tr("打包自定义连接器（凭证经保险库隔离，仅支持 API Key / OAuth 2.0 与 HTTPS 裸域名白名单）",
@@ -1501,7 +1475,7 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 							bg, fg = theme.SecContainer, theme.OnSecContainer
 						}
 						ui.Row().Key("cset-cc-auth-" + opt.id).Style(
-							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+							style.Height(mgBtnSmH), style.Padding(0, 10), style.Radius(mgBtnRadius), style.Align(style.Center),
 							style.Background(bg), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(opt.lbl).Children(func() {
 							ui.Text(opt.lbl).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg))
@@ -1539,187 +1513,29 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 					})
 				})
 			})
-		}
-
-		if s.connStore == nil {
-			ui.Column().Style(settingsGridCardStyle(lk, false)).Children(func() {
-				ui.Text(s.tr("当前运行环境未启用连接器存储。", "Connector store not initialized.")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
-			})
-			return
-		}
-
-		// Responsive 3-column (>=860) / 2-column (560..859) / 1-column (<560 or Floating Card) Connector Card Grid
-		s.renderSettingsCardGrid("sconn-grid", host, 560, len(conns), func(i int) {
-			c := conns[i]
-			cardLook := curLook()
-			stLbl, stBg, stFg := s.tr("未连接", "Disconnected"), theme.SurfaceContainer, theme.Ink3
-			if theme.IsDark() {
-				stFg = theme.Ink2
-			}
-			statusDot := style.Color{}
-			switch c.Status {
-			case sysmgr.ConnConnected:
-				stLbl, stBg, stFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
-				statusDot = theme.OkFg
-			case sysmgr.ConnPaused:
-				stLbl, stBg, stFg = s.tr("已暂停", "Paused"), theme.WaitBg, theme.WaitFg
-				statusDot = theme.WaitFg
-			case sysmgr.ConnReauthRequired:
-				stLbl, stBg, stFg = s.tr("需重新授权", "Reauth Required"), theme.ErrBg, theme.ErrFg
-				statusDot = theme.ErrFg
-			}
-			permLbl := s.tr("只读", "Read-only")
-			if c.Permission == sysmgr.PermReadWrite {
-				permLbl = s.tr("分级读写", "Action-Scoped")
-			}
-			expanded := ia.connExpandedID == c.ID
-			glyph, seedName := connectorVisualMeta(c)
-
-			capBg, capFg := theme.SurfaceLow, theme.Ink3
-			if theme.IsDark() {
-				capBg, capFg = theme.SurfaceContainer, theme.Ink2
-			}
-
-			ui.Column().Key("sconn-"+c.ID).Style(settingsGridCardStyle(cardLook, expanded)).Children(func() {
-				withContainerDepth(1, func() {
-					// Top row: Monogram badge + Title & Status pills + Right compact capability count tag
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(8)).Children(func() {
-						renderConnectorMonogram(cardLook, glyph, seedName)
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(5)).Children(func() {
-								ui.Text(c.Name).Style(
-									style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
-									style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-								)
-								if len(c.Actions) > 0 {
-									ui.Box().Style(
-										style.Padding(2, 6), style.Radius(999),
-										style.Background(capBg), style.NoShrink(true),
-									).Children(func() {
-										ui.Text(fmt.Sprintf(s.tr("%d 项能力", "%d actions"), len(c.Actions))).Style(
-											style.FontSize(10), style.FontWeight(500), style.TextColor(capFg), style.SingleLine(true),
-										)
-									})
-								}
-							})
-							ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
-								// Connection status capsule directly beneath title
-								ui.Row().Style(
-									style.Padding(2, 7), style.Radius(999), style.Gap(4),
-									style.Align(style.Center), style.Background(stBg), style.NoShrink(true),
-								).Children(func() {
-									if statusDot.A > 0 {
-										ui.Box().Style(
-											style.Width(5), style.Height(5), style.Radius(2.5),
-											style.Background(statusDot), style.NoShrink(true),
-										)
-									}
-									ui.Text(stLbl).Style(
-										style.FontSize(10.5), style.FontWeight(500),
-										style.TextColor(stFg), style.SingleLine(true),
-									)
-								})
-								if c.Status != sysmgr.ConnDisconnected {
-									s.consolePill(permLbl, cardLook.TonalBg, cardLook.TonalFg)
-								}
-								if c.Preferred {
-									s.consolePill(s.tr("首选", "Preferred"), accent.Container.Over(cardLook.Tile), accent.OnContainer)
-								}
-								if c.AllowBackground {
-									s.consolePill(s.tr("后台可用", "Background On"), theme.SurfaceContainer, theme.Ink2)
-								}
-							})
-						})
-					})
-
-					// Middle section: concise description + Spacer to align footer baseline across 3-col row
-					ui.Text(consoleExcerpt(c.Description, 60)).Style(
-						style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink2),
-					)
-
-					ui.Spacer()
-					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(cardLook.Divider))
-
-					// Footer bar: Left "权限与清单" (Compact quiet), Right primary/lifecycle action (Compact tonal)
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6), style.Wrap(true)).Children(func() {
-						expLbl := s.tr("权限与清单", "Policies & Manifest")
-						if expanded {
-							expLbl = s.tr("收起", "Collapse")
-						}
-						s.consoleCardQuietBtn("conn-exp-"+c.ID, expLbl, func() {
-							if expanded {
-								ia.connExpandedID = ""
-							} else {
-								ia.connExpandedID = c.ID
-							}
-							s.invalidate()
-						})
-
-						ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
-							switch c.Status {
-							case sysmgr.ConnDisconnected, sysmgr.ConnReauthRequired:
-								connLbl := s.tr("连接 (只读)", "Connect")
-								if c.Status == sysmgr.ConnReauthRequired {
-									connLbl = s.tr("重新授权", "Reconnect")
-								}
-								s.consoleCardTintedBtn("conn-on-"+c.ID, connLbl, func() {
-									_, _ = s.connStore.Connect(c.ID, nil)
-									s.viewsSetNotice(s.tr("已以只读模式连接：", "Connected (read-only): ") + c.Name)
-								})
-							case sysmgr.ConnConnected:
-								nextPerm := sysmgr.PermReadWrite
-								permBtnLbl := s.tr("升为读写", "Allow Write")
-								if c.Permission == sysmgr.PermReadWrite {
-									nextPerm = sysmgr.PermReadOnly
-									permBtnLbl = s.tr("切回只读", "Read-only")
-								}
-								s.consoleCardTintedBtn("conn-perm-"+c.ID, permBtnLbl, func() {
-									_, _ = s.connStore.SetPermission(c.ID, nextPerm)
-									s.invalidate()
-								})
-								s.consoleCardQuietBtn("conn-pause-"+c.ID, s.tr("暂停", "Pause"), func() {
-									_, _ = s.connStore.Pause(c.ID)
-									s.invalidate()
-								})
-								s.consoleCardMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
-									_, _ = s.connStore.Disconnect(c.ID)
-									s.invalidate()
-								})
-							case sysmgr.ConnPaused:
-								s.consoleCardTintedBtn("conn-res-"+c.ID, s.tr("恢复连接", "Resume"), func() {
-									_, _ = s.connStore.Resume(c.ID)
-									s.invalidate()
-								})
-								s.consoleCardMutedGhostBtn("conn-off-"+c.ID, s.tr("断开", "Disconnect"), true, func() {
-									_, _ = s.connStore.Disconnect(c.ID)
-									s.invalidate()
-								})
-							}
-						})
-					})
-				})
-			})
-		}, func(rowStart, rowEnd int) {
-			// Render full-width manifest drawer directly beneath the row of the expanded connector
-			// so sibling cards never stretch awkwardly and the action matrix stays roomy.
-			for idx := rowStart; idx < rowEnd; idx++ {
-				if conns[idx].ID == ia.connExpandedID {
-					s.renderConnectorManifestPanel(conns[idx], ia)
-					break
-				}
-			}
-		})
-	})
 }
 
 func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIAState) {
 	lk := curLook()
 	glyph, seedName := connectorVisualMeta(c)
-	ui.Column().Key("conn-manifest-" + c.ID).Style(
+	panelSt := style.Of(
 		style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(12),
 		style.Background(lk.Tile), style.BorderWidth(1.2), style.BorderColor(lk.Accent.Primary.Alpha(0.36)),
-	).Children(func() {
-		// Inspector header identifying the expanded connector
+	)
+	if inSettingsKit() { // part of the open connector row: no second frame
+		panelSt = style.Of(
+			style.Width(style.Fill), style.Padding(sgCardPadY, sgCardPadX), style.Radius(8), style.Gap(sgStackY),
+			style.Background(theme.SurfaceLow),
+		)
+	}
+	ui.Column().Key("conn-manifest-" + c.ID).Style(panelSt).Children(func() {
+		// Inspector header identifying the expanded connector. Inside the
+		// Settings list the open row above already names it and closes it.
+		if inSettingsKit() {
+			ui.Text(s.tr("权限与能力清单", "Policies & Manifest")).Style(
+				style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink3), style.SingleLine(true),
+			)
+		} else {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 			renderConnectorMonogram(lk, glyph, seedName)
 			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -1734,6 +1550,7 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 			})
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider))
+		}
 		// 1. Background Sync, Preferred & Quota / CONNECTOR.md header bar
 		ui.Row().Style(style.Align(style.Center), style.Gap(14), style.Wrap(true)).Children(func() {
 			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {

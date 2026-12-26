@@ -54,7 +54,7 @@ func btnEl(label string, kind btnKind, sm bool) ui.Element {
 		extra,
 		style.Hover(style.Background(hoverBg)),
 		style.Pressed(style.Scale(0.96)),
-		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		snapMotion(),
 	)
 }
 
@@ -83,7 +83,7 @@ func mini(key any, label string) ui.Element {
 		style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(bd),
 		style.Hover(style.Background(lk.RowHover), style.BorderColor(bd)),
 		style.Pressed(style.Scale(0.95)),
-		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		snapMotion(),
 	).Label(label).Role(ui.RoleButton).Focusable().Children(func() {
 		ui.Text(label).Style(
 			style.FontSize(11.5), style.FontWeight(500),
@@ -133,7 +133,7 @@ func iconBtn(key any, label string, icon *ui.SVG, st iconStyle) ui.Element {
 		baseBg,
 		hoverAttr,
 		style.Pressed(style.Scale(0.85)),
-		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: curve(curveSpring, 450)}),
+		snapMotion(),
 	).Label(label).Role(ui.RoleButton).Focusable()
 	if !st.tooltipless {
 		b.Tooltip(label)
@@ -151,7 +151,7 @@ func roundButton(key any, label, glyph string, size float32, fg, hover style.Col
 		style.Cursor(style.CursorPointer),
 		style.Hover(style.Background(hover)),
 		style.Pressed(style.Scale(0.85)),
-		ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+		snapMotion(),
 	).Label(label).Role(ui.RoleButton).Tooltip(label).Children(func() {
 		ui.Text(glyph).Style(style.FontSize(size*0.42), style.TextColor(fg), style.Margin(style.AutoMargin))
 	})
@@ -190,7 +190,7 @@ func tabsSeed(key any, seed theme.SeedPalette, sel int, onChange func(int), labe
 				style.Basis(0), style.MinWidth(0), style.MinHeight(30), style.Padding(0, 8),
 				style.Cursor(style.CursorPointer),
 				style.Pressed(style.Scale(0.96)),
-				ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+				snapMotion(),
 			)
 			if active {
 				st = style.Of(st, style.Grow(1.15), style.Radius(999), style.Background(activeBg))
@@ -258,8 +258,16 @@ func sw(key any, label string, on bool, onToggle func(bool)) {
 		bg, knob, bdW, bdC = lk.Accent.Primary, lk.Accent.OnPrimary, 0, style.Transparent
 		knobSz, x, top = 16, 19, 3
 	}
+	w, h := float32(38), float32(22)
+	if inSettingsKit() { // Alma neutral switch: 32×19, a 15px knob, foreground ink when on
+		w, h, knobSz, top, x = sgSwitchW, sgSwitchH, sgSwitchKnob, 2, 2
+		bg, knob, bdW, bdC = theme.Outline, theme.SurfaceLowest, 0, style.Transparent
+		if on {
+			bg, x = theme.Ink, sgSwitchW-sgSwitchKnob-2
+		}
+	}
 	b := ui.Box().Key(key).Style(
-		style.Width(38), style.Height(22), style.Radius(11),
+		style.Width(w), style.Height(h), style.Radius(h/2),
 		style.Cursor(style.CursorPointer), style.Background(bg),
 		style.BorderWidth(bdW), style.BorderColor(bdC),
 		ui.Animate(&ui.Transition{Colors: true, Animation: curve(curveOut, 200)}),
@@ -268,7 +276,7 @@ func sw(key any, label string, on bool, onToggle func(bool)) {
 			style.Position(style.Absolute), style.Top(top), style.Left(x),
 			style.Width(knobSz), style.Height(knobSz), style.Radius(knobSz/2),
 			style.Background(knob),
-			ui.Animate(&ui.Transition{Position: true, Size: true, Colors: true, Animation: curve(curveSpring, 500)}),
+			ui.Animate(&ui.Transition{Position: true, Size: true, Colors: true, Animation: thumbCalm}),
 		)
 	})
 	if onToggle != nil {

@@ -324,6 +324,11 @@ func (s *Shell) deliverCheckScriptWakeup(sc apps.ScheduledTask, res scriptcheck.
 	if s.backendFactory == nil && !s.isMainSession() {
 		return errors.New("isolated runtime unavailable while workbench/side session is active")
 	}
+	// Unattended wakeups count against the daily spend cap; refusing here
+	// rolls the check-script cursor back so it retries once budget is back.
+	if err := s.unattendedSpendGate(); err != nil {
+		return err
+	}
 	targetSess := s.scheduleExecutionSession(sc)
 	b := s.backendForSession(targetSess)
 	if b == nil {

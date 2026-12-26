@@ -22,6 +22,7 @@ import (
 
 	"pi-go/pkg/ai"
 	"pi-go/pkg/ai/acp"
+	"pi-go/pkg/ai/modelcaps"
 	"pi-go/pkg/ai/oauth"
 	piopenai "pi-go/pkg/ai/openai"
 )
@@ -65,18 +66,66 @@ type PiGoProviderBridge struct {
 	openAIInFlightMode  string
 	openAISeq           uint64
 
-	acpCancels map[string]context.CancelFunc
+	// acpCancels holds one handle per account. The sequence number tells a sign-in that is
+	// finishing apart from the one that replaced it, so it never removes the newer handle.
+	acpCancels map[string]acpCancelHandle
+	acpSeq     uint64
+
+	claudeCancel        context.CancelFunc
+	claudeManualCh      chan string
+	claudeExpectedState string
+	claudeSeq           uint64
+
+	copilotCancel context.CancelFunc
+	copilotSeq    uint64
+
+	// modelsMu serializes read-merge-write cycles on models.json.
+	modelsMu sync.Mutex
 
 	// Injectable hooks & options (overridden in unit tests; safe defaults in production).
 	OpenBrowser              func(rawURL string) error
 	HTTPClient               *http.Client
 	OpenAICodexOpts          oauth.OpenAICodexOptions
 	OpenAIChatGPTOpts        oauth.OpenAIChatGPTOptions
+	ClaudeOpts               oauth.ClaudeSubscriptionOptions
+	CopilotOpts              oauth.GitHubCopilotOptions
+	CopilotAPIBaseURL        string // empty means copilot.DefaultBaseURL
+	OpenRouterBaseURL        string // empty means openrouter.DefaultBaseURL
 	OnOpenAIStateChange      func(state ProviderOAuthState, err error)
 	OnOpenAIProgress         func(message string)
+	OnClaudeStateChange      func(state ProviderOAuthState, err error)
+	OnClaudeProgress         func(message string)
+	OnCopilotStateChange     func(state ProviderOAuthState, err error)
+	OnCopilotProgress        func(message string)
 	OnAntigravityStateChange func(acc AntigravityACPAccount, err error)
 	OnAuthMutated            func()
 	ACPBinaryPath            func() string
+	// ACPAccountConfigDir returns the isolated config folder of an Antigravity account, or
+	// "" for the global account.
+	ACPAccountConfigDir func(accountID string) string
+
+	// The Antigravity CLI and the Codex catalog, replaceable in tests.
+	acpLogin     func(ctx context.Context, opts acp.AuthOptions) error
+	acpLogout    func(ctx context.Context, opts acp.AuthOptions) error
+	acpProbe     func(opts acp.AuthOptions) acp.SignInStatus
+	acpQuota     func(ctx context.Context, opts acp.AuthOptions) (acp.QuotaSnapshot, error)
+	codexCatalog func() ([]modelcaps.CodexModel, error)
+}
+
+type acpCancelHandle struct {
+	seq    uint64
+	cancel context.CancelFunc
+}
+
+// providerHTTPTimeout bounds one probe, discovery, profile or quota request.
+const providerHTTPTimeout = 15 * time.Second
+
+// newProviderHTTPClient returns a client that follows the network proxy setting
+// (ai.SetProxyConfig) and connects directly to loopback and private-LAN hosts.
+func newProviderHTTPClient() *http.Client {
+	c := ai.NewHTTPClient()
+	c.Timeout = providerHTTPTimeout
+	return c
 }
 
 // NewPiGoProviderBridge creates a live pi-go v1.9.2 ProviderAuthBridge bound to agentDir.
@@ -85,8 +134,14 @@ func NewPiGoProviderBridge(agentDir string) *PiGoProviderBridge {
 	return &PiGoProviderBridge{
 		agentDir:   strings.TrimSpace(agentDir),
 		openAIMode: openAIAuthModeCodex,
-		acpCancels: make(map[string]context.CancelFunc),
-		HTTPClient: &http.Client{Timeout: 15 * time.Second},
+		acpCancels: make(map[string]acpCancelHandle),
+		HTTPClient: newProviderHTTPClient(),
+
+		acpLogin:     acp.Login,
+		acpLogout:    acp.Logout,
+		acpProbe:     acp.ProbeSignIn,
+		acpQuota:     acp.QueryQuota,
+		codexCatalog: modelcaps.LoadCodexCatalog,
 	}
 }
 
@@ -101,8 +156,31 @@ func newShellPiGoProviderBridge(s *Shell) *PiGoProviderBridge {
 	b.OnOpenAIProgress = func(message string) {
 		s.handleOpenAIAuthProgress(message)
 	}
+	b.OnClaudeStateChange = func(state ProviderOAuthState, err error) {
+		s.handleClaudeAuthFinished(state, err)
+	}
+	b.OnClaudeProgress = func(message string) {
+		s.handleClaudeAuthProgress(message)
+	}
+	b.OnCopilotStateChange = func(state ProviderOAuthState, err error) {
+		s.handleCopilotAuthFinished(state, err)
+	}
+	b.OnCopilotProgress = func(message string) {
+		s.handleCopilotAuthProgress(message)
+	}
 	b.OnAntigravityStateChange = func(acc AntigravityACPAccount, err error) {
 		s.handleAntigravityAuthFinished(acc, err)
+	}
+	b.ACPAccountConfigDir = func(accountID string) string {
+		if s.settings == nil {
+			return ""
+		}
+		for _, acc := range s.settings.get().AntigravityACP.Accounts {
+			if acc.ID == accountID {
+				return strings.TrimSpace(acc.ConfigDir)
+			}
+		}
+		return ""
 	}
 	b.OnAuthMutated = func() {
 		s.reloadBackendsAuth()
@@ -138,7 +216,46 @@ func (b *PiGoProviderBridge) httpClient() *http.Client {
 	if b.HTTPClient != nil {
 		return b.HTTPClient
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return newProviderHTTPClient()
+}
+
+// usableOAuth returns providerID's stored OAuth sign-in when it can still authenticate:
+// the access token has not expired, or a refresh token can renew it. An API key stored
+// under the same provider does not count.
+func usableOAuth(store *ai.AuthStorage, providerID string) (ai.Credential, bool) {
+	if store == nil {
+		return ai.Credential{}, false
+	}
+	cred, ok := store.ReadType(providerID, ai.CredentialOAuth)
+	if !ok || strings.TrimSpace(cred.Access) == "" {
+		return ai.Credential{}, false
+	}
+	if cred.Expires > 0 && ai.NowMillis() >= cred.Expires && strings.TrimSpace(cred.Refresh) == "" {
+		return ai.Credential{}, false
+	}
+	return cred, true
+}
+
+// reconcileOAuthState brings a persisted "connected" or "signing-in" state in line with
+// what auth.json holds, without any network call. It reports whether current changed.
+// present says whether auth.json could be read and has a usable sign-in.
+func reconcileOAuthState(current ProviderOAuthState, readable, present bool) (ProviderOAuthState, bool) {
+	next := current
+	switch {
+	case current.State == "signing-in":
+		// No sign-in survives a restart.
+		next.State = "signed-out"
+		if present {
+			next.State = "connected"
+		}
+	case readable && !present && (current.State == "connected" || current.State == "plan-usage-off"):
+		next = ProviderOAuthState{State: "signed-out"}
+	case present && (current.State == "" || current.State == "signed-out"):
+		next.State = "connected"
+	default:
+		return current, false
+	}
+	return next, true
 }
 
 func (b *PiGoProviderBridge) OpenAIAuthMode() string {
@@ -173,7 +290,7 @@ func (b *PiGoProviderBridge) OpenAIActiveProviderID() string {
 			order = []string{openAIAuthModeChatGPT, openAIAuthModeCodex}
 		}
 		for _, pid := range order {
-			if cred, ok := store.Read(pid, nil); ok && cred.Type == ai.CredentialOAuth && store.HasUsableCredential(pid, nil) {
+			if _, ok := usableOAuth(store, pid); ok {
 				return pid
 			}
 		}
@@ -193,9 +310,10 @@ func (b *PiGoProviderBridge) HydrateOpenAIState(current ProviderOAuthState) (Pro
 		return current, false
 	}
 	store, err := ai.LoadAuthStorage(b.authPath())
-	if err == nil && store != nil {
+	readable := err == nil && store != nil
+	if readable {
 		for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT} {
-			if cred, ok := store.Read(pid, nil); ok && cred.Type == ai.CredentialOAuth && store.HasUsableCredential(pid, nil) {
+			if cred, ok := usableOAuth(store, pid); ok {
 				b.OpenAISetAuthMode(pid)
 				hydrated := buildOpenAIStateFromCredential(pid, cred)
 				if current.State != "connected" ||
@@ -214,12 +332,9 @@ func (b *PiGoProviderBridge) HydrateOpenAIState(current ProviderOAuthState) (Pro
 			}
 		}
 	}
-	if current.State == "signing-in" {
-		next := current
-		next.State = "signed-out"
-		return next, true
-	}
-	return current, false
+	// No usable sign-in: a state saved as connected is stale (the token was revoked, the
+	// file was replaced, or another app signed out).
+	return reconcileOAuthState(current, readable, false)
 }
 
 // OpenAISignIn starts pi-go's official OpenAI OAuth 2.0 PKCE flow with a local
@@ -331,15 +446,20 @@ func (b *PiGoProviderBridge) OpenAISignIn(consentPlanUsage bool) (ProviderOAuthS
 			return
 		}
 
+		// A sign-in that was cancelled or replaced while its token exchange was in flight
+		// must not store anything: the user asked for it to stop.
+		if !isCurrent {
+			return
+		}
 		store, loadErr := ai.LoadAuthStorage(b.authPath())
 		if loadErr != nil {
-			if isCurrent && b.OnOpenAIStateChange != nil {
+			if b.OnOpenAIStateChange != nil {
 				b.OnOpenAIStateChange(ProviderOAuthState{State: "signed-out"}, fmt.Errorf("failed to open auth storage: %w", loadErr))
 			}
 			return
 		}
 		if setErr := store.Set(mode, cred); setErr != nil {
-			if isCurrent && b.OnOpenAIStateChange != nil {
+			if b.OnOpenAIStateChange != nil {
 				b.OnOpenAIStateChange(ProviderOAuthState{State: "signed-out"}, fmt.Errorf("failed to persist OpenAI OAuth credential: %w", setErr))
 			}
 			return
@@ -349,10 +469,11 @@ func (b *PiGoProviderBridge) OpenAISignIn(consentPlanUsage bool) (ProviderOAuthS
 		}
 
 		nextState := buildOpenAIStateFromCredential(mode, cred)
+		nextState.Models = b.openAIModels(mode)
 		if consentPlanUsage {
 			nextState.PlanUsage = true
 		}
-		if isCurrent && b.OnOpenAIStateChange != nil {
+		if b.OnOpenAIStateChange != nil {
 			b.OnOpenAIStateChange(nextState, nil)
 		}
 	}()
@@ -458,8 +579,10 @@ func (b *PiGoProviderBridge) OpenAISignOut() (ProviderOAuthState, error) {
 	if err != nil {
 		return ProviderOAuthState{State: "signed-out"}, err
 	}
+	// Only the OAuth sign-in goes. An API key the user stored for "openai" stays, and
+	// becomes the active credential again.
 	for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT} {
-		if delErr := store.Delete(pid); delErr != nil {
+		if delErr := store.RemoveOAuth(pid); delErr != nil {
 			return ProviderOAuthState{State: "signed-out"}, delErr
 		}
 	}
@@ -475,8 +598,8 @@ func (b *PiGoProviderBridge) OpenAIRefreshModels() ([]string, error) {
 		return nil, err
 	}
 	pid := b.OpenAIActiveProviderID()
-	cred, ok := store.Read(pid, nil)
-	if !ok || cred.Type != ai.CredentialOAuth {
+	cred, ok := store.ReadType(pid, ai.CredentialOAuth)
+	if !ok {
 		return nil, errors.New("未找到已保存的 OpenAI OAuth 凭证，请重新登录")
 	}
 	// If token is expired, refresh via pi-go's registered OAuth refresher (singleflight).
@@ -508,7 +631,37 @@ func (b *PiGoProviderBridge) OpenAIRefreshModels() ([]string, error) {
 			b.OnAuthMutated()
 		}
 	}
-	return openAIModelsForProvider(pid), nil
+	return b.openAIModels(pid), nil
+}
+
+// maxCodexCatalogModels caps the models taken from the Codex catalog.
+const maxCodexCatalogModels = 24
+
+// openAIModels lists the models of an OpenAI sign-in. For the ChatGPT Plan (Codex) it asks
+// the catalog the Codex CLI keeps on this machine first, which names what the account can
+// really use, and falls back to pi-go's built-in list.
+func (b *PiGoProviderBridge) openAIModels(providerID string) []string {
+	if providerID != openAIAuthModeChatGPT && b.codexCatalog != nil {
+		if catalog, err := b.codexCatalog(); err == nil {
+			var out []string
+			seen := map[string]bool{}
+			for _, m := range catalog {
+				slug := strings.TrimSpace(m.Slug)
+				if slug == "" || m.Hidden || seen[slug] {
+					continue
+				}
+				seen[slug] = true
+				out = append(out, openAIAuthModeCodex+"/"+slug)
+				if len(out) == maxCodexCatalogModels {
+					break
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+	}
+	return openAIModelsForProvider(providerID)
 }
 
 // ==================== CUSTOM API PROBE, DISCOVERY & SYNC ====================
@@ -568,7 +721,7 @@ func (b *PiGoProviderBridge) DiscoverCustomModels(cfg CustomProviderConfig) ([]C
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	apiKey := strings.TrimSpace(cfg.APIKey)
+	apiKey := strings.Join(ai.SplitAPIKeys(cfg.APIKey), ",")
 	switch proto {
 	case "anthropic-messages":
 		if apiKey != "" {
@@ -579,13 +732,18 @@ func (b *PiGoProviderBridge) DiscoverCustomModels(cfg CustomProviderConfig) ([]C
 		if apiKey != "" {
 			req.Header.Set("x-goog-api-key", apiKey)
 		}
+	case "azure-openai", "azure-openai-responses":
+		if apiKey != "" {
+			req.Header.Set("api-key", apiKey)
+		}
 	default:
 		if apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
 	}
 
-	resp, err := b.httpClient().Do(req)
+	// DoWithKeys tries each key of a multi-key field in turn.
+	resp, err := ai.DoWithKeys(b.httpClient(), req)
 	if err != nil {
 		return nil, fmt.Errorf("无法连接服务商端点：%w", err)
 	}
@@ -596,6 +754,28 @@ func (b *PiGoProviderBridge) DiscoverCustomModels(cfg CustomProviderConfig) ([]C
 	}
 
 	return parseDiscoveredModels(body, proto)
+}
+
+// discoveredModel describes a model a provider listed. A context window the provider did
+// not state comes from what is known about the model ID.
+func discoveredModel(id, name string, contextWindow int) CustomProviderModel {
+	known := ai.DescribeModel(id, name)
+	if contextWindow <= 0 {
+		contextWindow = known.ContextWindow
+	}
+	return CustomProviderModel{
+		ID:            id,
+		Name:          strings.TrimSpace(name),
+		ContextWindow: contextWindow,
+		Reasoning:     modelReasons(id),
+	}
+}
+
+// modelReasons reports whether the model with this ID is known to reason, from pi-go's
+// model table rather than from fragments of its name.
+func modelReasons(id string) bool {
+	caps, ok := modelcaps.Lookup(id)
+	return ok && caps.Reasoning
 }
 
 func parseDiscoveredModels(body []byte, proto string) ([]CustomProviderModel, error) {
@@ -622,16 +802,7 @@ func parseDiscoveredModels(body []byte, proto string) ([]CustomProviderModel, er
 			continue
 		}
 		seen[id] = true
-		ctxWin := item.ContextWindow
-		if ctxWin <= 0 {
-			ctxWin = 128_000
-		}
-		out = append(out, CustomProviderModel{
-			ID:            id,
-			Name:          strings.TrimSpace(item.DisplayName),
-			ContextWindow: ctxWin,
-			Reasoning:     looksLikeReasoningModel(id),
-		})
+		out = append(out, discoveredModel(id, item.DisplayName, item.ContextWindow))
 	}
 	if proto == "google-generative-ai" || len(out) == 0 {
 		for _, item := range parsed.Models {
@@ -640,95 +811,293 @@ func parseDiscoveredModels(body []byte, proto string) ([]CustomProviderModel, er
 				continue
 			}
 			seen[id] = true
-			ctxWin := item.InputTokenLimit
-			if ctxWin <= 0 {
-				ctxWin = 128_000
-			}
-			out = append(out, CustomProviderModel{
-				ID:            id,
-				Name:          strings.TrimSpace(item.DisplayName),
-				ContextWindow: ctxWin,
-				Reasoning:     looksLikeReasoningModel(id),
-			})
+			out = append(out, discoveredModel(id, item.DisplayName, item.InputTokenLimit))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
-// SyncCustomProviders persists user-configured Custom API providers into
-// <agentDir>/models.json using pi-go's native schema and notifies live runtimes.
-func (b *PiGoProviderBridge) SyncCustomProviders(configs []CustomProviderConfig) error {
-	path := b.modelsPath()
-	type modelEntry struct {
-		ID            string `json:"id"`
-		Name          string `json:"name,omitempty"`
-		Reasoning     bool   `json:"reasoning,omitempty"`
-		ContextWindow int    `json:"contextWindow,omitempty"`
-	}
-	type providerEntry struct {
-		Name       string       `json:"name,omitempty"`
-		BaseURL    string       `json:"baseUrl"`
-		API        string       `json:"api"`
-		APIKey     string       `json:"apiKey,omitempty"`
-		AuthHeader *bool        `json:"authHeader,omitempty"`
-		Models     []modelEntry `json:"models"`
-	}
-	doc := struct {
-		Providers map[string]providerEntry `json:"providers"`
-	}{
-		Providers: make(map[string]providerEntry, len(configs)),
-	}
+// modelsManagedKey names the top-level models.json key that lists the provider IDs Settings
+// wrote. pi-go ignores it. A provider that is not listed belongs to the user and is never
+// removed here.
+const modelsManagedKey = "agentLiteManaged"
 
-	for _, cfg := range configs {
-		id := strings.TrimSpace(cfg.ID)
-		if id == "" || !cfg.Enabled {
-			continue
-		}
-		api := strings.TrimSpace(cfg.Protocol)
-		if api == "" {
-			api = "openai-completions"
-		}
-		var authHdr *bool
-		if strings.TrimSpace(cfg.APIKey) == "" {
-			f := false
-			authHdr = &f
-		}
-		models := make([]modelEntry, 0, len(cfg.Models))
-		for _, m := range cfg.Models {
-			mid := strings.TrimSpace(m.ID)
-			if mid == "" {
-				continue
-			}
-			ctxWin := m.ContextWindow
-			if ctxWin <= 0 {
-				ctxWin = 128_000
-			}
-			models = append(models, modelEntry{
-				ID:            mid,
-				Name:          strings.TrimSpace(m.Name),
-				Reasoning:     m.Reasoning,
-				ContextWindow: ctxWin,
-			})
-		}
-		doc.Providers[id] = providerEntry{
-			Name:       strings.TrimSpace(cfg.DisplayName),
-			BaseURL:    strings.TrimSpace(cfg.BaseURL),
-			API:        api,
-			APIKey:     strings.TrimSpace(cfg.APIKey),
-			AuthHeader: authHdr,
-			Models:     models,
-		}
+// readModelsDoc reads models.json as a generic document, so that fields this app does not
+// know survive a rewrite. A missing file is an empty document; one that does not parse is
+// an error, and is left untouched.
+func readModelsDoc(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{}, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(raw)) == "" {
+		return map[string]any{}, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(string(ai.StripJSONComments(raw))))
+	dec.UseNumber() // keep the user's numbers exactly as written
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("models.json 无法解析，已保留原文件未改动：%w", err)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	return doc, nil
+}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+// writeModelsDocAtomic replaces models.json through a temporary file in the same folder,
+// readable by the user only, so a crash never leaves a half-written file.
+func writeModelsDocAtomic(path string, doc map[string]any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, ".models-*.json.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func docObject(parent map[string]any, key string) map[string]any {
+	if m, ok := parent[key].(map[string]any); ok {
+		return m
+	}
+	return nil
+}
+
+func docString(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+// mergeModelEntry returns the models.json entry for one model: the user's own entry, if
+// there is one, with the fields Settings edits replaced, and what is known about the model
+// ID filled in where the entry says nothing.
+func mergeModelEntry(existing map[string]any, m CustomProviderModel) map[string]any {
+	entry := map[string]any{}
+	for k, v := range existing {
+		entry[k] = v
+	}
+	id := strings.TrimSpace(m.ID)
+	name := strings.TrimSpace(m.Name)
+	known := ai.DescribeModel(id, name)
+
+	entry["id"] = id
+	if name != "" {
+		entry["name"] = name
+	}
+	entry["reasoning"] = m.Reasoning
+	contextWindow := m.ContextWindow
+	if contextWindow <= 0 {
+		contextWindow = known.ContextWindow
+	}
+	entry["contextWindow"] = contextWindow
+
+	if _, ok := entry["input"]; !ok {
+		entry["input"] = known.Input // ["text", "image"] for a vision model
+	}
+	if _, ok := entry["maxTokens"]; !ok && known.MaxTokens > 0 {
+		entry["maxTokens"] = min(known.MaxTokens, contextWindow)
+	}
+	if _, ok := entry["cost"]; !ok {
+		if c := known.Cost; c.Input != 0 || c.Output != 0 || c.CacheRead != 0 || c.CacheWrite != 0 || len(c.Tiers) > 0 {
+			entry["cost"] = c
+		}
+	}
+	return entry
+}
+
+// SyncCustomProviders writes the Custom API providers of Settings into
+// <agentDir>/models.json in pi-go's schema, and tells live runtimes to reload.
+//
+// The file is merged, not replaced: providers the user wrote by hand stay, and so does any
+// field of a synced provider or model that Settings does not edit. A provider is removed
+// only if an earlier sync wrote it. Built-in provider IDs are refused.
+func (b *PiGoProviderBridge) SyncCustomProviders(configs []CustomProviderConfig) error {
+	b.modelsMu.Lock()
+	defer b.modelsMu.Unlock()
+
+	path := b.modelsPath()
+	doc, err := readModelsDoc(path)
+	if err != nil {
+		return err
+	}
+	_, hadFile := doc["providers"]
+	providers := docObject(doc, "providers")
+	if providers == nil {
+		providers = map[string]any{}
+	}
+
+	managedBefore := map[string]bool{}
+	if list, ok := doc[modelsManagedKey].([]any); ok {
+		for _, v := range list {
+			if id, ok := v.(string); ok {
+				managedBefore[id] = true
+			}
+		}
+	}
+
+	var reserved []string
+	managedNow := map[string]bool{}
+	for _, cfg := range configs {
+		id := strings.TrimSpace(cfg.ID)
+		if id == "" || !cfg.Enabled {
+			continue
+		}
+		if ai.IsReservedProviderID(id) {
+			reserved = append(reserved, id)
+			continue
+		}
+		managedNow[id] = true
+
+		entry := docObject(providers, id)
+		if entry == nil {
+			entry = map[string]any{}
+		}
+		api := strings.TrimSpace(cfg.Protocol)
+		if api == "" {
+			api = "openai-completions"
+		}
+		if name := strings.TrimSpace(cfg.DisplayName); name != "" {
+			entry["name"] = name
+		}
+		entry["baseUrl"] = strings.TrimSpace(cfg.BaseURL)
+		entry["api"] = api
+		// Several keys, separated by commas or new lines, are stored comma-separated; pi-go
+		// rotates between them and fails over when one is rejected or rate limited.
+		if key := strings.Join(ai.SplitAPIKeys(cfg.APIKey), ","); key != "" {
+			hadKey := docString(entry, "apiKey") != ""
+			entry["apiKey"] = key
+			if off, ok := entry["authHeader"].(bool); ok && !off && !hadKey {
+				delete(entry, "authHeader") // set by an earlier sync, when there was no key
+			}
+		} else {
+			delete(entry, "apiKey")
+			entry["authHeader"] = false
+		}
+
+		existingModels := map[string]map[string]any{}
+		if list, ok := entry["models"].([]any); ok {
+			for _, v := range list {
+				if m, ok := v.(map[string]any); ok {
+					existingModels[docString(m, "id")] = m
+				}
+			}
+		}
+		models := make([]any, 0, len(cfg.Models))
+		seen := map[string]bool{}
+		for _, m := range cfg.Models {
+			mid := strings.TrimSpace(m.ID)
+			if mid == "" || seen[mid] {
+				continue
+			}
+			seen[mid] = true
+			models = append(models, mergeModelEntry(existingModels[mid], m))
+		}
+		entry["models"] = models
+		providers[id] = entry
+	}
+
+	for id := range managedBefore {
+		if !managedNow[id] {
+			delete(providers, id)
+		}
+	}
+
+	if hadFile || len(providers) > 0 {
+		doc["providers"] = providers
+		ids := make([]string, 0, len(managedNow))
+		for id := range managedNow {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		if len(ids) > 0 {
+			doc[modelsManagedKey] = ids
+		} else {
+			delete(doc, modelsManagedKey)
+		}
+		if err := writeModelsDocAtomic(path, doc); err != nil {
+			return err
+		}
+	}
+	if b.OnAuthMutated != nil {
+		b.OnAuthMutated()
+	}
+	if len(reserved) > 0 {
+		sort.Strings(reserved)
+		return fmt.Errorf("%w: %s", ai.ErrReservedProvider, strings.Join(reserved, ", "))
+	}
+	return nil
+}
+
+// PinBuiltinProviderModel adds a model to a built-in provider in models.json, so that every
+// runtime can resolve a model the provider's short built-in list does not have (one picked
+// from the OpenRouter catalog, for example). The provider's endpoint and key are untouched.
+func (b *PiGoProviderBridge) PinBuiltinProviderModel(providerID, modelID, name string) error {
+	providerID, modelID = strings.TrimSpace(providerID), strings.TrimSpace(modelID)
+	if providerID == "" || modelID == "" {
+		return errors.New("provider and model are required")
+	}
+	b.modelsMu.Lock()
+	defer b.modelsMu.Unlock()
+
+	path := b.modelsPath()
+	doc, err := readModelsDoc(path)
+	if err != nil {
+		return err
+	}
+	providers := docObject(doc, "providers")
+	if providers == nil {
+		providers = map[string]any{}
+	}
+	entry := docObject(providers, providerID)
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	list, _ := entry["models"].([]any)
+	for _, v := range list {
+		if m, ok := v.(map[string]any); ok && docString(m, "id") == modelID {
+			return nil
+		}
+	}
+	entry["models"] = append(list, mergeModelEntry(nil, CustomProviderModel{
+		ID: modelID, Name: name, Reasoning: modelReasons(modelID),
+	}))
+	providers[providerID] = entry
+	doc["providers"] = providers
+	if err := writeModelsDocAtomic(path, doc); err != nil {
 		return err
 	}
 	if b.OnAuthMutated != nil {
@@ -746,72 +1115,111 @@ func (b *PiGoProviderBridge) resolveACPBinary() string {
 	return ""
 }
 
+// acpAccountConfigDir returns the config folder saved for accountID, as the user typed it.
+func (b *PiGoProviderBridge) acpAccountConfigDir(accountID string) string {
+	if b.ACPAccountConfigDir == nil {
+		return ""
+	}
+	return strings.TrimSpace(b.ACPAccountConfigDir(accountID))
+}
+
+// acpAuthOptions addresses the Antigravity CLI at one account's profile.
+func (b *PiGoProviderBridge) acpAuthOptions(configDir string) acp.AuthOptions {
+	return acp.AuthOptions{
+		BinaryPath: b.resolveACPBinary(),
+		ProfileDir: expandHomeDir(strings.TrimSpace(configDir)),
+	}
+}
+
+// errACPNotSignedIn reports a login command that ended without a Google sign-in.
+var errACPNotSignedIn = errors.New("登录流程已结束，但未检测到有效的 Google 登录，请重试")
+
 func (b *PiGoProviderBridge) AntigravitySignIn(accountID, configDir string) (AntigravityACPAccount, AuthChallenge, error) {
 	_ = b.AntigravityCancelSignIn(accountID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	b.mu.Lock()
-	b.acpCancels[accountID] = cancel
+	b.acpSeq++
+	seq := b.acpSeq
+	b.acpCancels[accountID] = acpCancelHandle{seq: seq, cancel: cancel}
 	b.mu.Unlock()
 
-	urlCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	doneCh := make(chan struct{})
+	account := func(state string) AntigravityACPAccount {
+		return AntigravityACPAccount{
+			ID:        accountID,
+			ConfigDir: configDir,
+			State:     state,
+			IsGlobal:  accountID == "global",
+		}
+	}
 
-	opts := acp.AuthOptions{
-		BinaryPath: b.resolveACPBinary(),
-		ProfileDir: expandHomeDir(strings.TrimSpace(configDir)),
-		OnAuthURL: func(u string) {
-			select {
-			case urlCh <- u:
-			default:
-			}
-		},
+	type loginResult struct {
+		acc AntigravityACPAccount
+		err error
+	}
+	urlCh := make(chan string, 1)
+	resCh := make(chan loginResult, 1)
+
+	opts := b.acpAuthOptions(configDir)
+	opts.OnAuthURL = func(u string) {
+		select {
+		case urlCh <- u:
+		default:
+		}
 	}
 
 	go func() {
-		defer close(doneCh)
-		defer func() {
-			b.mu.Lock()
+		err := b.acpLogin(ctx, opts)
+		cancelled := errors.Is(ctx.Err(), context.Canceled)
+
+		// Remove the handle only if it is still this sign-in's: a restarted sign-in has
+		// already put its own handle under the same account.
+		b.mu.Lock()
+		isCurrent := b.acpCancels[accountID].seq == seq
+		if isCurrent {
 			delete(b.acpCancels, accountID)
-			b.mu.Unlock()
-			cancel()
-		}()
-		err := acp.Login(ctx, opts)
-		if err != nil {
-			select {
-			case errCh <- err:
-			default:
+		}
+		b.mu.Unlock()
+		cancel()
+
+		var res loginResult
+		switch {
+		case err != nil:
+			res = loginResult{acc: account("failed"), err: err}
+		default:
+			// Exit status 0 alone does not prove a sign-in: the CLI also exits cleanly when
+			// the browser window is closed.
+			st := b.acpProbe(opts)
+			if !st.SignedIn {
+				res = loginResult{acc: account("signed-out"), err: errACPNotSignedIn}
+			} else {
+				acc := account("connected")
+				acc.Email = st.AccountHint
+				acc.Models = antigravityModelIDs()
+				res = loginResult{acc: acc}
 			}
-			if errors.Is(ctx.Err(), context.Canceled) {
-				return
-			}
-			if b.OnAntigravityStateChange != nil {
-				b.OnAntigravityStateChange(AntigravityACPAccount{
-					ID:        accountID,
-					ConfigDir: configDir,
-					State:     "failed",
-					IsGlobal:  accountID == "global",
-				}, err)
-			}
+		}
+		resCh <- res
+
+		if !isCurrent || cancelled {
 			return
 		}
-		st := acp.ProbeSignIn(opts)
-		acc := AntigravityACPAccount{
-			ID:        accountID,
-			Email:     st.AccountHint,
-			ConfigDir: configDir,
-			State:     "connected",
-			Models:    antigravityModelIDs(),
-			IsGlobal:  accountID == "global",
-		}
-		if b.OnAuthMutated != nil {
+		if res.err == nil && b.OnAuthMutated != nil {
 			b.OnAuthMutated()
 		}
 		if b.OnAntigravityStateChange != nil {
-			b.OnAntigravityStateChange(acc, nil)
+			b.OnAntigravityStateChange(res.acc, res.err)
 		}
 	}()
+
+	waiting := func(authURL, message string) (AntigravityACPAccount, AuthChallenge, error) {
+		return account("waiting"), AuthChallenge{
+			State:     "waiting",
+			AuthURL:   authURL,
+			ExpiresAt: time.Now().Add(5 * time.Minute),
+			Message:   message,
+		}, nil
+	}
 
 	select {
 	case u := <-urlCh:
@@ -819,100 +1227,110 @@ func (b *PiGoProviderBridge) AntigravitySignIn(accountID, configDir string) (Ant
 		if safeURL != "" && b.OpenBrowser != nil {
 			_ = b.OpenBrowser(safeURL)
 		}
-		return AntigravityACPAccount{
-				ID:        accountID,
-				ConfigDir: configDir,
-				State:     "waiting",
-				IsGlobal:  accountID == "global",
-			}, AuthChallenge{
-				State:     "waiting",
-				AuthURL:   safeURL,
-				ExpiresAt: time.Now().Add(5 * time.Minute),
-				Message:   "已在浏览器中打开 Google 授权页面，完成登录后将自动同步 Antigravity ACP 账号。",
-			}, nil
+		return waiting(safeURL, "已在浏览器中打开 Google 授权页面，完成登录后将自动同步 Antigravity ACP 账号。")
 
-	case err := <-errCh:
-		return AntigravityACPAccount{
-			ID:        accountID,
-			ConfigDir: configDir,
-			State:     "signed-out",
-			IsGlobal:  accountID == "global",
-		}, AuthChallenge{}, err
-
-	case <-doneCh:
-		st := acp.ProbeSignIn(opts)
-		return AntigravityACPAccount{
-			ID:        accountID,
-			Email:     st.AccountHint,
-			ConfigDir: configDir,
-			State:     "connected",
-			Models:    antigravityModelIDs(),
-			IsGlobal:  accountID == "global",
-		}, AuthChallenge{State: "done"}, nil
+	case res := <-resCh:
+		if res.err != nil {
+			return account("signed-out"), AuthChallenge{}, res.err
+		}
+		return res.acc, AuthChallenge{State: "done"}, nil
 
 	case <-time.After(3 * time.Second):
-		return AntigravityACPAccount{
-				ID:        accountID,
-				ConfigDir: configDir,
-				State:     "waiting",
-				IsGlobal:  accountID == "global",
-			}, AuthChallenge{
-				State:     "waiting",
-				ExpiresAt: time.Now().Add(5 * time.Minute),
-				Message:   "已启动 `agy acp --login`，请在浏览器中完成 Google 账号授权。",
-			}, nil
+		return waiting("", "已启动 `agy acp --login`，请在浏览器中完成 Google 账号授权。")
 	}
 }
 
 func (b *PiGoProviderBridge) AntigravityCancelSignIn(accountID string) error {
 	b.mu.Lock()
-	cancel := b.acpCancels[accountID]
+	h := b.acpCancels[accountID]
 	delete(b.acpCancels, accountID)
 	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if h.cancel != nil {
+		h.cancel()
 	}
 	return nil
 }
 
+// AntigravitySignOut signs accountID out of its own profile. A failed `agy logout` is
+// reported, and the account stays connected, instead of showing a sign-out that did not
+// happen.
 func (b *PiGoProviderBridge) AntigravitySignOut(accountID string) (AntigravityACPAccount, error) {
 	_ = b.AntigravityCancelSignIn(accountID)
+	configDir := b.acpAccountConfigDir(accountID)
+	acc := AntigravityACPAccount{
+		ID:        accountID,
+		ConfigDir: configDir,
+		State:     "signed-out",
+		IsGlobal:  accountID == "global",
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_ = acp.Logout(ctx, acp.AuthOptions{
-		BinaryPath: b.resolveACPBinary(),
-	})
+	if err := b.acpLogout(ctx, b.acpAuthOptions(configDir)); err != nil {
+		acc.State = "connected"
+		return acc, fmt.Errorf("退出 Antigravity 登录失败：%w", err)
+	}
 	if b.OnAuthMutated != nil {
 		b.OnAuthMutated()
 	}
-	return AntigravityACPAccount{
-		ID:       accountID,
-		State:    "signed-out",
-		IsGlobal: accountID == "global",
-	}, nil
+	return acc, nil
 }
 
+// AntigravityRefresh re-reads accountID's sign-in from its own profile and, when signed
+// in, its 5-hour and weekly quota. A quota that cannot be read leaves the account connected
+// with no bars.
 func (b *PiGoProviderBridge) AntigravityRefresh(accountID string) (AntigravityACPAccount, error) {
-	st := acp.ProbeSignIn(acp.AuthOptions{
-		BinaryPath: b.resolveACPBinary(),
-	})
+	configDir := b.acpAccountConfigDir(accountID)
+	opts := b.acpAuthOptions(configDir)
+	acc := AntigravityACPAccount{
+		ID:        accountID,
+		ConfigDir: configDir,
+		State:     "signed-out",
+		IsGlobal:  accountID == "global",
+	}
+	st := b.acpProbe(opts)
 	if !st.BinaryFound {
 		return AntigravityACPAccount{}, errors.New("未找到 Antigravity CLI (`agy`)，请先安装或配置路径")
 	}
 	if !st.SignedIn {
-		return AntigravityACPAccount{
-			ID:       accountID,
-			State:    "signed-out",
-			IsGlobal: accountID == "global",
-		}, nil
+		return acc, nil
 	}
-	return AntigravityACPAccount{
-		ID:       accountID,
-		Email:    st.AccountHint,
-		State:    "connected",
-		Models:   antigravityModelIDs(),
-		IsGlobal: accountID == "global",
-	}, nil
+	acc.State = "connected"
+	acc.Email = st.AccountHint
+	acc.Models = antigravityModelIDs()
+	if quota, err := b.antigravityQuota(opts); err == nil {
+		acc.Quota = quota
+		acc.QuotaPct = lowestRemainingPct(quota)
+	}
+	return acc, nil
+}
+
+// AntigravityQuota runs `agy usage` for accountID's profile.
+func (b *PiGoProviderBridge) AntigravityQuota(accountID string) ([]ProviderQuotaBucket, error) {
+	return b.antigravityQuota(b.acpAuthOptions(b.acpAccountConfigDir(accountID)))
+}
+
+func (b *PiGoProviderBridge) antigravityQuota(opts acp.AuthOptions) ([]ProviderQuotaBucket, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	snap, err := b.acpQuota(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	var out []ProviderQuotaBucket
+	for _, w := range []struct {
+		label  string
+		bucket *acp.QuotaBucket
+	}{{quotaLabelFiveHour, snap.FiveHour}, {quotaLabelWeekly, snap.Weekly}} {
+		if w.bucket == nil {
+			continue
+		}
+		resetsAt := ""
+		if w.bucket.ResetsAt != nil {
+			resetsAt = w.bucket.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, quotaBucket(w.label, w.bucket.UsedPercent, resetsAt))
+	}
+	return out, nil
 }
 
 // ==================== HELPERS (SAFE METADATA & URL VALIDATION) ====================
@@ -1108,20 +1526,6 @@ func antigravityModelIDs() []string {
 	return out
 }
 
-func looksLikeReasoningModel(id string) bool {
-	low := strings.ToLower(id)
-	return strings.Contains(low, "o1") ||
-		strings.Contains(low, "o3") ||
-		strings.Contains(low, "o4") ||
-		strings.Contains(low, "reason") ||
-		strings.Contains(low, "thinking") ||
-		strings.Contains(low, "gpt-5") ||
-		strings.Contains(low, "claude-3-7") ||
-		strings.Contains(low, "claude-sonnet-4") ||
-		strings.Contains(low, "claude-opus-4") ||
-		strings.Contains(low, "deepseek-r1")
-}
-
 func expandHomeDir(p string) string {
 	if p == "" || !strings.HasPrefix(p, "~") {
 		return p
@@ -1187,8 +1591,29 @@ func syncProviderModelsToGlobalCatalog(st Settings) {
 		}
 	}
 
+	// Claude Subscription and GitHub Copilot: the first few models of a connected account.
+	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
+		if oa.State != "connected" {
+			continue
+		}
+		for _, m := range oa.Models[:min(4, len(oa.Models))] {
+			add(m)
+		}
+	}
+
+	// Anthropic, Google Gemini and OpenRouter: the first few built-in models once a key is set.
+	for _, spec := range builtinKeySpecs {
+		if normalizeAPIKeys(spec.get(st)) == "" {
+			continue
+		}
+		models := builtinProviderModelIDs(spec.providerID)
+		for _, m := range models[:min(3, len(models))] {
+			add(m)
+		}
+	}
+
 	for _, cp := range st.CustomProviders {
-		if !cp.Enabled || strings.TrimSpace(cp.ID) == "" {
+		if !cp.Enabled || strings.TrimSpace(cp.ID) == "" || ai.IsReservedProviderID(strings.TrimSpace(cp.ID)) {
 			continue
 		}
 		for _, m := range cp.Models {
@@ -1241,10 +1666,28 @@ func (s *Shell) initProviderAuthBridge() {
 			s.settings.update(func(x *Settings) {
 				x.OpenAIAuth = hydrated
 			})
-			st = s.settings.get()
 		}
+		// No sign-in survives a restart: an account left "waiting" is signed out.
+		waiting := false
+		for _, acc := range st.AntigravityACP.Accounts {
+			waiting = waiting || acc.State == "waiting"
+		}
+		if waiting {
+			s.settings.update(func(x *Settings) {
+				for i := range x.AntigravityACP.Accounts {
+					if x.AntigravityACP.Accounts[i].State == "waiting" {
+						x.AntigravityACP.Accounts[i].State = "signed-out"
+					}
+				}
+			})
+		}
+		// The proxy first, so that everything after it already goes through it.
+		s.initProviderExtras(b)
+		st = s.settings.get()
 		if len(st.CustomProviders) > 0 && strings.TrimSpace(s.agentDir) != "" {
-			_ = b.SyncCustomProviders(st.CustomProviders)
+			if err := b.SyncCustomProviders(st.CustomProviders); err != nil {
+				p.draftError = err.Error()
+			}
 		}
 		syncProviderModelsToGlobalCatalog(st)
 	}
@@ -1334,29 +1777,7 @@ func (s *Shell) handleAntigravityAuthFinished(acc AntigravityACPAccount, err err
 			p.acpError = ""
 			p.acpNotice = s.tr("已完成 Antigravity ACP Google 授权。", "Antigravity ACP Google Auth connected.")
 		}
-		if s.settings != nil {
-			st := s.settings.get()
-			accs := effectiveACPAccounts(st, s)
-			found := false
-			for i := range accs {
-				if accs[i].ID == acc.ID {
-					if acc.Label == "" {
-						acc.Label = accs[i].Label
-					}
-					accs[i] = acc
-					found = true
-					break
-				}
-			}
-			if !found {
-				accs = append(accs, acc)
-			}
-			s.settings.update(func(x *Settings) {
-				x.AntigravityACP.Accounts = accs
-			})
-			syncProviderModelsToGlobalCatalog(s.settings.get())
-		}
-		s.recordSettingTouch("providers")
+		s.mergeACPAccount(acc)
 	})
 }
 
@@ -1385,14 +1806,21 @@ func (s *Shell) reloadBackendsAuth() {
 	}
 }
 
+// syncCustomProvidersToBackend writes the Custom API providers of Settings to models.json
+// and reloads live runtimes, off the main thread. The goroutine reads Settings itself, so
+// whichever of two quick saves runs last writes the newest state.
 func (s *Shell) syncCustomProvidersToBackend() {
 	if s.settings == nil {
 		return
 	}
-	st := s.settings.get()
-	syncProviderModelsToGlobalCatalog(st)
-	if syncer, ok := s.ensureProviderBridge().(customProviderSyncBridge); ok {
-		_ = syncer.SyncCustomProviders(st.CustomProviders)
+	syncProviderModelsToGlobalCatalog(s.settings.get())
+	syncer, ok := s.ensureProviderBridge().(customProviderSyncBridge)
+	if !ok {
+		return
 	}
+	go func() {
+		if err := syncer.SyncCustomProviders(s.settings.get().CustomProviders); err != nil {
+			s.onMain(func() { providerUI(s).draftError = err.Error() })
+		}
+	}()
 }
-

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
+	"sync"
 
 	"agentlite/internal/imbridge"
+	"agentlite/internal/macos"
 )
 
 // DesktopAXElement describes an Accessibility (AXUIElement) node inside a
@@ -30,7 +33,22 @@ type DesktopInspectResult struct {
 	AppName     string             `json:"app_name"`
 	WindowTitle string             `json:"window_title,omitempty"`
 	WindowRect  [4]int             `json:"window_rect"`
+	SnapshotID  string             `json:"snapshot_id,omitempty"`
 	Elements    []DesktopAXElement `json:"elements"`
+	// Diff is set when the caller asked for one. Elements is empty when
+	// Diff.Full is false.
+	Diff *DesktopAXDiff `json:"diff,omitempty"`
+}
+
+// DesktopAXDiff is what changed since the session's previous inspection of the
+// same app at the same depth. A ref in neither Changed nor RemovedRefs is still
+// valid and unchanged.
+type DesktopAXDiff struct {
+	BaseSnapshotID string             `json:"base_snapshot_id,omitempty"`
+	Changed        []DesktopAXElement `json:"changed,omitempty"` // new or modified
+	RemovedRefs    []string           `json:"removed_refs,omitempty"`
+	UnchangedCount int                `json:"unchanged_count"`
+	Full           bool               `json:"full"` // no usable base: Elements holds the whole tree
 }
 
 // DesktopActRequest specifies a single zero-focus-steal action against a target macOS app.
@@ -52,7 +70,10 @@ type DesktopActRequest struct {
 
 // DesktopActResult reports the outcome of a zero-focus-steal background desktop action.
 type DesktopActResult struct {
-	FocusPreserved bool   `json:"focus_preserved"`
+	FocusPreserved bool `json:"focus_preserved"`
+	// Delivery is "verified", "unverified", "suppressed" or "failed" (see
+	// macos.DeliveryVerified and friends).
+	Delivery       string `json:"delivery"`
 	Note           string `json:"note,omitempty"`
 	ScreenshotPath string `json:"screenshot_path,omitempty"`
 	ScreenshotW    int    `json:"screenshot_w,omitempty"`
@@ -70,16 +91,116 @@ type ComputerUseDriver interface {
 // SetComputerUseDriver wires the platform zero-focus-steal ComputerUseDriver.
 func (s *Server) SetComputerUseDriver(d ComputerUseDriver) {
 	s.cuMu.Lock()
-	s.cuDriver = d
+	s.cuDriver = nil
+	if d != nil {
+		s.cuDriver = &snapshotDriver{ComputerUseDriver: d, last: map[string]desktopSnapshot{}}
+	}
 	if s.cuApproved == nil {
 		s.cuApproved = make(map[string]bool)
 	}
 	s.cuMu.Unlock()
 }
 
+// snapshotDriver remembers what each session last saw of an app, which is the
+// base its next diff is computed from. A base shared between sessions would
+// describe changes against a tree one of them never received.
+type snapshotDriver struct {
+	ComputerUseDriver
+
+	mu   sync.Mutex
+	seq  int
+	last map[string]desktopSnapshot
+}
+
+type desktopSnapshot struct {
+	id    string
+	pid   int
+	seq   int
+	elems []DesktopAXElement
+}
+
+const maxDesktopSnapshots = 32
+
+// inspect runs a full inspection, records it for the session, and turns it into
+// a diff when asked.
+func (d *snapshotDriver) inspect(ctx context.Context, sessionID, app string, depth int, diff, forceFull bool) (DesktopInspectResult, error) {
+	res, err := d.Inspect(ctx, app, depth)
+	if err != nil {
+		return res, err
+	}
+	key := fmt.Sprintf("%s\x00%s\x00%d", sessionID, normalizeDesktopApp(app), depth)
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.seq++
+	if res.SnapshotID == "" {
+		res.SnapshotID = fmt.Sprintf("s%d", d.seq)
+	}
+	base, hasBase := d.last[key]
+	if !hasBase && len(d.last) >= maxDesktopSnapshots {
+		oldest := ""
+		for k, v := range d.last {
+			if oldest == "" || v.seq < d.last[oldest].seq {
+				oldest = k
+			}
+		}
+		delete(d.last, oldest)
+	}
+	d.last[key] = desktopSnapshot{id: res.SnapshotID, pid: res.PID, seq: d.seq, elems: res.Elements}
+
+	res.Diff = nil
+	if !diff {
+		return res, nil
+	}
+	res.Diff = &DesktopAXDiff{Full: true}
+	if forceFull || !hasBase || base.pid != res.PID {
+		return res, nil
+	}
+	res.Diff.BaseSnapshotID = base.id
+	changed, removed, unchanged, full := macos.DiffByRef(base.elems, res.Elements,
+		func(e DesktopAXElement) string { return e.Ref },
+		func(a, b DesktopAXElement) bool { return reflect.DeepEqual(a, b) })
+	if !full {
+		res.Diff.Full = false
+		res.Diff.Changed, res.Diff.RemovedRefs, res.Diff.UnchangedCount = changed, removed, unchanged
+		res.Elements = []DesktopAXElement{}
+	}
+	return res, nil
+}
+
+// refuseForbiddenDesktopApp is the first of two checks for password managers,
+// credential stores and system security panes; internal/macos repeats it on the
+// resolved process, which also catches PIDs and partial names. No setting or
+// confirmation overrides either.
+func refuseForbiddenDesktopApp(identifiers ...string) string {
+	if macos.IsForbiddenTarget(identifiers...) {
+		return "this app is a password manager, credential store or system security pane; desktop tools never operate it. Ask the user to do this step themselves"
+	}
+	return ""
+}
+
+// settleDelivery fills in Delivery for a driver that reports it only as the
+// first word of the note, and never claims more than "unverified" on its own.
+func settleDelivery(res *DesktopActResult) {
+	if res.Delivery != "" {
+		return
+	}
+	res.Delivery = macos.DeliveryUnverified
+	word, _, ok := strings.Cut(res.Note, ":")
+	if !ok {
+		return
+	}
+	switch word {
+	case macos.DeliveryVerified, macos.DeliverySuppressed, macos.DeliveryFailed:
+		res.Delivery = word
+	}
+}
+
 type desktopInspectInput struct {
 	App      string `json:"app" jsonschema:"target macOS app name or bundle ID (e.g. Notes or com.apple.Notes)"`
 	MaxDepth int    `json:"max_depth,omitempty" jsonschema:"optional AX tree depth (default 4, max 12)"`
+	Diff     bool   `json:"diff,omitempty" jsonschema:"return only what changed since your last inspect of this app at this depth; refs stay stable"`
+	Full     bool   `json:"full,omitempty" jsonschema:"with diff: force a full tree, e.g. when you no longer have the earlier one"`
 }
 
 type desktopScreenshotInput struct {
@@ -88,43 +209,48 @@ type desktopScreenshotInput struct {
 
 func (s *Server) addComputerUseTools() {
 	addStudioUI(s, "desktop_inspect", "Inspect a macOS app window's Accessibility (AX) element tree in the background without stealing focus.", s.desktopInspect)
-	addStudioUI(s, "desktop_act", "Perform a zero-focus-steal background action on a macOS app (ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll); asks the user to confirm on first use per app per session.", s.desktopAct)
+	addStudioUI(s, "desktop_act", "Perform a zero-focus-steal background action on a macOS app (ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll); asks the user to confirm on first use per app per session. The result's delivery is verified (read back), unverified (sent; check the screenshot), suppressed (not sent; don't retry as is) or failed.", s.desktopAct)
 	addStudioUI(s, "desktop_screenshot", "Capture a background window screenshot of a macOS app without stealing focus and return its PNG file path and dimensions.", s.desktopScreenshot)
 }
 
-func (s *Server) guardComputerUse(ctx context.Context) (ComputerUseDriver, Invocation, string) {
+// localCaller returns the calling session, or why the caller may not use tools
+// that act on this Mac: background workers and remote IM / A2A channels can't.
+// what names the tools in the refusal.
+func (s *Server) localCaller(ctx context.Context, what string) (Invocation, string) {
 	if isBGWorker(ctx) {
-		return nil, Invocation{}, "background workers cannot use desktop computer-use tools"
+		return Invocation{}, "background workers cannot use " + what
 	}
 	if ch, ok := imbridge.RemoteOrigin(ctx); ok {
-		return nil, Invocation{}, fmt.Sprintf("remote IM channel (%s) cannot use desktop computer-use tools", ch)
+		return Invocation{}, fmt.Sprintf("remote IM channel (%s) cannot use %s", ch, what)
 	}
-	if rawInv, ok := InvocationFromContext(ctx); ok {
-		if strings.TrimSpace(rawInv.RemoteOrigin) != "" {
-			return nil, Invocation{}, fmt.Sprintf("remote channel (%s) cannot use desktop computer-use tools", rawInv.RemoteOrigin)
-		}
-		if isRemoteIMPrincipal(rawInv.Principal) {
-			return nil, Invocation{}, fmt.Sprintf("remote principal (%s) cannot use desktop computer-use tools", rawInv.Principal)
-		}
-	}
+	rawInv, hasRaw := InvocationFromContext(ctx)
 	resolved := s.invocation(ctx)
-	if strings.TrimSpace(resolved.RemoteOrigin) != "" {
-		return nil, Invocation{}, fmt.Sprintf("remote channel (%s) cannot use desktop computer-use tools", resolved.RemoteOrigin)
+	for _, inv := range []Invocation{rawInv, resolved} {
+		if origin := strings.TrimSpace(inv.RemoteOrigin); origin != "" {
+			return Invocation{}, fmt.Sprintf("remote channel (%s) cannot use %s", origin, what)
+		}
+		if isRemoteIMPrincipal(inv.Principal) {
+			return Invocation{}, fmt.Sprintf("remote principal (%s) cannot use %s", inv.Principal, what)
+		}
 	}
-	if isRemoteIMPrincipal(resolved.Principal) {
-		return nil, Invocation{}, fmt.Sprintf("remote principal (%s) cannot use desktop computer-use tools", resolved.Principal)
-	}
-	if rawInv, ok := InvocationFromContext(ctx); ok && strings.TrimSpace(resolved.SessionID) == "" {
+	if hasRaw && strings.TrimSpace(resolved.SessionID) == "" {
 		resolved = rawInv
 	}
+	return resolved, ""
+}
 
+func (s *Server) guardComputerUse(ctx context.Context) (*snapshotDriver, Invocation, string) {
+	inv, refusal := s.localCaller(ctx, "desktop computer-use tools")
+	if refusal != "" {
+		return nil, Invocation{}, refusal
+	}
 	s.cuMu.Lock()
-	drv := s.cuDriver
+	drv, _ := s.cuDriver.(*snapshotDriver) // always wrapped by SetComputerUseDriver
 	s.cuMu.Unlock()
 	if drv == nil {
 		return nil, Invocation{}, "desktop computer-use driver is unavailable on this platform"
 	}
-	return drv, resolved, ""
+	return drv, inv, ""
 }
 
 func normalizeDesktopApp(app string) string {
@@ -152,7 +278,7 @@ func (s *Server) markDesktopAppApproved(sessionID, normApp string) {
 }
 
 func (s *Server) desktopInspect(ctx context.Context, in desktopInspectInput) (*Result, any, error) {
-	drv, _, errMsg := s.guardComputerUse(ctx)
+	drv, inv, errMsg := s.guardComputerUse(ctx)
 	if errMsg != "" {
 		return fail("%s", errMsg)
 	}
@@ -160,15 +286,21 @@ func (s *Server) desktopInspect(ctx context.Context, in desktopInspectInput) (*R
 	if app == "" {
 		return fail("app is required")
 	}
+	if msg := refuseForbiddenDesktopApp(app); msg != "" {
+		return fail("%s", msg)
+	}
 	depth := in.MaxDepth
 	if depth <= 0 {
 		depth = 4
 	} else if depth > 12 {
 		depth = 12
 	}
-	res, err := drv.Inspect(ctx, app, depth)
+	res, err := drv.inspect(ctx, strings.TrimSpace(inv.SessionID), app, depth, in.Diff || in.Full, in.Full)
 	if err != nil {
 		return fail("desktop_inspect failed: %v", err)
+	}
+	if msg := refuseForbiddenDesktopApp(res.BundleID, res.AppName); msg != "" {
+		return fail("%s", msg)
 	}
 	b, err := json.Marshal(res)
 	if err != nil {
@@ -233,6 +365,9 @@ func (s *Server) desktopAct(ctx context.Context, req DesktopActRequest) (*Result
 	if vErr := validateDesktopActRequest(&req); vErr != "" {
 		return fail("%s", vErr)
 	}
+	if msg := refuseForbiddenDesktopApp(req.App); msg != "" {
+		return fail("%s", msg)
+	}
 
 	normApp := normalizeDesktopApp(req.App)
 	sessKey := strings.TrimSpace(inv.SessionID)
@@ -263,6 +398,7 @@ func (s *Server) desktopAct(ctx context.Context, req DesktopActRequest) (*Result
 	if err != nil {
 		return fail("desktop_act failed: %v", err)
 	}
+	settleDelivery(&res)
 	b, err := json.Marshal(res)
 	if err != nil {
 		return fail("%v", err)
@@ -278,6 +414,9 @@ func (s *Server) desktopScreenshot(ctx context.Context, in desktopScreenshotInpu
 	app := strings.TrimSpace(in.App)
 	if app == "" {
 		return fail("app is required")
+	}
+	if msg := refuseForbiddenDesktopApp(app); msg != "" {
+		return fail("%s", msg)
 	}
 	pngPath, w, h, err := drv.Screenshot(ctx, app)
 	if err != nil {

@@ -115,7 +115,7 @@ func (s *Shell) panelPendingNextSugs() bool {
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
 		return false
 	}
-	if len(s.sug.nextItems) > 0 || s.ps.turnDoneAt.IsZero() {
+	if len(s.sug.nextItems) > 0 || s.sug.nextMade || s.ps.turnDoneAt.IsZero() {
 		return false
 	}
 	return time.Since(s.ps.turnDoneAt) < panelNextSugsHoldWindow
@@ -1090,7 +1090,7 @@ func (s *Shell) panelRenderMessageItem(idx int, m *message) {
 	switch {
 	case m.role == roleUser:
 		from = style.Transform{Y: 14, Scale: 0.97}
-		a = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06}}
+		a = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0}}
 		wSt = style.Origin(0.95, 1)
 	case m.role == roleAgent:
 		from = style.Transform{Y: 10, Scale: 0.985}
@@ -1390,8 +1390,8 @@ func (s *Shell) stepGroupView(m *message) {
 					Pose: true,
 					Animation: ui.Animation{
 						Spring: ui.SpringOptions{
-							Duration: 420 * time.Millisecond,
-							Bounce:   0.24,
+							Duration: thumbDur,
+							Bounce:   0,
 						},
 					},
 				}),
@@ -1411,8 +1411,8 @@ func (s *Shell) stepGroupView(m *message) {
 				ui.Animate(&ui.Transition{
 					Animation: ui.Animation{
 						Spring: ui.SpringOptions{
-							Duration: 540 * time.Millisecond,
-							Bounce:   0.20,
+							Duration: foldDur,
+							Bounce:   0,
 						},
 					},
 				}),
@@ -1486,11 +1486,7 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 		opts.Theme.FontSize = size
 	}
 	if live {
-		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    220 * time.Millisecond,
-		}
+		opts.Reveal = almaStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,

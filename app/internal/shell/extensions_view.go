@@ -28,7 +28,7 @@ import (
 //   - Connectors : DS-Bot-style Recommended Connectors (GitHub + Email) + MCP servers
 //   - Hooks      : Local lifecycle shell hooks
 //   - Agent      : Built-in & delegated agent profiles
-//   - IM         : DS-Bot-style IM Platforms (Telegram + Feishu/Lark + coming soon)
+//   - IM         : Messaging channels (Telegram, Feishu/Lark, WeChat, DingTalk, Discord, email)
 //   - App        : Built-in & custom Agent Lite mini-apps
 //   - Modules    : Hidden developer Harness modules (projects layout + dedicated pages)
 
@@ -37,36 +37,91 @@ type extensionsUIState struct {
 	showModulesNav bool   // hidden developer unlock inside Extensions
 
 	// Focused secondary pages inside IM & Connectors
-	imPage   string // "" | "telegram" | "feishu"
+	imPage   string // "" | an imbridge platform
 	connPage string // "" | "github" | "email"
 
 	// Telegram draft state
-	tgEnabled      bool
-	tgToken        string
-	tgShowToken    bool
-	tgAllowedChats string
-	tgPollInterval string
-	tgBaseURL      string
-	tgTesting      bool
-	tgBotName      string
-	tgNotice       string
-	tgError        string
+	tgEnabled       bool
+	tgToken         string
+	tgShowToken     bool
+	tgAllowedChats  string
+	tgAllowedUsers  string
+	tgStreaming     bool
+	tgDeleteWebhook bool
+	tgPollInterval  string
+	tgBaseURL       string
+	tgTesting       bool
+	tgBotName       string
+	tgNotice        string
+	tgError         string
 
 	// Feishu / Lark draft state
-	fsEnabled       bool
-	fsDomain        string // "feishu" | "lark"
-	fsAppID         string
-	fsAppSecret     string
-	fsShowSecret    bool
-	fsDefaultChatID string
-	fsVerifyToken   string
-	fsEncryptKey    string
-	fsWebhookURL    string
-	fsListenAddr    string
-	fsAPIBase       string
-	fsTesting       bool
-	fsNotice        string
-	fsError         string
+	fsEnabled        bool
+	fsDomain         string // "feishu" | "lark"
+	fsTransport      string // "ws" | "webhook"
+	fsStreaming      bool
+	fsAllowedOpenIDs string
+	fsAppID          string
+	fsAppSecret      string
+	fsShowSecret     bool
+	fsDefaultChatID  string
+	fsVerifyToken    string
+	fsEncryptKey     string
+	fsWebhookURL     string
+	fsListenAddr     string
+	fsAPIBase        string
+	fsTesting        bool
+	fsNotice         string
+	fsError          string
+
+	// WeChat draft state
+	wxEnabled      bool
+	wxTesting      bool
+	wxShow         bool
+	wxAllowedUsers string
+	wxNotice       string
+	wxError        string
+
+	// DingTalk draft state
+	dtEnabled      bool
+	dtTesting      bool
+	dtShow         bool
+	dtClientID     string
+	dtClientSecret string
+	dtAllowedUsers string
+	dtAllowedChats string
+	dtNotice       string
+	dtError        string
+
+	// Discord draft state
+	dcEnabled         bool
+	dcTesting         bool
+	dcShow            bool
+	dcToken           string
+	dcAllowedUsers    string
+	dcAllowedGuilds   string
+	dcAllowedChannels string
+	dcNotice          string
+	dcError           string
+
+	// Email channel draft state (em* below is the email connector)
+	mlEnabled        bool
+	mlTesting        bool
+	mlShow           bool
+	mlEmail          string
+	mlPassword       string
+	mlDisplayName    string
+	mlIMAPHost       string
+	mlIMAPPort       string
+	mlSMTPHost       string
+	mlSMTPPort       string
+	mlAllowedSenders string
+	mlAutoReply      bool
+	mlNotice         string
+	mlError          string
+
+	chBase map[string]Settings // by platform: the settings its drafts started from
+	qr     map[string]*qrLogin // by platform: a setup by scanning
 
 	// GitHub Connector draft state
 	ghEnabled      bool
@@ -97,10 +152,12 @@ type extensionsUIState struct {
 	emError       string
 
 	// Optional connection test overrides for deterministic headless UI testing
-	testTelegramFn func(ctx context.Context, cfg imbridge.TelegramConfig) (imbridge.TelegramBotInfo, error)
-	testFeishuFn   func(ctx context.Context, cfg imbridge.FeishuConfig) (imbridge.FeishuTestResult, error)
-	testGitHubFn   func(ctx context.Context, cfg sysmgr.GitHubConnectorConfig) (sysmgr.GitHubUser, error)
-	testEmailFn    func(ctx context.Context, cfg sysmgr.EmailConnectorConfig) (sysmgr.EmailTestResult, error)
+	testTelegramFn   func(ctx context.Context, cfg imbridge.TelegramConfig) (imbridge.TelegramBotInfo, error)
+	testFeishuFn     func(ctx context.Context, cfg imbridge.FeishuConfig) (imbridge.FeishuTestResult, error)
+	testChannelFn    func(ctx context.Context, platform string, cfg Settings) (detail string, err error)
+	feishuRegisterFn func(ctx context.Context, onQR func(imbridge.FeishuQR)) (imbridge.FeishuApp, error)
+	testGitHubFn     func(ctx context.Context, cfg sysmgr.GitHubConnectorConfig) (sysmgr.GitHubUser, error)
+	testEmailFn      func(ctx context.Context, cfg sysmgr.EmailConnectorConfig) (sysmgr.EmailTestResult, error)
 }
 
 var (
@@ -121,22 +178,27 @@ func extUI(s *Shell) *extensionsUIState {
 		return st
 	}
 	st = &extensionsUIState{
-		tab:        "plugins",
-		fsDomain:   "feishu",
-		ghReadOnly: true,
-		emPreset:   "gmail",
-		emReadOnly: true,
+		tab:         "plugins",
+		fsDomain:    "feishu",
+		fsTransport: "ws",
+		ghReadOnly:  true,
+		emPreset:    "gmail",
+		emReadOnly:  true,
 	}
 	extUIs[s] = st
 	return st
 }
 
+// openExtensionsTab opens what used to be a tab of the separate 扩展 view.
+// That view is retired: every tab has a Settings page, and this redirects
+// to it (plugins→插件, skills→技能, connectors→连接器, im→消息渠道,
+// agent→子代理, hooks→Hooks, apps→应用, modules→开发者).
 func (s *Shell) openExtensionsTab(tab string) {
 	st := extUI(s)
 	if tab != "" {
 		st.tab = tab
 	}
-	s.consoleSwitchView(cViewExtensions)
+	s.NavigateToConsoleSetting(extensionsTabToSettings(st.tab), "", "")
 }
 
 func isTelegramConnected(cfg imbridge.TelegramConfig) bool {
@@ -160,154 +222,6 @@ func isEmailConnected(cfg sysmgr.EmailConnectorConfig) bool {
 	return cfg.Enabled && strings.TrimSpace(cfg.Email) != "" && strings.TrimSpace(cfg.Password) != ""
 }
 
-func (s *Shell) consoleExtensionsView() {
-	st := extUI(s)
-	if st.tab == "" {
-		st.tab = "plugins"
-	}
-
-	curSettings := Settings{}
-	if s.settings != nil {
-		curSettings = s.settings.get()
-	}
-
-	// Counts for Qoder-style right-aligned numbers in the left sidebar
-	skillCount := 0
-	if s.skStore != nil {
-		if list, err := s.skStore.List(); err == nil {
-			skillCount = len(list)
-		}
-	}
-	connCount := 0
-	if isGitHubConnected(curSettings.GitHub) {
-		connCount++
-	}
-	if isEmailConnected(curSettings.Email) {
-		connCount++
-	}
-	if s.mcpStore != nil {
-		if list, err := s.mcpStore.List(); err == nil {
-			connCount += len(list)
-		}
-	}
-	imCount := 0
-	if isTelegramConnected(curSettings.Telegram) {
-		imCount++
-	}
-	if isFeishuConnected(curSettings.Feishu) {
-		imCount++
-	}
-	hookCount := 0
-	if cfg, err := s.loadHooksConfig(); err == nil {
-		hookCount = len(cfg.Hooks)
-	}
-	appCount := 0
-	if s.plugins != nil {
-		appCount = len(s.plugins.All())
-	}
-	pluginBundles := s.scanStandardAgentPlugins()
-	modReg := s.moduleRegistry()
-	mods := modReg.All()
-	showModules := true
-
-	ui.Row().Key("c-ext-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-		// Left sidebar (Qoder Extensions style)
-		ui.Column().Key("c-ext-nav").Style(
-			style.Width(216), style.Height(style.Fill), style.Padding(20, 12, 16, 12), style.Gap(4),
-			style.Background(theme.SurfaceLow), style.NoShrink(true),
-		).Children(func() {
-			ui.Text(s.tr("扩展", "Extensions")).Style(
-				style.Font(theme.Display), style.FontSize(18), style.FontWeight(600),
-				style.TextColor(theme.Ink), style.Padding(0, 10, 10, 10),
-			)
-
-			navRow := func(id, lbl string, ico *ui.SVG, count string) {
-				active := st.tab == id
-				bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-				if active {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-				}
-				hoverBg := theme.SurfaceHigh
-				if active {
-					hoverBg = bg
-				}
-				rowSt := style.Of(
-					style.Height(36), style.Padding(0, 11), style.Radius(999), style.Gap(9), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(hoverBg)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				)
-				ui.Row().Key("exttab-"+id).Style(rowSt).Role(ui.RoleButton).Label(lbl).Children(func() {
-					ui.Icon(ico).Style(style.FontSize(14.5), style.TextColor(fg), style.NoShrink(true))
-					ui.Text(lbl).Style(style.FontSize(13), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
-					if count != "" {
-						ui.Text(count).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-					}
-				}).OnClick(func() {
-					st.tab = id
-					if id == "im" {
-						st.imPage = ""
-					}
-					if id == "connectors" {
-						st.connPage = ""
-					}
-					s.invalidate()
-				})
-			}
-
-			subProfiles := s.subagentProfiles()
-			navRow("plugins", "Plugins", lucide.Puzzle(), fmt.Sprint(len(pluginBundles)))
-			navRow("skills", "Skills", lucide.Sparkles(), fmt.Sprint(skillCount))
-			navRow("connectors", "Connectors", lucide.Plug(), fmt.Sprint(connCount))
-			navRow("im", "IM", lucide.MessageCircle(), fmt.Sprint(imCount))
-			navRow("agent", "Agent", lucide.Bot(), fmt.Sprint(4+len(subProfiles)))
-			navRow("hooks", "Hooks", lucide.Zap(), fmt.Sprint(hookCount))
-			navRow("apps", "App", lucide.LayoutGrid(), fmt.Sprint(appCount))
-
-			if showModules {
-				ui.Box().Style(style.Height(1), style.Margin(6, 10), style.Background(theme.Line))
-				navRow("modules", s.tr("Modules", "Modules"), lucide.Blocks(), fmt.Sprint(len(mods)))
-			}
-
-			ui.Spacer()
-			// Subtle hidden developer unlock for Agent Lite Module Harness
-			if !showModules {
-				ui.Box().Key("ext-unlock-mod").Style(
-					style.Padding(5, 10), style.Radius(8), style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(theme.SurfaceHigh)),
-				).Role(ui.RoleButton).Label(s.tr("开发者模块接口", "Developer Modules")).Children(func() {
-					ui.Text(s.tr("Agent Lite Module ···", "Agent Lite Module ···")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-				}).OnClick(func() {
-					st.showModulesNav = true
-					st.tab = "modules"
-					s.invalidate()
-				})
-			}
-		})
-
-		// Right content pane
-		ui.Box().Key("c-ext-body").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
-			switch st.tab {
-			case "skills":
-				s.consoleSkillsView()
-			case "hooks":
-				s.consoleHooksView()
-			case "connectors":
-				s.consoleExtensionsConnectorsTab(curSettings, st)
-			case "im":
-				s.consoleExtensionsIMTab(curSettings, st)
-			case "agent":
-				s.consoleExtensionsAgentTab()
-			case "apps":
-				s.consoleExtensionsAppsTab()
-			case "modules":
-				s.consoleExtensionsModulesTab()
-			default:
-				s.consoleExtensionsPluginsTab(pluginBundles)
-			}
-		})
-	})
-}
-
 // ==================== SHARED DS-BOT-STYLE CARD PRIMITIVES ====================
 
 func (s *Shell) renderExtBrandTile(monoText string, bg style.Color, fg style.Color) {
@@ -317,54 +231,6 @@ func (s *Shell) renderExtBrandTile(monoText string, bg style.Color, fg style.Col
 		style.Background(bg), style.NoShrink(true),
 	).Children(func() {
 		ui.Text(monoText).Style(style.Font(theme.Display), style.FontSize(14), style.FontWeight(700), style.TextColor(fg), style.SingleLine(true))
-	})
-}
-
-func (s *Shell) renderExtPlatformCard(key, monoText string, tileBg, tileFg style.Color, title, subtitle string, connected bool, comingSoon bool, onClick func()) {
-	lk := curLook()
-	statusLabel := s.tr("连接", "Connect")
-	pillBg, pillFg := lk.TonalBg, lk.TonalFg
-	if comingSoon {
-		statusLabel = s.tr("即将支持", "Soon")
-		pillBg, pillFg = style.Transparent, theme.Ink3
-	} else if connected {
-		statusLabel = s.tr("已连接", "Connected")
-		pillBg, pillFg = theme.OkBg, theme.OkFg
-	}
-
-	// Flat adaptive item inside parent card (no nested gray filled box).
-	card := ui.Row().Key(key).Style(
-		style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(10, 8), style.Radius(lk.RInner), style.Gap(12), style.Align(style.Center),
-		style.Background(style.Transparent),
-	)
-	if !comingSoon && onClick != nil {
-		card = card.Style(
-			style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(lk.RowHover)),
-		).Role(ui.RoleButton).Label(title).OnClick(onClick)
-	}
-	card.Children(func() {
-		s.renderExtBrandTile(monoText, tileBg, tileFg)
-		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-			ui.Text(title).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(func() style.Color {
-				if comingSoon {
-					return theme.Ink2
-				}
-				return theme.Ink
-			}()), style.SingleLine(true))
-			if subtitle != "" {
-				ui.Text(subtitle).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.4), style.TextColor(theme.Ink3), style.SingleLine(true))
-			}
-		})
-		ui.Row().Style(
-			style.Height(28), style.Padding(0, 12), style.Radius(999), style.Gap(4), style.Align(style.Center),
-			style.Background(pillBg), style.NoShrink(true),
-		).Children(func() {
-			if connected && !comingSoon {
-				ui.Icon(lucide.Check()).Style(style.FontSize(11.5), style.TextColor(pillFg))
-			}
-			ui.Text(statusLabel).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(pillFg), style.SingleLine(true))
-		})
 	})
 }
 
@@ -403,544 +269,826 @@ func parseCSVList(raw string) []string {
 	return out
 }
 
-// ==================== IM TAB (DS-BOT STYLE: TELEGRAM + FEISHU/LARK) ====================
+// ==================== IM TAB (SIX CHANNELS) ====================
 
-func (s *Shell) openTelegramConfigPage(cur Settings, st *extensionsUIState) {
-	st.imPage = "telegram"
-	st.tgEnabled = cur.Telegram.Enabled
-	st.tgShowToken = false
-	st.tgNotice = ""
-	st.tgError = ""
-	st.tgTesting = false
-	s.setStr("ext:tg:token", &st.tgToken, cur.Telegram.BotToken)
-	s.setStr("ext:tg:chats", &st.tgAllowedChats, strings.Join(cur.Telegram.AllowedChatIDs, ", "))
-	pollStr := ""
-	if cur.Telegram.PollIntervalSec > 0 {
-		pollStr = strconv.Itoa(cur.Telegram.PollIntervalSec)
-	}
-	s.setStr("ext:tg:poll", &st.tgPollInterval, pollStr)
-	s.setStr("ext:tg:base", &st.tgBaseURL, cur.Telegram.BaseURL)
-	s.invalidate()
+// channelSpec is how a platform looks in the gallery and on its page.
+type channelSpec struct {
+	platform, key, mono, color string
+	title, short, intro, guide string
+	enable, enableNote         string
 }
 
-func (s *Shell) openFeishuConfigPage(cur Settings, st *extensionsUIState) {
-	st.imPage = "feishu"
-	st.fsEnabled = cur.Feishu.Enabled
-	st.fsDomain = strings.ToLower(strings.TrimSpace(cur.Feishu.Domain))
-	if st.fsDomain != "lark" {
-		st.fsDomain = "feishu"
-	}
-	st.fsShowSecret = false
-	st.fsNotice = ""
-	st.fsError = ""
-	st.fsTesting = false
-	s.setStr("ext:fs:appid", &st.fsAppID, cur.Feishu.AppID)
-	s.setStr("ext:fs:secret", &st.fsAppSecret, cur.Feishu.AppSecret)
-	s.setStr("ext:fs:chatid", &st.fsDefaultChatID, cur.Feishu.DefaultChatID)
-	s.setStr("ext:fs:vtok", &st.fsVerifyToken, cur.Feishu.VerificationToken)
-	s.setStr("ext:fs:ekey", &st.fsEncryptKey, cur.Feishu.EncryptKey)
-	s.setStr("ext:fs:webhook", &st.fsWebhookURL, cur.Feishu.WebhookURL)
-	s.setStr("ext:fs:listen", &st.fsListenAddr, cur.Feishu.ListenAddr)
-	s.setStr("ext:fs:apibase", &st.fsAPIBase, cur.Feishu.APIBase)
-	s.invalidate()
-}
-
-func (s *Shell) consoleExtensionsIMTab(cur Settings, st *extensionsUIState) {
-	switch st.imPage {
-	case "telegram":
-		s.renderTelegramConfigPage(cur, st)
-		return
-	case "feishu":
-		s.renderFeishuConfigPage(cur, st)
-		return
-	}
-
-	tgConn := isTelegramConnected(cur.Telegram)
-	fsConn := isFeishuConnected(cur.Feishu)
-
-	s.consolePage("c-ext-im", "IM",
-		s.tr("将 Agent Lite 接入即时通讯平台，随时在手机或群聊里与助理协同。", "Connect Agent Lite to messaging platforms to collaborate from mobile or team chats."),
-		nil,
-		func() {
-			// Connected platforms section (DS-Bot style)
-			if tgConn || fsConn {
-				s.consoleCard("ext-im-connected", func() {
-					ui.Text(s.tr("已连接平台", "Connected Platforms")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-					if tgConn {
-						sub := s.tr("Bot API 已启用", "Bot API enabled")
-						if st.tgBotName != "" {
-							sub = "@" + strings.TrimPrefix(st.tgBotName, "@") + " · " + sub
-						} else if m := maskAPIKey(cur.Telegram.BotToken); m != "" {
-							sub = m + " · " + sub
-						}
-						s.renderExtPlatformCard("ext-im-active-tg", "TG", style.Hex("#229ED9"), style.Hex("#FFFFFF"),
-							"Telegram", sub, true, false, func() { s.openTelegramConfigPage(cur, st) })
-					}
-					if fsConn {
-						dom := "飞书"
-						if strings.EqualFold(cur.Feishu.Domain, "lark") {
-							dom = "Lark"
-						}
-						sub := dom
-						if strings.TrimSpace(cur.Feishu.AppID) != "" {
-							sub += " · App " + strings.TrimSpace(cur.Feishu.AppID)
-						} else if strings.TrimSpace(cur.Feishu.WebhookURL) != "" {
-							sub += " · Webhook"
-						}
-						s.renderExtPlatformCard("ext-im-active-fs", "飞", style.Hex("#3370FF"), style.Hex("#FFFFFF"),
-							s.tr("飞书 / Lark", "Feishu / Lark"), sub, true, false, func() { s.openFeishuConfigPage(cur, st) })
-					}
-				})
-			}
-
-			// Choose Platform 2-column grid (DS-Bot style)
-			s.consoleCard("ext-im-platforms", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(s.tr("选择平台", "Choose a Platform")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					s.consolePill(s.tr("支持 Telegram 与飞书 / Lark", "Telegram & Feishu / Lark ready"), theme.OkBg, theme.OkFg)
-				})
-				ui.Text(s.tr("点击平台卡片填入凭证并测试连接，配置自动保存至 ~/.agent_lite/setting.json。", "Pick a platform to configure credentials and run a live connection test. Saved to ~/.agent_lite/setting.json.")).
-					Style(style.FontSize(12), style.TextColor(theme.Ink2))
-
-				// Primary Row: Telegram + Feishu/Lark
-				ui.Row().Key("ext-im-row-primary").Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtPlatformCard("ext-im-card-telegram", "TG", style.Hex("#229ED9"), style.Hex("#FFFFFF"),
-						"Telegram",
-						s.tr("Bot API 长轮询收发消息，@BotFather 1 分钟接入", "Bot API long polling & sendMessage via @BotFather"),
-						tgConn, false, func() {
-							s.openTelegramConfigPage(cur, st)
-						})
-					s.renderExtPlatformCard("ext-im-card-feishu", "飞", style.Hex("#3370FF"), style.Hex("#FFFFFF"),
-						s.tr("飞书 / Lark", "Feishu / Lark"),
-						s.tr("支持自建应用 App ID/Secret 双向消息与自定义 Webhook", "App ID/Secret OpenAPI messaging & Custom Bot Webhook"),
-						fsConn, false, func() {
-							s.openFeishuConfigPage(cur, st)
-						})
-				})
-
-				// Subtle Coming Soon rows (matching DS-Bot platform gallery)
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.Margin(4, 0))
-				ui.Text(s.tr("更多平台（规划中）", "More Platforms (Planned)")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink3))
-
-				ui.Row().Key("ext-im-row-soon-1").Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtPlatformCard("ext-im-soon-wecom", "企", style.Hex("#2B7DE9"), style.Hex("#FFFFFF"),
-						s.tr("企业微信", "WeCom"), s.tr("API 智能机器人长连接", "API bot long connection"), false, true, nil)
-					s.renderExtPlatformCard("ext-im-soon-dingtalk", "钉", style.Hex("#0089FF"), style.Hex("#FFFFFF"),
-						s.tr("钉钉", "DingTalk"), s.tr("Stream 模式机器人接入", "Stream mode bot bridge"), false, true, nil)
-				})
-				ui.Row().Key("ext-im-row-soon-2").Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtPlatformCard("ext-im-soon-slack", "SL", style.Hex("#4A154B"), style.Hex("#FFFFFF"),
-						"Slack", s.tr("Socket Mode 团队频道协同", "Socket Mode workspace bot"), false, true, nil)
-					s.renderExtPlatformCard("ext-im-soon-discord", "DC", style.Hex("#5865F2"), style.Hex("#FFFFFF"),
-						"Discord", s.tr("Gateway 机器人与服务器频道", "Gateway server bot"), false, true, nil)
-				})
-			})
+func (s *Shell) channelSpecs() []channelSpec {
+	return []channelSpec{
+		{
+			platform: imbridge.PlatformTelegram, key: "tg", mono: "TG", color: "#229ED9", title: "Telegram",
+			short:      s.tr("Bot API 长轮询收发消息，@BotFather 1 分钟接入", "Bot API long polling via @BotFather"),
+			intro:      s.tr("通过 Telegram Bot API 长轮询直接连接你的专属 Bot，无需公网地址。", "Connect your bot through the Telegram Bot API. Long polling, no public address."),
+			guide:      s.tr("1. 在 Telegram 打开 @BotFather 发送 /newbot  ·  2. 设置机器人名称  ·  3. 复制 Bot Token 粘贴到下方", "1. Open @BotFather and send /newbot  ·  2. Name your bot  ·  3. Paste the token below."),
+			enable:     s.tr("启用 Telegram", "Enable Telegram"),
+			enableNote: s.tr("开启后通过 Bot Token 收发 Telegram 消息。", "Sends and receives Telegram messages with your bot token."),
 		},
-	)
+		{
+			platform: imbridge.PlatformFeishu, key: "fs", mono: "飞", color: "#3370FF", title: s.tr("飞书 / Lark", "Feishu / Lark"),
+			short:      s.tr("扫码创建机器人，长连接收发与流式卡片", "Scan to create a bot. Long connection & streaming cards"),
+			intro:      s.tr("扫码一键创建机器人，或填入自建应用凭证。默认使用 WebSocket 长连接，无需公网地址。", "Scan to create a bot, or enter a custom app's credentials. Uses a WebSocket long connection by default, no public address."),
+			guide:      s.tr("推荐扫码创建；也可在开放平台创建企业自建应用、开启机器人能力后，粘贴 App ID 与 App Secret。", "Scanning is easiest. Or create a custom app in the developer console, enable the bot, and paste its App ID and App Secret."),
+			enable:     s.tr("启用飞书桥接", "Enable Feishu"),
+			enableNote: s.tr("保存后立即应用到飞书 / Lark 消息桥接。", "Saving applies to the Feishu / Lark bridge at once."),
+		},
+		{
+			platform: imbridge.PlatformWeChat, key: "wx", mono: "微", color: "#07C160", title: s.tr("微信", "WeChat"),
+			short:      s.tr("官方 iLink 机器人，微信扫码登录", "Official iLink bot. Log in by scanning"),
+			intro:      s.tr("通过微信官方 iLink 机器人接口连接，用微信扫码即可登录。", "Connects through WeChat's official iLink bot API. Log in by scanning with WeChat."),
+			guide:      s.tr("扫码的微信号会自动成为机主并加入允许名单；登录凭证仅以 0600 权限保存在本机。", "Whoever scans becomes the owner and joins the allowlist. The login stays on this computer, readable only by you."),
+			enable:     s.tr("启用微信", "Enable WeChat"),
+			enableNote: s.tr("扫码成功后会自动启用。", "Turns on by itself after a scan."),
+		},
+		{
+			platform: imbridge.PlatformDingTalk, key: "dt", mono: "钉", color: "#0089FF", title: s.tr("钉钉", "DingTalk"),
+			short:      s.tr("Stream 模式机器人，无需公网 Webhook", "Stream Mode bot, no public webhook"),
+			intro:      s.tr("钉钉 Stream 模式（WebSocket）机器人，无需公网 Webhook。", "A DingTalk Stream Mode (WebSocket) bot. No public webhook needed."),
+			guide:      s.tr("在钉钉开放平台创建企业内部应用，添加机器人并选择 Stream 模式，复制 Client ID 与 Client Secret。", "Create an internal app in the DingTalk console, add a bot in Stream Mode, and copy the Client ID and Client Secret."),
+			enable:     s.tr("启用钉钉", "Enable DingTalk"),
+			enableNote: s.tr("开启后通过 Stream 长连接收发消息。", "Sends and receives messages over the stream connection."),
+		},
+		{
+			platform: imbridge.PlatformDiscord, key: "dc", mono: "DC", color: "#5865F2", title: "Discord",
+			short:      s.tr("Gateway 机器人，支持私信、频道与子区", "Gateway bot for DMs, channels & threads"),
+			intro:      s.tr("通过 Discord Gateway v10（WebSocket）连接机器人，支持私信、服务器频道与子区。", "Connects a bot through Discord Gateway v10 (WebSocket): direct messages, server channels and threads."),
+			guide:      s.tr("在 Discord Developer Portal 创建应用与 Bot，开启 Message Content Intent，把 Bot 邀请进服务器后粘贴 Token。", "Create an app and bot in the Discord Developer Portal, enable the Message Content Intent, invite the bot, and paste its token."),
+			enable:     s.tr("启用 Discord", "Enable Discord"),
+			enableNote: s.tr("频道里需要 @ 机器人才会响应。", "In channels, mention the bot to get an answer."),
+		},
+		{
+			platform: imbridge.PlatformEmail, key: "ml", mono: "邮", color: "#EA580C", title: s.tr("邮件", "Email Channel"),
+			short:      s.tr("IMAP 收信分诊，SMTP 回复", "IMAP inbox triage & SMTP replies"),
+			intro:      s.tr("把一个邮箱当作消息渠道：指定发件人的来信交给助理处理。", "Uses a mailbox as a channel: mail from the senders you list goes to the assistant."),
+			guide:      s.tr("请使用服务商提供的「应用专用密码」或「授权码」，不要填登录密码。", "Use an app password or authorization code from your provider, not your login password."),
+			enable:     s.tr("启用邮件渠道", "Enable Email Channel"),
+			enableNote: s.tr("与「连接器」里的邮箱工具相互独立。", "Independent of the email tool under Connectors."),
+		},
+	}
 }
 
-func (s *Shell) buildTelegramDraftConfig(st *extensionsUIState) imbridge.TelegramConfig {
-	pollSec := imbridge.DefaultTelegramPollIntervalSec
-	if raw := strings.TrimSpace(s.strSig("ext:tg:poll", &st.tgPollInterval).Peek()); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			pollSec = n
+// channelConnected reports whether a platform is on and has what it needs.
+func channelConnected(st Settings, platform string) bool {
+	has := func(vs ...string) bool {
+		for _, v := range vs {
+			if strings.TrimSpace(v) == "" {
+				return false
+			}
+		}
+		return true
+	}
+	switch platform {
+	case imbridge.PlatformTelegram:
+		return isTelegramConnected(st.Telegram)
+	case imbridge.PlatformFeishu:
+		return isFeishuConnected(st.Feishu)
+	case imbridge.PlatformWeChat:
+		return st.WeChat.Enabled
+	case imbridge.PlatformDingTalk:
+		return st.DingTalk.Enabled && has(st.DingTalk.ClientID, st.DingTalk.ClientSecret)
+	case imbridge.PlatformDiscord:
+		return st.Discord.Enabled && has(st.Discord.BotToken)
+	case imbridge.PlatformEmail:
+		return st.EmailChannel.Enabled && has(st.EmailChannel.Email, st.EmailChannel.Password)
+	}
+	return false
+}
+
+// ---------- Drafts ----------
+
+// channelField is one text setting of a platform: its draft on the page and
+// its place in the settings.
+type channelField struct {
+	key string // of the signal
+	ptr *string
+	get func(x *Settings) string
+	set func(x *Settings, v string)
+}
+
+type channelToggle struct {
+	ptr *bool
+	get func(x *Settings) bool
+	set func(x *Settings, on bool)
+}
+
+// channelForm is the state of a platform's page.
+type channelForm struct {
+	enabled, testing, show *bool
+	notice, err            *string
+	fields                 []channelField
+	toggles                []channelToggle
+}
+
+func textField(key string, ptr *string, of func(x *Settings) *string) channelField {
+	return channelField{key, ptr,
+		func(x *Settings) string { return strings.TrimSpace(*of(x)) },
+		func(x *Settings, v string) { *of(x) = v }}
+}
+
+func listField(key string, ptr *string, of func(x *Settings) *[]string) channelField {
+	return channelField{key, ptr,
+		func(x *Settings) string { return strings.Join(*of(x), ", ") },
+		func(x *Settings, v string) { *of(x) = parseCSVList(v) }}
+}
+
+func numberField(key string, ptr *string, of func(x *Settings) *int) channelField {
+	return channelField{key, ptr,
+		func(x *Settings) string {
+			if *of(x) <= 0 {
+				return ""
+			}
+			return strconv.Itoa(*of(x))
+		},
+		func(x *Settings, v string) {
+			n, err := strconv.Atoi(v)
+			if v == "" || err == nil && n > 0 && n < 65536 {
+				*of(x) = n
+			}
+		}}
+}
+
+// choiceField is one of two values; anything else counts as def.
+func choiceField(key string, ptr *string, def, other string, of func(x *Settings) *string) channelField {
+	f := textField(key, ptr, of)
+	f.get = func(x *Settings) string {
+		if strings.EqualFold(strings.TrimSpace(*of(x)), other) {
+			return other
+		}
+		return def
+	}
+	return f
+}
+
+func boolToggle(ptr *bool, of func(x *Settings) *bool) channelToggle {
+	return channelToggle{ptr, func(x *Settings) bool { return *of(x) }, func(x *Settings, on bool) { *of(x) = on }}
+}
+
+// optToggle is on unless the settings say otherwise.
+func optToggle(ptr *bool, of func(x *Settings) **bool) channelToggle {
+	return channelToggle{ptr,
+		func(x *Settings) bool { return *of(x) == nil || **of(x) },
+		func(x *Settings, on bool) { *of(x) = &on }}
+}
+
+func (st *extensionsUIState) channelForm(platform string) *channelForm {
+	switch platform {
+	case imbridge.PlatformTelegram:
+		return &channelForm{&st.tgEnabled, &st.tgTesting, &st.tgShowToken, &st.tgNotice, &st.tgError,
+			[]channelField{
+				textField("ext:tg:token", &st.tgToken, func(x *Settings) *string { return &x.Telegram.BotToken }),
+				listField("ext:tg:chats", &st.tgAllowedChats, func(x *Settings) *[]string { return &x.Telegram.AllowedChatIDs }),
+				listField("ext:tg:users", &st.tgAllowedUsers, func(x *Settings) *[]string { return &x.Telegram.AllowedUserIDs }),
+				numberField("ext:tg:poll", &st.tgPollInterval, func(x *Settings) *int { return &x.Telegram.PollIntervalSec }),
+				textField("ext:tg:base", &st.tgBaseURL, func(x *Settings) *string { return &x.Telegram.BaseURL }),
+			},
+			[]channelToggle{
+				boolToggle(&st.tgEnabled, func(x *Settings) *bool { return &x.Telegram.Enabled }),
+				optToggle(&st.tgStreaming, func(x *Settings) **bool { return &x.Telegram.StreamingDrafts }),
+				boolToggle(&st.tgDeleteWebhook, func(x *Settings) *bool { return &x.Telegram.DeleteWebhook }),
+			}}
+	case imbridge.PlatformFeishu:
+		return &channelForm{&st.fsEnabled, &st.fsTesting, &st.fsShowSecret, &st.fsNotice, &st.fsError,
+			[]channelField{
+				choiceField("ext:fs:domain", &st.fsDomain, "feishu", "lark", func(x *Settings) *string { return &x.Feishu.Domain }),
+				choiceField("ext:fs:transport", &st.fsTransport, "ws", "webhook", func(x *Settings) *string { return &x.Feishu.TransportMode }),
+				textField("ext:fs:appid", &st.fsAppID, func(x *Settings) *string { return &x.Feishu.AppID }),
+				textField("ext:fs:secret", &st.fsAppSecret, func(x *Settings) *string { return &x.Feishu.AppSecret }),
+				textField("ext:fs:chatid", &st.fsDefaultChatID, func(x *Settings) *string { return &x.Feishu.DefaultChatID }),
+				textField("ext:fs:vtok", &st.fsVerifyToken, func(x *Settings) *string { return &x.Feishu.VerificationToken }),
+				textField("ext:fs:ekey", &st.fsEncryptKey, func(x *Settings) *string { return &x.Feishu.EncryptKey }),
+				textField("ext:fs:webhook", &st.fsWebhookURL, func(x *Settings) *string { return &x.Feishu.WebhookURL }),
+				textField("ext:fs:listen", &st.fsListenAddr, func(x *Settings) *string { return &x.Feishu.ListenAddr }),
+				textField("ext:fs:apibase", &st.fsAPIBase, func(x *Settings) *string { return &x.Feishu.APIBase }),
+				listField("ext:fs:openids", &st.fsAllowedOpenIDs, func(x *Settings) *[]string { return &x.Feishu.AllowedOpenIDs }),
+			},
+			[]channelToggle{
+				boolToggle(&st.fsEnabled, func(x *Settings) *bool { return &x.Feishu.Enabled }),
+				optToggle(&st.fsStreaming, func(x *Settings) **bool { return &x.Feishu.StreamingCards }),
+			}}
+	case imbridge.PlatformWeChat:
+		return &channelForm{&st.wxEnabled, &st.wxTesting, &st.wxShow, &st.wxNotice, &st.wxError,
+			[]channelField{
+				listField("ext:wx:users", &st.wxAllowedUsers, func(x *Settings) *[]string { return &x.WeChat.AllowedUserIDs }),
+			},
+			[]channelToggle{boolToggle(&st.wxEnabled, func(x *Settings) *bool { return &x.WeChat.Enabled })}}
+	case imbridge.PlatformDingTalk:
+		return &channelForm{&st.dtEnabled, &st.dtTesting, &st.dtShow, &st.dtNotice, &st.dtError,
+			[]channelField{
+				textField("ext:dt:clientid", &st.dtClientID, func(x *Settings) *string { return &x.DingTalk.ClientID }),
+				textField("ext:dt:secret", &st.dtClientSecret, func(x *Settings) *string { return &x.DingTalk.ClientSecret }),
+				listField("ext:dt:users", &st.dtAllowedUsers, func(x *Settings) *[]string { return &x.DingTalk.AllowedUserIDs }),
+				listField("ext:dt:chats", &st.dtAllowedChats, func(x *Settings) *[]string { return &x.DingTalk.AllowedChatIDs }),
+			},
+			[]channelToggle{boolToggle(&st.dtEnabled, func(x *Settings) *bool { return &x.DingTalk.Enabled })}}
+	case imbridge.PlatformDiscord:
+		return &channelForm{&st.dcEnabled, &st.dcTesting, &st.dcShow, &st.dcNotice, &st.dcError,
+			[]channelField{
+				textField("ext:dc:token", &st.dcToken, func(x *Settings) *string { return &x.Discord.BotToken }),
+				listField("ext:dc:users", &st.dcAllowedUsers, func(x *Settings) *[]string { return &x.Discord.AllowedUserIDs }),
+				listField("ext:dc:guilds", &st.dcAllowedGuilds, func(x *Settings) *[]string { return &x.Discord.AllowedGuildIDs }),
+				listField("ext:dc:channels", &st.dcAllowedChannels, func(x *Settings) *[]string { return &x.Discord.AllowedChannelIDs }),
+			},
+			[]channelToggle{boolToggle(&st.dcEnabled, func(x *Settings) *bool { return &x.Discord.Enabled })}}
+	}
+	return &channelForm{&st.mlEnabled, &st.mlTesting, &st.mlShow, &st.mlNotice, &st.mlError,
+		[]channelField{
+			textField("ext:ml:email", &st.mlEmail, func(x *Settings) *string { return &x.EmailChannel.Email }),
+			textField("ext:ml:pass", &st.mlPassword, func(x *Settings) *string { return &x.EmailChannel.Password }),
+			textField("ext:ml:name", &st.mlDisplayName, func(x *Settings) *string { return &x.EmailChannel.DisplayName }),
+			textField("ext:ml:imaphost", &st.mlIMAPHost, func(x *Settings) *string { return &x.EmailChannel.IMAPHost }),
+			numberField("ext:ml:imapport", &st.mlIMAPPort, func(x *Settings) *int { return &x.EmailChannel.IMAPPort }),
+			textField("ext:ml:smtphost", &st.mlSMTPHost, func(x *Settings) *string { return &x.EmailChannel.SMTPHost }),
+			numberField("ext:ml:smtpport", &st.mlSMTPPort, func(x *Settings) *int { return &x.EmailChannel.SMTPPort }),
+			listField("ext:ml:senders", &st.mlAllowedSenders, func(x *Settings) *[]string { return &x.EmailChannel.AllowedSenders }),
+		},
+		[]channelToggle{
+			boolToggle(&st.mlEnabled, func(x *Settings) *bool { return &x.EmailChannel.Enabled }),
+			boolToggle(&st.mlAutoReply, func(x *Settings) *bool { return &x.EmailChannel.AutoReply }),
+		}}
+}
+
+// loadChannelForm fills a page's drafts from cur and remembers what they
+// started from.
+func (s *Shell) loadChannelForm(platform string, cur Settings) {
+	st := extUI(s)
+	f := st.channelForm(platform)
+	for _, fd := range f.fields {
+		s.setStr(fd.key, fd.ptr, fd.get(&cur))
+	}
+	for _, tg := range f.toggles {
+		*tg.ptr = tg.get(&cur)
+	}
+	if st.chBase == nil {
+		st.chBase = map[string]Settings{}
+	}
+	st.chBase[platform] = cur
+}
+
+// applyChannelDraft writes what the user changed on the page into x and
+// leaves everything else as stored: settings the page does not show, and
+// those saved elsewhere while it was open.
+func (s *Shell) applyChannelDraft(platform string, x *Settings) {
+	st := extUI(s)
+	base, loaded := st.chBase[platform]
+	f := st.channelForm(platform)
+	for _, fd := range f.fields {
+		if v := strings.TrimSpace(s.strSig(fd.key, fd.ptr).Peek()); v != fd.get(&base) {
+			fd.set(x, v)
 		}
 	}
-	return imbridge.TelegramConfig{
-		Enabled:         st.tgEnabled,
-		BotToken:        strings.TrimSpace(s.strSig("ext:tg:token", &st.tgToken).Peek()),
-		AllowedChatIDs:  parseCSVList(s.strSig("ext:tg:chats", &st.tgAllowedChats).Peek()),
-		PollIntervalSec: pollSec,
-		BaseURL:         strings.TrimSpace(s.strSig("ext:tg:base", &st.tgBaseURL).Peek()),
+	for _, tg := range f.toggles {
+		if loaded && *tg.ptr != tg.get(&base) {
+			tg.set(x, *tg.ptr)
+		}
 	}
 }
 
-func (s *Shell) renderTelegramConfigPage(cur Settings, st *extensionsUIState) {
-	connected := isTelegramConnected(cur.Telegram)
-	badgeText, badgeBg, badgeFg := s.tr("未连接", "Not connected"), theme.SurfaceContainer, theme.Ink3
-	if connected {
-		badgeText, badgeBg, badgeFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
+// channelDraft is the stored settings with platform's page applied.
+func (s *Shell) channelDraft(platform string) Settings {
+	x := Settings{}
+	if s.settings != nil {
+		x = s.settings.get()
 	}
+	s.applyChannelDraft(platform, &x)
+	return x
+}
 
-	s.consolePage("c-ext-im-tg", "Telegram",
-		s.tr("通过 Telegram Bot API（getMe / sendMessage / getUpdates 长轮询）直接连接你的专属 Bot。", "Connect your Telegram bot directly via pure-Go Bot API (getMe / sendMessage / getUpdates)."),
-		func() {
-			s.consoleGhostBtn("ext-tg-back", s.tr("← 返回 IM 平台", "← IM Platforms"), func() {
-				st.imPage = ""
-				st.tgNotice = ""
-				st.tgError = ""
+func (s *Shell) buildFeishuDraftConfig(*extensionsUIState) imbridge.FeishuConfig {
+	return s.channelDraft(imbridge.PlatformFeishu).Feishu
+}
+
+// addAllowDraft shows a sender admitted by a click in the page's lists too,
+// next to edits not saved yet.
+func (s *Shell) addAllowDraft(platform, user, chat string) {
+	st := extUI(s)
+	base, loaded := st.chBase[platform]
+	if !loaded {
+		return
+	}
+	for _, fd := range st.channelForm(platform).fields {
+		users, chats, _ := channelAllowLists(&base, platform)
+		add := func(list *[]string, id string) {
+			if list == nil || id == "" {
+				return
+			}
+			was := fd.get(&base)
+			old := *list
+			if *list = withID(old, id); fd.get(&base) == was {
+				*list = old // another field
+				return
+			}
+			s.setStr(fd.key, fd.ptr, strings.Join(withID(parseCSVList(s.strSig(fd.key, fd.ptr).Peek()), id), ", "))
+		}
+		add(users, user)
+		add(chats, chat)
+	}
+	st.chBase[platform] = base
+}
+
+func (s *Shell) openChannelPage(platform string, cur Settings) {
+	st := extUI(s)
+	st.imPage = platform
+	s.loadChannelForm(platform, cur)
+	f := st.channelForm(platform)
+	*f.testing, *f.show, *f.notice, *f.err = false, false, "", ""
+	s.invalidate()
+}
+
+// channelSummary names the account behind a connected platform.
+func (s *Shell) channelSummary(platform string, cur Settings, st *extensionsUIState) string {
+	switch platform {
+	case imbridge.PlatformTelegram:
+		if st.tgBotName != "" {
+			return "@" + strings.TrimPrefix(st.tgBotName, "@")
+		}
+		return maskAPIKey(cur.Telegram.BotToken)
+	case imbridge.PlatformFeishu:
+		dom := s.tr("飞书", "Feishu")
+		if strings.EqualFold(cur.Feishu.Domain, "lark") {
+			dom = "Lark"
+		}
+		if hasFeishuApp(cur.Feishu) {
+			return dom + " · App " + strings.TrimSpace(cur.Feishu.AppID)
+		}
+		return dom + " · Webhook"
+	case imbridge.PlatformWeChat:
+		return s.tr("iLink 机器人", "iLink bot")
+	case imbridge.PlatformDingTalk:
+		return "Stream · " + strings.TrimSpace(cur.DingTalk.ClientID)
+	case imbridge.PlatformDiscord:
+		return "Gateway · " + maskAPIKey(cur.Discord.BotToken)
+	}
+	return strings.TrimSpace(cur.EmailChannel.Email)
+}
+
+// ---------- Channel form pieces (the page is renderChannelCards) ----------
+
+func (s *Shell) renderChannelSwitch(key, label, note string, f *channelForm, on *bool) {
+	ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Width(style.Fill)).Children(func() {
+		sw(key, label, *on, func(next bool) {
+			*on, *f.err = next, ""
+			s.invalidate()
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+			ui.Text(label).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(note).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+		})
+	})
+}
+
+func (f *channelForm) field(key string) channelField {
+	for _, fd := range f.fields {
+		if fd.key == key {
+			return fd
+		}
+	}
+	panic("no channel field " + key)
+}
+
+func (s *Shell) renderChannelInput(f *channelForm, key, label, placeholder string) {
+	fd := f.field(key)
+	s.renderExtFormField(label, func() {
+		s.bindInput(key, fd.ptr, func(string) { *f.err = "" }).Placeholder(placeholder).Key(strings.ReplaceAll(key, ":", "-")+"-in").
+			Label(label).Style(style.Width(style.Fill), s.consoleInputStyle())
+	})
+}
+
+func (s *Shell) renderChannelSecret(f *channelForm, key, label, placeholder, saved string) {
+	fd := f.field(key)
+	caption := label
+	if m := maskAPIKey(saved); m != "" {
+		caption += fmt.Sprintf(s.tr("（已保存：%s）", " (saved: %s)"), m)
+	}
+	s.renderExtFormField(caption, func() {
+		s.renderExtSecretInput(strings.ReplaceAll(key, ":", "-")+"-in", key, fd.ptr, f.show, placeholder, label, func(string) { *f.err = "" })
+	})
+}
+
+func (s *Shell) channelFieldRow(body func()) {
+	ui.Row().Style(style.Gap(12), style.Width(style.Fill)).Children(body)
+}
+
+// renderChannelChoice is a row of pills for one of a few values.
+func (s *Shell) renderChannelChoice(key, label, cur string, opts [][2]string, pick func(id string)) {
+	ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+		for _, o := range opts {
+			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
+			h, r := float32(28), float32(999)
+			if o[0] == cur {
+				bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+			}
+			if inSettingsKit() { // Alma: radius 6, the picked one in the foreground ink
+				h, r = mgBtnSmH, mgBtnRadius
+				if o[0] == cur {
+					bg, fg, fw = theme.Ink, theme.SurfaceLowest, style.Weight(500)
+				}
+			}
+			ui.Row().Key(key+"-"+o[0]).Style(
+				style.Height(h), style.Padding(0, 12), style.Radius(r), style.Align(style.Center),
+				style.Background(bg), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(o[1]).Children(func() {
+				ui.Text(o[1]).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+			}).OnClick(func() {
+				pick(o[0])
 				s.invalidate()
 			})
-		},
-		func() {
-			// Setup guide card (DS-Bot style)
-			s.consoleCard("ext-tg-guide", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-					s.renderExtBrandTile("TG", style.Hex("#229ED9"), style.Hex("#FFFFFF"))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Text("Telegram Bot").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-							s.consolePill(badgeText, badgeBg, badgeFg)
-							if st.tgBotName != "" {
-								s.consolePill("@"+strings.TrimPrefix(st.tgBotName, "@"), theme.SurfaceLowest, theme.Ink2)
-							}
-						})
-						ui.Text(s.tr("1. 在 Telegram 打开 @BotFather 发送 /newbot  ·  2. 设置机器人名称  ·  3. 复制 Bot Token 粘贴到下方", "1. Open @BotFather and send /newbot  ·  2. Name your bot  ·  3. Paste the token below.")).
-							Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-					})
-				})
-			})
+		}
+	})
+}
 
-			// Credentials & controls card
-			s.consoleCard("ext-tg-form", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-					sw("ext-tg-enable-sw", s.tr("启用 Telegram", "Enable Telegram"), st.tgEnabled, func(next bool) {
-						st.tgEnabled = next
-						st.tgError = ""
-						s.invalidate()
-					})
-					ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-						ui.Text(s.tr("启用 Telegram 桥接", "Enable Telegram Bridge")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("开启后允许通过 Bot Token 收发 Telegram 消息。", "Allows sending and receiving Telegram messages using your Bot Token.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					})
-				})
+func (s *Shell) renderFailClosedNote(text string) {
+	ui.Text("🔒 "+s.tr("默认拒绝：", "Closed by default: ")+text).Style(style.FontSize(11.5), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+}
 
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+func (s *Shell) renderTelegramFields(cur Settings, st *extensionsUIState, f *channelForm) {
+	s.renderChannelSecret(f, "ext:tg:token", "Bot Token", "123456789:AAH…", cur.Telegram.BotToken)
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:tg:users", s.tr("允许的用户 ID（逗号分隔）", "Allowed user IDs (comma-separated)"), "12345678")
+		s.renderChannelInput(f, "ext:tg:chats", s.tr("允许的 Chat ID（逗号分隔）", "Allowed chat IDs (comma-separated)"), "12345678, -100987654321")
+	})
+	s.renderFailClosedNote(s.tr("两个名单都为空时，机器人不回应任何人。请用下方的机主配对码，或填写 ID。只填群 Chat ID 时，群内任何人都能使用。", "With both lists empty the bot answers nobody. Use the owner pairing code below, or list IDs. If you list only a group chat ID, anybody in that group can use the bot."))
+	s.renderChannelSwitch("ext-tg-stream-sw", s.tr("流式草稿", "Streaming Drafts"), s.tr("回复生成时逐步更新同一条消息。", "Updates one message while the reply is being written."), f, &st.tgStreaming)
+	s.renderChannelSwitch("ext-tg-delwh-sw", s.tr("连接时删除已有 Webhook", "Delete Existing Webhook"), s.tr("此 Bot 曾设置过 Webhook 时，长轮询收不到消息；开启后会移除它，原先使用该 Webhook 的服务将不再收到消息。", "Long polling gets nothing while the bot has a webhook. This removes it, and whatever used that webhook stops receiving messages."), f, &st.tgDeleteWebhook)
+	s.channelFieldRow(func() {
+		ui.Box().Style(style.Width(200)).Children(func() {
+			s.renderChannelInput(f, "ext:tg:poll", s.tr("轮询间隔（秒）", "Poll interval (sec)"), "2")
+		})
+	})
+}
 
-				tokLbl := s.tr("Bot Token", "Bot Token")
-				if m := maskAPIKey(cur.Telegram.BotToken); m != "" {
-					tokLbl += fmt.Sprintf(s.tr("（已保存：%s）", " (saved: %s)"), m)
-				}
-				s.renderExtFormField(tokLbl, func() {
-					s.renderExtSecretInput("ext-tg-token-in", "ext:tg:token", &st.tgToken, &st.tgShowToken,
-						"123456789:AAH…", s.tr("Telegram Bot Token", "Telegram Bot Token"),
-						func(string) { st.tgError = "" })
-				})
+func (s *Shell) renderFeishuQRCard(cur Settings, st *extensionsUIState) {
+	s.renderQRLoginCard(imbridge.PlatformFeishu, qrCardText{
+		title:     s.tr("扫码一键创建机器人（免填密钥）", "Create a Bot by Scanning (No Secrets to Copy)"),
+		body:      s.tr("用飞书 / Lark 手机端扫码确认，即可自动创建机器人、填好 App ID 与 App Secret、启用长连接，并把你加入允许名单。请先在下方选好服务区域。首次使用可能需要下载飞书官方命令行工具 lark-cli。", "Confirm in the Feishu / Lark mobile app. This creates the bot, fills in its credentials, turns on the long connection and adds you to the allowlist. Pick the region below first. The first run may download lark-cli, Feishu's official command-line tool."),
+		start:     s.tr("生成飞书二维码", "Show Feishu QR Code"),
+		again:     s.tr("重新扫码创建", "Create Another by Scanning"),
+		waiting:   s.tr("等待扫码…", "Waiting for scan…"),
+		confirmed: s.tr("已确认，机器人已创建", "Confirmed. The bot is ready"),
+	}, hasFeishuApp(cur.Feishu), func() { s.startFeishuQR(st.fsDomain) })
+}
 
-				ui.Row().Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtFormField(s.tr("允许的 Chat ID（选填，逗号分隔）", "Allowed Chat IDs (optional, comma-separated)"), func() {
-						s.bindInput("ext:tg:chats", &st.tgAllowedChats, nil).
-							Placeholder("12345678, -100987654321").Key("ext-tg-chats-in").
-							Label(s.tr("允许的 Chat ID", "Allowed Chat IDs")).Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-					ui.Column().Style(style.Width(160), style.Gap(5), style.NoShrink(true)).Children(func() {
-						ui.Text(s.tr("轮询间隔（秒）", "Poll Interval (sec)")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-						s.bindInput("ext:tg:poll", &st.tgPollInterval, nil).
-							Placeholder("2").Key("ext-tg-poll-in").
-							Label(s.tr("轮询间隔", "Poll Interval")).Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-				})
+func (s *Shell) renderWeixinQRCard() {
+	owner, in := s.weixinLoggedIn()
+	body := s.tr("点击后用手机微信扫描二维码并确认，即可登录机器人。", "Show the code, scan it with WeChat on your phone and confirm to log the bot in.")
+	if in {
+		body = s.tr("已登录，机主：", "Logged in. Owner: ") + owner
+	}
+	s.renderQRLoginCard(imbridge.PlatformWeChat, qrCardText{
+		title:     s.tr("微信扫码登录", "Log In with WeChat"),
+		body:      body,
+		start:     s.tr("使用微信扫码", "Scan QR with WeChat"),
+		again:     s.tr("重新扫码", "Re-scan"),
+		waiting:   s.tr("等待扫码…", "Waiting for scan…"),
+		confirmed: s.tr("已确认，登录成功", "Confirmed. Logged in"),
+	}, in, s.startWeixinQR)
+}
 
-				// Actions
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					testLbl := s.tr("测试连接", "Test Connection")
-					if st.tgTesting {
-						testLbl = s.tr("测试中…", "Testing…")
-					}
-					s.consoleQuietBtn("ext-tg-test", testLbl, func() {
-						if st.tgTesting {
-							return
-						}
-						cfg := s.buildTelegramDraftConfig(st)
-						if cfg.BotToken == "" {
-							st.tgError = s.tr("请先填写 Bot Token", "Please enter a Bot Token first")
-							st.tgNotice = ""
-							s.invalidate()
-							return
-						}
-						st.tgTesting = true
-						st.tgError = ""
-						st.tgNotice = ""
-						s.invalidate()
+func (s *Shell) renderFeishuFields(cur Settings, st *extensionsUIState, f *channelForm) {
+	s.renderChannelChoice("ext-fs-dom", s.tr("服务区域：", "Region:"), st.fsDomain, [][2]string{
+		{"feishu", s.tr("飞书 (open.feishu.cn)", "Feishu (open.feishu.cn)")},
+		{"lark", s.tr("Lark 国际版 (open.larksuite.com)", "Lark (open.larksuite.com)")},
+	}, func(id string) { s.setStr("ext:fs:domain", &st.fsDomain, id) })
+	s.renderChannelChoice("ext-fs-tm", s.tr("接收方式：", "Transport:"), st.fsTransport, [][2]string{
+		{"ws", s.tr("长连接（推荐，无需公网）", "Long connection (no public address)")},
+		{"webhook", s.tr("事件回调 Webhook", "Event webhook")},
+	}, func(id string) { s.setStr("ext:fs:transport", &st.fsTransport, id) })
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:fs:appid", "App ID", "cli_a1b2c3d4e5f6…")
+		s.renderChannelSecret(f, "ext:fs:secret", "App Secret", "App Secret…", cur.Feishu.AppSecret)
+	})
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:fs:openids", s.tr("允许的 Open ID（逗号分隔）", "Allowed open IDs (comma-separated)"), "ou_…")
+		s.renderChannelInput(f, "ext:fs:chatid", s.tr("默认会话 Chat ID（选填）", "Default chat ID (optional)"), "oc_…")
+	})
+	s.renderFailClosedNote(s.tr("名单为空时机器人不回应任何人。扫码创建会自动加入你的 Open ID，也可以用下方的机主配对码。", "With an empty list the bot answers nobody. Scanning adds your open ID by itself; the owner pairing code below works too."))
+	s.renderChannelSwitch("ext-fs-stream-sw", s.tr("流式卡片", "Streaming Cards"), s.tr("用消息卡片实时显示正在生成的回复。", "Shows the reply in a card while it is being written."), f, &st.fsStreaming)
+	if st.fsTransport == "webhook" {
+		s.channelFieldRow(func() {
+			s.renderChannelInput(f, "ext:fs:vtok", "Verification Token", "vtok_…")
+			s.renderChannelInput(f, "ext:fs:ekey", "Encrypt Key", "encrypt_key…")
+		})
+		s.renderChannelInput(f, "ext:fs:listen", s.tr("回调监听地址", "Listen address"), imbridge.DefaultListenAddr)
+	}
+	s.renderChannelInput(f, "ext:fs:webhook", s.tr("自定义机器人 Webhook URL（仅用于发送测试与提醒，选填）", "Custom bot webhook URL (for tests and alerts only, optional)"), "https://open.feishu.cn/open-apis/bot/v2/hook/…")
+}
+
+func (s *Shell) renderDingTalkFields(cur Settings, f *channelForm) {
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:dt:clientid", "Client ID", "dingxxxxxxxx")
+		s.renderChannelSecret(f, "ext:dt:secret", "Client Secret", "Client Secret…", cur.DingTalk.ClientSecret)
+	})
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:dt:users", s.tr("允许的用户 ID（逗号分隔）", "Allowed user IDs (comma-separated)"), "manager1234")
+		s.renderChannelInput(f, "ext:dt:chats", s.tr("允许的会话 ID（逗号分隔）", "Allowed chat IDs (comma-separated)"), "cid…")
+	})
+	s.renderFailClosedNote(s.tr("两个名单都为空时，机器人不回应任何人。请用下方的机主配对码，或填写 ID。", "With both lists empty the bot answers nobody. Use the owner pairing code below, or list IDs."))
+}
+
+func (s *Shell) renderDiscordFields(cur Settings, f *channelForm) {
+	s.renderChannelSecret(f, "ext:dc:token", "Bot Token", "MTIz…", cur.Discord.BotToken)
+	s.renderChannelInput(f, "ext:dc:users", s.tr("允许的用户 ID（逗号分隔）", "Allowed user IDs (comma-separated)"), "80351110224678912")
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:dc:guilds", s.tr("允许的服务器 ID（逗号分隔）", "Allowed server IDs (comma-separated)"), "197038439483310086")
+		s.renderChannelInput(f, "ext:dc:channels", s.tr("允许的频道 ID（逗号分隔）", "Allowed channel IDs (comma-separated)"), "41771983423143937")
+	})
+	s.renderFailClosedNote(s.tr("名单全部为空时，机器人不回应任何人。只填服务器或频道时，其中任何人都能使用；同时填写用户 ID 可以限定到人。", "With all lists empty the bot answers nobody. If you list only servers or channels, anybody in them can use the bot; add user IDs to limit it to those people."))
+}
+
+func (s *Shell) renderEmailChannelFields(cur Settings, st *extensionsUIState, f *channelForm) {
+	opts := [][2]string{}
+	active := "custom"
+	for _, p := range sysmgr.EmailPresets() {
+		opts = append(opts, [2]string{p.ID, s.tr(p.NameZH, p.Name)})
+		if p.ID != "custom" && strings.TrimSpace(s.strSig("ext:ml:imaphost", &st.mlIMAPHost).Peek()) == p.IMAPHost {
+			active = p.ID
+		}
+	}
+	s.renderChannelChoice("ext-ml-preset", s.tr("服务商：", "Provider:"), active, opts, func(id string) {
+		p, _ := sysmgr.EmailPresetByID(id)
+		if id == "custom" && active == "custom" {
+			return // keeps what was typed
+		}
+		s.setStr("ext:ml:imaphost", &st.mlIMAPHost, p.IMAPHost)
+		s.setStr("ext:ml:imapport", &st.mlIMAPPort, strconv.Itoa(p.IMAPPort))
+		s.setStr("ext:ml:smtphost", &st.mlSMTPHost, p.SMTPHost)
+		s.setStr("ext:ml:smtpport", &st.mlSMTPPort, strconv.Itoa(p.SMTPPort))
+	})
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:ml:email", s.tr("邮箱地址", "Email address"), "you@example.com")
+		s.renderChannelSecret(f, "ext:ml:pass", s.tr("应用专用密码 / 授权码", "App password"), "••••••••", cur.EmailChannel.Password)
+	})
+	s.renderChannelInput(f, "ext:ml:name", s.tr("发件人名称（选填）", "Display name (optional)"), "Agent Lite")
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:ml:imaphost", s.tr("IMAP 服务器", "IMAP host"), "imap.example.com")
+		s.renderChannelInput(f, "ext:ml:imapport", s.tr("IMAP 端口", "IMAP port"), "993")
+	})
+	s.channelFieldRow(func() {
+		s.renderChannelInput(f, "ext:ml:smtphost", s.tr("SMTP 服务器", "SMTP host"), "smtp.example.com")
+		s.renderChannelInput(f, "ext:ml:smtpport", s.tr("SMTP 端口", "SMTP port"), "465")
+	})
+	s.renderChannelInput(f, "ext:ml:senders", s.tr("允许的发件人（必填，逗号分隔）", "Allowed senders (required, comma-separated)"), "me@example.com, @mycompany.com")
+	s.renderFailClosedNote(s.tr("只处理名单内发件人的来信，其他邮件会被忽略。", "Only mail from the listed senders is handled. All other mail is ignored."))
+	note := s.tr("关闭（推荐）：来信进入收件箱分诊，项目的回复先存为草稿，由你确认后才发出。", "Off (recommended): mail goes to the inbox for triage, and a project's reply waits as a draft until you confirm it.")
+	if st.mlAutoReply {
+		note = s.tr("开启：项目的回复会直接通过 SMTP 发出。自动回复、群发与退信不会被回复，以防止邮件循环。", "On: a project's reply is sent over SMTP at once. Automatic mail, bulk mail and bounces are never answered, to prevent loops.")
+	}
+	s.renderChannelSwitch("ext-ml-auto-sw", s.tr("自动回复", "Automatic Replies"), note, f, &st.mlAutoReply)
+}
+
+// renderEmailDraftsCard lists the replies that wait for a yes.
+func (s *Shell) renderEmailDraftsCard() {
+	hub := s.runningHub()
+	if hub == nil {
+		return
+	}
+	bridge, ok := hub.Channel(imbridge.PlatformEmail).(*imbridge.EmailBridge)
+	if !ok {
+		return
+	}
+	drafts := bridge.PendingReplies()
+	if len(drafts) == 0 {
+		return
+	}
+	s.consoleCard("ext-ml-drafts", func() {
+		ui.Text(s.tr("待确认的回复", "Replies Awaiting Confirmation")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+		for _, d := range drafts {
+			ui.Column().Key("ext-ml-draft-"+d.ID).Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
+				ui.Text(d.To+" · "+oneLine(d.Subject, 100)).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+				ui.Text(d.Text).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink)).Selectable()
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					s.consoleTintedBtn("ext-ml-send-"+d.ID, s.tr("确认发送", "Send"), func() {
 						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+							ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 							defer cancel()
-							var info imbridge.TelegramBotInfo
-							var err error
-							if st.testTelegramFn != nil {
-								info, err = st.testTelegramFn(ctx, cfg)
-							} else {
-								info, err = imbridge.NewTelegramBridge(cfg).TestConnection(ctx)
-							}
+							res := bridge.ConfirmReply(ctx, d.ID, d.Text)
 							s.onMain(func() {
-								st.tgTesting = false
-								if err != nil {
-									st.tgError = s.tr("连接失败：", "Connection failed: ") + err.Error()
-									st.tgNotice = ""
+								if res.Err != nil {
+									s.consoleToast(s.tr("发送失败：", "Send failed: ") + res.Err.Error())
 								} else {
-									st.tgBotName = info.Username
-									st.tgNotice = fmt.Sprintf(s.tr("连接成功：@%s（%s）", "Connected as @%s (%s)"), info.Username, info.FirstName)
-									st.tgError = ""
+									s.consoleToast(s.tr("已发送给 ", "Sent to ") + d.To)
 								}
 							})
 						}()
 					})
-
-					s.consolePrimaryBtn("ext-tg-save", s.tr("保存", "Save"), func() {
-						cfg := s.buildTelegramDraftConfig(st)
-						if cfg.Enabled && cfg.BotToken == "" {
-							st.tgError = s.tr("启用前请填写 Bot Token", "Bot Token is required when enabled")
-							st.tgNotice = ""
-							s.invalidate()
-							return
-						}
-						if s.settings != nil {
-							s.settings.update(func(x *Settings) {
-								x.Telegram = cfg
-							})
-						}
-						st.tgError = ""
-						st.tgNotice = s.tr("已保存 Telegram 配置至 ~/.agent_lite/setting.json", "Saved Telegram config to ~/.agent_lite/setting.json")
-						s.consoleToast(s.tr("已保存 Telegram 配置", "Telegram config saved"))
+					s.consoleMutedGhostBtn("ext-ml-drop-"+d.ID, s.tr("丢弃", "Discard"), true, func() {
+						bridge.DiscardReply(d.ID)
 						s.invalidate()
 					})
-
-					if connected || strings.TrimSpace(cur.Telegram.BotToken) != "" {
-						s.consoleGhostBtn("ext-tg-disconnect", s.tr("断开连接", "Disconnect"), func() {
-							st.tgEnabled = false
-							st.tgBotName = ""
-							s.setStr("ext:tg:token", &st.tgToken, "")
-							s.setStr("ext:tg:chats", &st.tgAllowedChats, "")
-							if s.settings != nil {
-								s.settings.update(func(x *Settings) {
-									x.Telegram = imbridge.TelegramConfig{}
-								})
-							}
-							st.tgError = ""
-							st.tgNotice = s.tr("已断开并清除 Telegram 凭证", "Disconnected and cleared Telegram credentials")
-							s.invalidate()
-						})
-					}
 				})
-
-				if st.tgNotice != "" {
-					ui.Text(st.tgNotice).Key("ext-tg-notice").Style(style.FontSize(12), style.TextColor(theme.OkFg))
-				}
-				if st.tgError != "" {
-					ui.Text(st.tgError).Key("ext-tg-error").Style(style.FontSize(12), style.TextColor(theme.ErrFg))
-				}
 			})
-		},
-	)
+		}
+	})
 }
 
-func (s *Shell) buildFeishuDraftConfig(st *extensionsUIState) imbridge.FeishuConfig {
-	dom := st.fsDomain
-	if dom != "lark" {
-		dom = "feishu"
+// ---------- Test, save, disconnect ----------
+
+// channelMissing says what platform still needs before it can run.
+func (s *Shell) channelMissing(platform string, x Settings) string {
+	switch platform {
+	case imbridge.PlatformTelegram:
+		if x.Telegram.BotToken == "" {
+			return s.tr("请先填写 Bot Token", "Enter a bot token first")
+		}
+	case imbridge.PlatformFeishu:
+		c := x.Feishu
+		if !hasFeishuApp(c) && c.WebhookURL == "" {
+			return s.tr("请先扫码，或填写 App ID + App Secret", "Scan first, or enter an App ID and App Secret")
+		}
+		if hasFeishuApp(c) && !feishuUsesWS(c) && c.VerificationToken == "" && c.EncryptKey == "" {
+			return s.tr("事件回调方式需要 Verification Token 或 Encrypt Key", "The event webhook needs a Verification Token or an Encrypt Key")
+		}
+	case imbridge.PlatformWeChat:
+		if _, in := s.weixinLoggedIn(); !in {
+			return s.tr("请先用微信扫码登录", "Log in by scanning with WeChat first")
+		}
+	case imbridge.PlatformDingTalk:
+		if x.DingTalk.ClientID == "" || x.DingTalk.ClientSecret == "" {
+			return s.tr("请先填写 Client ID 与 Client Secret", "Enter the Client ID and Client Secret first")
+		}
+	case imbridge.PlatformDiscord:
+		if x.Discord.BotToken == "" {
+			return s.tr("请先填写 Bot Token", "Enter a bot token first")
+		}
+	case imbridge.PlatformEmail:
+		if c := x.EmailChannel; c.Email == "" || c.Password == "" || c.IMAPHost == "" || c.SMTPHost == "" {
+			return s.tr("请先填写邮箱、授权码与 IMAP / SMTP 服务器", "Enter the address, app password and IMAP / SMTP hosts first")
+		}
 	}
-	return imbridge.FeishuConfig{
-		Enabled:           st.fsEnabled,
-		Domain:            dom,
-		AppID:             strings.TrimSpace(s.strSig("ext:fs:appid", &st.fsAppID).Peek()),
-		AppSecret:         strings.TrimSpace(s.strSig("ext:fs:secret", &st.fsAppSecret).Peek()),
-		DefaultChatID:     strings.TrimSpace(s.strSig("ext:fs:chatid", &st.fsDefaultChatID).Peek()),
-		VerificationToken: strings.TrimSpace(s.strSig("ext:fs:vtok", &st.fsVerifyToken).Peek()),
-		EncryptKey:        strings.TrimSpace(s.strSig("ext:fs:ekey", &st.fsEncryptKey).Peek()),
-		WebhookURL:        strings.TrimSpace(s.strSig("ext:fs:webhook", &st.fsWebhookURL).Peek()),
-		ListenAddr:        strings.TrimSpace(s.strSig("ext:fs:listen", &st.fsListenAddr).Peek()),
-		APIBase:           strings.TrimSpace(s.strSig("ext:fs:apibase", &st.fsAPIBase).Peek()),
+	return ""
+}
+
+// testChannel tries x's credentials for platform.
+func (s *Shell) testChannel(ctx context.Context, st *extensionsUIState, platform string, x Settings) (detail string, err error) {
+	if st.testChannelFn != nil {
+		return st.testChannelFn(ctx, platform, x)
+	}
+	switch platform {
+	case imbridge.PlatformTelegram:
+		test := imbridge.NewTelegramBridge(x.Telegram).TestConnection
+		if st.testTelegramFn != nil {
+			test = func(ctx context.Context) (imbridge.TelegramBotInfo, error) { return st.testTelegramFn(ctx, x.Telegram) }
+		}
+		info, err := test(ctx)
+		if err != nil {
+			return "", err
+		}
+		s.onMain(func() { st.tgBotName = info.Username })
+		return fmt.Sprintf(s.tr("@%s（%s）", "@%s (%s)"), info.Username, info.FirstName), nil
+	case imbridge.PlatformFeishu:
+		test := imbridge.NewFeishuBridge(x.Feishu).TestConnection
+		if st.testFeishuFn != nil {
+			test = func(ctx context.Context) (imbridge.FeishuTestResult, error) { return st.testFeishuFn(ctx, x.Feishu) }
+		}
+		res, err := test(ctx)
+		return res.Detail, err
+	case imbridge.PlatformDingTalk:
+		return x.DingTalk.ClientID, imbridge.NewDingTalkBridge(x.DingTalk).TestConnection(ctx)
+	case imbridge.PlatformDiscord:
+		return imbridge.NewDiscordBridge(x.Discord).TestConnection(ctx)
+	case imbridge.PlatformEmail:
+		return x.EmailChannel.Email, imbridge.NewEmailBridge(x.EmailChannel).TestConnection(ctx)
+	}
+	return "", nil
+}
+
+func (s *Shell) renderChannelActions(sp channelSpec, cur Settings, st *extensionsUIState, f *channelForm) {
+	kp := "ext-" + sp.key
+	say := func(notice, trouble string) {
+		*f.notice, *f.err = notice, trouble
+		s.invalidate()
+	}
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		if sp.platform != imbridge.PlatformWeChat {
+			label := s.tr("测试连接", "Test Connection")
+			if *f.testing {
+				label = s.tr("测试中…", "Testing…")
+			}
+			s.consoleQuietBtn(kp+"-test", label, func() {
+				if *f.testing {
+					return
+				}
+				x := s.channelDraft(sp.platform)
+				if missing := s.channelMissing(sp.platform, x); missing != "" {
+					say("", missing)
+					return
+				}
+				*f.testing = true
+				say("", "")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					detail, err := s.testChannel(ctx, st, sp.platform, x)
+					s.onMain(func() {
+						*f.testing = false
+						if err != nil {
+							say("", s.tr("连接失败：", "Connection failed: ")+err.Error())
+						} else {
+							say(s.tr("连接成功：", "Connected: ")+detail, "")
+						}
+					})
+				}()
+			})
+		}
+
+		s.consolePrimaryBtn(kp+"-save", s.tr("保存", "Save"), func() {
+			x := s.channelDraft(sp.platform)
+			if *f.enabled {
+				missing := s.channelMissing(sp.platform, x)
+				if missing == "" && sp.platform == imbridge.PlatformEmail && len(x.EmailChannel.AllowedSenders) == 0 {
+					missing = s.tr("请至少填写一个允许的发件人", "List at least one allowed sender")
+				}
+				if missing != "" {
+					say("", missing)
+					return
+				}
+			}
+			var err error
+			if sp.platform == imbridge.PlatformFeishu {
+				err = s.applyFeishuConfig(x.Feishu, true)
+			} else {
+				err = s.saveChannel(sp.platform, func(x *Settings) { s.applyChannelDraft(sp.platform, x) })
+			}
+			if s.settings != nil {
+				s.loadChannelForm(sp.platform, s.settings.get())
+			}
+			if err != nil {
+				say("", s.tr("已保存，但启动失败：", "Saved, but it could not start: ")+err.Error())
+				return
+			}
+			say(s.tr("已保存 ", "Saved ")+sp.title+s.tr(" 配置", " settings"), "")
+			s.consoleToast(*f.notice)
+		})
+
+		loggedIn := false
+		if sp.platform == imbridge.PlatformWeChat {
+			_, loggedIn = s.weixinLoggedIn()
+		}
+		if loggedIn || channelConnected(cur, sp.platform) || s.channelMissing(sp.platform, cur) == "" {
+			s.consoleGhostBtn(kp+"-disconnect", s.tr("断开连接", "Disconnect"), func() {
+				err := s.disconnectChannel(sp.platform)
+				if err != nil {
+					say("", err.Error())
+					return
+				}
+				say(fmt.Sprintf(s.tr("已断开并清除%s凭证与机主配对", "Disconnected %s and cleared its credentials and paired owners"), " "+sp.title+" "), "")
+			})
+		}
+	})
+	if *f.notice != "" {
+		ui.Text(*f.notice).Key(kp+"-notice").Style(style.FontSize(12), style.TextColor(theme.OkFg))
+	}
+	if *f.err != "" {
+		ui.Text(*f.err).Key(kp+"-error").Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 	}
 }
 
-func (s *Shell) renderFeishuConfigPage(cur Settings, st *extensionsUIState) {
-	connected := isFeishuConnected(cur.Feishu)
-	badgeText, badgeBg, badgeFg := s.tr("未连接", "Not connected"), theme.SurfaceContainer, theme.Ink3
-	if connected {
-		badgeText, badgeBg, badgeFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
+// disconnectChannel forgets a platform: its login, its lists and its paired
+// owners.
+func (s *Shell) disconnectChannel(platform string) error {
+	s.cancelQRLogin(platform)
+	*s.qrLoginFor(platform) = qrLogin{gen: s.qrLoginFor(platform).gen}
+	for _, id := range s.channelOwners(platform) {
+		if err := s.removeChannelOwner(platform, id); err != nil {
+			return err
+		}
 	}
-
-	s.consolePage("c-ext-im-fs", s.tr("飞书 / Lark", "Feishu / Lark"),
-		s.tr("支持飞书开放平台自建应用（App ID + App Secret 校验 tenant_access_token 并通过 OpenAPI 发消息），同时完全兼容自定义机器人 Webhook。", "Supports Feishu/Lark Custom App (App ID + App Secret OpenAPI messaging & tenant_access_token verification) as well as Custom Bot Webhooks."),
-		func() {
-			s.consoleGhostBtn("ext-fs-back", s.tr("← 返回 IM 平台", "← IM Platforms"), func() {
-				st.imPage = ""
-				st.fsNotice = ""
-				st.fsError = ""
-				s.invalidate()
-			})
-		},
-		func() {
-			s.consoleCard("ext-fs-guide", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-					s.renderExtBrandTile("飞", style.Hex("#3370FF"), style.Hex("#FFFFFF"))
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Text(s.tr("飞书 / Lark 应用机器人", "Feishu / Lark Bot")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-							s.consolePill(badgeText, badgeBg, badgeFg)
-						})
-						ui.Text(s.tr("在飞书开放平台创建企业自建应用并开启机器人能力，粘贴 App ID 与 App Secret 即可验证并收发消息。", "Create a custom app in Feishu/Lark Developer Console, enable Bot capability, and paste App ID + App Secret below.")).
-							Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-					})
-				})
-			})
-
-			s.consoleCard("ext-fs-form", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-					sw("ext-fs-enable-sw", s.tr("启用飞书桥接", "Enable Feishu"), st.fsEnabled, func(next bool) {
-						st.fsEnabled = next
-						st.fsError = ""
-						s.invalidate()
-					})
-					ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-						ui.Text(s.tr("启用飞书 / Lark 桥接", "Enable Feishu / Lark Bridge")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("启用后保存配置将自动应用到飞书消息桥接。", "Saving applies your credentials immediately to the Feishu/Lark bridge.")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-					})
-				})
-
-				// Domain selector pills: Feishu vs Lark
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					ui.Text(s.tr("服务区域：", "Region:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-					for _, opt := range []struct{ id, lbl string }{
-						{"feishu", s.tr("飞书 (open.feishu.cn)", "Feishu (open.feishu.cn)")},
-						{"lark", s.tr("Lark 国际版 (open.larksuite.com)", "Lark (open.larksuite.com)")},
-					} {
-						opt := opt
-						active := st.fsDomain == opt.id
-						bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-						if active {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("ext-fs-dom-"+opt.id).Style(
-							style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(opt.lbl).Children(func() {
-							ui.Text(opt.lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							st.fsDomain = opt.id
-							s.invalidate()
-						})
-					}
-				})
-
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-
-				ui.Row().Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtFormField("App ID", func() {
-						s.bindInput("ext:fs:appid", &st.fsAppID, func(string) { st.fsError = "" }).
-							Placeholder("cli_a1b2c3d4e5f6…").Key("ext-fs-appid-in").
-							Label("Feishu App ID").Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-					secLbl := "App Secret"
-					if m := maskAPIKey(cur.Feishu.AppSecret); m != "" {
-						secLbl += fmt.Sprintf(s.tr("（已保存：%s）", " (saved: %s)"), m)
-					}
-					s.renderExtFormField(secLbl, func() {
-						s.renderExtSecretInput("ext-fs-secret-in", "ext:fs:secret", &st.fsAppSecret, &st.fsShowSecret,
-							"App Secret…", "Feishu App Secret", func(string) { st.fsError = "" })
-					})
-				})
-
-				ui.Row().Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtFormField(s.tr("默认会话 Chat ID（选填）", "Default Chat ID (optional)"), func() {
-						s.bindInput("ext:fs:chatid", &st.fsDefaultChatID, nil).
-							Placeholder("oc_…").Key("ext-fs-chatid-in").
-							Label("Feishu Default Chat ID").Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-					s.renderExtFormField(s.tr("Verification Token（选填）", "Verification Token (optional)"), func() {
-						s.bindInput("ext:fs:vtok", &st.fsVerifyToken, nil).
-							Placeholder("vtok_…").Key("ext-fs-vtok-in").
-							Label("Feishu Verification Token").Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-				})
-
-				ui.Row().Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtFormField(s.tr("Encrypt Key（选填）", "Encrypt Key (optional)"), func() {
-						s.bindInput("ext:fs:ekey", &st.fsEncryptKey, nil).
-							Placeholder("encrypt_key…").Key("ext-fs-ekey-in").
-							Label("Feishu Encrypt Key").Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-					s.renderExtFormField(s.tr("自定义机器人 Webhook URL（兼容旧版，选填）", "Custom Bot Webhook URL (optional)"), func() {
-						s.bindInput("ext:fs:webhook", &st.fsWebhookURL, nil).
-							Placeholder("https://open.feishu.cn/open-apis/bot/v2/hook/…").Key("ext-fs-webhook-in").
-							Label("Feishu Webhook URL").Style(style.Width(style.Fill), s.consoleInputStyle())
-					})
-				})
-
-				// Actions
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					testLbl := s.tr("测试连接", "Test Connection")
-					if st.fsTesting {
-						testLbl = s.tr("测试中…", "Testing…")
-					}
-					s.consoleQuietBtn("ext-fs-test", testLbl, func() {
-						if st.fsTesting {
-							return
-						}
-						cfg := s.buildFeishuDraftConfig(st)
-						st.fsTesting = true
-						st.fsError = ""
-						st.fsNotice = ""
-						s.invalidate()
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-							defer cancel()
-							var res imbridge.FeishuTestResult
-							var err error
-							if st.testFeishuFn != nil {
-								res, err = st.testFeishuFn(ctx, cfg)
-							} else {
-								res, err = imbridge.NewFeishuBridge(cfg).TestConnection(ctx)
-							}
-							s.onMain(func() {
-								st.fsTesting = false
-								if err != nil {
-									st.fsError = s.tr("连接失败：", "Connection failed: ") + err.Error()
-									st.fsNotice = ""
-								} else {
-									st.fsNotice = s.tr("连接成功：", "Connected: ") + res.Detail
-									st.fsError = ""
-								}
-							})
-						}()
-					})
-
-					s.consolePrimaryBtn("ext-fs-save", s.tr("保存", "Save"), func() {
-						cfg := s.buildFeishuDraftConfig(st)
-						if cfg.Enabled && (cfg.AppID == "" || cfg.AppSecret == "") && cfg.WebhookURL == "" {
-							st.fsError = s.tr("启用前请填写 App ID + App Secret 或 Webhook URL", "App ID + App Secret or Webhook URL is required when enabled")
-							st.fsNotice = ""
-							s.invalidate()
-							return
-						}
-						if err := s.applyFeishuConfig(cfg, true); err != nil {
-							st.fsError = s.tr("保存成功但启动监听失败：", "Saved, listener error: ") + err.Error()
-							st.fsNotice = ""
-							s.invalidate()
-							return
-						}
-						st.fsError = ""
-						st.fsNotice = s.tr("已保存飞书 / Lark 配置至 ~/.agent_lite/setting.json", "Saved Feishu / Lark config to ~/.agent_lite/setting.json")
-						s.consoleToast(s.tr("已保存飞书 / Lark 配置", "Feishu / Lark config saved"))
-						s.invalidate()
-					})
-
-					if connected || strings.TrimSpace(cur.Feishu.AppID) != "" || strings.TrimSpace(cur.Feishu.WebhookURL) != "" {
-						s.consoleGhostBtn("ext-fs-disconnect", s.tr("断开连接", "Disconnect"), func() {
-							st.fsEnabled = false
-							s.setStr("ext:fs:appid", &st.fsAppID, "")
-							s.setStr("ext:fs:secret", &st.fsAppSecret, "")
-							s.setStr("ext:fs:chatid", &st.fsDefaultChatID, "")
-							s.setStr("ext:fs:vtok", &st.fsVerifyToken, "")
-							s.setStr("ext:fs:ekey", &st.fsEncryptKey, "")
-							s.setStr("ext:fs:webhook", &st.fsWebhookURL, "")
-							_ = s.applyFeishuConfig(imbridge.FeishuConfig{}, true)
-							st.fsError = ""
-							st.fsNotice = s.tr("已断开并清除飞书 / Lark 凭证", "Disconnected and cleared Feishu / Lark credentials")
-							s.invalidate()
-						})
-					}
-				})
-
-				if st.fsNotice != "" {
-					ui.Text(st.fsNotice).Key("ext-fs-notice").Style(style.FontSize(12), style.TextColor(theme.OkFg))
-				}
-				if st.fsError != "" {
-					ui.Text(st.fsError).Key("ext-fs-error").Style(style.FontSize(12), style.TextColor(theme.ErrFg))
-				}
-			})
-		},
-	)
+	var wx imbridge.WeChatConfig
+	if s.settings != nil {
+		wx = s.weixinLoginConfig(s.settings.get().WeChat)
+	}
+	err := s.saveChannel(platform, func(x *Settings) {
+		switch platform {
+		case imbridge.PlatformTelegram:
+			x.Telegram = imbridge.TelegramConfig{}
+		case imbridge.PlatformFeishu:
+			x.Feishu = imbridge.FeishuConfig{}
+		case imbridge.PlatformWeChat:
+			x.WeChat = imbridge.WeChatConfig{}
+		case imbridge.PlatformDingTalk:
+			x.DingTalk = imbridge.DingTalkConfig{}
+		case imbridge.PlatformDiscord:
+			x.Discord = imbridge.DiscordConfig{}
+		case imbridge.PlatformEmail:
+			x.EmailChannel = imbridge.EmailChannelConfig{}
+		}
+	})
+	if platform == imbridge.PlatformWeChat {
+		if lerr := imbridge.NewWeixinBridge(wx).Logout(); lerr != nil {
+			err = lerr
+		}
+	}
+	if platform == imbridge.PlatformTelegram {
+		extUI(s).tgBotName = ""
+	}
+	if s.settings != nil {
+		s.loadChannelForm(platform, s.settings.get())
+	}
+	return err
 }
 
 // ==================== CONNECTORS TAB (DS-BOT STYLE: GITHUB + EMAIL + MCP) ====================
@@ -1008,78 +1156,10 @@ func (s *Shell) applyEmailPresetToDraft(st *extensionsUIState, presetID string) 
 	s.invalidate()
 }
 
-func (s *Shell) consoleExtensionsConnectorsTab(cur Settings, st *extensionsUIState) {
-	switch st.connPage {
-	case "github":
-		s.renderGitHubConfigPage(cur, st)
-		return
-	case "email":
-		s.renderEmailConfigPage(cur, st)
-		return
-	}
-
-	ghConn := isGitHubConnected(cur.GitHub)
-	emConn := isEmailConnected(cur.Email)
-
-	lk := curLook()
-	ui.ScrollView().Key("c-ext-conn-scroll").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
-		ui.Column().Style(style.MaxWidth(920), style.Width(style.Fill), style.Margin(0, style.AutoMargin), style.Padding(lk.PadPageV, lk.PadPageH, lk.PadPageV+8, lk.PadPageH), style.Gap(lk.Gap)).Children(func() {
-			ui.Row().Style(style.Gap(9), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.Background(lk.Identity.Primary), style.NoShrink(true))
-				ui.Text("Connectors").Style(style.Font(theme.Display), style.FontSize(lk.Type.Display), style.FontWeight(600), style.LetterSpacing(-0.4), style.TextColor(theme.Ink))
-			})
-			ui.Text(s.tr("统一管理直连服务（GitHub、邮箱）与外部 MCP 工具服务。", "Manage direct built-in connectors (GitHub, Email) and external MCP tool servers in one place.")).
-				Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
-
-			// DS-Bot-style prominent "推荐 / Recommended" section at top
-			s.consoleCard("ext-conn-recommended", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(s.tr("推荐", "Recommended")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					s.consolePill(s.tr("纯 Go 原生直连 · 即配即用", "Pure-Go native · Ready now"), theme.OkBg, theme.OkFg)
-				})
-				ui.Text(s.tr("填入凭证并启用后，Agent Lite 可在对话中直接查询 GitHub 仓库/Issues/PR 或收发邮件（默认开启只读保护）。", "Once configured, Agent Lite can immediately query GitHub repos/issues/PRs and read/search/send email (read-only protected by default).")).
-					Style(style.FontSize(12), style.TextColor(theme.Ink2))
-
-				ghSub := s.tr("仓库、Issues、PR 与代码检索", "Repos, Issues, PRs & code search")
-				if ghConn {
-					mode := s.tr("可读写", "Read/Write")
-					if cur.GitHub.ReadOnly {
-						mode = s.tr("仅只读", "Read-only")
-					}
-					if st.ghAccount != "" {
-						ghSub = "@" + st.ghAccount + " · " + mode
-					} else if cur.GitHub.DefaultOwner != "" {
-						ghSub = cur.GitHub.DefaultOwner + " · " + mode
-					} else {
-						ghSub = s.tr("已配置 PAT · ", "PAT configured · ") + mode
-					}
-				}
-
-				emSub := s.tr("IMAP 收信检索与 SMTP 发信，内置多邮箱预设", "IMAP inbox/search & SMTP send with presets")
-				if emConn {
-					mode := s.tr("可发信", "Read/Write")
-					if cur.Email.ReadOnly {
-						mode = s.tr("仅只读", "Read-only")
-					}
-					emSub = cur.Email.Email + " · " + mode
-				}
-
-				ui.Row().Key("ext-conn-rec-row").Style(style.Gap(12), style.Width(style.Fill)).Children(func() {
-					s.renderExtPlatformCard("ext-conn-card-github", "GH", style.Hex("#24292F"), style.Hex("#FFFFFF"),
-						"GitHub", ghSub, ghConn, false, func() {
-							s.openGitHubConfigPage(cur, st)
-						})
-					s.renderExtPlatformCard("ext-conn-card-email", "@", style.Hex("#2563EB"), style.Hex("#FFFFFF"),
-						s.tr("邮箱", "Email"), emSub, emConn, false, func() {
-							s.openEmailConfigPage(cur, st)
-						})
-				})
-			})
-
-			// Existing external connectors & MCP servers cleanly underneath
-			s.consoleSettingsConnectorsTab()
-		})
-	})
+// connectorConfigInline holds a connector's credential form where its row
+// opens on 设置 → 连接器.
+func (s *Shell) connectorConfigInline(key string, body func()) {
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(sgStackY)).Children(body)
 }
 
 func (s *Shell) buildGitHubDraftConfig(st *extensionsUIState) sysmgr.GitHubConnectorConfig {
@@ -1099,17 +1179,7 @@ func (s *Shell) renderGitHubConfigPage(cur Settings, st *extensionsUIState) {
 		badgeText, badgeBg, badgeFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
 	}
 
-	s.consolePage("c-ext-conn-gh", "GitHub",
-		s.tr("使用 Personal Access Token 连接 GitHub REST API v3，支持仓库、Issues、PR 与代码检索。", "Connect GitHub REST API v3 via Personal Access Token for repos, issues, pull requests, and code search."),
-		func() {
-			s.consoleGhostBtn("ext-gh-back", s.tr("← 返回连接器", "← Connectors"), func() {
-				st.connPage = ""
-				st.ghNotice = ""
-				st.ghError = ""
-				s.invalidate()
-			})
-		},
-		func() {
+	s.connectorConfigInline("c-ext-conn-gh", func() {
 			s.consoleCard("ext-gh-header", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 					s.renderExtBrandTile("GH", style.Hex("#24292F"), style.Hex("#FFFFFF"))
@@ -1269,8 +1339,7 @@ func (s *Shell) renderGitHubConfigPage(cur Settings, st *extensionsUIState) {
 					ui.Text(st.ghError).Key("ext-gh-error").Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 				}
 			})
-		},
-	)
+	})
 }
 
 func (s *Shell) buildEmailDraftConfig(st *extensionsUIState) sysmgr.EmailConnectorConfig {
@@ -1297,17 +1366,7 @@ func (s *Shell) renderEmailConfigPage(cur Settings, st *extensionsUIState) {
 		badgeText, badgeBg, badgeFg = s.tr("已连接", "Connected"), theme.OkBg, theme.OkFg
 	}
 
-	s.consolePage("c-ext-conn-email", s.tr("邮箱", "Email"),
-		s.tr("纯 Go 原生 IMAP + SMTP 连接器，支持 Gmail / Outlook / QQ / 163 / 飞书邮箱预设与自定义服务器。", "Pure-Go IMAP + SMTP connector with presets for Gmail, Outlook, QQ, 163, Feishu Mail, or custom servers."),
-		func() {
-			s.consoleGhostBtn("ext-em-back", s.tr("← 返回连接器", "← Connectors"), func() {
-				st.connPage = ""
-				st.emNotice = ""
-				st.emError = ""
-				s.invalidate()
-			})
-		},
-		func() {
+	s.connectorConfigInline("c-ext-conn-email", func() {
 			s.consoleCard("ext-em-header", func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 					s.renderExtBrandTile("@", style.Hex("#2563EB"), style.Hex("#FFFFFF"))
@@ -1513,8 +1572,7 @@ func (s *Shell) renderEmailConfigPage(cur Settings, st *extensionsUIState) {
 					ui.Text(st.emError).Key("ext-em-error").Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 				}
 			})
-		},
-	)
+	})
 }
 
 // ==================== PLUGINS / AGENT / APPS / MODULES TABS ====================
@@ -1755,6 +1813,3 @@ func (s *Shell) consoleExtensionsAppsTab() {
 	)
 }
 
-func (s *Shell) consoleExtensionsModulesTab() {
-	s.consoleModulesHub()
-}

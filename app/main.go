@@ -36,6 +36,7 @@ import (
 	"agentlite/internal/bus"
 	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/chromerelay"
 	"agentlite/internal/control"
 	"agentlite/internal/eval"
 	devexec "agentlite/internal/exec"
@@ -46,6 +47,7 @@ import (
 	"agentlite/internal/pbhost"
 	"agentlite/internal/plugin"
 	"agentlite/internal/project"
+	"agentlite/internal/refs"
 	"agentlite/internal/sandbox"
 	"agentlite/internal/shell"
 	"agentlite/internal/store"
@@ -278,7 +280,33 @@ func start() error {
 
 	var sh *shell.Shell
 	ui := &lateUI{}
+	termExec := &lateTerminal{}
 	mcp := mcpserver.New(data, reg, ui)
+	mcp.RegisterTerminalTools(termExec)
+	if relayHub, rerr := chromerelay.New(chromerelay.Config{
+		StatePath:    filepath.Join(userData, "chromerelay.json"),
+		ExtensionDir: filepath.Join(userData, "chrome-extension"),
+	}); rerr != nil {
+		log.Printf("chromerelay init: %v", rerr)
+	} else {
+		if serr := relayHub.Start(); serr != nil {
+			log.Printf("chromerelay start: %v", serr)
+		}
+		mcp.RegisterBrowserRelayTools(relayHub)
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = relayHub.Close() })
+	}
+	if refGraph, gerr := refs.Open(filepath.Join(workspaceDir, "refs.db")); gerr != nil {
+		log.Printf("refs open: %v", gerr)
+	} else {
+		refGraph.ViewerProjects = func(sessionID string) []string {
+			if sh == nil {
+				return nil
+			}
+			return sh.SessionMountedProjects(sessionID)
+		}
+		mcp.RegisterRefTools(refGraph)
+		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = refGraph.Close() })
+	}
 	artifacts, err := artifact.Open(filepath.Join(userData, "artifacts"))
 	if err != nil {
 		return fmt.Errorf("open artifacts: %w", err)
@@ -447,14 +475,24 @@ func start() error {
 						}
 					}
 				}
+				sessEnv := map[string]string{}
+				if sh != nil {
+					for ek, ev := range sh.SessionExtraEnv(sessID) {
+						if strings.TrimSpace(ek) != "" {
+							sessEnv[ek] = ev
+						}
+					}
+				}
+				sessEnv["DEEPSEEK_API_KEY"] = getAPIKey()
 				spg := pigo.New(pigo.Config{
 					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
 					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
 					SystemPrompt:          sessSysPrompt,
-					Env:                   map[string]string{"DEEPSEEK_API_KEY": getAPIKey()},
+					Env:                   sessEnv,
 					LiteServer:            coreSrv,
 					StudioServer:          studio,
 					EnableBackgroundTasks: true,
+					EnableHashlineEdit:    sessKind == "workbench",
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
 					WorkerServer:          worker,
@@ -546,6 +584,7 @@ func start() error {
 	mcp.SetDeliveryHandler(sh.HandleDelivery)
 	mcp.SetArtifactOpener(sh.OpenArtifact)
 	ui.set(sh.UI())
+	termExec.set(sh.TerminalExecutor())
 	mcp.SetProjectMounter(func(action, projectID string) ([]string, error) {
 		targetSess := globalMountTracker.consume(action, projectID)
 		switch action {
@@ -577,6 +616,7 @@ func start() error {
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
 	mcp.SetChatSessionController(sh)
+	mcp.SetProjectThreadController(sh)
 	mcp.SetModuleController(sh)
 	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
 	mcp.SetStrictOfficeProvider(sh.StrictOfficeServer, sh.OnStrictOfficeOpened)
@@ -833,7 +873,7 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
 			return true, reason
 		}
-		if strings.EqualFold(strings.TrimSpace(toolName), "bash") && sh.ConnectorStore() != nil {
+		if isShellCommandTool(toolName) && sh.ConnectorStore() != nil {
 			if cmdStr, _ := input["command"].(string); cmdStr != "" {
 				if block, reason := sh.ConnectorStore().CheckControlledBashBypass(cmdStr); block {
 					return true, reason
@@ -858,13 +898,30 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 	if dec.Allow {
 		return false, ""
 	}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__") {
-		return false, ""
-	}
-	if dec.Ask && sh != nil {
-		return sh.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
+	// MCP tools are classified inside the sandbox (read-only internal tools
+	// are allowed; external mcp__<server>__* and mutating internal tools ask
+	// in ModeAsk), so every Ask reaches the user. ConfirmSandboxToolForSession
+	// reuses an Ask-mode approval for 30 minutes per (session, namespace).
+	if dec.Ask {
+		if sh != nil {
+			return sh.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
+		}
+		// Nobody to ask: fail closed on anything risky.
+		if dec.RiskLevel == sandbox.RiskHigh || dec.RiskLevel == sandbox.RiskCritical {
+			return true, dec.Reason
+		}
 	}
 	return false, ""
+}
+
+// isShellCommandTool reports whether toolName runs its "command" input
+// through a shell: bash, and bg_proc_start (a supervised background bash).
+func isShellCommandTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "bash", "bg_proc_start":
+		return true
+	}
+	return false
 }
 
 // checkPi reports whether the pinned Pi is installed.
@@ -1073,6 +1130,37 @@ func writeAgentDir(agentDir, pluginsDir, settingPath string, dir *store.Dir, mem
 // lateUI forwards to the shell's UI once it exists: the MCP server starts
 // first, so its URL can go into the agent's config.
 type lateUI struct{ ui mcpserver.UI }
+
+type lateTerminal struct {
+	mu   sync.RWMutex
+	exec mcpserver.TerminalExecutor
+}
+
+func (l *lateTerminal) set(exec mcpserver.TerminalExecutor) {
+	l.mu.Lock()
+	l.exec = exec
+	l.mu.Unlock()
+}
+
+func (l *lateTerminal) TerminalExec(ctx context.Context, req mcpserver.TerminalExecRequest) (mcpserver.TerminalExecResult, error) {
+	l.mu.RLock()
+	exec := l.exec
+	l.mu.RUnlock()
+	if exec == nil {
+		return mcpserver.TerminalExecResult{ExitCode: -1}, errors.New("terminal is not ready yet")
+	}
+	return exec.TerminalExec(ctx, req)
+}
+
+func (l *lateTerminal) TerminalRead(ctx context.Context, req mcpserver.TerminalReadRequest) (mcpserver.TerminalScreen, error) {
+	l.mu.RLock()
+	exec := l.exec
+	l.mu.RUnlock()
+	if exec == nil {
+		return mcpserver.TerminalScreen{}, nil
+	}
+	return exec.TerminalRead(ctx, req)
+}
 
 func (l *lateUI) set(u mcpserver.UI)            { l.ui = u }
 func (l *lateUI) ShowChips(c []capability.Chip) { l.ui.ShowChips(c) }

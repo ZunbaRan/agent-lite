@@ -191,8 +191,8 @@ func TestDeriskThemeBridgeChineseChromePatchAndPlainMarkdownIsolation(t *testing
 		t.Fatalf("InjectEditorHTML must not contain obsolete upstream-English MutationObserver dictionary hack")
 	}
 
-	// All 7 Studio types must resolve a self-owned Chinese editor HTML directly (zero assets.zip).
-	for _, typ := range []string{TypeDocs, TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeVerify} {
+	// All 8 Studio types must resolve a self-owned Chinese editor HTML directly (zero assets.zip).
+	for _, typ := range []string{TypeDocs, TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeCanvas, TypeVerify} {
 		html, ok := EditorHTMLForType(typ)
 		if !ok || len(html) < 4096 || !strings.Contains(strings.ToLower(html), "<html") {
 			t.Fatalf("EditorHTMLForType(%q) invalid: ok=%v len=%d", typ, ok, len(html))

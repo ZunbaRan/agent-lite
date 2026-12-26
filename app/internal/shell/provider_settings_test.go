@@ -214,17 +214,17 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	}
 
 	// Test connection & discover models via mock bridge
+	// Probes run off the main thread; their result lands on a later frame.
 	if err := ct.Click("测试连接"); err != nil {
 		t.Fatalf("click 测试连接: %v", err)
 	}
-	settle(ct)
-	if !strings.Contains(collectText(ct), "118ms") {
-		t.Fatalf("expected connection latency 118ms in banner, got:\n%s", collectText(ct))
-	}
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return strings.Contains(collectText(ct), "118ms")
+	})
 	if err := ct.Click("拉取远程模型"); err != nil {
 		t.Fatalf("click 拉取远程模型: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool { return len(p.draftModels) == 1 })
 	if len(p.draftModels) != 1 || p.draftModels[0].ID != "claude-sonnet-4-5" {
 		t.Fatalf("expected discovered model claude-sonnet-4-5, got %+v", p.draftModels)
 	}
@@ -267,7 +267,9 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	if err := ct.Click("使用 OpenAI 登录"); err != nil {
 		t.Fatalf("click OpenAI sign in: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().OpenAIAuth.State == "connected"
+	})
 	oaTxt := collectText(ct)
 	for _, want := range []string{"Alice", "alice@example.com", "已连接", "gpt-5.4"} {
 		if !strings.Contains(oaTxt, want) {
@@ -277,7 +279,9 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	if err := ct.Click("刷新模型"); err != nil {
 		t.Fatalf("click refresh OpenAI models: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return strings.Contains(collectText(ct), "gpt-5-codex")
+	})
 	if !strings.Contains(collectText(ct), "gpt-5-codex") {
 		t.Fatalf("expected refreshed model gpt-5-codex")
 	}
@@ -288,7 +292,9 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	if err := ct.Click("确认退出"); err != nil {
 		t.Fatalf("confirm OpenAI sign out: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().OpenAIAuth.State == "signed-out"
+	})
 	if e.s.settings.get().OpenAIAuth.State != "signed-out" {
 		t.Fatalf("expected signed-out OpenAI state, got %q", e.s.settings.get().OpenAIAuth.State)
 	}
@@ -305,7 +311,9 @@ func TestProviderSettingsCustomAPIAndAuthFlows(t *testing.T) {
 	if err := ct.Click("Google 登录"); err != nil {
 		t.Fatalf("click Google 登录: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return strings.Contains(collectText(ct), "AGY-9921")
+	})
 	acpTxt := collectText(ct)
 	for _, want := range []string{"等待 Google 授权…", "AGY-9921", "在浏览器中打开授权页面 ↗"} {
 		if !strings.Contains(acpTxt, want) {
@@ -447,6 +455,8 @@ func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
 
+	t.Setenv("CODEX_HOME", t.TempDir()) // no Codex catalog of the machine running the test
+
 	e, _ := newConsoleViewsTestEnv(t)
 	bridge, ok := e.s.providerBridge.(*PiGoProviderBridge)
 	if !ok || bridge == nil {
@@ -534,9 +544,11 @@ func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
 	if err := ct.Click("使用 OpenAI 登录"); err != nil {
 		t.Fatalf("click 使用 OpenAI 登录: %v", err)
 	}
-	settle(ct)
 
 	p := providerUI(e.s)
+	waitForCondition(t, ct, 10*time.Second, func() bool {
+		return p.openAIChallenge != nil || p.openAIError != ""
+	})
 	if p.openAIChallenge == nil {
 		t.Fatalf("expected active OAuth challenge after clicking sign in, openAIError=%q", p.openAIError)
 	}
@@ -637,7 +649,9 @@ func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
 	if err := ct.Click("刷新模型"); err != nil {
 		t.Fatalf("click 刷新模型: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 10*time.Second, func() bool {
+		return !p.busy["oa-refresh"] && (p.openAINotice != "" || p.openAIError != "")
+	})
 	if refreshCalls.Load() != 1 {
 		t.Fatalf("expected 1 OAuth refresh call, got %d (openAIError=%q)", refreshCalls.Load(), p.openAIError)
 	}
@@ -658,7 +672,9 @@ func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
 	if err := ct.Click("确认退出"); err != nil {
 		t.Fatalf("confirm sign out: %v", err)
 	}
-	settle(ct)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().OpenAIAuth.State == "signed-out"
+	})
 
 	if st := e.s.settings.get().OpenAIAuth.State; st != "signed-out" {
 		t.Fatalf("expected signed-out after sign out, got %q", st)
@@ -678,6 +694,8 @@ func TestOpenAIOAuthCodexPKCEAutoCallbackRefreshAndSignOut(t *testing.T) {
 func TestOpenAIOAuthChatGPTDirectAndManualCallbackFallback(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+
+	t.Setenv("CODEX_HOME", t.TempDir())
 
 	e, _ := newConsoleViewsTestEnv(t)
 	bridge := e.s.providerBridge.(*PiGoProviderBridge)
@@ -747,9 +765,11 @@ func TestOpenAIOAuthChatGPTDirectAndManualCallbackFallback(t *testing.T) {
 	if err := ct.Click("使用 OpenAI 登录"); err != nil {
 		t.Fatalf("click 使用 OpenAI 登录: %v", err)
 	}
-	settle(ct)
 
 	p := providerUI(e.s)
+	waitForCondition(t, ct, 10*time.Second, func() bool {
+		return p.openAIChallenge != nil || p.openAIError != ""
+	})
 	if p.openAIChallenge == nil {
 		t.Fatalf("expected challenge, err=%q", p.openAIError)
 	}
@@ -851,5 +871,372 @@ func TestCustomProviderLiveProbeDiscoveryAndModelsJSONSync(t *testing.T) {
 	m, ok := reg.ResolveModel("corp-gw", "qwen3-coder")
 	if !ok || m.API != "openai-responses" || m.ContextWindow != 256000 {
 		t.Fatalf("expected synced custom model corp-gw/qwen3-coder, got ok=%v model=%+v", ok, m)
+	}
+}
+
+// extraMockBridge adds the Wave 2A bridge extensions to the mock.
+type extraMockBridge struct {
+	mockProviderAuthBridge
+
+	mu            sync.Mutex
+	claudeCode    string
+	claudeRefresh ProviderOAuthState
+	keys          map[string]string
+	pinned        []string
+}
+
+func (m *extraMockBridge) ClaudeSignIn() (ProviderOAuthState, AuthChallenge, error) {
+	return ProviderOAuthState{State: "signing-in"}, AuthChallenge{
+		State:   "waiting",
+		AuthURL: "https://claude.ai/oauth/authorize?state=s1",
+		Message: "请在浏览器中完成 Claude 授权",
+	}, nil
+}
+
+func (m *extraMockBridge) ClaudeSubmitCode(raw string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.claudeCode = raw
+	return nil
+}
+
+func (m *extraMockBridge) ClaudeCancelSignIn() error { return nil }
+
+func (m *extraMockBridge) ClaudeSignOut() (ProviderOAuthState, error) {
+	return ProviderOAuthState{State: "signed-out"}, nil
+}
+
+func (m *extraMockBridge) ClaudeRefresh() (ProviderOAuthState, error) {
+	return m.claudeRefresh, nil
+}
+
+func (m *extraMockBridge) CopilotSignIn() (ProviderOAuthState, AuthChallenge, error) {
+	return ProviderOAuthState{State: "signing-in"}, AuthChallenge{
+		State:      "waiting",
+		AuthURL:    "https://github.com/login/device",
+		DeviceCode: "WDJB-MJHT",
+		ExpiresAt:  time.Now().Add(15 * time.Minute),
+	}, nil
+}
+
+func (m *extraMockBridge) CopilotCancelSignIn() error { return nil }
+
+func (m *extraMockBridge) CopilotSignOut() (ProviderOAuthState, error) {
+	return ProviderOAuthState{State: "signed-out"}, nil
+}
+
+func (m *extraMockBridge) CopilotRefreshModels() ([]string, error) {
+	return []string{"github-copilot/acct-model-a", "github-copilot/acct-model-c"}, nil
+}
+
+func (m *extraMockBridge) SetProviderAPIKey(providerID, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.keys == nil {
+		m.keys = map[string]string{}
+	}
+	m.keys[providerID] = key
+	return nil
+}
+
+func (m *extraMockBridge) OpenRouterCatalog(string) ([]string, error) {
+	return []string{"openrouter/vendor/model-one"}, nil
+}
+
+func (m *extraMockBridge) PinBuiltinProviderModel(providerID, modelID, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pinned = append(m.pinned, providerID+"/"+modelID)
+	return nil
+}
+
+func (m *extraMockBridge) storedKey(providerID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.keys[providerID]
+}
+
+func openProvidersSettings(t *testing.T, e *env) *ui.Tester {
+	t.Helper()
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1280)
+	settle(ct)
+	viewsExt(e.s).settingsTab = "models"
+	e.s.consoleSwitchView(cViewSettings)
+	settle(ct)
+	return ct
+}
+
+func waitForText(t *testing.T, ct *ui.Tester, wants ...string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		settle(ct)
+		txt := collectText(ct)
+		missing := ""
+		for _, w := range wants {
+			if !strings.Contains(txt, w) {
+				missing = w
+				break
+			}
+		}
+		if missing == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected %q on screen, got:\n%s", missing, txt)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+// PR-1 in the editor: a built-in provider ID cannot be saved as a Custom API.
+func TestCustomProviderEditorRejectsReservedProviderID(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, _ := newConsoleViewsTestEnv(t)
+	e.s.SetProviderAuthBridge(&extraMockBridge{})
+	ct := openProvidersSettings(t, e)
+
+	mustClick(t, ct, "+ 自定义 API")
+	settle(ct)
+	p := providerUI(e.s)
+	e.s.setStr("prov:custom:id", &p.draftID, "openrouter")
+	e.s.setStr("prov:custom:url", &p.draftBaseURL, "https://gateway.example.com/v1")
+	p.draftModels = []CustomProviderModel{{ID: "gpt-4o", ContextWindow: 128000}}
+	e.s.invalidate()
+	waitForText(t, ct, "保留名称")
+
+	mustClick(t, ct, "保存服务商")
+	settle(ct)
+	if got := e.s.settings.get().CustomProviders; len(got) != 0 {
+		t.Fatalf("a Custom API with a reserved ID was saved: %+v", got)
+	}
+	if p.draftError == "" {
+		t.Fatal("expected an error explaining why the provider was not saved")
+	}
+
+	// The same form saves once the ID is the user's own.
+	e.s.setStr("prov:custom:id", &p.draftID, "my-openrouter")
+	e.s.invalidate()
+	settle(ct)
+	mustClick(t, ct, "保存服务商")
+	settle(ct)
+	if got := e.s.settings.get().CustomProviders; len(got) != 1 || got[0].ID != "my-openrouter" {
+		t.Fatalf("expected my-openrouter to be saved, got %+v", got)
+	}
+}
+
+func TestClaudeSubscriptionAndCopilotPages(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+	e, _ := newConsoleViewsTestEnv(t)
+	resets := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	bridge := &extraMockBridge{
+		claudeRefresh: ProviderOAuthState{
+			State: "connected", AccountName: "Ada", AccountEmail: "ada@example.com",
+			Models: []string{"claude-subscription/claude-sonnet-5-6"},
+			Quota:  []ProviderQuotaBucket{quotaBucket(quotaLabelFiveHour, 71, resets), quotaBucket(quotaLabelWeekly, 93, "")},
+		},
+	}
+	e.s.SetProviderAuthBridge(bridge)
+	ct := openProvidersSettings(t, e)
+	waitForText(t, ct, "Claude 订阅（Pro / Max）", "GitHub Copilot", "Anthropic API", "Google Gemini API", "OpenRouter", "网络代理")
+	p := providerUI(e.s)
+
+	// ---- Claude Subscription: browser sign-in, pasted code, quota bars ----
+	mustClick(t, ct, "Claude 订阅（Pro / Max）")
+	settle(ct)
+	mustClick(t, ct, "使用 Claude 登录")
+	waitForCondition(t, ct, 5*time.Second, func() bool { return p.claudeChallenge != nil })
+	waitForText(t, ct, "在浏览器中打开授权页面 ↗", "提交授权码")
+	if st := e.s.settings.get().ClaudeSubscription.State; st != "signing-in" {
+		t.Fatalf("Claude state = %q, want signing-in", st)
+	}
+
+	e.s.setStr("prov:claude:code", &p.claudeCodeDraft, "the-code#s1")
+	e.s.invalidate()
+	settle(ct)
+	mustClick(t, ct, "提交授权码")
+	settle(ct)
+	bridge.mu.Lock()
+	submitted := bridge.claudeCode
+	bridge.mu.Unlock()
+	if submitted != "the-code#s1" {
+		t.Fatalf("submitted code = %q", submitted)
+	}
+
+	// The bridge reports the finished sign-in from its own goroutine.
+	go e.s.handleClaudeAuthFinished(ProviderOAuthState{
+		State: "connected", AccountName: "Ada", AccountEmail: "ada@example.com", PlanUsage: true,
+		Models: []string{"claude-subscription/claude-sonnet-5-6"},
+		Quota:  []ProviderQuotaBucket{quotaBucket(quotaLabelFiveHour, 42, resets), quotaBucket(quotaLabelWeekly, 93, "")},
+	}, nil)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().ClaudeSubscription.State == "connected"
+	})
+	// Fill-to-remaining: 42% used shows 58% left, 93% used shows 7% left.
+	waitForText(t, ct, "ada@example.com", "5 小时", "剩余 58%", "7 天", "剩余 7%", "后重置", "claude-subscription/claude-sonnet-5-6")
+	if p.claudeChallenge != nil {
+		t.Fatal("the challenge must be gone once connected")
+	}
+	if !slices.Contains(Models, "claude-subscription/claude-sonnet-5-6") {
+		t.Fatalf("model switcher lacks the Claude subscription model: %v", Models)
+	}
+
+	mustClick(t, ct, "刷新额度")
+	waitForText(t, ct, "剩余 29%")
+
+	mustClick(t, ct, "退出 Claude 登录")
+	settle(ct)
+	mustClick(t, ct, "确认退出 Claude")
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().ClaudeSubscription.State == "signed-out"
+	})
+	if slices.Contains(Models, "claude-subscription/claude-sonnet-5-6") {
+		t.Fatalf("model switcher still lists a signed-out provider's model: %v", Models)
+	}
+	mustClick(t, ct, "← 返回服务商")
+	settle(ct)
+
+	// ---- GitHub Copilot: device code, per-account models ----
+	mustClick(t, ct, "GitHub Copilot")
+	settle(ct)
+	mustClick(t, ct, "使用 GitHub 登录")
+	waitForCondition(t, ct, 5*time.Second, func() bool { return p.copilotChallenge != nil })
+	waitForText(t, ct, "WDJB-MJHT", "打开 GitHub 设备验证页面 ↗", "https://github.com/login/device")
+
+	go e.s.handleCopilotAuthFinished(ProviderOAuthState{
+		State: "connected", AccountName: "GitHub Copilot", PlanUsage: true,
+		Models: []string{"github-copilot/acct-model-a", "github-copilot/acct-model-b"},
+	}, nil)
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().GitHubCopilot.State == "connected"
+	})
+	waitForText(t, ct, "github-copilot/acct-model-a", "github-copilot/acct-model-b")
+	if strings.Contains(collectText(ct), "WDJB-MJHT") {
+		t.Fatal("the device code must be gone once connected")
+	}
+
+	mustClick(t, ct, "同步模型")
+	waitForText(t, ct, "github-copilot/acct-model-c")
+	if got := e.s.settings.get().GitHubCopilot.Models; !slices.Equal(got, []string{"github-copilot/acct-model-a", "github-copilot/acct-model-c"}) {
+		t.Fatalf("synced Copilot models = %v", got)
+	}
+}
+
+func TestBuiltinAPIKeyAndNetworkProxyPages(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+	t.Cleanup(func() { _ = ai.SetProxyConfig(ai.ProxyConfig{}) })
+	e, _ := newConsoleViewsTestEnv(t)
+	bridge := &extraMockBridge{}
+	e.s.SetProviderAuthBridge(bridge)
+	ct := openProvidersSettings(t, e)
+	p := providerUI(e.s)
+
+	// ---- Anthropic API: several keys in one field ----
+	mustClick(t, ct, "Anthropic API")
+	settle(ct)
+	e.s.setStr("prov:ak:anthropic", &p.akDraftAnthropic, "sk-ant-key-000001,\nsk-ant-key-000002")
+	e.s.invalidate()
+	settle(ct)
+	mustClick(t, ct, "保存密钥")
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return bridge.storedKey("anthropic") == "sk-ant-key-000001,sk-ant-key-000002"
+	})
+	if got := e.s.settings.get().AnthropicAPIKey; got != "sk-ant-key-000001,sk-ant-key-000002" {
+		t.Fatalf("AnthropicAPIKey = %q", got)
+	}
+	waitForText(t, ct, "已保存 2 个密钥", "已配置")
+	if strings.Contains(collectText(ct), "sk-ant-key-000001") {
+		t.Fatal("a saved key must never be shown in full")
+	}
+
+	mustClick(t, ct, "清除密钥")
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().AnthropicAPIKey == "" && bridge.storedKey("anthropic") == ""
+	})
+	mustClick(t, ct, "← 返回服务商")
+	settle(ct)
+
+	// ---- OpenRouter: live catalog, and a catalog model as default ----
+	mustClick(t, ct, "OpenRouter")
+	settle(ct)
+	mustClick(t, ct, "同步模型目录")
+	waitForText(t, ct, "openrouter/vendor/model-one")
+	mustClick(t, ct, "openrouter/vendor/model-one")
+	waitForCondition(t, ct, 5*time.Second, func() bool {
+		return e.s.settings.get().Model == "openrouter/vendor/model-one"
+	})
+	bridge.mu.Lock()
+	pinned := slices.Clone(bridge.pinned)
+	bridge.mu.Unlock()
+	if !slices.Equal(pinned, []string{"openrouter/vendor/model-one"}) {
+		t.Fatalf("a catalog model must be added to models.json before it becomes the default, pinned = %v", pinned)
+	}
+	mustClick(t, ct, "← 返回服务商")
+	settle(ct)
+
+	// ---- Network proxy ----
+	mustClick(t, ct, "网络代理")
+	waitForText(t, ct, "192.168.x", "localhost")
+	mustClick(t, ct, "自定义代理")
+	settle(ct)
+
+	// A custom proxy without an address is refused, and nothing is saved.
+	mustClick(t, ct, "应用代理设置")
+	settle(ct)
+	if p.proxyError == "" {
+		t.Fatal("expected an error for a custom proxy without an address")
+	}
+	if got := e.s.settings.get().NetworkProxy; got.Mode != "" {
+		t.Fatalf("an invalid proxy was saved: %+v", got)
+	}
+
+	e.s.setStr("prov:proxy:url", &p.proxyURLDraft, "socks5://127.0.0.1:7891")
+	e.s.setStr("prov:proxy:bypass", &p.proxyBypassDraft, "corp.example, 172.20.0.0/16")
+	e.s.invalidate()
+	settle(ct)
+	mustClick(t, ct, "应用代理设置")
+	settle(ct)
+	want := NetworkProxySettings{Mode: "custom", URL: "socks5://127.0.0.1:7891", Bypass: "corp.example, 172.20.0.0/16"}
+	if got := e.s.settings.get().NetworkProxy; got != want {
+		t.Fatalf("NetworkProxy = %+v, want %+v (proxyError=%q)", got, want, p.proxyError)
+	}
+
+	mustClick(t, ct, "直连")
+	settle(ct)
+	mustClick(t, ct, "应用代理设置")
+	settle(ct)
+	if got := e.s.settings.get().NetworkProxy; got.Mode != "direct" || got.URL != want.URL {
+		t.Fatalf("NetworkProxy = %+v, want direct with the address kept for later", got)
+	}
+}
+
+// Quota of a connected Antigravity account is read in the background when the page opens,
+// and drawn as fill-to-remaining bars.
+func TestAntigravityQuotaBarsLoadWhenPageOpens(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+	e, _ := newConsoleViewsTestEnv(t)
+	resets := time.Now().Add(100 * time.Minute).UTC().Format(time.RFC3339)
+	bridge := &extraMockBridge{}
+	bridge.acpRefreshAcc = AntigravityACPAccount{
+		ID: "global", Email: "alice.google@gmail.com", State: "connected", IsGlobal: true,
+		Models: []string{"antigravity/gemini-3.8-pro"},
+		Quota:  []ProviderQuotaBucket{quotaBucket(quotaLabelFiveHour, 72, resets), quotaBucket(quotaLabelWeekly, 95, "")},
+	}
+	e.s.SetProviderAuthBridge(bridge)
+	e.s.settings.update(func(x *Settings) {
+		x.AntigravityACP.Accounts = []AntigravityACPAccount{
+			{ID: "global", Label: "默认全局账号", Email: "alice.google@gmail.com", State: "connected", IsGlobal: true},
+		}
+	})
+	ct := openProvidersSettings(t, e)
+
+	mustClick(t, ct, "Antigravity ACP（Google Auth）")
+	waitForText(t, ct, "5 小时", "剩余 28%", "7 天", "剩余 5%", "后重置")
+	acc := e.s.settings.get().AntigravityACP.Accounts[0]
+	if acc.Label != "默认全局账号" || len(acc.Quota) != 2 {
+		t.Fatalf("saved account = %+v, want its label kept and both quota windows", acc)
 	}
 }

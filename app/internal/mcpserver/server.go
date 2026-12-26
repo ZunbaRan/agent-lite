@@ -177,6 +177,7 @@ type Server struct {
 	a2aToggle          func(on bool, port int) (a2a.StatusSnapshot, error)
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
+	projThreadCtrl     ProjectThreadController
 	moduleCtrl         ModuleController
 	scriptStateMu      sync.Mutex
 	scriptState        *scriptcheck.StateStore
@@ -230,6 +231,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addAppTools()
 	s.addPluginTools()
 	s.addChatSessionTools()
+	s.addProjectThreadTools()
 	s.addModuleTools()
 	s.addArtifactStudioTools()
 	s.addStrictOfficeTools()

@@ -335,8 +335,8 @@ func (s *Shell) renderConsoleModuleWebPage(mod AgentLiteModule, page ModulePageS
 					s.toast(s.tr("无法打开悬浮窗", "Could not open floating window"))
 				}
 			})
-			s.consoleQuietBtn("mod-pg-back", s.tr("← 返回扩展", "← Extensions"), func() {
-				s.consoleSwitchView(cViewExtensions)
+			s.consoleQuietBtn("mod-pg-back", s.tr("← 返回模块", "← Modules"), func() {
+				s.openExtensionsTab("modules")
 			})
 		})
 		s.renderExternalModulePage(moduleRenderCtx{

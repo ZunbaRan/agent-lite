@@ -71,17 +71,24 @@ func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
 	}
 	settle(ct)
 
-	// Navigate to Settings -> Shortcuts via portal and verify highlight + smart Back button to Chat
+	// A portal that still names the briefing's old page (快捷键) lands on 定时简报,
+	// opens the 更多 fold it sits in, and offers the smart Back button to Chat.
 	e.s.NavigateToConsoleSetting("shortcuts", "evening-review", cViewChat)
 	settle(ct)
-	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "shortcuts" {
-		t.Fatalf("expected portal to jump to settings/shortcuts, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "briefings" {
+		t.Fatalf("expected portal to jump to settings/briefings, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	if !e.s.settings.get().SettingsMoreOpen {
+		t.Fatal("landing on a folded page should open 更多")
 	}
 	setTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"← 返回对话", "已定位", "⌥ Space", "晚间回顾（18:00 后）"} {
+	for _, want := range []string{"← 返回对话", "已定位", "定时简报", "晚间回顾（18:00 后）"} {
 		if !strings.Contains(setTxt, want) {
-			t.Fatalf("Settings shortcuts portal missing %q; got: %s", want, setTxt)
+			t.Fatalf("Settings briefings portal missing %q; got: %s", want, setTxt)
 		}
+	}
+	if strings.Contains(setTxt, "⌥ Space") {
+		t.Fatalf("定时简报 must not carry the shortcuts; got: %s", setTxt)
 	}
 
 	// Return to Chat via smart Back button
@@ -163,23 +170,26 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 		t.Fatalf("expected toggling '记录剪贴板历史' OFF to set ClipPaused=true")
 	}
 
-	// 5. MCP section inside Settings -> Connectors stays pinned on mcp sub-tab (zero teleporting, crisp short labels)
+	// 5. MCP has its own page: a portal that still says "connectors" lands on it (crisp short labels)
 	e.s.NavigateToConsoleSetting("connectors", "mcp-list", cViewOverview)
 	settle(ct)
+	if got := viewsExt(e.s).settingsTab; got != "mcp" {
+		t.Fatalf("mcp-list should open settings/mcp, got %q", got)
+	}
 	connTxt := strings.Join(ct.Texts(), " | ")
 	if strings.Contains(connTxt, "最近与常用") {
 		t.Fatalf("Settings must no longer render removed '最近与常用' strip; got: %s", connTxt)
 	}
-	for _, want := range []string{"连接器", "MCP", "postgres-ro", "Direct · 直连", "Defer · 按需", "Hide · 隐藏"} {
+	for _, want := range []string{"MCP 服务器", "figma-dev", "postgres-ro", "https://mcp.example/pg", "Direct · 直连", "Code · 脚本", "Defer · 按需", "Hide · 隐藏"} {
 		if !strings.Contains(connTxt, want) {
 			t.Fatalf("Connectors/MCP tab missing %q; got: %s", want, connTxt)
 		}
 	}
-	if err := ct.Click("+ 添加 MCP"); err != nil {
+	if err := ct.Click("+ 添加服务器"); err != nil {
 		t.Fatalf("open Add MCP form: %v", err)
 	}
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "暴露策略：") {
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "暴露策略") {
 		t.Fatalf("expected Add MCP form with exposure picker to stay visible (no teleport)")
 	}
 	if err := ct.Click("postgres-ro Direct · 直连"); err != nil {

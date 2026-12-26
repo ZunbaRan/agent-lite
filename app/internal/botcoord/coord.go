@@ -29,7 +29,12 @@ var (
 	ErrWaitCycleDetected = errors.New("directed wait cycle detected")
 	ErrWorkNotFound      = errors.New("coordination work not found")
 	ErrCallNotFound      = errors.New("coordination call not found")
+	ErrFanOutTooWide     = errors.New("fan-out has too many targets")
+	ErrInvalidFanOut     = errors.New("invalid fan-out request")
 )
+
+// MaxFanOutTargets caps how many children one DispatchFanOut may start.
+const MaxFanOutTargets = 16
 
 // CycleError reports a 100%-intercepted directed wait cycle before any deadlock can form.
 type CycleError struct {
@@ -525,21 +530,9 @@ func (c *Coordinator) AddExplicitWait(workID, kind, targetID, targetWorkID strin
 // DispatchCall dispatches a cross-Bot request (supporting BFS wait-cycle prevention,
 // goal_key / claim_keys admission deduplication into kind='revise', and fan-out waits).
 func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) {
-	callerBot := strings.TrimSpace(req.CallerBotID)
-	if callerBot == "" {
-		callerBot = "main"
-	}
-	calleeBot := strings.TrimSpace(req.CalleeBotID)
-	if calleeBot == "" {
-		return DispatchResult{}, errors.New("callee_bot_id is required")
-	}
-	goal := strings.TrimSpace(req.Goal)
-	if goal == "" {
-		return DispatchResult{}, errors.New("goal is required")
-	}
-	origin := strings.TrimSpace(req.OriginSession)
-	if origin == "" {
-		origin = defaultOriginSession
+	p, err := prepareDispatch(req)
+	if err != nil {
+		return DispatchResult{}, err
 	}
 
 	changed := false
@@ -553,7 +546,60 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 	}
 	defer tx.Rollback()
 
-	now := time.Now().UnixMilli()
+	res, err := c.dispatchCallTx(tx, p, time.Now().UnixMilli())
+	if err != nil {
+		return DispatchResult{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return DispatchResult{}, err
+	}
+	changed = true
+	return res, nil
+}
+
+// preparedDispatch is a DispatchRequest whose required fields were checked
+// and normalized before any lock or transaction is taken.
+type preparedDispatch struct {
+	req       DispatchRequest
+	callerBot string
+	calleeBot string
+	goal      string
+	origin    string
+}
+
+// prepareDispatch runs the per-request checks DispatchCall needs before it
+// touches the database.
+func prepareDispatch(req DispatchRequest) (preparedDispatch, error) {
+	callerBot := strings.TrimSpace(req.CallerBotID)
+	if callerBot == "" {
+		callerBot = "main"
+	}
+	calleeBot := strings.TrimSpace(req.CalleeBotID)
+	if calleeBot == "" {
+		return preparedDispatch{}, errors.New("callee_bot_id is required")
+	}
+	goal := strings.TrimSpace(req.Goal)
+	if goal == "" {
+		return preparedDispatch{}, errors.New("goal is required")
+	}
+	origin := strings.TrimSpace(req.OriginSession)
+	if origin == "" {
+		origin = defaultOriginSession
+	}
+	return preparedDispatch{req: req, callerBot: callerBot, calleeBot: calleeBot, goal: goal, origin: origin}, nil
+}
+
+// dispatchCallTx performs one dispatch inside tx without committing, so
+// DispatchFanOut can roll back every child when any one of them fails.
+// The caller holds c.mu.
+func (c *Coordinator) dispatchCallTx(tx *sql.Tx, p preparedDispatch, now int64) (DispatchResult, error) {
+	req := p.req
+	callerBot := p.callerBot
+	calleeBot := p.calleeBot
+	goal := p.goal
+	origin := p.origin
+	var err error
+
 	returnAddr := strings.TrimSpace(req.CallerReturnAddr)
 	if returnAddr == "" {
 		if req.RoomID != "" {
@@ -642,10 +688,6 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 				return DispatchResult{}, err
 			}
 		}
-		if err := tx.Commit(); err != nil {
-			return DispatchResult{}, err
-		}
-		changed = true
 		return DispatchResult{
 			ParentWorkID: parentWork.WorkID,
 			ChildWorkID:  existing.WorkID,
@@ -783,10 +825,6 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return DispatchResult{}, err
-	}
-	changed = true
 	return DispatchResult{
 		CallID:       callID,
 		WaitID:       waitID,
@@ -799,26 +837,95 @@ func (c *Coordinator) DispatchCall(req DispatchRequest) (DispatchResult, error) 
 
 // DispatchFanOut atomically dispatches multiple parallel blocking child calls from
 // one parent work, arming a single-settlement fan-out barrier across all children.
+// Every target is validated before any child is dispatched, and all children
+// are written in one transaction: on any error nothing is dispatched.
 func (c *Coordinator) DispatchFanOut(requests []DispatchRequest) ([]DispatchResult, error) {
 	if len(requests) == 0 {
 		return nil, nil
 	}
-	out := make([]DispatchResult, 0, len(requests))
+	prepared, err := prepareFanOut(requests)
+	if err != nil {
+		return nil, err
+	}
+
+	changed := false
+	defer func() { c.changed(changed) }() // after the lock is released
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	tx, err := c.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	out := make([]DispatchResult, 0, len(prepared))
 	var sharedParent string
-	for i := range requests {
-		r := requests[i]
-		r.BlockingWait = true
-		if sharedParent != "" && r.ParentWorkID == "" {
-			r.ParentWorkID = sharedParent
+	for i := range prepared {
+		p := prepared[i]
+		if sharedParent != "" && strings.TrimSpace(p.req.ParentWorkID) == "" {
+			p.req.ParentWorkID = sharedParent
 		}
-		res, err := c.DispatchCall(r)
+		res, err := c.dispatchCallTx(tx, p, time.Now().UnixMilli())
 		if err != nil {
-			return out, err
+			return nil, fmt.Errorf("fan-out target %d (%s): %w", i+1, p.calleeBot, err)
 		}
 		sharedParent = res.ParentWorkID
 		out = append(out, res)
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	changed = true
 	return out, nil
+}
+
+// prepareFanOut validates a whole fan-out before anything is dispatched: the
+// target count cap, each target's required fields, one caller and one parent
+// work for the shared barrier, and no callee named twice with different
+// goals (identical duplicates collapse into one target).
+func prepareFanOut(requests []DispatchRequest) ([]preparedDispatch, error) {
+	// Inputs far past the cap are refused before any per-target work; the
+	// exact cap applies to distinct targets after duplicates collapse.
+	if len(requests) > 4*MaxFanOutTargets {
+		return nil, fmt.Errorf("%w: %d targets exceeds the limit of %d", ErrFanOutTooWide, len(requests), MaxFanOutTargets)
+	}
+	prepared := make([]preparedDispatch, 0, len(requests))
+	seenCallee := make(map[string]string, len(requests))
+	var caller, parent string
+	for i, r := range requests {
+		r.BlockingWait = true
+		p, err := prepareDispatch(r)
+		if err != nil {
+			return nil, fmt.Errorf("%w: target %d: %v", ErrInvalidFanOut, i+1, err)
+		}
+		if i == 0 {
+			caller = p.callerBot
+		} else if p.callerBot != caller {
+			return nil, fmt.Errorf("%w: target %d has caller %q, want %q", ErrInvalidFanOut, i+1, p.callerBot, caller)
+		}
+		if pw := strings.TrimSpace(r.ParentWorkID); pw != "" {
+			if parent != "" && pw != parent {
+				return nil, fmt.Errorf("%w: target %d has parent work %q, want %q", ErrInvalidFanOut, i+1, pw, parent)
+			}
+			parent = pw
+		}
+		if goal, dup := seenCallee[p.calleeBot]; dup {
+			// The same bot resolved twice for one request (e.g. by handle and
+			// by ID) is one target; two different goals for one bot would
+			// split the barrier, so that is refused.
+			if goal == p.goal {
+				continue
+			}
+			return nil, fmt.Errorf("%w: callee %q listed more than once with different goals", ErrInvalidFanOut, p.calleeBot)
+		}
+		seenCallee[p.calleeBot] = p.goal
+		prepared = append(prepared, p)
+	}
+	if len(prepared) > MaxFanOutTargets {
+		return nil, fmt.Errorf("%w: %d targets exceeds the limit of %d", ErrFanOutTooWide, len(prepared), MaxFanOutTargets)
+	}
+	return prepared, nil
 }
 
 // SettleCall settles an open call atomically (enforcing trg_calls_single_settlement),

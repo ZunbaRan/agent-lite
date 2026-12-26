@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -38,17 +37,18 @@ type channelsDreamsState struct {
 	feishuTesting    bool
 	feishuFeedback   string
 	feishuErr        bool
+	feishuBase       imbridge.FeishuConfig // the stored values the form started from
 
 	// A2A pairing token draft
 	a2aTokenDraft string
 
 	// macOS launchd status cache (avoid forking launchctl on every render frame)
-	launchdPlistDir  string // optional override for tests; empty => ~/Library/LaunchAgents
-	launchdChecked   bool
-	launchdBusy      bool
-	launchdStatus    launchd.AgentStatus
-	launchdFeedback  string
-	launchdErr       bool
+	launchdPlistDir string // optional override for tests; empty => ~/Library/LaunchAgents
+	launchdChecked  bool
+	launchdBusy     bool
+	launchdStatus   launchd.AgentStatus
+	launchdFeedback string
+	launchdErr      bool
 
 	// Safe Memory Dreams UI state
 	dreamBusy       bool
@@ -79,37 +79,12 @@ func chDreamsExt(s *Shell) *channelsDreamsState {
 
 // ==================== FEISHU BRIDGE LIFECYCLE ====================
 
-// initFeishuBridge starts the Feishu inbound HTTP bridge on startup when enabled
-// and ListenAddr is configured in Settings.
-func (s *Shell) initFeishuBridge() {
-	if s.settings == nil {
-		return
-	}
-	cfg := s.settings.get().Feishu
-	if !cfg.Enabled || strings.TrimSpace(cfg.ListenAddr) == "" {
-		return
-	}
-	if err := s.applyFeishuConfig(cfg, false); err != nil {
-		s.toast(s.tr("飞书桥接启动失败：", "Feishu bridge failed to start: ") + err.Error())
-	}
-}
+// initFeishuBridge starts the enabled messaging channels at launch, Feishu
+// among them: they share one hub (channel_hub_ext.go).
+func (s *Shell) initFeishuBridge() { s.startChannels() }
 
-// stopFeishuBridge shuts down the active FeishuBridge cleanly on quit or disable.
-func (s *Shell) stopFeishuBridge() {
-	s.feishuMu.Lock()
-	br := s.feishuBridge
-	cancel := s.feishuCancel
-	s.feishuBridge = nil
-	s.feishuCancel = nil
-	s.feishuMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if br != nil {
-		_ = br.Close()
-	}
-}
+// stopFeishuBridge shuts down Feishu cleanly on disable, and every channel on quit.
+func (s *Shell) stopFeishuBridge() { s.stopChannel(imbridge.PlatformFeishu) }
 
 // feishuBridgeStatus returns the current runtime status snapshot of the Feishu bridge.
 func (s *Shell) feishuBridgeStatus() imbridge.BridgeStatus {
@@ -126,51 +101,29 @@ func (s *Shell) feishuBridgeStatus() imbridge.BridgeStatus {
 	return br.Status()
 }
 
-// applyFeishuConfig persists cfg (when save==true) and starts or stops FeishuBridge accordingly.
+// applyFeishuConfig persists cfg (when save==true) and applies the saved
+// settings. cfg replaces the stored struct, so callers with a form start from
+// the stored one (mergeFeishuForm, buildFeishuDraftConfig).
 func (s *Shell) applyFeishuConfig(cfg imbridge.FeishuConfig, save bool) error {
 	cfg.WebhookURL = strings.TrimSpace(cfg.WebhookURL)
 	cfg.ListenAddr = strings.TrimSpace(cfg.ListenAddr)
 	cfg.AppID = strings.TrimSpace(cfg.AppID)
 	cfg.AppSecret = strings.TrimSpace(cfg.AppSecret)
 	cfg.VerificationToken = strings.TrimSpace(cfg.VerificationToken)
-	if cfg.Enabled && cfg.ListenAddr == "" {
+	if cfg.Enabled && cfg.ListenAddr == "" && !feishuUsesWS(cfg) {
 		cfg.ListenAddr = imbridge.DefaultListenAddr
 	}
-
-	if save && s.settings != nil {
-		s.settings.update(func(x *Settings) {
+	return s.saveChannel(imbridge.PlatformFeishu, func(x *Settings) {
+		if save {
 			x.Feishu = cfg
-		})
-	}
-
-	// Restart cleanly on every config change.
-	s.stopFeishuBridge()
-
-	if !cfg.Enabled || cfg.ListenAddr == "" {
-		s.invalidate()
-		return nil
-	}
-
-	br := imbridge.NewFeishuBridge(cfg)
-	ctx, cancel := context.WithCancel(context.Background())
-	if err := br.Start(ctx, func(msg imbridge.InboundMessage) {
-		s.handleIncomingFeishuMessage(msg)
-	}); err != nil {
-		cancel()
-		s.invalidate()
-		return err
-	}
-
-	s.feishuMu.Lock()
-	s.feishuBridge = br
-	s.feishuCancel = cancel
-	s.feishuMu.Unlock()
-	s.invalidate()
-	return nil
+		}
+	})
 }
 
-// handleIncomingFeishuMessage routes an inbound Feishu bot message into the
-// unified Inbox so it appears immediately in both "需要我" and "待办 / 收件箱".
+// handleIncomingFeishuMessage files a message of the callback listener that
+// has no app behind it in the unified Inbox, so it appears immediately in both
+// "需要我" and "待办 / 收件箱". Nobody can be answered over that listener, so
+// it reaches no project; bots with an app go through handleChannelMessage.
 func (s *Shell) handleIncomingFeishuMessage(msg imbridge.InboundMessage) {
 	if s.data == nil || s.data.Inbox == nil {
 		return
@@ -270,18 +223,9 @@ func (s *Shell) ensureChannelsDreamsLoaded() *channelsDreamsState {
 		if s.settings != nil {
 			st = s.settings.get()
 		}
-		cd.feishuEnabled = st.Feishu.Enabled
-		listenAddr := strings.TrimSpace(st.Feishu.ListenAddr)
-		if listenAddr == "" {
-			listenAddr = imbridge.DefaultListenAddr
-		}
-		s.setStr("ch:feishu:webhook", &cd.feishuWebhook, st.Feishu.WebhookURL)
-		s.setStr("ch:feishu:listen", &cd.feishuListenAddr, listenAddr)
-		s.setStr("ch:feishu:appid", &cd.feishuAppID, st.Feishu.AppID)
-		s.setStr("ch:feishu:secret", &cd.feishuAppSecret, st.Feishu.AppSecret)
-		s.setStr("ch:feishu:vtok", &cd.feishuVerifyTok, st.Feishu.VerificationToken)
 		s.setStr("ch:a2a:token", &cd.a2aTokenDraft, st.A2APairingToken)
 	}
+	s.syncFeishuForm(cd)
 	if !cd.launchdChecked {
 		// In headless test mode (s.panel == nil) avoid shelling out to launchctl;
 		// in live macOS app perform a real launchctl status check.
@@ -290,12 +234,68 @@ func (s *Shell) ensureChannelsDreamsLoaded() *channelsDreamsState {
 	return cd
 }
 
-const (
-	chItemFeishu  = "feishu"
-	chItemLaunchd = "launchd"
-	chItemA2A     = "a2a"
-	chItemDreams  = "dreams"
-)
+// feishuFormFields are the text fields of the Feishu card, each with its
+// draft and its place in the stored settings.
+func (s *Shell) feishuFormFields(cd *channelsDreamsState) []feishuFormField {
+	return []feishuFormField{
+		{"ch:feishu:webhook", &cd.feishuWebhook, func(c *imbridge.FeishuConfig) *string { return &c.WebhookURL }},
+		{"ch:feishu:listen", &cd.feishuListenAddr, func(c *imbridge.FeishuConfig) *string { return &c.ListenAddr }},
+		{"ch:feishu:appid", &cd.feishuAppID, func(c *imbridge.FeishuConfig) *string { return &c.AppID }},
+		{"ch:feishu:secret", &cd.feishuAppSecret, func(c *imbridge.FeishuConfig) *string { return &c.AppSecret }},
+		{"ch:feishu:vtok", &cd.feishuVerifyTok, func(c *imbridge.FeishuConfig) *string { return &c.VerificationToken }},
+	}
+}
+
+type feishuFormField struct {
+	key   string
+	draft *string
+	of    func(c *imbridge.FeishuConfig) *string
+}
+
+// feishuWhere says how messages arrive: at an address, or over the long
+// connection.
+func (s *Shell) feishuWhere(cfg imbridge.FeishuConfig) string {
+	if feishuUsesWS(cfg) {
+		return s.tr("长连接", "long connection")
+	}
+	return s.feishuBridgeStatus().ListenAddr
+}
+
+// syncFeishuForm brings what was stored elsewhere (Extensions, a QR setup)
+// into the form, except where the user is editing.
+func (s *Shell) syncFeishuForm(cd *channelsDreamsState) {
+	if s.settings == nil {
+		return
+	}
+	stored := s.settings.get().Feishu
+	if strings.TrimSpace(stored.ListenAddr) == "" {
+		stored.ListenAddr = imbridge.DefaultListenAddr // shown, saved only when it is needed
+	}
+	for _, f := range s.feishuFormFields(cd) {
+		was, now := *f.of(&cd.feishuBase), *f.of(&stored)
+		if was != now && strings.TrimSpace(s.strSig(f.key, f.draft).Peek()) == strings.TrimSpace(was) {
+			s.setStr(f.key, f.draft, now)
+		}
+	}
+	cd.feishuEnabled = stored.Enabled
+	cd.feishuBase = stored
+}
+
+// mergeFeishuForm is the stored configuration with what the user edited in
+// the card. Fields the card does not show keep their values.
+func (s *Shell) mergeFeishuForm(cd *channelsDreamsState, enabled bool) imbridge.FeishuConfig {
+	var cfg imbridge.FeishuConfig
+	if s.settings != nil {
+		cfg = s.settings.get().Feishu
+	}
+	cfg.Enabled = enabled
+	for _, f := range s.feishuFormFields(cd) {
+		if v := strings.TrimSpace(s.strSig(f.key, f.draft).Peek()); v != strings.TrimSpace(*f.of(&cd.feishuBase)) {
+			*f.of(&cfg) = v
+		}
+	}
+	return cfg
+}
 
 // useMasterDetailLayout reports whether the active surface is wide enough for
 // a left-list / right-detail split (standard Board and wide surfaces). Compact
@@ -308,441 +308,6 @@ func (s *Shell) useMasterDetailLayout(lk theme.Look) bool {
 		return lk.Density == theme.DensityExpanded || lk.Density == theme.DensityWide
 	}
 	return lk.Host != theme.HostCard && lk.Host != theme.HostBoardSlot
-}
-
-type channelNavItem struct {
-	id          string
-	icon        *ui.SVG
-	title       string
-	shortTitle  string
-	statusText  string
-	dotColor    style.Color
-	statusColor style.Color
-}
-
-func (s *Shell) consoleSettingsChannelsDreamsTab() {
-	cd := s.ensureChannelsDreamsLoaded()
-	lk := curLook()
-
-	// Honor deep-link / portal highlight targeting "channels-launchd"
-	curHL := iaExt(s).highlightSettingID
-	if curHL == "channels-launchd" && cd.lastHighlightedID != curHL {
-		cd.selectedItem = chItemLaunchd
-		cd.lastHighlightedID = curHL
-	} else if curHL == "" {
-		cd.lastHighlightedID = ""
-	}
-
-	switch cd.selectedItem {
-	case chItemFeishu, chItemLaunchd, chItemA2A, chItemDreams:
-	default:
-		cd.selectedItem = chItemFeishu
-	}
-
-	// Snapshot live statuses for left-list indicators
-	feishuSt := s.feishuBridgeStatus()
-	feishuStatusText := s.tr("未启用", "Stopped")
-	feishuDot, feishuStatusFg := theme.Ink3, theme.Ink3
-	if feishuSt.Running {
-		feishuStatusText = s.tr("运行中", "Running")
-		feishuDot, feishuStatusFg = theme.OkFg, theme.OkFg
-	}
-
-	ldSt := cd.launchdStatus
-	ldStatusText := s.tr("未安装", "Not Installed")
-	ldDot, ldStatusFg := theme.Ink3, theme.Ink3
-	switch {
-	case ldSt.Installed && ldSt.Loaded:
-		ldStatusText = s.tr("运行中", "Loaded")
-		ldDot, ldStatusFg = theme.OkFg, theme.OkFg
-	case ldSt.Installed:
-		ldStatusText = s.tr("已安装", "Installed")
-		ldDot, ldStatusFg = theme.WaitFg, theme.WaitFg
-	}
-
-	savedTok := ""
-	if s.settings != nil {
-		savedTok = strings.TrimSpace(s.settings.get().A2APairingToken)
-	}
-	a2aStatusText := s.tr("未设密钥", "No Token")
-	a2aDot, a2aStatusFg := theme.Ink3, theme.Ink3
-	if savedTok != "" {
-		a2aStatusText = s.tr("已开启鉴权", "Enforced")
-		a2aDot, a2aStatusFg = theme.OkFg, theme.OkFg
-	}
-
-	pendingDreams, appliedDreams := 0, 0
-	if s.mem != nil {
-		if list, err := s.mem.ListDreamProposals(); err == nil {
-			for _, p := range list {
-				switch p.Status {
-				case memory.DreamStatusPending:
-					pendingDreams++
-				case memory.DreamStatusApplied:
-					appliedDreams++
-				}
-			}
-		}
-	}
-	dreamsStatusText := s.tr("就绪", "Ready")
-	dreamsDot, dreamsStatusFg := theme.Ink3, theme.Ink3
-	if pendingDreams > 0 {
-		dreamsStatusText = fmt.Sprintf(s.tr("待审 %d 份", "%d Pending"), pendingDreams)
-		dreamsDot, dreamsStatusFg = lk.Accent.Primary, lk.Accent.Primary
-	} else if appliedDreams > 0 {
-		dreamsStatusText = fmt.Sprintf(s.tr("已应用 %d 份", "%d Applied"), appliedDreams)
-		dreamsDot, dreamsStatusFg = theme.OkFg, theme.OkFg
-	}
-
-	items := []channelNavItem{
-		{
-			id:          chItemFeishu,
-			icon:        lucide.Webhook(),
-			title:       s.tr("飞书 Bot 渠道桥接", "Feishu Bot Channel Bridge"),
-			shortTitle:  s.tr("飞书 Bot 渠道桥接", "Feishu Bot"),
-			statusText:  feishuStatusText,
-			dotColor:    feishuDot,
-			statusColor: feishuStatusFg,
-		},
-		{
-			id:          chItemLaunchd,
-			icon:        lucide.Activity(),
-			title:       s.tr("macOS 后台常驻守护 (launchd)", "macOS Background Daemon (launchd)"),
-			shortTitle:  s.tr("macOS 后台常驻守护", "macOS Daemon"),
-			statusText:  ldStatusText,
-			dotColor:    ldDot,
-			statusColor: ldStatusFg,
-		},
-		{
-			id:          chItemA2A,
-			icon:        lucide.Lock(),
-			title:       s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token"),
-			shortTitle:  s.tr("局域网 A2A 配对密钥", "A2A Token"),
-			statusText:  a2aStatusText,
-			dotColor:    a2aDot,
-			statusColor: a2aStatusFg,
-		},
-		{
-			id:          chItemDreams,
-			icon:        lucide.Sparkles(),
-			title:       s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams"),
-			shortTitle:  s.tr("Safe Memory Dreams", "Memory Dreams"),
-			statusText:  dreamsStatusText,
-			dotColor:    dreamsDot,
-			statusColor: dreamsStatusFg,
-		},
-	}
-
-	renderDetail := func() {
-		switch cd.selectedItem {
-		case chItemLaunchd:
-			s.consoleLaunchdCard(cd)
-		case chItemA2A:
-			s.consoleA2APairingCard(cd)
-		case chItemDreams:
-			s.consoleMemoryDreamsCard(cd)
-		default:
-			s.consoleFeishuCard(cd)
-		}
-	}
-
-	if s.useMasterDetailLayout(lk) {
-		ui.Row().Key("c-set-ch-split").Style(
-			style.Width(style.Fill), style.MinWidth(0), style.Gap(16), style.Align(style.Start),
-		).Children(func() {
-			// Left Master List Pane (fixed 236px, single adaptive lk.Tile container)
-			ui.Column().Key("c-set-ch-master").Style(
-				style.Width(236), style.NoShrink(true),
-				style.Padding(12, 10), style.Radius(lk.ROuter), style.Gap(4),
-				style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
-			).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.Padding(2, 8, 6, 8), style.Align(style.Center), style.Gap(6)).Children(func() {
-					ui.Text(s.tr("渠道与后台服务", "Channels & Services")).Style(
-						style.FontSize(lk.Type.Caption), style.FontWeight(600), style.TextColor(theme.Ink3),
-						style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-					)
-					ui.Text(fmt.Sprintf("%d", len(items))).Style(
-						style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(theme.Ink3), style.NoShrink(true),
-					)
-				})
-
-				for _, it := range items {
-					it := it
-					act := cd.selectedItem == it.id
-					bg, hoverBg := style.Transparent, lk.RowHover
-					fg, iconFg, fw := theme.Ink, theme.Ink3, style.Weight(500)
-					barCol := style.Transparent
-					if act {
-						bg, hoverBg = lk.SelBg, lk.SelBg
-						fg, iconFg, fw = lk.SelFg, lk.Accent.Primary, style.Weight(600)
-						barCol = lk.Accent.Primary
-					}
-					ui.Row().Key("ch-nav-"+it.id).Style(
-						style.Width(style.Fill), style.MinWidth(0), style.Padding(9, 10, 9, 6),
-						style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(hoverBg)),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(it.title).Children(func() {
-						ui.Box().Style(
-							style.Width(3), style.Height(24), style.Radius(999),
-							style.Background(barCol), style.NoShrink(true),
-						)
-						ui.Icon(it.icon).Style(style.FontSize(14), style.TextColor(iconFg), style.NoShrink(true))
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-							ui.Text(it.title).Style(
-								style.FontSize(12.5), style.LineHeight(1.3), style.FontWeight(fw), style.TextColor(fg),
-							)
-							ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-								ui.Box().Style(
-									style.Width(6), style.Height(6), style.Radius(3),
-									style.Background(it.dotColor), style.NoShrink(true),
-								)
-								ui.Text(it.statusText).Style(
-									style.FontSize(lk.Type.Caption), style.FontWeight(500),
-									style.TextColor(it.statusColor), style.SingleLine(true),
-								)
-							})
-						})
-					}).OnClick(func() {
-						cd.selectedItem = it.id
-						s.invalidate()
-					})
-				}
-			})
-
-			// Right Detail Pane (Grow(1), MinWidth(0))
-			ui.Column().Key("c-set-ch-detail").Style(
-				style.Grow(1), style.MinWidth(0), style.Gap(12),
-			).Children(func() {
-				renderDetail()
-			})
-		})
-		return
-	}
-
-	// Compact / narrow floating card fallback: top wrapping selector bar + bottom detail
-	ui.Column().Key("c-set-ch-compact").Style(
-		style.Width(style.Fill), style.MinWidth(0), style.Gap(12),
-	).Children(func() {
-		s.consoleCard("c-set-ch-compact-nav", func() {
-			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
-				for _, it := range items {
-					it := it
-					act := cd.selectedItem == it.id
-					bg, hoverBg := lk.TonalBg, lk.RowHover
-					fg, fw := theme.Ink2, style.Weight(500)
-					if act {
-						bg, hoverBg = lk.SelBg, lk.SelBg
-						fg, fw = lk.SelFg, style.Weight(600)
-					}
-					ui.Row().Key("ch-cnav-"+it.id).Style(
-						style.Padding(6, 10), style.Radius(999), style.Gap(6), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(hoverBg)),
-						style.Cursor(style.CursorPointer), style.NoShrink(true),
-					).Role(ui.RoleButton).Label(it.title).Children(func() {
-						ui.Box().Style(
-							style.Width(6), style.Height(6), style.Radius(3),
-							style.Background(it.dotColor), style.NoShrink(true),
-						)
-						ui.Text(it.shortTitle).Style(
-							style.FontSize(lk.Type.Meta), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true),
-						)
-					}).OnClick(func() {
-						cd.selectedItem = it.id
-						s.invalidate()
-					})
-				}
-			})
-		})
-		renderDetail()
-	})
-}
-
-// 1. Feishu Bot Channel Card (internal/imbridge)
-func (s *Shell) consoleFeishuCard(cd *channelsDreamsState) {
-	status := s.feishuBridgeStatus()
-	lk := curLook()
-
-	readFormCfg := func(enabled bool) imbridge.FeishuConfig {
-		return imbridge.FeishuConfig{
-			Enabled:           enabled,
-			WebhookURL:        strings.TrimSpace(s.strSig("ch:feishu:webhook", &cd.feishuWebhook).Peek()),
-			ListenAddr:        strings.TrimSpace(s.strSig("ch:feishu:listen", &cd.feishuListenAddr).Peek()),
-			AppID:             strings.TrimSpace(s.strSig("ch:feishu:appid", &cd.feishuAppID).Peek()),
-			AppSecret:         strings.TrimSpace(s.strSig("ch:feishu:secret", &cd.feishuAppSecret).Peek()),
-			VerificationToken: strings.TrimSpace(s.strSig("ch:feishu:vtok", &cd.feishuVerifyTok).Peek()),
-		}
-	}
-
-	saveAndApply := func(enabled bool) {
-		cfg := readFormCfg(enabled)
-		cd.feishuEnabled = cfg.Enabled
-		if cfg.Enabled && cfg.ListenAddr == "" {
-			cfg.ListenAddr = imbridge.DefaultListenAddr
-			s.setStr("ch:feishu:listen", &cd.feishuListenAddr, cfg.ListenAddr)
-		}
-		if err := s.applyFeishuConfig(cfg, true); err != nil {
-			cd.feishuErr = true
-			cd.feishuFeedback = s.tr("启动失败：", "Start failed: ") + err.Error()
-		} else if cfg.Enabled {
-			cd.feishuErr = false
-			cd.feishuFeedback = s.tr("飞书桥接已启用并监听 ", "Feishu bridge active on ") + s.feishuBridgeStatus().ListenAddr
-		} else {
-			cd.feishuErr = false
-			cd.feishuFeedback = s.tr("已保存配置（飞书监听已停止）", "Saved (Feishu listener stopped)")
-		}
-		s.invalidate()
-	}
-
-	s.consoleCard("c-set-feishu", func() {
-		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(s.tr("飞书 Bot 渠道桥接", "Feishu Bot Channel Bridge")).Style(
-						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
-					)
-					if status.Running {
-						s.consolePill(s.tr("运行中 · ", "Running · ")+status.ListenAddr, theme.OkBg, theme.OkFg)
-					} else {
-						s.consolePill(s.tr("未启用", "Stopped"), lk.TonalBg, theme.Ink3)
-					}
-				})
-				ui.Text(s.tr("通过自定义 Webhook 推送测试/提醒，并监听飞书事件回调直接路由至「需要我」与收件箱。", "Send alerts via Webhook and route inbound Feishu events straight into My Attention & Inbox.")).Style(
-					style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
-				)
-			})
-			s.consoleToggleSwitch("feishu-enable-tog", s.tr("启用飞书桥接", "Enable Feishu Bridge"), cd.feishuEnabled, func() {
-				saveAndApply(!cd.feishuEnabled)
-			})
-		})
-
-		// Primary fields: stacked label + full-width input to prevent any horizontal clipping
-		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Text("Webhook URL").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-				s.bindInput("ch:feishu:webhook", &cd.feishuWebhook, nil).
-					Placeholder("https://open.feishu.cn/open-apis/bot/v2/hook/...").
-					Key("feishu-webhook-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
-			})
-			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-				ui.Text(s.tr("回调监听地址", "Listen Addr")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					s.bindInput("ch:feishu:listen", &cd.feishuListenAddr, nil).
-						Placeholder(imbridge.DefaultListenAddr).
-						Key("feishu-listen-in").Style(style.Grow(1), style.MinWidth(140), s.consoleInputStyle())
-					advLbl := s.tr("OpenAPI 凭据 ▾", "OpenAPI ▾")
-					if cd.feishuAdvanced {
-						advLbl = s.tr("收起凭据 ▴", "Hide ▴")
-					}
-					s.consoleQuietBtn("feishu-adv-btn", advLbl, func() {
-						cd.feishuAdvanced = !cd.feishuAdvanced
-						s.invalidate()
-					})
-				})
-			})
-		})
-
-		// Optional AppID / AppSecret / VerificationToken (compact tonal sub-block)
-		if cd.feishuAdvanced {
-			ui.Column().Key("feishu-adv-box").Style(
-				style.Width(style.Fill), style.MinWidth(0),
-				style.Padding(12), style.Radius(lk.RInner), style.Gap(10), style.Background(lk.TonalBg),
-			).Children(func() {
-				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Wrap(true)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
-						ui.Text("App ID").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-						s.bindInput("ch:feishu:appid", &cd.feishuAppID, nil).
-							Placeholder("cli_xxxxxxxx").
-							Key("feishu-appid-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
-					})
-					ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(4)).Children(func() {
-						ui.Text("App Secret").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-						s.bindInput("ch:feishu:secret", &cd.feishuAppSecret, nil).
-							Placeholder(s.tr("可选", "optional")).
-							Key("feishu-secret-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
-					})
-				})
-				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-					ui.Text("Verify Token").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-					s.bindInput("ch:feishu:vtok", &cd.feishuVerifyTok, nil).
-						Placeholder(s.tr("飞书事件订阅 Verification Token（可选）", "Feishu event Verification Token (optional)")).
-						Key("feishu-vtok-in").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
-				})
-			})
-		}
-
-		// Runtime counters + Action bar (fully wrapping, zero overflow)
-		ui.Row().Style(
-			style.Width(style.Fill), style.MinWidth(0),
-			style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(8), style.Wrap(true),
-		).Children(func() {
-			if status.Running || status.InboundCount > 0 || status.OutboundCount > 0 {
-				ui.Text(fmt.Sprintf(s.tr("收件 %d · 发送 %d", "In %d · Out %d"), status.InboundCount, status.OutboundCount)).Style(
-					style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
-				)
-			} else {
-				ui.Box().Style(style.Width(1), style.Height(1))
-			}
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				s.consoleTintedBtn("feishu-save-btn", s.tr("保存配置", "Save Config"), func() {
-					saveAndApply(cd.feishuEnabled)
-				})
-				testLbl := s.tr("发送测试消息", "Send Test Message")
-				if cd.feishuTesting {
-					testLbl = s.tr("发送中…", "Sending…")
-				}
-				s.consolePrimaryBtn("feishu-test-btn", testLbl, func() {
-					if cd.feishuTesting {
-						return
-					}
-					cfg := readFormCfg(cd.feishuEnabled)
-					if cfg.WebhookURL == "" {
-						cd.feishuErr = true
-						cd.feishuFeedback = s.tr("请先填写飞书自定义机器人 Webhook URL", "Please enter a Feishu Webhook URL first")
-						s.invalidate()
-						return
-					}
-					cd.feishuTesting = true
-					cd.feishuErr = false
-					cd.feishuFeedback = s.tr("正在发送测试消息…", "Sending test message…")
-					s.invalidate()
-					go func() {
-						br := imbridge.NewFeishuBridge(cfg)
-						ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-						defer cancel()
-						err := br.SendWebhookText(ctx,
-							s.tr("Agent Lite 渠道连通性测试", "Agent Lite Channel Test"),
-							s.tr("来自 Agent Lite 的测试消息：飞书 Webhook 通道工作正常。", "Test message from Agent Lite: Feishu webhook channel is reachable."),
-						)
-						s.onMain(func() {
-							cd.feishuTesting = false
-							if err != nil {
-								cd.feishuErr = true
-								cd.feishuFeedback = s.tr("发送失败：", "Send failed: ") + err.Error()
-							} else {
-								cd.feishuErr = false
-								cd.feishuFeedback = s.tr("测试消息已成功发送至飞书", "Test message sent to Feishu")
-							}
-							s.invalidate()
-						})
-					}()
-				})
-			})
-		})
-
-		if cd.feishuFeedback != "" {
-			bg, fg := lk.TonalBg, theme.Ink2
-			if cd.feishuErr {
-				bg, fg = theme.ErrBg, theme.ErrFg
-			}
-			ui.Row().Key("feishu-fb").Style(
-				style.Width(style.Fill), style.MinWidth(0),
-				style.Padding(7, 10), style.Radius(lk.RInner), style.Background(bg), style.Align(style.Center),
-			).Children(func() {
-				ui.Text(cd.feishuFeedback).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.Grow(1), style.MinWidth(0))
-			})
-		}
-	})
 }
 
 // 2. macOS launchd Background Daemon Card (internal/launchd)

@@ -140,11 +140,7 @@ func (s *Shell) liteStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.imMarkdownOpts()
 	if live {
-		opts.Reveal = &markdown.Reveal{
-			Unit:    markdown.ByWord,
-			CatchUp: 120 * time.Millisecond,
-			Fade:    220 * time.Millisecond,
-		}
+		opts.Reveal = almaStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,
@@ -174,6 +170,7 @@ func (s *Shell) liteShouldShowPhasePill() bool {
 // override); headless tests unmount cleanly on single frames when allowHeadlessExit
 // is false.
 func (s *Shell) liteCollapsibleSpringAttr(dur time.Duration, bounce float64, allowHeadlessExit bool) style.Attr {
+	bounce = 0 // Alma Calm: folds land once, no overshoot
 	tr := ui.Animate(&ui.Transition{
 		Animation: ui.Animation{
 			Spring: ui.SpringOptions{
@@ -199,6 +196,7 @@ func (s *Shell) liteInnerFadePoseAttr(enterY, enterScale float32, dur time.Durat
 func (s *Shell) liteInnerFadePoseOpts(enterY, enterScale float32, dur time.Duration, bounce float64, exitDur, enterDelay time.Duration, allowHeadlessExit bool) style.Attr {
 	enterPose := style.Transform{Y: enterY, Scale: enterScale}
 	exitPose := style.Transform{Y: enterY * 0.6, Scale: enterScale}
+	bounce = 0 // Alma Calm: no overshoot on default entrances
 	enterAnim := ui.Animation{
 		Delay:  enterDelay,
 		Spring: ui.SpringOptions{Duration: dur, Bounce: bounce},
@@ -1216,7 +1214,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 						n.OnHover(func(in bool) { s.lite.turnHovered[tkey] = in })
 					}
 					s.enter(n, "l:note:"+key, style.Transform{Y: 12, Scale: 0.98}, style.Transform{}, ui.Animation{
-						Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.14},
+						Spring: ui.SpringOptions{Duration: 360 * time.Millisecond, Bounce: 0},
 					})
 					n.Children(func() {
 						theme.Mark(5, false, c.Now())
@@ -1256,7 +1254,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 					style.Origin(0.85, 1), style.Padding(14, 16), style.Gap(9),
 				)
 				s.enter(card, "l:card:"+key, style.Transform{Y: 12, Scale: 0.98}, style.Transform{}, ui.Animation{
-					Spring: ui.SpringOptions{Duration: 420 * time.Millisecond, Bounce: 0.14},
+					Spring: ui.SpringOptions{Duration: 360 * time.Millisecond, Bounce: 0},
 				})
 				card.Children(func() {
 					if t.prompt != "" {
@@ -1272,7 +1270,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 							style.Origin(0.05, 1),
 						)
 						s.enter(promptPill, "l:prompt:"+key, style.Transform{Y: 10, Scale: 0.97}, style.Transform{}, ui.Animation{
-							Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.06},
+							Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0},
 						})
 						promptPill.Children(func() {
 							theme.Mark(4.5, false, c.Now())
@@ -1334,7 +1332,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 									visCount++
 									mc := ui.Column().Key(m.id)
 									s.enter(mc, fmt.Sprintf("l:msg:%d", m.id), style.Transform{Y: 8, Scale: 0.99}, style.Transform{}, ui.Animation{
-										Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0.08},
+										Spring: ui.SpringOptions{Duration: 320 * time.Millisecond, Bounce: 0},
 									})
 									mc.Children(func() {
 										if m.role == roleAgent {
@@ -1471,7 +1469,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 // capsule, driven purely by s.streamBusySig() + runningSig (0 full-window rebuilds,
 // GPU text shimmer live-only). When the reply completes (TurnDone) or hands off
 // to live streaming text, it pauses for a calm 380ms breathing beat live (immediate
-// headless) and folds away with cushioned spring physics (Spring{500ms, Bounce: 0.18}
+// headless) and folds away on a zero-bounce spring (Spring{340ms, Bounce: 0}
 // + 240ms EaseInOut inner dissolve) instead of snapping out.
 func (s *Shell) liteBubblesView() {
 	c := ui.Current()
@@ -1551,8 +1549,8 @@ func (s *Shell) liteBubblesView() {
 			ui.Animate(&ui.Transition{
 				Animation: ui.Animation{
 					Spring: ui.SpringOptions{
-						Duration: 500 * time.Millisecond,
-						Bounce:   0.18,
+						Duration: foldDur,
+						Bounce:   0,
 					},
 				},
 			}),
@@ -1662,7 +1660,7 @@ func (s *Shell) liteChips() {
 	if chipRun > 0 && !s.lite.closing && !s.lite.barClosing && s.lite.barRun > 0 {
 		// Play follow-up chips entrance strictly ONCE per barRun using cushioned spring physics.
 		s.enter(row, fmt.Sprintf("l:chips:%d", chipRun), style.Transform{Y: 12, Scale: 0.96}, style.Transform{}, ui.Animation{
-			Spring: ui.SpringOptions{Duration: 460 * time.Millisecond, Bounce: 0.18},
+			Spring: ui.SpringOptions{Duration: 360 * time.Millisecond, Bounce: 0},
 		})
 	}
 	row.Children(func() {
@@ -1705,7 +1703,7 @@ func (s *Shell) liteChips() {
 				style.Pressed(style.Scale(0.95)),
 			).Label(lbl).Role(ui.RoleButton)
 			s.enter(b, fmt.Sprint("l:chip:", s.chipsRound, i, ch.ID), poseDeal, style.Transform{},
-				stagger(curve(curveSpring, 750), 120*time.Millisecond, 75*time.Millisecond, i))
+				stagger(curve(curveSignature, 750), 120*time.Millisecond, 75*time.Millisecond, i)) // the one signature overshoot (Alma Calm)
 			b.Children(func() {
 				ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
 			}).OnClick(func() {

@@ -837,6 +837,9 @@ func (s *Shell) beginAutonomousTurn() {
 // applyEvent updates the chat with an agent event.
 func (s *Shell) applyEvent(e agent.Event) {
 	c := &s.chat
+	// Track Error events for this turn's TurnDone (PM-188). Idempotent when
+	// applySessionEvent already noted the same event for this session.
+	s.noteTurnEvent(s.activeSessID(), e)
 	if !c.running && ((e.Kind == agent.StatusChg && e.Status == agent.Busy) ||
 		e.Kind == agent.TextDelta || e.Kind == agent.ThinkDelta || e.Kind == agent.ToolStart) {
 		s.beginAutonomousTurn()
@@ -1014,6 +1017,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		m := s.notice(e.Text, true)
 		s.retryLastUser(m, s.activeSessID(), c.msgs[:activeTranscriptEnd(c.msgs)])
 	case agent.TurnDone:
+		turnSessID := s.activeSessID()
+		turnErr, turnErrored := s.takeTurnError(turnSessID)
+		s.settleUnattendedRun(turnSessID)
 		wasProactive := s.pro.activeTurn
 		s.pro.activeTurn = false
 		wasBGWakeup := s.bgWakeupTurn
@@ -1072,7 +1078,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		s.panelOnTurnDone(turnID)
 		s.SyncTeamProjects() // push what the turn wrote into Team Project replicas
+		turnReply := ""
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
+			turnReply = last.text
 			if e.EntryID != "" {
 				last.entryID = e.EntryID
 			}
@@ -1087,7 +1095,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 				s.recordBotOwnChatTurn(s.activeSessID(), false, last.text)
 			}
 		}
-		s.onDelegatedTurnFinishedLocked(s.activeSessID(), e.Aborted, "")
+		s.finishScheduledTurn(turnSessID, e.Aborted, turnErr, turnErrored, turnReply)
+		s.onDelegatedTurnFinishedLocked(turnSessID, e.Aborted, turnErr)
 		u := s.sessionUsage()
 		kvPct, hasKV := u.LastCacheHitRate()
 		applog.Info("chat", "turn_done",
@@ -1096,6 +1105,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			"model", activeModel,
 			"elapsed", turnElapsed,
 			"aborted", e.Aborted,
+			"errored", turnErrored,
 			"tool_calls", s.toolCalls,
 			"tool_errors", s.toolErrors,
 			"kv_hit_pct", kvPct,

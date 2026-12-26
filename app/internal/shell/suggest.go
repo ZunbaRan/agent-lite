@@ -51,6 +51,49 @@ type cachedSessionSugs struct {
 	ghost          string
 	highlightQuote string
 	items          []agent.NextStep
+	made           bool // the model answered for this turn (even with no items)
+}
+
+// suggestConfigurer is a Suggester that works with any configured
+// provider (pigo.Suggester): told where auth.json and models.json are,
+// which model is active, the auxiliary model, and Settings' API keys.
+type suggestConfigurer interface {
+	ConfigureSuggest(agentDir, model, auxModel string, keys map[string]string)
+}
+
+// madeSuggester is a Suggester that says whether the model answered.
+type madeSuggester interface {
+	SuggestNextMade(ctx context.Context, sctx agent.SuggestContext) (agent.NextSuggestions, bool, error)
+}
+
+// configureSuggester points the suggester at the user's providers before
+// a call. Keys go from Settings to the suggester in memory only: they are
+// never logged, written or shown.
+func (s *Shell) configureSuggester() {
+	c, ok := s.suggester.(suggestConfigurer)
+	if !ok || s.settings == nil {
+		return
+	}
+	st := s.settings.get()
+	model, _ := s.wbEffectiveModelThinking(s.activeSession())
+	c.ConfigureSuggest(s.agentDir, model, st.AuxModel, map[string]string{
+		"deepseek":   st.DeepSeekAPIKey,
+		"anthropic":  st.AnthropicAPIKey,
+		"google":     st.GoogleAPIKey,
+		"openrouter": st.OpenRouterAPIKey,
+	})
+}
+
+// suggestNextMade asks for a turn's replies. made says the model
+// answered: with no items it means nothing follows, and the pills show
+// none. An error, or a suggester that cannot say, is not made, and only
+// then do the pills fall back to what the reply itself offered.
+func suggestNextMade(ctx context.Context, sg agent.Suggester, sctx agent.SuggestContext) (agent.NextSuggestions, bool, error) {
+	if m, ok := sg.(madeSuggester); ok {
+		return m.SuggestNextMade(ctx, sctx)
+	}
+	res, err := sg.SuggestNext(ctx, sctx)
+	return res, err == nil, err
 }
 
 type smartSuggestState struct {
@@ -58,11 +101,20 @@ type smartSuggestState struct {
 	nextGhost      string
 	highlightQuote string
 	nextItems      []agent.NextStep
+	nextMade       bool // the model answered for the latest turn: zero items then means zero pills
 	nextGen        uint64
 	nextCancel     context.CancelFunc
 	revealSeq      uint64
 	revealAt       time.Time
 	sessionSugs    map[string]cachedSessionSugs
+
+	// Live measured window-DIP anchor of the active highlighted phrase in the
+	// latest assistant message bubble, allowing the curved green pointer arrow
+	// to dynamically bridge from the highlighted sentence down to the recommended pill.
+	hlMsgID      int
+	hlLeftWinX   float32
+	hlRightWinX  float32
+	hlBottomWinY float32
 
 	// Layer 2: debounced inline draft ghost completion
 	draftFor    string
@@ -209,6 +261,8 @@ func (s *Shell) clearSmartSuggestions(clearNext bool) {
 		s.sug.nextGhost = ""
 		s.sug.highlightQuote = ""
 		s.sug.nextItems = nil
+		s.sug.nextMade = false
+		s.sug.hlMsgID = 0
 	}
 }
 
@@ -221,10 +275,12 @@ func (s *Shell) sessionSugSignature() string {
 // for the active session if they match the current transcript tail, or triggers
 // an async contextual refresh when entering an existing multi-turn conversation.
 func (s *Shell) syncSessionSuggestions() {
+	s.sug.hlMsgID = 0
 	if len(s.chat.msgs) == 0 {
 		s.sug.nextGhost = ""
 		s.sug.highlightQuote = ""
 		s.sug.nextItems = nil
+		s.sug.nextMade = false
 		s.sug.revealSeq++
 		s.sug.revealAt = time.Now()
 		return
@@ -232,10 +288,11 @@ func (s *Shell) syncSessionSuggestions() {
 	sessID := s.activeSessID()
 	sig := s.sessionSugSignature()
 	if s.sug.sessionSugs != nil {
-		if cached, ok := s.sug.sessionSugs[sessID]; ok && cached.sig == sig && (len(cached.items) > 0 || cached.highlightQuote != "") {
+		if cached, ok := s.sug.sessionSugs[sessID]; ok && cached.sig == sig && (cached.made || len(cached.items) > 0 || cached.highlightQuote != "") {
 			s.sug.nextGhost = cached.ghost
 			s.sug.highlightQuote = cached.highlightQuote
 			s.sug.nextItems = slices.Clone(cached.items)
+			s.sug.nextMade = cached.made
 			s.sug.revealSeq++
 			s.sug.revealAt = time.Now()
 			return
@@ -244,6 +301,7 @@ func (s *Shell) syncSessionSuggestions() {
 	s.sug.nextGhost = ""
 	s.sug.highlightQuote = ""
 	s.sug.nextItems = nil
+	s.sug.nextMade = false
 	s.sug.revealSeq++
 	s.sug.revealAt = time.Now()
 	if !s.chat.running {
@@ -269,24 +327,31 @@ func (s *Shell) refreshNextSuggestions() {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	s.sug.nextCancel = cancel
 	sctx := s.buildSuggestContext()
+	s.configureSuggester()
 	suggester := s.suggester
 	go func() {
 		defer cancel()
-		res, err := suggester.SuggestNext(ctx, sctx)
-		if err != nil {
+		res, made, err := suggestNextMade(ctx, suggester, sctx)
+		if err != nil || !made {
+			// No model answered: the pills fall back to what the reply itself
+			// offered (ReplyOffers) once the hold window has passed.
 			return
 		}
+		if len(res.Items) > 3 {
+			res.Items = res.Items[:3]
+		}
 		s.onMain(func() {
-			if len(res.Items) > 0 || res.HighlightQuote != "" {
-				if s.sug.sessionSugs == nil {
-					s.sug.sessionSugs = map[string]cachedSessionSugs{}
-				}
-				s.sug.sessionSugs[sessID] = cachedSessionSugs{
-					sig:            sig,
-					ghost:          res.Ghost,
-					highlightQuote: res.HighlightQuote,
-					items:          slices.Clone(res.Items),
-				}
+			// Kept even with no items: the model said nothing follows, and a
+			// reopened chat shows none without asking again.
+			if s.sug.sessionSugs == nil {
+				s.sug.sessionSugs = map[string]cachedSessionSugs{}
+			}
+			s.sug.sessionSugs[sessID] = cachedSessionSugs{
+				sig:            sig,
+				ghost:          res.Ghost,
+				highlightQuote: res.HighlightQuote,
+				items:          slices.Clone(res.Items),
+				made:           true,
 			}
 			if s.sug.nextGen != gen || s.activeSessID() != sessID || s.chat.running || !s.settings.get().smartSuggestEnabled() {
 				return
@@ -294,6 +359,7 @@ func (s *Shell) refreshNextSuggestions() {
 			s.sug.nextGhost = res.Ghost
 			s.sug.highlightQuote = res.HighlightQuote
 			s.sug.nextItems = res.Items
+			s.sug.nextMade = true
 			s.sug.revealSeq++
 			s.sug.revealAt = time.Now()
 			s.invalidate()
@@ -466,7 +532,8 @@ func (s *Shell) contextualFollowUps(add func(suggestion)) {
 		}
 	}
 	// If Layer 1 or agent chips already gave us enough fresh items, skip static fallbacks.
-	if len(s.sug.nextItems) >= 2 {
+	// A model that answered with none said nothing follows: no templates then either.
+	if len(s.sug.nextItems) >= 2 || (s.sug.nextMade && s.settings.get().smartSuggestEnabled()) {
 		return
 	}
 	uText, aText := s.latestTurnText()
@@ -1039,7 +1106,7 @@ func (s *Shell) sugsView(key string, list []suggestion, ghost string, onDesk boo
 				if !typing && !sel {
 					s.enter(row, key+":"+x.label, poseSugIn, to, stagger(curve(curveSpring, 420), 0, 32*time.Millisecond, i))
 				} else {
-					row.Style(style.Pose(to), ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}))
+					row.Style(style.Pose(to), snapMotion())
 				}
 				row.Children(func() {
 					ico := iconSpark
@@ -1126,7 +1193,7 @@ func (s *Shell) liteChipSugsView(key string, list []suggestion) {
 						chipSt,
 						style.Hover(style.Background(theme.SecContainer), style.BorderColor(slate.Primary.Alpha(0.32)), style.Y(-1)),
 						style.Pressed(style.Scale(0.96)),
-						ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+						snapMotion(),
 					)
 				}
 				ui.Row().Key("sug" + x.label).Group().Style(chipSt).Label(x.label).Role(ui.RoleButton).Children(func() {

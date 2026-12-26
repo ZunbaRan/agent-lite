@@ -65,6 +65,11 @@ func (s *Shell) SetA2AEnabled(on bool, port int) (a2a.StatusSnapshot, error) {
 		port = s.settings.get().EffectiveA2APort()
 	}
 	if on {
+		// Unpaired nodes refuse every inbound message (fail closed), so turning
+		// LAN A2A on without a pairing token creates one to share with peers.
+		if strings.TrimSpace(s.settings.get().A2APairingToken) == "" {
+			s.setA2APairingToken(generatePairingToken())
+		}
 		s.syncA2AIdentity()
 		if err := s.a2aNode.Start(port); err != nil {
 			return s.a2aNode.Status(), err
@@ -100,16 +105,20 @@ func (s *Shell) A2ANode() *a2a.Node {
 
 const a2aMaxAutoReplyHops = 2
 
+// a2aTurnState is the active autonomous A2A wakeup turn. scopeConsented
+// records that the owner approved a request_privacy_consent card in this turn;
+// it is shown on later per-call confirm cards for context but never skips them.
 type a2aTurnState struct {
-	active          bool
-	sessionID       string
-	inboxID         string
-	fromName        string
-	fromAddr        string
-	subject         string
-	kind            string
-	hop             int
-	privacyApproved bool
+	active         bool
+	sessionID      string
+	inboxID        string
+	fromAgentID    string
+	fromName       string
+	fromAddr       string
+	subject        string
+	kind           string
+	hop            int
+	scopeConsented bool
 }
 
 type a2aQueuedWakeup struct {
@@ -206,14 +215,15 @@ func (s *Shell) maybeDispatchNextA2AWakeup() {
 	next := s.a2aQueue[0]
 	s.a2aQueue = s.a2aQueue[1:]
 	s.a2aTurn = a2aTurnState{
-		active:    true,
-		sessionID: mainSessionID,
-		inboxID:   next.item.ID,
-		fromName:  next.msg.FromName,
-		fromAddr:  next.msg.FromAddr,
-		subject:   next.item.Title,
-		kind:      next.msg.Kind,
-		hop:       next.msg.Hop,
+		active:      true,
+		sessionID:   mainSessionID,
+		inboxID:     next.item.ID,
+		fromAgentID: next.msg.FromAgentID,
+		fromName:    next.msg.FromName,
+		fromAddr:    next.msg.FromAddr,
+		subject:     next.item.Title,
+		kind:        next.msg.Kind,
+		hop:         next.msg.Hop,
 	}
 	s.a2aMu.Unlock()
 
@@ -249,12 +259,15 @@ func (s *Shell) finishA2ATurn() {
 	}
 }
 
-// ApproveA2ATurnPrivacy unlocks local privacy tool access for the currently
-// active autonomous A2A wakeup turn after the owner approves a confirm card.
+// ApproveA2ATurnPrivacy records that the owner approved the scope a peer asked
+// for (a2a_manage request_privacy_consent) during the active autonomous A2A
+// turn. It is not a blanket unlock: every privacy-sensitive tool call in the
+// turn still asks the owner on its own (CheckA2AToolPrivacyForSession); the
+// recorded consent is shown on those cards for context.
 func (s *Shell) ApproveA2ATurnPrivacy() {
 	s.a2aMu.Lock()
 	if s.a2aTurn.active {
-		s.a2aTurn.privacyApproved = true
+		s.a2aTurn.scopeConsented = true
 	}
 	s.a2aMu.Unlock()
 }
@@ -285,7 +298,7 @@ func (s *Shell) buildA2AWakeupPrompt(item apps.InboxItem, msg a2a.Message) strin
 			"1. 直接调用 inbox_manage(action:\"get\", id:%q) 自主从收件箱取出完整消息内容。\n"+
 			"2. 判断该消息是否需要读取主人的本机隐私信息（本地文件、代码、笔记、待办、日程、项目资料、记忆、剪贴板或执行本机命令）：\n"+
 			"   - 若**不涉及**本机隐私（如打招呼、状态确认、一般咨询或公开协作讨论）：直接组织回复，加载并调用 a2a_manage(action:\"send\", target:%q, subject:%q, body:\"...\", kind:\"reply\", thread_id:%q, reply_to:%q, hop:%d) 推回给对方。\n"+
-			"   - 若**涉及**读取或透露主人任何本机隐私信息：**必须先调用** a2a_manage(action:\"request_privacy_consent\", target:%q, subject:%q, body:\"具体需要读取的文件/数据范围\") 弹出主人授权确认卡。只有主人确认同意后才可读取并回复；若主人拒绝，请礼貌通过 a2a_manage 回复对方「主人未授权分享该项本机信息」。\n"+
+			"   - 若**涉及**读取或透露主人任何本机隐私信息：**必须先调用** a2a_manage(action:\"request_privacy_consent\", target:%q, subject:%q, body:\"具体需要读取的文件/数据范围\") 弹出主人授权确认卡。只有主人确认同意后才可读取并回复（之后每一次读取本机隐私数据、联网搜索或访问其他收件箱条目的工具调用仍会单独请主人确认）；若主人拒绝，请礼貌通过 a2a_manage 回复对方「主人未授权分享该项本机信息」。\n"+
 			"3. 推回回复后，调用 inbox_manage(action:\"resolve\", id:%q, resolution:\"已自主回复：<简要写出你回复的核心内容>\") 将该收件箱条目标记已处理。\n"+
 			"4. 最后务必用 1–2 句清晰汇报给主人：对方问了什么 + 你刚替主人回复了什么核心内容（让主人随时知情）。",
 		msg.FromName, msg.FromAddr, item.ID, item.Title, kind, msg.Hop, msg.ThreadID, msg.ID,
@@ -326,17 +339,44 @@ func (s *Shell) CheckA2AToolPrivacyForSession(sessionID, toolName string, input 
 
 	base := a2aNormalizedTool(toolName)
 	isReplyOnly := strings.EqualFold(turn.kind, "reply") || turn.hop >= a2aMaxAutoReplyHops
-	// Hard anti-loop guard: never auto-send on a reply-summary turn or past hop cap.
-	if base == "a2a_manage" {
-		if act, _ := input["action"].(string); strings.EqualFold(strings.TrimSpace(act), "send") && (isReplyOnly || turn.hop > a2aMaxAutoReplyHops) {
-			return true, "Blocked: this is an incoming reply summary (or hop limit reached) — do not send another outbound A2A message; summarize to the owner instead."
+	action := strings.ToLower(strings.TrimSpace(a2aInputString(input, "action")))
+
+	// The A2A plumbing the wakeup flow itself needs is allowed only in its
+	// narrow form; any other use of these tools is privacy-sensitive.
+	sensitive := true
+	switch base {
+	case "a2a_manage":
+		switch action {
+		case "send":
+			// Hard anti-loop guard: never auto-send on a reply-summary turn or past hop cap.
+			if isReplyOnly || turn.hop > a2aMaxAutoReplyHops {
+				return true, "Blocked: this is an incoming reply summary (or hop limit reached) — do not send another outbound A2A message; summarize to the owner instead."
+			}
+			// Replying to the peer that asked is the point of the turn; sending
+			// to anyone else could relay data to a third party.
+			sensitive = !a2aTargetIsTurnPeer(turn, a2aInputString(input, "target"))
+		case "status", "request_privacy_consent":
+			// request_privacy_consent is itself an owner confirm card.
+			sensitive = false
 		}
+	case "inbox_manage":
+		// Only the inbox item that woke this turn; listing or reading other
+		// items would disclose unrelated mail, approvals and A2A threads.
+		if (action == "get" || action == "resolve") && turn.inboxID != "" &&
+			strings.TrimSpace(a2aInputString(input, "id")) == turn.inboxID {
+			sensitive = false
+		}
+	default:
+		sensitive = isA2APrivacySensitiveTool(toolName, base)
+	}
+	if !sensitive {
 		return false, ""
 	}
-	// On an incoming reply turn, outbound A2A send is blocked above so nothing
-	// can be shared back to the peer; never pop a misleading peer-sharing prompt.
-	if isReplyOnly || turn.privacyApproved || !isA2APrivacySensitiveTool(toolName, base) {
-		return false, ""
+	// A reply-summary turn only reads its inbox item and reports to the owner.
+	// Nothing goes back to the peer, so there is nothing to ask the owner to
+	// share; local tools are simply off limits instead of prompting.
+	if isReplyOnly {
+		return true, fmt.Sprintf("Blocked: this autonomous turn only summarizes the reply from A2A peer %s. Do not call %s here; read the inbox item, resolve it, and summarize the reply to the owner.", turn.fromName, base)
 	}
 
 	items := []string{
@@ -346,6 +386,10 @@ func (s *Shell) CheckA2AToolPrivacyForSession(sessionID, toolName string, input 
 		items = append(items, "来信主题："+apps.Shorten(turn.subject, 64))
 	}
 	items = append(items, "拟执行操作："+describeA2APrivacyToolCall(base, input))
+	if turn.scopeConsented {
+		items = append(items, "主人已同意对方请求的访问范围；本项操作仍需单独确认")
+	}
+	items = append(items, "仅授权本次调用，之后的每项隐私操作都会再次询问")
 
 	confirmFn := s.confirm
 	if s.a2aConfirm != nil {
@@ -356,13 +400,38 @@ func (s *Shell) CheckA2AToolPrivacyForSession(sessionID, toolName string, input 
 	approved := confirmFn(ctx, mcpserver.ConfirmRequest{
 		Title: fmt.Sprintf("允许向「%s」共享本机隐私信息？", turn.fromName),
 		Items: items,
-		Verb:  "允许读取并回复",
+		Verb:  "允许本次操作",
 	})
 	if !approved {
 		return true, fmt.Sprintf("Owner declined privacy authorization for A2A peer %s. Do NOT access local files or private workspace data; politely reply via a2a_manage(action:\"send\", kind:\"reply\") that the owner declined to share this local information, then resolve the inbox item.", turn.fromName)
 	}
-	s.ApproveA2ATurnPrivacy()
+	// Approval covers this call only; the next sensitive call asks again.
 	return false, ""
+}
+
+func a2aInputString(input map[string]any, key string) string {
+	if input == nil {
+		return ""
+	}
+	v, _ := input[key].(string)
+	return v
+}
+
+// a2aTargetIsTurnPeer reports whether an a2a_manage send target names the
+// peer whose message woke the current turn, by address or agent ID only: a
+// display name is chosen by the peer and need not be unique, so a send
+// addressed by name always asks the owner.
+func a2aTargetIsTurnPeer(turn a2aTurnState, target string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	for _, id := range []string{turn.fromAddr, turn.fromAgentID} {
+		if id = strings.TrimSpace(id); id != "" && strings.EqualFold(id, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func a2aNormalizedTool(toolName string) string {
@@ -373,35 +442,31 @@ func a2aNormalizedTool(toolName string) string {
 	return strings.ToLower(t)
 }
 
+// a2aAutonomousSafeTools are the only tools an autonomous A2A turn may call
+// without a per-call owner approval: they read no owner data, change nothing,
+// and reach nothing off the machine. web_search is deliberately absent (a
+// query or URL can carry private data out), as are open_fragment /
+// update_fragment, whose results summarize the opened card's contents.
+var a2aAutonomousSafeTools = map[string]bool{
+	"tool_search":    true,
+	"quick_calc":     true,
+	"show_card":      true,
+	"show_chips":     true,
+	"skill_read":     true,
+	"catalog_list":   true,
+	"close_fragment": true,
+}
+
+// isA2APrivacySensitiveTool is default-deny: anything not on the safe list —
+// built-in file/shell tools, personal app data, web access, external MCP
+// connectors (mcp__<server>__*), and tools added later — needs the owner's
+// approval for each call during an autonomous A2A turn. inbox_manage and
+// a2a_manage are narrowed by CheckA2AToolPrivacyForSession before this.
 func isA2APrivacySensitiveTool(rawName, base string) bool {
-	// Safe tools allowed autonomously during A2A handling without owner popup:
-	switch base {
-	case "inbox_manage", "a2a_manage", "tool_search", "quick_calc", "web_search",
-		"show_card", "show_chips", "skill_read", "catalog_list",
-		"open_fragment", "update_fragment", "close_fragment":
-		return false
+	if base == "" {
+		base = a2aNormalizedTool(rawName)
 	}
-	// Built-in filesystem / shell / background process tools:
-	switch base {
-	case "read", "bash", "edit", "write", "subagent",
-		"bg_proc_start", "bg_proc_logs", "bg_proc_status", "bg_proc_stop",
-		"bg_task_dispatch", "bg_task_read", "bg_task_status",
-		"memory", "project_space", "wiki_manage", "artifact_manage",
-		"calendar_manage", "connector_manage", "rules_manage", "ideas_manage",
-		"schedule_manage", "session_search", "plugin_records":
-		return true
-	}
-	// Personal app data tools (notes, todos, reminders, snippets, clipboard):
-	for _, pfx := range []string{"note_", "todo_", "reminder_", "snippet_", "clip_", "timer_", "pb_"} {
-		if strings.HasPrefix(base, pfx) {
-			return true
-		}
-	}
-	// Any external MCP connector (e.g. mcp__feishu__*, mcp__gmail__*, mcp__github__*):
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawName)), "mcp__") {
-		return true
-	}
-	return false
+	return !a2aAutonomousSafeTools[base]
 }
 
 func describeA2APrivacyToolCall(base string, input map[string]any) string {
@@ -442,6 +507,23 @@ func describeA2APrivacyToolCall(base string, input map[string]any) string {
 		return "访问个人提醒事项"
 	case "artifact_manage":
 		return "访问本地成果库文件"
+	case "web_search":
+		if q := str("query"); q != "" {
+			return "联网搜索（内容会发往外部网站）：" + apps.Shorten(q, 72)
+		}
+		if u := str("url"); u != "" {
+			return "联网读取网页（内容会发往外部网站）：" + apps.Shorten(u, 72)
+		}
+		return "联网搜索或读取网页"
+	case "a2a_manage":
+		if t := str("target"); t != "" {
+			return "局域网 A2A 操作（" + str("action") + "）：" + apps.Shorten(t, 48)
+		}
+		return "局域网 A2A 操作：" + str("action")
+	case "inbox_manage":
+		return "访问收件箱（" + str("action") + "）"
+	case "open_fragment", "update_fragment":
+		return "打开并读取桌面卡片内容"
 	default:
 		return "调用本地隐私工具：" + base
 	}

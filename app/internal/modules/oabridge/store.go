@@ -27,6 +27,7 @@ import (
 	"agentlite/internal/modules/oabridge/dscore"
 	"agentlite/internal/modules/oabridge/sheetscore"
 	"agentlite/internal/modules/oabridge/slidescore"
+	"agentlite/internal/modules/oabridge/canvascore"
 	"agentlite/internal/modules/oabridge/wbcore"
 	"github.com/google/uuid"
 )
@@ -38,6 +39,7 @@ const (
 	TypeSlides       = "slides"
 	TypeSheets       = "sheets"
 	TypeWhiteboard   = "whiteboard"
+	TypeCanvas       = "canvas"
 	TypeVerify       = "verify"
 
 	SHAHeader  = "x-open-artifacts-sha256"
@@ -54,6 +56,7 @@ var validStudioTypes = map[string]bool{
 	TypeSlides:       true,
 	TypeSheets:       true,
 	TypeWhiteboard:   true,
+	TypeCanvas:       true,
 	TypeVerify:       true,
 }
 
@@ -73,6 +76,8 @@ func StudioTypeTitle(t string) string {
 		return "Sheets 公式工作簿"
 	case TypeWhiteboard:
 		return "Whiteboard 无限白板"
+	case TypeCanvas:
+		return "Velvet 自由画布 (Canvas)"
 	case TypeVerify:
 		return "Verify 设计与实现验收"
 	default:
@@ -102,6 +107,8 @@ func ScaffoldArtifact(absRoot, artType, title string) error {
 		return sheetscore.Scaffold(absRoot, title)
 	case TypeWhiteboard:
 		return wbcore.Scaffold(absRoot, title)
+	case TypeCanvas:
+		return canvascore.Scaffold(absRoot, title)
 	case TypeDesign:
 		return designcore.Scaffold(absRoot, title)
 	case TypeSlides:
@@ -215,6 +222,7 @@ func DetectType(root string) string {
 		{TypeVerify, filepath.Join("project", "verify.json")},
 		{TypeSheets, filepath.Join("sheet", "sheet.json")},
 		{TypeWhiteboard, filepath.Join("db", "board", "meta.json")},
+		{TypeCanvas, filepath.Join("db", "canvas", "meta.json")},
 	}
 	for _, c := range checks {
 		if st, err := os.Stat(filepath.Join(root, c.marker)); err == nil && !st.IsDir() {
@@ -243,6 +251,8 @@ func ReadIndexTitle(root, artType string) string {
 		marker = filepath.Join(root, "sheet", "sheet.json")
 	case TypeWhiteboard:
 		marker = filepath.Join(root, "db", "board", "meta.json")
+	case TypeCanvas:
+		marker = filepath.Join(root, "db", "canvas", "meta.json")
 	}
 	if marker != "" {
 		if raw, err := os.ReadFile(marker); err == nil {
@@ -377,6 +387,8 @@ func folderMarkerMtime(root, typ string) time.Time {
 		return latest
 	case TypeWhiteboard:
 		p = filepath.Join(root, "db", "board", "meta.json")
+	case TypeCanvas:
+		p = filepath.Join(root, "db", "canvas", "meta.json")
 	}
 	if st, err := os.Stat(p); err == nil {
 		return st.ModTime()
@@ -796,17 +808,51 @@ type DbWriteOp struct {
 }
 
 type DbStore struct {
-	mu    sync.Mutex
-	proj  *ProjectStore
-	epoch string
-	seq   int64
+	mu          sync.Mutex
+	proj        *ProjectStore
+	epoch       string
+	seq         int64
+	rawElements bool
+	metaPath    string
 }
 
 func NewDbStore(proj *ProjectStore) *DbStore {
 	return &DbStore{
-		proj:  proj,
-		epoch: uuid.NewString(),
+		proj:     proj,
+		epoch:    uuid.NewString(),
+		metaPath: "board/meta",
 	}
+}
+
+func NewCanvasDbStore(proj *ProjectStore) *DbStore {
+	return &DbStore{
+		proj:        proj,
+		epoch:       uuid.NewString(),
+		rawElements: true,
+		metaPath:    "canvas/meta",
+	}
+}
+
+func (d *DbStore) normalizeElementDoc(docPath string, doc map[string]any) map[string]any {
+	if doc == nil {
+		return nil
+	}
+	if d.rawElements {
+		if strings.HasPrefix(docPath, "elements/") {
+			out := maps.Clone(doc)
+			out["id"] = strings.TrimPrefix(docPath, "elements/")
+			return out
+		}
+		return doc
+	}
+	return normalizeWhiteboardElementDoc(docPath, doc)
+}
+
+func (d *DbStore) metaDocPath() string {
+	if d.metaPath != "" {
+		return d.metaPath
+	}
+	return "board/meta"
 }
 
 func (d *DbStore) Order() (string, int64) {
@@ -1140,7 +1186,7 @@ func (d *DbStore) readDocUnlocked(docPath string) (map[string]any, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, nil
 	}
-	return normalizeWhiteboardElementDoc(normPath, doc), nil
+	return d.normalizeElementDoc(normPath, doc), nil
 }
 
 func (d *DbStore) Get(docPath string) (map[string]any, error) {
@@ -1182,7 +1228,7 @@ func (d *DbStore) List(collection string) (string, int64, []DbDocument, error) {
 		docPath := prefix + "/" + id
 		docs = append(docs, DbDocument{
 			Path: docPath,
-			Data: normalizeWhiteboardElementDoc(docPath, obj),
+			Data: d.normalizeElementDoc(docPath, obj),
 		})
 	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
@@ -1211,7 +1257,7 @@ func (d *DbStore) ReadAllText() map[string]string {
 			if strings.HasPrefix(docKey, "elements/") {
 				var obj map[string]any
 				if json.Unmarshal(raw, &obj) == nil && obj != nil {
-					if nb, merr := json.Marshal(normalizeWhiteboardElementDoc(docKey, obj)); merr == nil {
+					if nb, merr := json.Marshal(d.normalizeElementDoc(docKey, obj)); merr == nil {
 						out[docKey] = string(nb)
 						return nil
 					}
@@ -1279,13 +1325,13 @@ func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes ma
 			if w.Data == nil {
 				return "", 0, nil, nil, newHTTPError(400, "invalid", fmt.Sprintf("set %s: data is a JSON object.", normPath), nil)
 			}
-			staged[normPath] = normalizeWhiteboardElementDoc(normPath, maps.Clone(w.Data))
+			staged[normPath] = d.normalizeElementDoc(normPath, maps.Clone(w.Data))
 			stagedSet[normPath] = true
 		case "update":
 			if w.Patch == nil {
 				return "", 0, nil, nil, newHTTPError(400, "invalid", fmt.Sprintf("update %s: patch is a JSON object.", normPath), nil)
 			}
-			staged[normPath] = normalizeWhiteboardElementDoc(normPath, applyMergePatch(have, w.Patch))
+			staged[normPath] = d.normalizeElementDoc(normPath, applyMergePatch(have, w.Patch))
 			stagedSet[normPath] = true
 		default:
 			return "", 0, nil, nil, newHTTPError(400, "invalid", fmt.Sprintf("Unknown op %q.", w.Op), nil)
@@ -1295,10 +1341,11 @@ func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes ma
 		return "", 0, nil, nil, newHTTPError(409, "conflict", "Documents changed since they were read.", map[string]any{"paths": conflicts})
 	}
 
-	// Auto-sync `board/meta.order` when `elements/<id>` documents are added or deleted
-	// in a batch that did not explicitly write `board/meta`.
-	if !stagedSet["board/meta"] {
-		if metaDoc, merr := d.readDocUnlocked("board/meta"); merr == nil && metaDoc != nil {
+	// Auto-sync `<board|canvas>/meta.order` when `elements/<id>` documents are added or deleted
+	// in a batch that did not explicitly write `<board|canvas>/meta`.
+	metaKey := d.metaDocPath()
+	if !stagedSet[metaKey] {
+		if metaDoc, merr := d.readDocUnlocked(metaKey); merr == nil && metaDoc != nil {
 			var orderList []string
 			orderValid := false
 			if rawOrder, exists := metaDoc["order"]; !exists || rawOrder == nil {
@@ -1356,8 +1403,8 @@ func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes ma
 					}
 					clonedMeta := maps.Clone(metaDoc)
 					clonedMeta["order"] = nextOrder
-					staged["board/meta"] = clonedMeta
-					stagedSet["board/meta"] = true
+					staged[metaKey] = clonedMeta
+					stagedSet[metaKey] = true
 				}
 			}
 		}

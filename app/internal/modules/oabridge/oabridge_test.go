@@ -56,7 +56,7 @@ func TestAllSixStudioTypesAndPureGoEngines(t *testing.T) {
 
 	// 1. Test opening & checking all 6 studio types + serving their HTML entry pages.
 	lbHandler := srv.LoopbackHandler(8787)
-	for _, typ := range []string{TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeVerify} {
+	for _, typ := range []string{TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeCanvas, TypeVerify} {
 		dir := filepath.Join(tmp, "ws", typ+"-demo")
 		res, err := srv.Open(OpenRequest{
 			Root:      dir,
@@ -94,10 +94,10 @@ func TestAllSixStudioTypesAndPureGoEngines(t *testing.T) {
 		}
 	}
 
-	// Verify ScanWorkspaceArtifacts finds all 6 folders!
+	// Verify ScanWorkspaceArtifacts finds all 7 folders!
 	found := ScanWorkspaceArtifacts(filepath.Join(tmp, "ws"))
-	if len(found) != 6 {
-		t.Fatalf("ScanWorkspaceArtifacts found %d artifacts, want 6", len(found))
+	if len(found) != 7 {
+		t.Fatalf("ScanWorkspaceArtifacts found %d artifacts, want 7", len(found))
 	}
 
 	// 2. Test Design System tokens.json -> tokens.css generation + installation into Design!
@@ -520,7 +520,7 @@ func TestHostSkinThemeBridgeInjection(t *testing.T) {
 	}
 
 	lbHandler := srv.LoopbackHandler(8788)
-	for _, typ := range []string{TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeVerify} {
+	for _, typ := range []string{TypeDesign, TypeDesignSystem, TypeSlides, TypeSheets, TypeWhiteboard, TypeCanvas, TypeVerify} {
 		res, err := srv.Open(OpenRequest{
 			Root:   filepath.Join(tmp, typ+"-skin"),
 			Type:   typ,

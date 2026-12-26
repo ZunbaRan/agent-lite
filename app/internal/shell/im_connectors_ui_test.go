@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,18 +81,21 @@ func TestExtensionsIMTelegramAndFeishuFlows(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1280)
 	settle(ct)
 
-	// 1. Open Extensions -> IM tab and verify DS-Bot-style platform cards
+	// 1. The old Extensions → IM entry opens 设置 → 消息渠道 with its platform tabs
 	e.s.openExtensionsTab("im")
 	settle(ct)
 	txt := collectText(ct)
-	if !strings.Contains(txt, "选择平台") || !strings.Contains(txt, "Telegram") || !strings.Contains(txt, "飞书 / Lark") {
-		t.Fatalf("IM tab missing platform cards; got: %s", txt)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "channels" {
+		t.Fatalf("im should open settings/channels, got %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	if strings.Contains(txt, "选择平台") || !strings.Contains(txt, "Telegram") || !strings.Contains(txt, "飞书 / Lark") {
+		t.Fatalf("消息渠道 should show the platform tabs with no picker step; got: %s", txt)
 	}
 
-	// 2. Click Telegram platform card -> opens focused secondary config page
+	// 2. The Telegram tab shows its page in place: no second-level page, no back button
 	mustClick(t, ct, "Telegram")
-	if !strings.Contains(collectText(ct), "返回 IM 平台") {
-		t.Fatalf("expected Telegram secondary config page with back button")
+	if got := collectText(ct); !strings.Contains(got, "Telegram 机器人") || strings.Contains(got, "返回 IM 平台") {
+		t.Fatalf("expected the Telegram page under the strip, without a back button; got: %s", got)
 	}
 
 	st := extUI(e.s)
@@ -123,10 +127,16 @@ func TestExtensionsIMTelegramAndFeishuFlows(t *testing.T) {
 		t.Fatalf("Telegram settings not persisted properly: %+v", saved.Telegram)
 	}
 
-	// Navigate back -> verify "已连接" pill shows up
-	mustClick(t, ct, "← 返回 IM 平台")
-	if !strings.Contains(collectText(ct), "已连接") {
-		t.Fatalf("expected 已连接 status after saving Telegram")
+	// Saved, the bridge starts polling. This server answers getMe only, so
+	// the page reports the live trouble and the tab carries no green dot:
+	// the dot means "connected now", not "configured".
+	waitForUIResult(t, ct, func() bool {
+		e.s.invalidate()
+		settle(ct)
+		return strings.Contains(collectText(ct), "连接异常")
+	}, "the live connection state on the Telegram page")
+	if _, dot := ct.Find("Telegram 已连接"); dot {
+		t.Fatal("a channel that cannot poll must not carry the connected dot")
 	}
 
 	// 3. Click Feishu / Lark card -> switch to Lark domain, test live tenant_access_token, save
@@ -151,6 +161,160 @@ func TestExtensionsIMTelegramAndFeishuFlows(t *testing.T) {
 	saved = e.s.settings.get()
 	if !saved.Feishu.Enabled || saved.Feishu.Domain != "lark" || saved.Feishu.AppID != "cli_lark_app" || saved.Feishu.DefaultChatID != "oc_chat_88" {
 		t.Fatalf("Feishu settings not persisted properly: %+v", saved.Feishu)
+	}
+}
+
+// Every platform's page saves what is typed, shows it again when reopened,
+// never shows a secret, and forgets everything on disconnect.
+func TestEveryChannelPageSavesAndDisconnects(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	dead := httptest.NewServer(http.NotFoundHandler())
+	defer dead.Close()
+	const secret = "TOPSECRETVALUE"
+	for _, c := range []struct {
+		platform, card, enable string
+		more                   []string // other switches and pills to click
+		drafts                 map[string]string
+		want                   func(x Settings) bool
+		gone                   func(x Settings) bool
+	}{
+		{
+			platform: imbridge.PlatformTelegram, card: "Telegram", enable: "启用 Telegram", more: []string{"流式草稿", "连接时删除已有 Webhook"},
+			drafts: map[string]string{"ext:tg:token": secret, "ext:tg:users": "11，12", "ext:tg:chats": "-5", "ext:tg:base": dead.URL},
+			want: func(x Settings) bool {
+				c := x.Telegram
+				return c.Enabled && c.BotToken == secret && slices.Equal(c.AllowedUserIDs, []string{"11", "12"}) && slices.Equal(c.AllowedChatIDs, []string{"-5"}) &&
+					c.StreamingDrafts != nil && !*c.StreamingDrafts && c.DeleteWebhook
+			},
+			gone: func(x Settings) bool { return !x.Telegram.Enabled && x.Telegram.BotToken == "" },
+		},
+		{
+			platform: imbridge.PlatformFeishu, card: "飞书 / Lark", enable: "启用飞书桥接", more: []string{"事件回调 Webhook", "流式卡片"},
+			drafts: map[string]string{"ext:fs:appid": "cli_1", "ext:fs:secret": secret, "ext:fs:openids": "ou_1", "ext:fs:vtok": "vt", "ext:fs:listen": "127.0.0.1:0", "ext:fs:apibase": dead.URL},
+			want: func(x Settings) bool {
+				c := x.Feishu
+				return c.Enabled && c.AppSecret == secret && c.TransportMode == "webhook" && slices.Equal(c.AllowedOpenIDs, []string{"ou_1"}) &&
+					c.StreamingCards != nil && !*c.StreamingCards
+			},
+			gone: func(x Settings) bool { return !x.Feishu.Enabled && x.Feishu.AppSecret == "" },
+		},
+		{
+			platform: imbridge.PlatformDingTalk, card: "钉钉", enable: "启用钉钉",
+			drafts: map[string]string{"ext:dt:clientid": "ding1", "ext:dt:secret": secret, "ext:dt:users": "staff1", "ext:dt:chats": "cid1"},
+			want: func(x Settings) bool {
+				c := x.DingTalk
+				return c.Enabled && c.ClientID == "ding1" && c.ClientSecret == secret && slices.Equal(c.AllowedUserIDs, []string{"staff1"}) && slices.Equal(c.AllowedChatIDs, []string{"cid1"})
+			},
+			gone: func(x Settings) bool { return !x.DingTalk.Enabled && x.DingTalk.ClientSecret == "" },
+		},
+		{
+			platform: imbridge.PlatformDiscord, card: "Discord", enable: "启用 Discord",
+			drafts: map[string]string{"ext:dc:token": secret, "ext:dc:users": "1", "ext:dc:guilds": "2", "ext:dc:channels": "3"},
+			want: func(x Settings) bool {
+				c := x.Discord
+				return c.Enabled && c.BotToken == secret && slices.Equal(c.AllowedUserIDs, []string{"1"}) && slices.Equal(c.AllowedGuildIDs, []string{"2"}) && slices.Equal(c.AllowedChannelIDs, []string{"3"})
+			},
+			gone: func(x Settings) bool { return !x.Discord.Enabled && x.Discord.BotToken == "" },
+		},
+		{
+			platform: imbridge.PlatformEmail, card: "邮件", enable: "启用邮件渠道", more: []string{"QQ 邮箱", "自动回复"},
+			drafts: map[string]string{"ext:ml:email": "me@example.com", "ext:ml:pass": secret, "ext:ml:senders": "boss@example.com"},
+			want: func(x Settings) bool {
+				c := x.EmailChannel
+				return c.Email == "me@example.com" && c.Password == secret && c.IMAPHost == "imap.qq.com" && c.IMAPPort == 993 && c.SMTPPort == 465 &&
+					c.AutoReply && slices.Equal(c.AllowedSenders, []string{"boss@example.com"}) && x.Email.Password == ""
+			},
+			gone: func(x Settings) bool { return !x.EmailChannel.Enabled && x.EmailChannel.Password == "" },
+		},
+	} {
+		t.Run(c.platform, func(t *testing.T) {
+			e, _ := newConsoleViewsTestEnv(t)
+			defer e.s.closeChannels()
+			// Where the page has no field for a server, the settings name one
+			// that answers nothing; saving must keep it.
+			e.s.settings.update(func(x *Settings) {
+				x.DingTalk.APIBase = dead.URL
+				x.Discord.APIBase, x.Discord.GatewayURL = dead.URL, "ws"+strings.TrimPrefix(dead.URL, "http")
+			})
+			ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 2400)
+			e.s.openExtensionsTab("im")
+			settle(ct)
+			mustClick(t, ct, c.card)
+			if c.platform != imbridge.PlatformEmail { // its test server cannot be named here, so it stays off
+				mustClick(t, ct, c.enable)
+				mustClick(t, ct, "保存")
+				if x := e.s.settings.get(); c.want(x) || channelConnected(x, c.platform) {
+					t.Fatal("saved as on without credentials")
+				}
+			}
+			for _, l := range c.more {
+				mustClick(t, ct, l)
+			}
+			st := extUI(e.s)
+			for key, v := range c.drafts {
+				e.s.setStr(key, st.channelForm(c.platform).field(key).ptr, v)
+			}
+			settle(ct)
+
+			st.testChannelFn = func(_ context.Context, platform string, x Settings) (string, error) {
+				if platform != c.platform {
+					t.Errorf("tested %s", platform)
+				}
+				return "reached", nil
+			}
+			mustClick(t, ct, "测试连接")
+			waitForUIResult(t, ct, func() bool { return strings.Contains(collectText(ct), "reached") }, "the test result")
+
+			mustClick(t, ct, "保存")
+			x := e.s.settings.get()
+			if !c.want(x) || x.DingTalk.APIBase != dead.URL || x.Discord.APIBase != dead.URL {
+				t.Fatalf("not saved: %+v", channelsConfigOf(x))
+			}
+			// Leave for another platform's tab and come back.
+			other := "钉钉"
+			if c.card == other {
+				other = "Discord"
+			}
+			mustClick(t, ct, other)
+			if strings.Contains(collectText(ct), c.enable) {
+				t.Fatalf("%s is still on screen under the %s tab", c.card, other)
+			}
+			mustClick(t, ct, c.card)
+			for key, v := range c.drafts {
+				if got := *st.channelForm(c.platform).field(key).ptr; got != strings.ReplaceAll(v, "，", ", ") {
+					t.Fatalf("%s reopened as %q", key, got)
+				}
+			}
+			if strings.Contains(collectText(ct), secret) {
+				t.Fatal("a secret is on screen")
+			}
+			mustClick(t, ct, "断开连接")
+			if x = e.s.settings.get(); !c.gone(x) {
+				t.Fatalf("not forgotten: %+v", channelsConfigOf(x))
+			}
+			if _, on := e.s.channelStatus(c.platform); on {
+				t.Fatal("still running")
+			}
+		})
+	}
+}
+
+func TestEmailChannelNeedsAllowedSenders(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, _ := newConsoleViewsTestEnv(t)
+	defer e.s.closeChannels()
+	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 2400)
+	e.s.openExtensionsTab("im")
+	settle(ct)
+	mustClick(t, ct, "邮件")
+	st := extUI(e.s)
+	e.s.setStr("ext:ml:email", &st.mlEmail, "me@example.com")
+	e.s.setStr("ext:ml:pass", &st.mlPassword, "x")
+	mustClick(t, ct, "Gmail")
+	mustClick(t, ct, "启用邮件渠道")
+	mustClick(t, ct, "保存")
+	if e.s.settings.get().EmailChannel.Enabled || st.mlError == "" {
+		t.Fatalf("turned on for everybody: %+v", e.s.settings.get().EmailChannel)
 	}
 }
 
@@ -180,16 +344,20 @@ func TestExtensionsConnectorsGitHubEmailAndMCPTools(t *testing.T) {
 	ct := ui.NewTester(e.s.ConsoleView, consoleDefaultW, 1280)
 	settle(ct)
 
-	// 1. Open Extensions -> Connectors tab and verify prominent "推荐" section with GitHub & 邮箱
+	// 1. The old Extensions → Connectors entry opens 设置 → 连接器, which lists GitHub & 邮箱工具
 	e.s.openExtensionsTab("connectors")
+	ct.Resize(consoleDefaultW, 3200)
 	settle(ct)
 	txt := collectText(ct)
-	if !strings.Contains(txt, "推荐") || !strings.Contains(txt, "GitHub") || !strings.Contains(txt, "邮箱") {
-		t.Fatalf("Connectors tab missing Recommended GitHub/Email cards; got: %s", txt)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "connectors" {
+		t.Fatalf("connectors should open settings/connectors, got %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	if !strings.Contains(txt, "GitHub") || !strings.Contains(txt, "邮箱工具") {
+		t.Fatalf("连接器 missing the GitHub / 邮箱工具 rows; got: %s", txt)
 	}
 
-	// 2. Configure GitHub via focused secondary page
-	mustClick(t, ct, "GitHub")
+	// 2. Configure GitHub in place: its row opens the credentials form
+	mustClick(t, ct, "GitHub / GitHub Enterprise")
 	st := extUI(e.s)
 	if !st.ghReadOnly {
 		t.Fatalf("expected GitHub ReadOnly to default to true")
@@ -212,9 +380,17 @@ func TestExtensionsConnectorsGitHubEmailAndMCPTools(t *testing.T) {
 		t.Fatalf("GitHub settings not persisted: %+v", saved.GitHub)
 	}
 
-	// 3. Return to Connectors and open 邮箱 secondary config page
-	mustClick(t, ct, "← 返回连接器")
-	mustClick(t, ct, "邮箱")
+	// Saved and on: the row sits under 已连接 now.
+	if _, ok := ct.Find("已连接"); !ok {
+		t.Fatalf("a saved GitHub connector should be listed under 已连接; got: %s", collectText(ct))
+	}
+
+	// 3. Open the 邮箱工具 row; it replaces the open GitHub form, and points
+	// at 消息渠道 for the email chat channel
+	mustClick(t, ct, "邮箱工具")
+	if got := collectText(ct); !strings.Contains(got, "邮件对话渠道请前往 消息渠道") || strings.Contains(got, "启用 GitHub") {
+		t.Fatalf("expected the 邮箱工具 form alone, with its cross-link; got: %s", got)
+	}
 
 	// Test DS-Bot preset pills auto-fill IMAP/SMTP hosts & ports
 	mustClick(t, ct, "QQ 邮箱")

@@ -185,7 +185,7 @@ type Proposal struct {
 	ID        string    `json:"id"` // "prop-<id>", assigned by the server
 	ProjectID string    `json:"project_id"`
 	Author    Member    `json:"author"`
-	Op        string    `json:"op"`                 // "append_note" | "update_overview" | "write_subpage" | "add_source" | "set_rules" | "wiki_write"
+	Op        string    `json:"op"`                 // "append_note" | "update_overview" | "write_subpage" | "add_source" | "set_rules" | "wiki_write" | "write_file"
 	Path      string    `json:"path,omitempty"`     // target file, relative to the project
 	Content   string    `json:"content"`            // the full new content
 	Encoding  string    `json:"encoding,omitempty"` // "base64" for a source that is not UTF-8 text
@@ -211,6 +211,9 @@ type ConflictError struct {
 	CurrentHash string
 	CurrentBy   string // @handle
 	CurrentAt   time.Time
+	// ProposalID names the proposal the refused content was kept as, when the
+	// server tried to merge it and both sides had changed the same lines.
+	ProposalID string
 }
 
 func (e *ConflictError) Error() string {
@@ -230,6 +233,9 @@ func (e *ConflictError) Error() string {
 		fmt.Fprintf(&sb, "; current hash %s", e.CurrentHash)
 	} else {
 		sb.WriteString("; it does not exist now")
+	}
+	if e.ProposalID != "" {
+		fmt.Fprintf(&sb, "; both versions changed the same lines, so yours was kept as proposal %s for review", e.ProposalID)
 	}
 	return sb.String()
 }

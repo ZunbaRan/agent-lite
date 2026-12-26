@@ -38,7 +38,62 @@ func evTone(e *traceEvent) theme.Tone {
 	return theme.Tone{Fill: theme.Lilac, On: theme.Ink}
 }
 
-var evTypeLabel = map[traceKind]string{evHook: "HOOK", evThink: "THINK", evTool: "TOOL CALL", evText: "REPLY", evSettle: "DONE"}
+// evTypeLabel are the quiet phase headers of the trace: what the agent
+// is doing, in lower case and one colour (tracePhase picks the tool's).
+var evTypeLabel = map[traceKind]string{evHook: "hook", evThink: "thinking", evTool: "running", evText: "replying", evSettle: "done"}
+
+// tracePhase is a step's phase header: thinking, exploring (it reads or
+// searches), making (it writes or edits) or running (anything else it
+// runs). Hooks, the reply and the end keep their own word.
+func tracePhase(e *traceEvent) string {
+	if e.kind != evTool {
+		if e.kind == evSettle && e.status == stErr {
+			return "stopped"
+		}
+		return evTypeLabel[e.kind]
+	}
+	t := normalizedToolName(e.name)
+	switch {
+	case t == "read" || t == "web_search" || t == "memory" || t == "grep" || t == "glob" || t == "ls" ||
+		strings.Contains(t, "search") || strings.Contains(t, "find") || strings.Contains(t, "query") ||
+		strings.Contains(t, "lookup") || strings.HasSuffix(t, "_list") || strings.HasSuffix(t, "_get") ||
+		strings.HasSuffix(t, "_history") || strings.HasSuffix(t, "_status") || strings.HasPrefix(t, "read_"):
+		return "exploring"
+	case t == "edit" || t == "write" || t == "show_card" || t == "show_chips" ||
+		strings.HasSuffix(t, "_add") || strings.HasSuffix(t, "_create") || strings.HasSuffix(t, "_update") ||
+		strings.HasSuffix(t, "_set") || strings.HasSuffix(t, "_save") || strings.HasPrefix(t, "write_"):
+		return "making"
+	}
+	return "running"
+}
+
+// traceDotColor is a step's dot on the line: one quiet ink for every
+// phase, and a hue only for an error.
+func traceDotColor(e *traceEvent) style.Color {
+	if e.status == stErr {
+		return theme.TomatoD
+	}
+	return theme.Ink3
+}
+
+// breatheDraw breathes a live dot by its shadow's spread, on the shared
+// 30fps grid, and holds still (asks for no frames) while the app is in
+// the background: the dot's own box never changes size.
+func (s *Shell) breatheDraw(dot ui.Element, size float32, col style.Color) {
+	if s.panel == nil {
+		return
+	}
+	dot.Draw(func(p *ui.Painter, r ui.Rect) {
+		if p.ReduceMotion() {
+			return
+		}
+		t := float32(theme.MotionRan(p.Now())%theme.BreathePeriod) / float32(theme.BreathePeriod)
+		k, alpha := theme.BreatheAt(t)
+		p.Shadow(r, min(r.W, r.H)/2, 0, 0, 0, max(2, size*0.6)*k, col.Alpha(alpha))
+		s.requestLoopTick(p)
+	})
+	theme.RepaintOnMotionChange(dot)
+}
 
 var builtinToolInfo = []struct{ name, desc string }{
 	{"bash", "Run local shell commands in the workspace (non-interactive bash)."},
@@ -69,7 +124,7 @@ func navb(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 			style.Cursor(style.CursorPointer),
 			style.Hover(style.Background(theme.SecContainer)),
 			style.Pressed(style.Scale(0.92)),
-			ui.Animate(&ui.Transition{Pose: true, Colors: true, Animation: snap}),
+			snapMotion(),
 		)
 	}
 	b := ui.Box().Key(key).Group().Style(st).Label(label).Tooltip(label).Role(ui.RoleButton).Disabled(disabled)
@@ -82,20 +137,15 @@ func navb(key, label string, icon *ui.SVG, disabled bool) ui.Element {
 	})
 }
 
-// liveDot is the prototype's pulsing "LIVE".
-func liveDot(color style.Color) {
+// liveDot marks a turn still running: a quiet ink dot breathing by its
+// shadow (no scale, no hue) and the word.
+func (s *Shell) liveDot() {
 	ui.Row().Key("live").Style(style.Gap(5), style.Align(style.Center)).Children(func() {
-		k := ui.Loop(time.Second, ui.Bounce(ui.EaseInOut))
-		ui.Box().Key("dot").Style(
-			style.Width(7), style.Height(7), style.Radius(3.5), style.Background(color),
-			style.Origin(0.5, 0.5),
-			ui.LivePose(func() style.Transform {
-				v := 1 - 0.5*k.Get()
-				return style.Transform{Scale: v}
-			}),
-			ui.LiveOpacity(func() float32 { return 1 - 0.5*k.Get() }),
+		dot := ui.Box().Key("dot").Style(
+			style.Width(7), style.Height(7), style.Radius(3.5), style.Background(theme.Ink2), style.NoShrink(true),
 		)
-		ui.Text("LIVE").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.TomatoD))
+		s.breatheDraw(dot, 7, theme.Ink2)
+		ui.Text("live").Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
 	})
 }
 
@@ -131,7 +181,7 @@ func (f *fragment) traceView() {
 			ui.Text("“"+oneLine(t.prompt, 80)+"”").Style(style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true))
 		})
 		if !t.done {
-			liveDot(theme.Tomato)
+			s.liveDot()
 		} else {
 			ui.Text(fmtDur(t.total)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
 		}
@@ -186,7 +236,6 @@ func (f *fragment) traceView() {
 // evRow is one step: a dot on the line, its type, its name, how long.
 func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 	s := f.s
-	tone := evTone(e)
 	sel := s.trace.detail.turn == t.id && s.trace.detail.ev == e.id && s.frags.byID("builtin:detail") != nil
 	rowSt := style.Of(
 		style.Gap(8), style.Padding(7, 8, 7, 4), style.Margin(0, -4), style.Radius(12),
@@ -198,7 +247,7 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 		rowSt = style.Of(rowSt, style.Hover(style.Background(theme.SurfaceLow), style.X(2)))
 	}
 	r := ui.Row().Key(e.id).Style(rowSt).Label(e.name).Role(ui.RoleButton)
-	s.enter(r, fmt.Sprint("f:", f.inst, ":ev:", e.id), poseEvIn, style.Transform{}, curve(curveSpring, 600))
+	s.enter(r, fmt.Sprint("f:", f.inst, ":ev:", e.id), poseEvIn, style.Transform{}, curve(curveCalm, 340))
 	r.Children(func() {
 		// the line and the dot
 		ui.Box().Key("rail").Style(style.Width(22), style.AlignSelf(style.Stretch)).Children(func() {
@@ -216,10 +265,7 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 			ui.Box().Key("line").Style(lineSt)
 			// A dot on the line, with a paper ring that cuts the line.
 			// Positioned absolutely after line so it always paints on top.
-			dotBg := tone.Fill
-			if e.status == stErr && e.kind != evSettle {
-				dotBg = theme.TomatoD
-			}
+			dotBg := traceDotColor(e)
 			dotSt := style.Of(
 				style.Position(style.Absolute), style.Left(4), style.Top(2),
 				style.Width(14), style.Height(14), style.Radius(7),
@@ -229,23 +275,20 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 			if e.kind == evHook {
 				dotSt = style.Of(dotSt, style.Left(5.5), style.Top(4), style.Width(11), style.Height(11), style.Radius(2), style.Rotate(45))
 			}
-			switch e.status {
-			case stRun:
-				runLoop := ui.Loop(900*time.Millisecond, ui.Bounce(ui.EaseInOut))
-				dotSt = style.Of(dotSt, ui.LiveOpacity(func() float32 {
-					return 0.45 + 0.55*runLoop.Get()
-				}))
-			case stWait:
-				dotSt = style.Of(dotSt, style.Background(theme.SurfaceLowest), style.BorderWidth(2.5), style.BorderColor(tone.Fill))
+			if e.status == stWait {
+				dotSt = style.Of(dotSt, style.Background(theme.SurfaceLowest), style.BorderWidth(2.5), style.BorderColor(dotBg))
 			}
-			ui.Box().Key("dot").Style(dotSt)
+			dot := ui.Box().Key("dot").Style(dotSt)
+			if e.status == stRun {
+				s.breatheDraw(dot, 10, dotBg)
+			}
 		})
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-			typ := evTypeLabel[e.kind]
-			if e.kind == evSettle && e.status == stErr {
-				typ = "STOPPED"
+			phaseCol := theme.Ink3
+			if e.status == stErr {
+				phaseCol = theme.TomatoD
 			}
-			ui.Text(typ).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.LetterSpacing(0.76), style.TextColor(theme.Ink3))
+			ui.Text(tracePhase(e)).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(phaseCol))
 			name := e.name
 			if e.kind == evTool {
 				name += "()"
@@ -259,13 +302,15 @@ func (f *fragment) evRow(t *traceTurn, e *traceEvent, first, last bool) {
 		col := theme.Ink3
 		switch e.status {
 		case stRun:
-			dur, col = "running", theme.TomatoD
+			dur, col = "running", theme.Ink2
 		case stWait:
-			dur, col = "waiting", theme.TomatoD
+			dur, col = "waiting", theme.Ink2
+		case stErr:
+			col = theme.TomatoD
 		}
-		durSt := style.Of(style.Font(mono), style.FontSize(10.5), style.TextColor(col), style.Padding(12, 0, 0, 0))
+		durSt := style.Of(style.Font(mono), style.FontSize(11), style.FontFeatures("tnum"), style.TextColor(col), style.Padding(12, 0, 0, 0))
 		if e.status == stRun || e.status == stWait {
-			durSt = style.Of(durSt, style.FontWeight(600))
+			durSt = style.Of(durSt, style.FontWeight(500))
 		}
 		ui.Text(dur).Style(durSt)
 	}).OnClick(func() {

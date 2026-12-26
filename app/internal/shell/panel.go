@@ -127,7 +127,7 @@ func (s *Shell) panelPendingNextSugs() bool {
 func (s *Shell) armNextSugsHold() {
 	s.ps.turnDoneGen++
 	gen := s.ps.turnDoneGen
-	if !s.isWorkbenchSessionActive() && s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
+	if s.suggester != nil && s.settings.get().smartSuggestEnabled() && !s.needsSetup() && len(s.chat.msgs) > 0 {
 		s.ps.turnDoneAt = time.Now()
 		if s.panel != nil {
 			// Fallback wake: if async SuggestNext fails or exceeds the hold window
@@ -141,6 +141,7 @@ func (s *Shell) armNextSugsHold() {
 						return
 					}
 					s.sug.revealSeq++
+					s.sug.revealAt = time.Now()
 					s.invalidate()
 				})
 			})

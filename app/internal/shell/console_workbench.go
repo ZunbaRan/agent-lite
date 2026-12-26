@@ -59,6 +59,7 @@ func (s *Shell) markdownOptsWithCodeBg(codeBlockBg style.Color) *markdown.Option
 			Rule:                theme.Line,
 			TableBorder:         theme.CodeBlockEdge,
 			TableHeader:         theme.SurfaceLow,
+			Mark:                highlighterMarkColor(),
 		},
 	}
 	s.configureMarkdownMedia(opts)
@@ -148,6 +149,9 @@ type wbExtState struct {
 	stickToBottom     bool
 	forceScroll       bool
 	wbWantFocus       bool
+	wbTA              *ui.TextAreaElement
+	wbTASess          string
+	wbTAGen           uint64
 
 	// 1b. Alma-style reactive worklog & step collapse/expand signals
 	wlOpenSigs        map[int]*ui.Signal[bool]
@@ -421,16 +425,21 @@ func (s *Shell) wbGitBranch(force bool) string {
 	return branch
 }
 
-// refreshWorkbenchDiff inspects real git diff in the active workspace (or falls
-// back cleanly to an empty slice when not in a git repo).
+// refreshWorkbenchDiff inspects the active workspace's git changes against
+// HEAD (the empty tree while HEAD is unborn), plus untracked files rendered as
+// added entries, or falls back cleanly to an empty slice when not in a git repo.
 func (s *Shell) refreshWorkbenchDiff() {
 	s.ensureConsoleState()
 	dir := s.wbEffectiveWorkDir(s.activeSession())
 	var out []wbDiffFile
 	if dir != "" {
-		cmd := exec.Command("git", "-C", dir, "diff", "--unified=2")
-		if raw, err := cmd.Output(); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-			out = parseUnifiedDiff(string(raw))
+		files, omitted, err := wbCollectWorkbenchDiff(dir)
+		out = files
+		if err != nil {
+			s.wbAppendLog("diff", "git diff failed: "+err.Error())
+		}
+		if omitted > 0 {
+			s.wbAppendLog("diff", fmt.Sprintf("%d more untracked files not shown (limit %d)", omitted, wbUntrackedMaxFiles))
 		}
 	}
 	s.console.wbDiffCache = out
@@ -816,7 +825,7 @@ func (s *Shell) wbRemoveWorktreeWithBackup() {
 		repoDir = rec.WorktreePath
 	}
 	mgr := s.wbWorktreeManager()
-	backupPath, err := mgr.RemoveWithBackup(repoDir, rec.WorktreePath)
+	backup, err := mgr.RemoveWithBackupResult(repoDir, rec.WorktreePath)
 	if err != nil {
 		s.wbNotify(s.tr("移除 Worktree 失败：", "Remove worktree failed: ") + err.Error())
 		s.invalidate()
@@ -828,9 +837,9 @@ func (s *Shell) wbRemoveWorktreeWithBackup() {
 	s.RestartSessionBackend(rec.ID)
 	s.wbInvalidateGitCache()
 	s.refreshWorkbenchDiff()
-	if backupPath != "" {
-		s.wbAppendLog("sync", "removed worktree with backup patch: "+backupPath)
-		s.wbNotify(s.tr("已移除 Worktree（未提交改动已自动备份补丁）", "Worktree removed (dirty diff backed up)"))
+	if backup.Ref != "" {
+		s.wbAppendLog("sync", "removed worktree; backup ref "+backup.Ref+" (commit "+backup.Commit+"), patch "+backup.PatchPath)
+		s.wbNotify(fmt.Sprintf(s.tr("已移除 Worktree（未提交改动已备份到 %s）", "Worktree removed (uncommitted changes backed up to %s)"), backup.Ref))
 	} else {
 		s.wbAppendLog("sync", "removed clean git worktree")
 		s.wbNotify(s.tr("已移除 Worktree 隔离", "Worktree isolation removed"))
@@ -3679,6 +3688,9 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 		s.consoleComposerMetaStripEnhanced()
 		s.renderComposerCommentPill()
 
+		// Amp-style curved green pointer arrow + dual-tone suggested replies after a completed assistant reply
+		s.renderWorkbenchComposerSuggestions(inSig)
+
 		// Compact T3 Composer Card with Alma single-pass orbiting glow ring when running
 		ui.Box().Key("c-wb-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
 			busySig := s.streamBusySig()
@@ -3704,7 +3716,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 			).Children(func() {
 				// Context @ Chips Strip inside top of composer card
 				if len(ext.chips) > 0 {
-					ui.Row().Key("wb-chips-strip").Style(style.MaxHeight(96), style.Overflow(style.Scroll), style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
+					ui.Row().Key("wb-chips-strip").KeepFocus().Style(style.MaxHeight(96), style.Overflow(style.Scroll), style.Gap(6), style.Wrap(true), style.Align(style.Center), style.Padding(0, 0, 2, 0)).Children(func() {
 						for _, ch := range ext.chips {
 							ch := ch
 							ui.Row().Key("wb-chip-"+ch.id).Style(
@@ -3726,6 +3738,16 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					})
 				}
 
+				var prevSelStart, prevSelEnd int
+				hasPrevSel := false
+				if ext.wbTA != nil && ext.wbTASess == activeDraftSess {
+					prevSelStart, prevSelEnd = ext.wbTA.TextSelection()
+					hasPrevSel = true
+				}
+				restoreWBFocus := s.console.wbCompFocused || (ext.wbWantFocus && s.chat.running)
+				ext.wbTAGen++
+				wbGen := ext.wbTAGen
+
 				wbTA := ui.TextArea(inSig).Lines(1, 5).Placeholder(
 					func() string {
 						if s.chat.running {
@@ -3739,6 +3761,8 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					s.stashConsoleDraft(s.consoleDraftSessionID(), v)
 					s.wbSyncPopoversForDraft(v)
 				}).OnPaste(func(text string) bool {
+					s.console.wbCompFocused = true
+					ext.wbWantFocus = true
 					return s.TryPasteComposerAttachmentWithText(text)
 				}).OnTextKey(func(k ui.TextKey) bool {
 					if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
@@ -3759,11 +3783,17 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 						return true
 					}
 					return false
-				}).Key("console-wb-ta-"+activeDraftSess).OnFocus(func(in bool) {
+				})
+				wbTA.Key("console-wb-ta-" + activeDraftSess).OnFocus(func(in bool) {
+					if !in && ext.wbTAGen != wbGen {
+						return
+					}
 					s.console.wbCompFocused = in
 					if in {
 						ext.wbWantFocus = true
 						ptyExt(s).setWantFocus(false)
+					} else if !s.chat.running {
+						ext.wbWantFocus = false
 					}
 					if focusSig != nil {
 						focusSig.Set(in)
@@ -3772,11 +3802,16 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					style.Width(style.Fill), style.MinHeight(34), style.FontSize(13.5), style.LineHeight(1.45),
 					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
 				)
+				ext.wbTA = wbTA
+				ext.wbTASess = activeDraftSess
+				if hasPrevSel {
+					wbTA.SetTextSelection(prevSelStart, prevSelEnd)
+				}
 				noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
 					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen && !s.botCreateOpen() && !s.botInspectorOpen() &&
-					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !ptyExt(s).wantsFocus()
-				if ext.wbWantFocus && s.chat.running && noModalBlocking {
-					wbTA.AutoFocus()
+					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !s.explore.open && !ptyExt(s).wantsFocus()
+				if restoreWBFocus && noModalBlocking {
+					wbTA.AutoFocus(ui.FocusOptions{PreventScroll: true})
 				}
 
 				ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Wrap(true)).Children(func() {

@@ -47,19 +47,22 @@ type suggestion struct {
 }
 
 type cachedSessionSugs struct {
-	sig   string
-	ghost string
-	items []agent.NextStep
+	sig            string
+	ghost          string
+	highlightQuote string
+	items          []agent.NextStep
 }
 
 type smartSuggestState struct {
-	// Layer 1: turn-end contextual next prompt & follow-ups
-	nextGhost   string
-	nextItems   []agent.NextStep
-	nextGen     uint64
-	nextCancel  context.CancelFunc
-	revealSeq   uint64
-	sessionSugs map[string]cachedSessionSugs
+	// Layer 1: turn-end contextual next prompt, highlight quote & follow-ups
+	nextGhost      string
+	highlightQuote string
+	nextItems      []agent.NextStep
+	nextGen        uint64
+	nextCancel     context.CancelFunc
+	revealSeq      uint64
+	revealAt       time.Time
+	sessionSugs    map[string]cachedSessionSugs
 
 	// Layer 2: debounced inline draft ghost completion
 	draftFor    string
@@ -82,11 +85,21 @@ func (s *Shell) suggestDebounce() time.Duration {
 // Clipboard history is NEVER included.
 func (s *Shell) buildSuggestContext() agent.SuggestContext {
 	var turns []string
-	// Collect up to the last 4 messages (2 turns), truncated short to keep
-	// prefill fast and cheap.
+	// Collect up to the last 4 messages (2 turns). Keep older turns compact,
+	// and preserve up to 900 runes of the latest assistant reply so SuggestNext
+	// can pinpoint a buried decision question or user-action sentence verbatim.
 	start := max(0, len(s.chat.msgs)-4)
+	lastAgentIdx := -1
+	for i := len(s.chat.msgs) - 1; i >= start; i-- {
+		m := s.chat.msgs[i]
+		if m != nil && m.role == roleAgent && !m.provisional && strings.TrimSpace(m.text) != "" {
+			lastAgentIdx = i
+			break
+		}
+	}
 	zh := s.uiChinese
-	for _, m := range s.chat.msgs[start:] {
+	for idx := start; idx < len(s.chat.msgs); idx++ {
+		m := s.chat.msgs[idx]
 		if m.role != roleUser && m.role != roleAgent {
 			continue
 		}
@@ -104,10 +117,14 @@ func (s *Shell) buildSuggestContext() agent.SuggestContext {
 			zh = true
 		}
 		prefix := "User: "
+		limit := 140
 		if m.role == roleAgent {
 			prefix = "Assistant: "
+			if idx == lastAgentIdx {
+				limit = 900
+			}
 		}
-		turns = append(turns, prefix+oneLine(txt, 140))
+		turns = append(turns, prefix+oneLine(txt, limit))
 	}
 	var openCards []string
 	for _, f := range s.frags.open {
@@ -190,6 +207,7 @@ func (s *Shell) clearSmartSuggestions(clearNext bool) {
 		}
 		s.sug.nextGen++
 		s.sug.nextGhost = ""
+		s.sug.highlightQuote = ""
 		s.sug.nextItems = nil
 	}
 }
@@ -199,32 +217,35 @@ func (s *Shell) sessionSugSignature() string {
 	return fmt.Sprintf("%d|%s|%s", len(s.chat.msgs), oneLine(uText, 80), oneLine(aText, 80))
 }
 
-// syncSessionSuggestions restores cached Layer 1 suggestions for the active
-// session if they match the current transcript tail, or triggers an async
-// contextual refresh when entering an existing multi-turn conversation.
+// syncSessionSuggestions restores cached Layer 1 suggestions & highlight quote
+// for the active session if they match the current transcript tail, or triggers
+// an async contextual refresh when entering an existing multi-turn conversation.
 func (s *Shell) syncSessionSuggestions() {
-	if s.isWorkbenchSessionActive() {
-		return
-	}
 	if len(s.chat.msgs) == 0 {
 		s.sug.nextGhost = ""
+		s.sug.highlightQuote = ""
 		s.sug.nextItems = nil
 		s.sug.revealSeq++
+		s.sug.revealAt = time.Now()
 		return
 	}
 	sessID := s.activeSessID()
 	sig := s.sessionSugSignature()
 	if s.sug.sessionSugs != nil {
-		if cached, ok := s.sug.sessionSugs[sessID]; ok && cached.sig == sig && len(cached.items) > 0 {
+		if cached, ok := s.sug.sessionSugs[sessID]; ok && cached.sig == sig && (len(cached.items) > 0 || cached.highlightQuote != "") {
 			s.sug.nextGhost = cached.ghost
+			s.sug.highlightQuote = cached.highlightQuote
 			s.sug.nextItems = slices.Clone(cached.items)
 			s.sug.revealSeq++
+			s.sug.revealAt = time.Now()
 			return
 		}
 	}
 	s.sug.nextGhost = ""
+	s.sug.highlightQuote = ""
 	s.sug.nextItems = nil
 	s.sug.revealSeq++
+	s.sug.revealAt = time.Now()
 	if !s.chat.running {
 		s.armNextSugsHold()
 		s.refreshNextSuggestions()
@@ -232,14 +253,9 @@ func (s *Shell) syncSessionSuggestions() {
 }
 
 // refreshNextSuggestions triggers Layer 1 asynchronously at the end of a turn
-// (or when opening an uncached existing conversation).
+// (or when opening an uncached existing conversation) in both Chat and Workbench.
 func (s *Shell) refreshNextSuggestions() {
 	if s.suggester == nil || !s.settings.get().smartSuggestEnabled() || s.needsSetup() || len(s.chat.msgs) == 0 {
-		return
-	}
-	// Workbench mode does not display nextGhost/nextItems; skip the background
-	// LLM call and its delayed post-turn s.invalidate() rebuild.
-	if s.IsConsoleVisible() && s.isWorkbenchSessionActive() {
 		return
 	}
 	if s.sug.nextCancel != nil {
@@ -261,22 +277,25 @@ func (s *Shell) refreshNextSuggestions() {
 			return
 		}
 		s.onMain(func() {
-			if len(res.Items) > 0 {
+			if len(res.Items) > 0 || res.HighlightQuote != "" {
 				if s.sug.sessionSugs == nil {
 					s.sug.sessionSugs = map[string]cachedSessionSugs{}
 				}
 				s.sug.sessionSugs[sessID] = cachedSessionSugs{
-					sig:   sig,
-					ghost: res.Ghost,
-					items: slices.Clone(res.Items),
+					sig:            sig,
+					ghost:          res.Ghost,
+					highlightQuote: res.HighlightQuote,
+					items:          slices.Clone(res.Items),
 				}
 			}
 			if s.sug.nextGen != gen || s.activeSessID() != sessID || s.chat.running || !s.settings.get().smartSuggestEnabled() {
 				return
 			}
 			s.sug.nextGhost = res.Ghost
+			s.sug.highlightQuote = res.HighlightQuote
 			s.sug.nextItems = res.Items
 			s.sug.revealSeq++
+			s.sug.revealAt = time.Now()
 			s.invalidate()
 		})
 	}()

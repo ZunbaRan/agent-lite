@@ -128,26 +128,37 @@ func formatSuggestContext(sctx agent.SuggestContext) string {
 	return b.String()
 }
 
-const nextPromptSystem = `You predict what the user of a macOS floating desktop assistant (Agent Lite) is most likely to ask NEXT.
+const nextPromptSystem = `You power two subtle, high-signal UI helpers for Agent Lite after an assistant reply:
+1. Context-aware next reply suggestions (with optional bold lead + muted tail and at most one recommended pick).
+2. An optional Amp-style highlighter quote ("highlight_quote") that highlights the ONE sentence in the latest assistant reply requiring the user's decision or action.
+
 Return ONLY valid JSON matching:
-{"ghost":"<1 concise next prompt>","items":[{"prompt":"<concrete prompt>","tag":"<2-4 char label>","app":"<todo|note|reminder|timer|today|agent>"}]}
+{"ghost":"<1 concise next prompt>","highlight_quote":"<exact verbatim substring from latest assistant reply, or empty string>","items":[{"prompt":"<full concrete prompt>","lead":"<bold core choice>","tail":"<optional quieter continuation>","recommended":false,"tag":"<2-4 char label>","app":"<todo|note|reminder|timer|today|agent>"}]}
 
 Rules:
 - Match the user's language (Chinese if recent conversation is Chinese or language hint is zh; otherwise English).
+- "highlight_quote":
+  * ONLY populate when the latest assistant reply genuinely asks the user to make a decision, confirm a next step, choose between options, or manually perform an action (e.g. clicking a button/authorization/testing step buried in a long reply).
+  * MUST be an EXACT verbatim substring (8 to 110 chars, single sentence or clause, no newlines) copied character-for-character from the latest assistant reply. NEVER paraphrase or invent text!
+  * Leave "" for routine informational answers, completed summaries, or casual replies with no blocking user decision/action.
+- "items": 2 to 3 distinct, concrete, actionable next replies referencing actual topics/options in context (NO generic filler like "summarize" unless genuinely relevant).
+  * When the assistant offered a choice or asked a question, make "items" the direct user replies (e.g. Option A vs Option B).
+  * Split each item cleanly into "lead" (bold core stance/action) + "tail" (optional quieter detail; lead + tail should equal prompt, or leave tail empty for short prompts).
+  * Mark AT MOST ONE item with "recommended": true, and ONLY when there is a clear recommended answer or obvious primary next step (especially when "highlight_quote" is non-empty).
 - "ghost" is a concise inline prompt (<= 22 Chinese chars or <= 55 English chars) offering a DISTINCT angle from "items" — NEVER rephrase or duplicate "items[0]"!
-- "items" has 2 to 3 distinct, concrete, actionable next prompts referencing actual topics/apps in context (NO generic filler like "summarize" unless genuinely relevant).
-- NEVER suggest repeating an action that is ALREADY listed under "Already completed in the latest turn" (e.g. if todos were just added, a reminder was just set, or a note/memory was just saved, suggest a genuine NEXT step like starting a focus timer, prioritizing, or researching the next angle — NEVER suggest adding those same todos or saving that same note again).
-- NEVER suggest switching to a theme/setting that is ALREADY active (check "Current appearance theme" — e.g. if theme is already "dark", do NOT suggest switching to dark mode).
-- Never invent private info. Keep every prompt crisp and natural. Output raw JSON only, no markdown fences.`
+- NEVER suggest repeating an action ALREADY listed under "Already completed in the latest turn".
+- NEVER suggest switching to a theme/setting ALREADY active (check "Current appearance theme").
+- Never invent private info. Output raw JSON only, no markdown fences.`
 
-// SuggestNext generates Layer 1 empty-box ghost prompt + 2-3 contextual next steps.
+// SuggestNext generates Layer 1 empty-box ghost prompt, optional highlight_quote,
+// and 2-3 contextual next steps.
 func (s *Suggester) SuggestNext(ctx context.Context, sctx agent.SuggestContext) (agent.NextSuggestions, error) {
 	lang := "English"
 	if sctx.Chinese {
 		lang = "Chinese"
 	}
-	userMsg := fmt.Sprintf("Preferred language: %s\n%s\nPredict the best next prompts as JSON.", lang, formatSuggestContext(sctx))
-	raw, err := s.call(ctx, nextPromptSystem, userMsg, 180)
+	userMsg := fmt.Sprintf("Preferred language: %s\n%s\nPredict the best next prompts and optional highlight_quote as JSON.", lang, formatSuggestContext(sctx))
+	raw, err := s.call(ctx, nextPromptSystem, userMsg, 280)
 	if err != nil {
 		return agent.NextSuggestions{}, err
 	}
@@ -169,15 +180,47 @@ func parseNextSuggestions(raw string) (agent.NextSuggestions, error) {
 		return agent.NextSuggestions{}, err
 	}
 	out.Ghost = sanitizeLine(out.Ghost, 60)
+	hq := sanitizeLine(out.HighlightQuote, 130)
+	hq = strings.Trim(hq, `"'`)
+	if len([]rune(hq)) < 5 {
+		hq = ""
+	}
+	out.HighlightQuote = hq
+
 	filtered := out.Items[:0]
 	seen := map[string]bool{}
+	hasRec := false
 	for _, it := range out.Items {
-		p := sanitizeLine(it.Prompt, 64)
+		p := sanitizeLine(it.Prompt, 72)
+		lead := sanitizeLine(it.Lead, 48)
+		tail := sanitizeLine(it.Tail, 48)
+		if p == "" && lead != "" {
+			p = strings.TrimSpace(lead + tail)
+		}
 		if p == "" || seen[strings.ToLower(p)] {
 			continue
 		}
 		seen[strings.ToLower(p)] = true
+		// Keep lead/tail strictly aligned with prompt; discard malformed splits.
+		if lead != "" {
+			if strings.HasPrefix(p, lead) {
+				tail = p[len(lead):]
+			} else {
+				lead, tail = "", ""
+			}
+		} else {
+			tail = ""
+		}
+		if it.Recommended {
+			if hasRec {
+				it.Recommended = false
+			} else {
+				hasRec = true
+			}
+		}
 		it.Prompt = p
+		it.Lead = lead
+		it.Tail = tail
 		it.Tag = sanitizeLine(it.Tag, 12)
 		it.App = strings.ToLower(strings.TrimSpace(it.App))
 		filtered = append(filtered, it)

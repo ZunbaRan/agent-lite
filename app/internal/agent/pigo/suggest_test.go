@@ -77,3 +77,31 @@ func TestParseNextSuggestions_SuppressesDuplicateGhost(t *testing.T) {
 		t.Fatalf("expected distinct ghost preserved, got %q", res2.Ghost)
 	}
 }
+
+func TestParseNextSuggestions_HighlightAndDualToneLeadTail(t *testing.T) {
+	raw := `{
+		"ghost":"顺便检查下测试覆盖率",
+		"highlight_quote":"要不要改成「有问题的才展开，通过的收起成一行」？",
+		"items":[
+			{"prompt":"保持全列，快检五项都展示，然后提交开 PR","lead":"保持全列，快检五项都展示","tail":"，然后提交开 PR","recommended":false,"tag":"保持"},
+			{"prompt":"改成只展开有问题的，通过的收起一行","lead":"改成只展开有问题的","tail":"，通过的收起一行","recommended":true,"tag":"收起"},
+			{"prompt":"再加一个全部展开开关","recommended":true,"tag":"开关"}
+		]
+	}`
+	res, err := parseNextSuggestions(raw)
+	if err != nil {
+		t.Fatalf("parseNextSuggestions: %v", err)
+	}
+	if res.HighlightQuote != "要不要改成「有问题的才展开，通过的收起成一行」？" {
+		t.Fatalf("unexpected highlight_quote: %q", res.HighlightQuote)
+	}
+	if len(res.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(res.Items))
+	}
+	if res.Items[0].Lead != "保持全列，快检五项都展示" || res.Items[0].Tail != "，然后提交开 PR" {
+		t.Fatalf("unexpected lead/tail split on item 0: %+v", res.Items[0])
+	}
+	if !res.Items[1].Recommended || res.Items[2].Recommended {
+		t.Fatalf("expected at most one recommended item (item 1 only): %+v", res.Items)
+	}
+}

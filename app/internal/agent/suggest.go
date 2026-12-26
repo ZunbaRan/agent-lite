@@ -4,16 +4,21 @@ import "context"
 
 // NextStep is one context-aware follow-up suggestion returned by Layer 1.
 type NextStep struct {
-	Prompt string `json:"prompt"`
-	Tag    string `json:"tag,omitempty"`
-	App    string `json:"app,omitempty"` // optional seed hint: todo|note|reminder|timer|today|agent|...
+	Prompt      string `json:"prompt"`
+	Lead        string `json:"lead,omitempty"`        // bold core choice (e.g. "改成只展开有问题的")
+	Tail        string `json:"tail,omitempty"`        // quieter continuation (e.g. "，通过的收起一行")
+	Recommended bool   `json:"recommended,omitempty"` // true for the single arrow-pointed top choice
+	Tag         string `json:"tag,omitempty"`
+	App         string `json:"app,omitempty"` // optional seed hint: todo|note|reminder|timer|today|agent|...
 }
 
 // NextSuggestions is the Layer 1 response shown when the input box is empty
-// (Claude Code-style ghost prompt + 2-3 context-aware next steps).
+// (Claude Code-style ghost prompt, optional Amp-style verbatim highlight quote
+// from the latest assistant reply, and 2-3 context-aware next steps).
 type NextSuggestions struct {
-	Ghost string     `json:"ghost"`
-	Items []NextStep `json:"items"`
+	Ghost          string     `json:"ghost"`
+	HighlightQuote string     `json:"highlight_quote,omitempty"`
+	Items          []NextStep `json:"items"`
 }
 
 // SuggestContext carries lightweight, privacy-safe desktop & conversation

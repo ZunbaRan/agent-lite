@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/capability"
@@ -15,12 +16,17 @@ import (
 	"agentlite/internal/theme"
 )
 
-// consoleSugItem represents one contextual suggestion chip above the Board/IM composer.
+// consoleSugItem represents one contextual suggestion chip above the Board/IM
+// or Workbench composer (Amp-style: circular send arrow, bold lead + muted tail,
+// optional recommended flag for the hand-drawn green curved pointer arrow).
 type consoleSugItem struct {
-	label  string
-	prompt string
-	fill   bool
-	chip   capability.Chip
+	label       string
+	lead        string
+	tail        string
+	prompt      string
+	fill        bool
+	recommended bool
+	chip        capability.Chip
 }
 
 // projectDisplayTitle resolves a mounted or stored project ID into its user-facing title.
@@ -39,14 +45,20 @@ func (s *Shell) projectDisplayTitle(id string) string {
 }
 
 // consoleComposerSuggestions computes up to 3 context-aware suggestions for the
-// active chat session:
+// active chat session (IM Chat or Workbench):
 //   - After conversation turns: Layer 1 async LLM contextual follow-ups first,
 //     then agent show_chips, then turn-content-derived follow-ups.
-//   - On a brand-new / empty chat: dynamically grounded in the active session's
-//     role (specialist Bot, Bot Group, mounted Project) or live workspace state
-//     (open todos, active projects, specialist bots, time of day).
+//   - On a brand-new / empty IM chat: dynamically grounded in the active
+//     session's role (specialist Bot, Bot Group, mounted Project) or live
+//     workspace state (open todos, active projects, specialist bots, time of day).
+//   - On Workbench: returns follow-ups ONLY after a completed assistant reply
+//     (keeping blank/user-only workbenches clean).
 func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
-	if s.chat.running || s.console.attachMenuOpen || s.needsSetup() || s.isWorkbenchSessionActive() {
+	if s.chat.running || s.console.attachMenuOpen || s.needsSetup() {
+		return nil
+	}
+	wb := s.isWorkbenchSessionActive()
+	if wb && s.latestCompletedAgentMsgID() == 0 {
 		return nil
 	}
 
@@ -69,6 +81,9 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 		if it.prompt == "" && it.chip.ID == "" {
 			it.prompt = lbl
 		}
+		if it.lead == "" {
+			it.lead, it.tail = splitLeadTail(it.label)
+		}
 		out = append(out, it)
 	}
 
@@ -80,7 +95,13 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 		}
 		if s.settings.get().smartSuggestEnabled() && len(s.sug.nextItems) > 0 {
 			for _, it := range s.sug.nextItems {
-				add(consoleSugItem{label: it.Prompt, prompt: it.Prompt})
+				add(consoleSugItem{
+					label:       it.Prompt,
+					lead:        it.Lead,
+					tail:        it.Tail,
+					prompt:      it.Prompt,
+					recommended: it.Recommended,
+				})
 			}
 			if len(out) > 0 {
 				return out
@@ -99,6 +120,9 @@ func (s *Shell) consoleComposerSuggestions() []consoleSugItem {
 		return out
 	}
 
+	if wb {
+		return nil
+	}
 	s.deriveEmptySessionSuggestions(add)
 	return out
 }
@@ -121,39 +145,43 @@ func (s *Shell) deriveTurnContextualSuggestions(add func(consoleSugItem)) {
 	aTrim := strings.TrimSpace(aText)
 	askedQuestion := strings.HasSuffix(aTrim, "？") || strings.HasSuffix(aTrim, "?") ||
 		strings.Contains(aTrim, "要不要") || strings.Contains(aTrim, "是否需要") || strings.Contains(aTrim, "还是")
+	hasHighlight := s.activeHighlightQuote(aText) != ""
 
 	if askedQuestion {
-		add(consoleSugItem{label: tr("按你建议的方案继续推进", "Proceed with your recommended approach")})
+		add(consoleSugItem{
+			label:       tr("按你建议的方案继续推进", "Proceed with your recommended approach"),
+			recommended: hasHighlight,
+		})
 	}
 
 	switch {
 	case containsAny(combined, "bug", "error", "panic", "crash", "报错", "异常", "失败", "卡死", "不生效", "修复"):
-		add(consoleSugItem{label: tr("定位根因并给出具体修复步骤", "Pinpoint the root cause and fix steps")})
+		add(consoleSugItem{label: tr("定位根因，给出具体修复步骤", "Pinpoint the root cause, give fix steps"), recommended: hasHighlight && !askedQuestion})
 		add(consoleSugItem{label: tr("列出还需要排查的边界情况", "List remaining edge cases to check")})
 		add(consoleSugItem{label: tr("把这个问题记入待办跟进", "Track this issue as a todo")})
 
 	case containsAny(combined, "项目", "project", "团队", "server", "同步", "synced", "快照", "提案"):
 		if len(mounts) > 0 {
 			title := oneLine(s.projectDisplayTitle(mounts[0]), 14)
-			add(consoleSugItem{label: fmt.Sprintf(tr("梳理「%s」下一步行动项", "Outline next actions for %q"), title)})
+			add(consoleSugItem{label: fmt.Sprintf(tr("梳理「%s」，列出下一步行动项", "Review %q, list next actions"), title), recommended: hasHighlight && !askedQuestion})
 		} else {
-			add(consoleSugItem{label: tr("查看当前项目的待推进事项", "Check open action items across projects")})
+			add(consoleSugItem{label: tr("查看当前项目的待推进事项", "Check open action items across projects"), recommended: hasHighlight && !askedQuestion})
 		}
 		add(consoleSugItem{label: tr("把刚才讨论的结论沉淀到笔记", "Save the key takeaways as a note")})
 		add(consoleSugItem{label: tr("拆解成可执行的待办清单", "Break this down into actionable todos")})
 
 	case containsAny(combined, "代码", "架构", "接口", "函数", "性能", "sql", "api", "diff", "refactor", "并发"):
-		add(consoleSugItem{label: tr("检查边界条件与潜在风险", "Check edge cases and potential risks")})
-		add(consoleSugItem{label: tr("整理成简明的落地步骤清单", "Turn this into a concise implementation checklist")})
+		add(consoleSugItem{label: tr("检查边界条件，补充潜在风险说明", "Check edge cases, note potential risks"), recommended: hasHighlight && !askedQuestion})
+		add(consoleSugItem{label: tr("整理成简明的落地步骤清单", "Turn this into a concise checklist")})
 		add(consoleSugItem{label: tr("给出可直接验证的测试方案", "Provide a concrete verification plan")})
 
 	case containsAny(combined, "待办", "todo", "任务", "日程", "提醒", "计划", "安排", "schedule", "remind"):
-		add(consoleSugItem{label: tr("按优先级排一下先做哪一件", "Prioritize what to tackle first")})
-		add(consoleSugItem{label: tr("开启 25 分钟专注计时推进第一项", "Start a 25-minute focus timer on item #1")})
+		add(consoleSugItem{label: tr("按优先级排序，先推进最重要的一件", "Prioritize tasks, start the top item"), recommended: hasHighlight && !askedQuestion})
+		add(consoleSugItem{label: tr("开启 25 分钟专注计时，推进第一项", "Start a 25-min timer, tackle item #1")})
 		add(consoleSugItem{label: tr("查看还有哪些未完成待办", "Show remaining open todos")})
 
 	case containsAny(combined, "方案", "报告", "文案", "邮件", "汇报", "总结", "纪要", "draft", "summary"):
-		add(consoleSugItem{label: tr("精简成可直接发出的定稿版本", "Tighten into a ready-to-send version")})
+		add(consoleSugItem{label: tr("精简成定稿，可直接发出", "Tighten into a ready-to-send draft"), recommended: hasHighlight && !askedQuestion})
 		add(consoleSugItem{label: tr("把核心行动项提取成待办", "Extract action items into todos")})
 		add(consoleSugItem{label: tr("把这份内容保存为笔记", "Save this as a note")})
 	}
@@ -164,8 +192,8 @@ func (s *Shell) deriveTurnContextualSuggestions(add func(consoleSugItem)) {
 }
 
 // deriveEmptySessionSuggestions generates live workspace-grounded starter pills
-// when a chat has 0 messages (tailored to Bot role, Group, Mounted Project, or
-// live Todos / Projects / Bots / Time of Day).
+// when an IM chat has 0 messages (tailored to Bot role, Group, Mounted Project,
+// or live Todos / Projects / Bots / Time of Day).
 func (s *Shell) deriveEmptySessionSuggestions(add func(consoleSugItem)) {
 	rec := s.activeSession()
 
@@ -292,15 +320,114 @@ func (s *Shell) activateConsoleSuggestion(it consoleSugItem) {
 	}
 }
 
-// renderConsoleComposerSuggestions renders context-aware suggestion chips above
-// the Board/IM composer with a staggered float-up entrance animation, and hides
-// them immediately as soon as the user starts typing in the input box.
+// renderSuggestionChipRow renders Amp-style dual-tone "(↑) Bold Lead + Muted Tail"
+// suggested reply pills with an optional curved hand-drawn green arrow pointing
+// straight at the recommended choice.
+func (s *Shell) renderSuggestionChipRow(prefix string, sugs []consoleSugItem) {
+	if len(sugs) == 0 {
+		return
+	}
+	seq := s.sug.revealSeq
+	revealAt := s.sug.revealAt
+
+	// Identify the single recommended pill (only when replying to an actual assistant turn).
+	recIdx := -1
+	if len(s.chat.msgs) > 0 && s.latestCompletedAgentMsgID() > 0 {
+		for i, sug := range sugs {
+			if sug.recommended && !sug.fill {
+				recIdx = i
+				break
+			}
+		}
+	}
+
+	pillSizes := make([]ui.Reader[ui.Size], len(sugs))
+
+	ui.Column().Key(fmt.Sprintf("%s-col-%d", prefix, seq)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		if recIdx >= 0 {
+			s.renderSuggestionPointerArrow(fmt.Sprintf("%s-arrow-%d", prefix, seq), recIdx, pillSizes, revealAt)
+		}
+		row := ui.Row().Key(fmt.Sprintf("%s-sugs-%d", prefix, seq)).Style(style.Gap(8), style.Wrap(true))
+		row.Children(func() {
+			arrowCol := calloutArrowColor()
+			for i, sug := range sugs {
+				sug := sug
+				borderCol := theme.Outline
+				if i == recIdx {
+					borderCol = arrowCol.Alpha(0.45)
+				}
+				chip := ui.Row().Key(fmt.Sprintf("%s-chip-%d-%d-%s", prefix, seq, i, sug.label)).Style(
+					style.Height(32), style.Padding(0, 13, 0, 7), style.Radius(999), style.Gap(7), style.Align(style.Center),
+					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(borderCol),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Pressed(style.Scale(0.97)),
+					style.Cursor(style.CursorPointer),
+				)
+				if s.panel != nil {
+					delay := time.Duration(i) * 45 * time.Millisecond
+					chip.Style(
+						style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 10, Scale: 0.96})),
+						style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: 4, Scale: 0.98})),
+						ui.Animate(&ui.Transition{
+							Opacity:      true,
+							Pose:         true,
+							Animation:    ui.Animation{Duration: 250 * time.Millisecond, Delay: delay, Ease: ui.EaseOut},
+							ExitDuration: 120 * time.Millisecond,
+							ExitEase:     curveOut,
+						}),
+					)
+				}
+				pillSizes[i] = chip.Size()
+				chip.Role(ui.RoleButton).Label(sug.label).Children(func() {
+					// Amp-style circular send arrow badge signaling instant 1-click send.
+					if !sug.fill {
+						ui.Box().Style(
+							style.Width(18), style.Height(18), style.Radius(999),
+							style.Background(theme.Ink), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.ArrowUp()).Style(style.FontSize(11), style.TextColor(theme.SurfaceLowest), style.Margin(style.AutoMargin))
+						})
+					} else {
+						ui.Box().Style(
+							style.Width(18), style.Height(18), style.Radius(999),
+							style.Background(theme.SurfaceContainer), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.CornerDownRight()).Style(style.FontSize(10.5), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
+						})
+					}
+					if sug.lead != "" && sug.tail != "" {
+						ui.Row().Style(style.Align(style.Center), style.Gap(0)).Children(func() {
+							ui.Text(sug.lead).Style(
+								style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+							)
+							ui.Text(sug.tail).Style(
+								style.FontSize(12.5), style.FontWeight(400), style.TextColor(theme.Ink3), style.SingleLine(true),
+							)
+						})
+					} else {
+						ui.Text(sug.label).Style(
+							style.FontSize(12.5), style.FontWeight(550), style.TextColor(theme.Ink),
+							style.SingleLine(true), style.Margin(style.AutoMargin, 0),
+						)
+					}
+				}).OnClick(func() {
+					s.activateConsoleSuggestion(sug)
+				})
+			}
+		})
+	})
+}
+
+// renderConsoleComposerSuggestions renders context-aware suggestion chips (plus
+// Amp-style curved green arrow on recommended picks) above the Board/IM composer
+// with a staggered float-up entrance animation, and hides them immediately as
+// soon as the user starts typing in the input box.
 //
-// Holding a calm 30px shelf prevents the chat viewport and input capsule from
+// Holding a calm 32px shelf prevents the chat viewport and input capsule from
 // jumping vertically on the first keystroke, on Send, or on TurnDone.
 func (s *Shell) renderConsoleComposerSuggestions(inSig *ui.Signal[string]) {
 	ui.Box().Key("c-chat-sugs-slot").Style(
-		style.Width(style.Fill), style.MinHeight(30), style.NoShrink(true),
+		style.Width(style.Fill), style.MinHeight(32), style.NoShrink(true),
 	).Children(func() {
 		ui.Show(func() bool {
 			_ = s.revSig().Get()
@@ -338,43 +465,52 @@ func (s *Shell) renderConsoleComposerSuggestions(inSig *ui.Signal[string]) {
 				)
 			}
 			outer.Children(func() {
-				seq := s.sug.revealSeq
-				row := ui.Row().Key(fmt.Sprintf("c-chat-sugs-%d", seq)).Style(style.Gap(8), style.Wrap(true))
-				row.Children(func() {
-					for i, sug := range sugs {
-						sug := sug
-						chip := ui.Box().Key(fmt.Sprintf("csug-%d-%d-%s", seq, i, sug.label)).Style(
-							style.Height(30), style.Padding(0, 12), style.Radius(10), style.Align(style.Center),
-							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-							style.Hover(style.Background(theme.SurfaceHigh)),
-							style.Pressed(style.Scale(0.97)),
-							style.Cursor(style.CursorPointer),
-						)
-						if s.panel != nil {
-							delay := time.Duration(i) * 45 * time.Millisecond
-							chip.Style(
-								style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 10, Scale: 0.96})),
-								style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: 4, Scale: 0.98})),
-								ui.Animate(&ui.Transition{
-									Opacity:      true,
-									Pose:         true,
-									Animation:    ui.Animation{Duration: 250 * time.Millisecond, Delay: delay, Ease: ui.EaseOut},
-									ExitDuration: 120 * time.Millisecond,
-									ExitEase:     curveOut,
-								}),
-							)
-						}
-						chip.Role(ui.RoleButton).Label(sug.label).Children(func() {
-							ui.Text(sug.label).Style(
-								style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2),
-								style.SingleLine(true), style.Margin(style.AutoMargin, 0),
-							)
-						}).OnClick(func() {
-							s.activateConsoleSuggestion(sug)
-						})
-					}
-				})
+				s.renderSuggestionChipRow("c-chat", sugs)
 			})
+		})
+	})
+}
+
+// renderWorkbenchComposerSuggestions renders the same Amp-style curved green
+// pointer arrow + dual-tone suggested replies above the Workbench composer
+// after a completed assistant reply, vanishing immediately on typing.
+func (s *Shell) renderWorkbenchComposerSuggestions(inSig *ui.Signal[string]) {
+	ui.Show(func() bool {
+		_ = s.revSig().Get()
+		_ = s.streamBusySig().Get()
+		draft := ""
+		if inSig != nil {
+			draft = inSig.Get()
+		} else {
+			draft = s.console.inputDraft
+		}
+		if s.chat.running || s.console.attachMenuOpen || s.needsSetup() {
+			return false
+		}
+		if draft != "" || s.hasPendingAttachments() {
+			return false
+		}
+		return len(s.consoleComposerSuggestions()) > 0
+	}, func() {
+		sugs := s.consoleComposerSuggestions()
+		if len(sugs) == 0 {
+			return
+		}
+		outer := ui.Box().Key("c-wb-sugs-wrap").Style(style.Width(style.Fill), style.NoShrink(true))
+		if s.panel != nil {
+			outer.Style(
+				style.Enter(style.Opacity(0)),
+				style.Exit(style.Opacity(0)),
+				ui.Animate(&ui.Transition{
+					Opacity:      true,
+					Animation:    ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut},
+					ExitDuration: 130 * time.Millisecond,
+					ExitEase:     curveOut,
+				}),
+			)
+		}
+		outer.Children(func() {
+			s.renderSuggestionChipRow("c-wb", sugs)
 		})
 	})
 }

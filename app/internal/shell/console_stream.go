@@ -871,7 +871,7 @@ func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.
 		opts = s.imStreamMarkdownOpts()
 	}
 	if m.done {
-		markdown.View(m.text, opts)
+		markdown.View(s.highlightedAgentText(m), opts)
 		return nil, nil
 	}
 	st := streamExt(s)
@@ -1659,7 +1659,7 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 
 	// Historical / already-finished messages render directly with static markdown.View.
 	if m.done {
-		markdown.View(m.text, staticOpts)
+		markdown.View(s.highlightedAgentText(m), staticOpts)
 		return nil, nil
 	}
 

@@ -595,7 +595,7 @@ export const embed = {
     frame.style.height = fmtDim(spec.height, "360px");
     frame.style.border = "0";
     frame.style.borderRadius = "10px";
-    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+    frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-modals");
 
     let status = "loading";
     let destroyed = false;

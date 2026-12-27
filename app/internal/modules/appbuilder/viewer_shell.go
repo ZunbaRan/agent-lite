@@ -299,6 +299,7 @@ const viewerShellHTMLTemplate = `<!doctype html>
   <div class="topbar">
     <span class="brand-title" id="app-title"></span>
     <span class="badge" id="rev-badge">v1</span>
+    <span class="badge" id="guest-role-badge" style="display:none;"></span>
     <div class="tabs">
       <button class="tab-btn active" data-tab="preview">运行</button>
       <button class="tab-btn" data-tab="db">数据</button>
@@ -311,7 +312,14 @@ const viewerShellHTMLTemplate = `<!doctype html>
       <button type="button" class="seg-btn" data-rmode="redpen">✎ 圈画</button>
     </div>
     <button class="btn" id="btn-reload" title="重新加载预览">↻ 刷新</button>
-    <button class="btn" id="btn-share">局域网分享</button>
+    <span id="share-group" style="display:inline-flex;align-items:center;gap:4px;">
+      <select class="inp" id="share-role-sel" title="局域网分享权限" style="padding:3px 7px;height:28px;">
+        <option value="editor" selected>协同试用 (可改数据+批注)</option>
+        <option value="commenter">仅批注 (数据只读)</option>
+        <option value="viewer">只读浏览</option>
+      </select>
+      <button class="btn" id="btn-share">局域网分享</button>
+    </span>
     <button class="btn" id="btn-promote">固化为桌面模块</button>
     <button type="button" class="btn" id="btn-toggle-comments" aria-pressed="false" title="打开/收起锚定批注栏">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -331,7 +339,7 @@ const viewerShellHTMLTemplate = `<!doctype html>
     <div class="main-area">
       <div class="panel active" id="panel-preview">
         <div class="preview-stage" id="preview-stage">
-          <iframe class="app-frame" id="app-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"></iframe>
+          <iframe class="app-frame" id="app-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals"></iframe>
           <svg class="redpen-svg" id="redpen-svg"></svg>
           <div class="inspect-box" id="inspect-box"><span class="inspect-tag" id="inspect-tag"></span></div>
           <div class="stage-pins-layer" id="stage-pins-layer"></div>
@@ -438,11 +446,22 @@ const viewerShellHTMLTemplate = `<!doctype html>
   frame.src = BOOT.frameURL;
 
   const isReadOnlyViewer = Boolean(BOOT.isGuest && BOOT.guestRole === "viewer");
+  const canWriteDB = !BOOT.isGuest || BOOT.guestRole === "editor";
   function canComment() { return !isReadOnlyViewer; }
 
   if (BOOT.isGuest || BOOT.nativeHost) {
     $("btn-promote").style.display = "none";
-    $("btn-share").style.display = "none";
+    $("share-group").style.display = "none";
+  }
+  if (BOOT.isGuest) {
+    const rb = $("guest-role-badge");
+    rb.style.display = "inline-block";
+    rb.textContent = BOOT.guestRole === "editor"
+      ? "协同试用"
+      : (BOOT.guestRole === "viewer" ? "只读浏览" : "仅批注 · 数据只读");
+  }
+  if (!canWriteDB) {
+    $("btn-db-add").style.display = "none";
   }
   if (BOOT.nativeHost) {
     $("app-title").style.display = "none";
@@ -1657,14 +1676,18 @@ const viewerShellHTMLTemplate = `<!doctype html>
     });
     let h = "<table class='grid'><thead><tr>";
     cols.forEach((c) => { h += "<th>" + esc(c) + "</th>"; });
-    h += "<th>操作</th></tr></thead><tbody>";
+    if (canWriteDB) h += "<th>操作</th>";
+    h += "</tr></thead><tbody>";
     rows.forEach((r) => {
       h += "<tr>";
       cols.forEach((c) => {
         const v = r[c];
         h += "<td>" + esc(typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "")) + "</td>";
       });
-      h += "<td><button class='btn' data-del-id='" + esc(r.id) + "'>删除</button></td></tr>";
+      if (canWriteDB) {
+        h += "<td><button class='btn' data-del-id='" + esc(r.id) + "'>删除</button></td>";
+      }
+      h += "</tr>";
     });
     h += "</tbody></table>";
     wrap.innerHTML = h;
@@ -1704,11 +1727,20 @@ const viewerShellHTMLTemplate = `<!doctype html>
 
   // ---------- LAN Share & Promote ----------
   $("btn-share").addEventListener("click", async () => {
-    const res = await api("/share", { method: "POST", json: { enabled: true } });
+    const role = $("share-role-sel").value || "editor";
+    const res = await api("/share", { method: "POST", json: { enabled: true, role } });
     const url = res.lan_url || res.local_url || location.href;
     navigator.clipboard?.writeText(url).catch(() => {});
-    $("stat-share").textContent = "LAN: " + url;
+    $("stat-share").textContent = "LAN (" + role + "): " + url;
     showToast("已开启局域网分享并复制链接: " + url);
+  });
+  $("share-role-sel").addEventListener("change", async () => {
+    if (!appMeta || !appMeta.lan_url) return;
+    const role = $("share-role-sel").value || "editor";
+    const res = await api("/share", { method: "POST", json: { enabled: true, role } });
+    const url = res.lan_url || res.local_url || appMeta.lan_url;
+    $("stat-share").textContent = "LAN (" + role + "): " + url;
+    showToast("已切换分享权限为: " + role);
   });
 
   $("btn-promote").addEventListener("click", async () => {

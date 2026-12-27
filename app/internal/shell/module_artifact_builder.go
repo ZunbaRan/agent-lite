@@ -545,7 +545,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 					ui.Text(lanText).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(lanFg))
 				}).OnClick(func() {
 					if !lanInfo.Enabled {
-						u, err := srv.EnableLANShare(res.ArtifactID, true, "commenter", false)
+						u, err := srv.EnableLANShare(res.ArtifactID, true, "editor", false)
 						if err != nil {
 							s.toast(err.Error())
 							return
@@ -674,7 +674,7 @@ func (s *Shell) artifactBuilderModuleWithShell() AgentLiteModule {
 		Actions: []ModuleActionSpec{
 			{Name: "list", Description: "列出所有已构建与运行中的微应用", ReadOnly: true},
 			{Name: "open", Description: "挂载并打开指定微应用", ParamsHint: `{"artifact_id":"..."}`},
-			{Name: "share_lan", Description: "开启或关闭微应用局域网协同评审链接", ParamsHint: `{"artifact_id":"...","enabled":true,"role":"commenter"}`},
+			{Name: "share_lan", Description: "开启或关闭微应用局域网协同评审链接", ParamsHint: `{"artifact_id":"...","enabled":true,"role":"editor"}`},
 			{Name: "promote_module", Description: "将微应用连同其 SQLite 数据一键固化为桌面 .almod v3 模块", ParamsHint: `{"artifact_id":"..."}`},
 		},
 		Pages: []ModulePageSpec{

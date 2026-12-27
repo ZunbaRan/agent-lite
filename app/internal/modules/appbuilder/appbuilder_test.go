@@ -579,6 +579,16 @@ func TestStudioAlignedAnchoredCommentsAndRedPenWakeup(t *testing.T) {
 		t.Fatalf("CreateOrUpdate: %v", err)
 	}
 	ownerTok := strings.TrimPrefix(appRes.ViewURL, srv.Origin()+"/app/")
+	if strings.ContainsAny(ownerTok, "_-") {
+		t.Fatalf("owner token must be pure alphanumeric so Markdown auto-linkers never truncate trailing underscores, got %q", ownerTok)
+	}
+	lanShareDefault, err := srv.EnableLANShare(appRes.ArtifactID, true, "", false)
+	if err != nil {
+		t.Fatalf("EnableLANShare default role: %v", err)
+	}
+	if shareStatus, _ := srv.GetLANShare(appRes.ArtifactID); shareStatus.Role != "editor" || strings.ContainsAny(strings.TrimPrefix(lanShareDefault, "http://"), "_-") {
+		t.Fatalf("expected default interactive share role='editor' and punctuation-free share URL, got status=%+v url=%s", shareStatus, lanShareDefault)
+	}
 	apiBase := srv.Origin() + "/_api/apps/" + ownerTok
 	client := &http.Client{Timeout: 5 * time.Second}
 

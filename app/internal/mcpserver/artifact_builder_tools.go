@@ -170,7 +170,7 @@ type artifactBuilderInput struct {
 	Resolve    *bool  `json:"resolve,omitempty" jsonschema:"Mark thread resolved (true) or reopened (false) on comments_reply / comments_resolve."`
 	All        *bool  `json:"all,omitempty" jsonschema:"Include resolved threads in action=comments_read (defaults to true)."`
 	Enabled    *bool  `json:"enabled,omitempty" jsonschema:"Enable (true, default) or disable (false) intranet LAN sharing for action=share_lan."`
-	Role       string `json:"role,omitempty" jsonschema:"LAN guest role for share_lan: commenter (default) | editor | viewer."`
+	Role       string `json:"role,omitempty" jsonschema:"LAN guest role for share_lan: editor (default: interactive data read/write + anchored @Agent comments) | commenter (read-only data + anchored @Agent comments) | viewer (strict read-only)."`
 	ResetToken bool   `json:"reset_token,omitempty" jsonschema:"Rotate LAN share token on share_lan."`
 }
 

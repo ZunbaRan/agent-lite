@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -276,7 +275,9 @@ func (s *Server) isDark() bool {
 func randomToken(bytesLen int) string {
 	buf := make([]byte, bytesLen)
 	_, _ = rand.Read(buf)
-	return base64.RawURLEncoding.EncodeToString(buf)
+	// Pure lowercase hexadecimal (0-9a-f): zero modulo bias and zero '_' or '-'
+	// characters so Markdown/IM auto-linkers never truncate trailing underscores.
+	return hex.EncodeToString(buf)
 }
 
 func (s *Server) dataSpace(dataSpaceID string) *DataSpaceEngine {
@@ -479,9 +480,9 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		m = &mountedApp{
 			artifactID:   art.ID,
 			sessionID:    art.SessionID,
-			ownerToken:   randomToken(24),
-			shareToken:   randomToken(18),
-			shareRole:    "commenter",
+			ownerToken:   randomToken(20),
+			shareToken:   randomToken(16),
+			shareRole:    "editor",
 			dataSpaceID:  norm.DataSpaceID,
 			blobDir:      blobDir,
 			trace:        NewTraceLog(),
@@ -571,7 +572,7 @@ func (s *Server) EnableLANShare(artifactID string, enabled bool, role string, re
 		m.shareRole = strings.ToLower(strings.TrimSpace(role))
 	default:
 		if m.shareRole == "" {
-			m.shareRole = "commenter"
+			m.shareRole = "editor"
 		}
 	}
 	tok := m.shareToken
@@ -1139,7 +1140,7 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 
 	case actionPath == "/db/write" && r.Method == http.MethodPost:
 		if !canWriteData {
-			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer/commenter cannot mutate SQLite records")
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "当前分享链接为「仅批注/只读」模式，无法修改数据库记录（主办端可切换为协同试用）")
 			return
 		}
 		var wreq struct {
@@ -1167,7 +1168,7 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 
 	case actionPath == "/db/tx" && r.Method == http.MethodPost:
 		if !canWriteData {
-			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer/commenter cannot execute transactions")
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "当前分享链接为「仅批注/只读」模式，无法执行数据库写入事务")
 			return
 		}
 		var txReq struct {

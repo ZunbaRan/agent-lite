@@ -245,7 +245,7 @@ func (s *Shell) consoleSettingsView() {
 
 			ui.Column().Key("c-set-right").Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
 				s.consoleSettingsStickyHeader()
-				ui.ScrollView().Key("c-set-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.ScrollView().Key("c-set-scroll-"+ve.settingsTab).TrackScroll(s.consoleScrollState("set-page:"+ve.settingsTab)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 					ui.Column().Key("c-set-pad").Style(
 						style.Width(style.Fill), style.Padding(sgPagePadY-sgHeaderGap, sgPagePadX, sgPagePadY+24, sgPagePadX),
 					).Children(func() {
@@ -387,7 +387,7 @@ func (s *Shell) consoleSettingsSidebar() {
 				}
 			})
 
-			ui.ScrollView().Key("c-set-nav-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().Key("c-set-nav-scroll").TrackScroll(s.consoleScrollState("set-nav")).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Key("c-set-nav").Style(style.Width(style.Fill), style.Padding(0, 0, 16, 0), style.Gap(0)).Children(func() {
 					if q != "" {
 						s.consoleSettingsSearchResults(q)

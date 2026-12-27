@@ -501,7 +501,7 @@ func (s *Shell) consoleFeedView() {
 	s.consoleModalRoot("c-feed", ui.Column().Key("c-feed-host").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), modalHostStyle(),
 	), func() {
-		ui.ScrollView().Key("c-feed-page-scroll").Style(
+		ui.ScrollView().Key("c-feed-page-scroll").TrackScroll(s.consoleScrollState("feed-page")).Style(
 			style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest),
 		).Children(func() {
 			ui.Column().Key("c-feed-page").Style(
@@ -1837,7 +1837,7 @@ func (s *Shell) renderFeedArticleReaderView(
 		})
 
 		// Editorial Article Body Scroll
-		ui.ScrollView().Key("c-feed-reader-scroll-"+post.ID).Style(
+		ui.ScrollView().Key("c-feed-reader-scroll-"+post.ID).TrackScroll(s.consoleScrollState("feed-reader:"+post.ID)).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 		).Children(func() {
 			ui.Column().Style(

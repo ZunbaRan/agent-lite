@@ -1025,101 +1025,39 @@ func TestCustomProviderEditorRejectsReservedProviderID(t *testing.T) {
 	}
 }
 
-func TestClaudeSubscriptionAndCopilotPages(t *testing.T) {
+func TestClaudeSubscriptionAndCopilotRemovedFromProvidersUI(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
 	e, _ := newConsoleViewsTestEnv(t)
-	resets := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
-	bridge := &extraMockBridge{
-		claudeRefresh: ProviderOAuthState{
-			State: "connected", AccountName: "Ada", AccountEmail: "ada@example.com",
+	e.s.settings.update(func(x *Settings) {
+		x.ClaudeSubscription = ProviderOAuthState{
+			State:  "connected",
 			Models: []string{"claude-subscription/claude-sonnet-5-6"},
-			Quota:  []ProviderQuotaBucket{quotaBucket(quotaLabelFiveHour, 71, resets), quotaBucket(quotaLabelWeekly, 93, "")},
-		},
-	}
-	e.s.SetProviderAuthBridge(bridge)
+		}
+		x.GitHubCopilot = ProviderOAuthState{
+			State:  "connected",
+			Models: []string{"github-copilot/acct-model-a"},
+		}
+		x.Model = "claude-subscription/claude-sonnet-5-6"
+	})
+	syncProviderModelsToGlobalCatalog(e.s.settings.get())
+
 	ct := openProvidersSettings(t, e)
-	waitForText(t, ct, "Claude 订阅（Pro / Max）", "GitHub Copilot", "Anthropic API", "Google Gemini API", "OpenRouter", "网络代理")
-	p := providerUI(e.s)
+	waitForText(t, ct, "DeepSeek API", "OpenAI Auth", "Antigravity ACP", "Anthropic API", "Google Gemini API", "OpenRouter", "网络代理")
 
-	// ---- Claude Subscription: browser sign-in, pasted code, quota bars ----
-	mustClick(t, ct, "Claude 订阅（Pro / Max）")
-	settle(ct)
-	mustClick(t, ct, "使用 Claude 登录")
-	waitForCondition(t, ct, 5*time.Second, func() bool { return p.claudeChallenge != nil })
-	waitForText(t, ct, "在浏览器中打开授权页面 ↗", "提交授权码")
-	if st := e.s.settings.get().ClaudeSubscription.State; st != "signing-in" {
-		t.Fatalf("Claude state = %q, want signing-in", st)
+	txt := collectText(ct)
+	for _, removed := range []string{"Claude 订阅", "GitHub Copilot"} {
+		if strings.Contains(txt, removed) {
+			t.Fatalf("expected %q to be removed from Providers UI, got text:\n%s", removed, txt)
+		}
 	}
-
-	e.s.setStr("prov:claude:code", &p.claudeCodeDraft, "the-code#s1")
-	e.s.invalidate()
-	settle(ct)
-	mustClick(t, ct, "提交授权码")
-	settle(ct)
-	bridge.mu.Lock()
-	submitted := bridge.claudeCode
-	bridge.mu.Unlock()
-	if submitted != "the-code#s1" {
-		t.Fatalf("submitted code = %q", submitted)
+	for _, retiredModel := range []string{"claude-subscription/claude-sonnet-5-6", "github-copilot/acct-model-a"} {
+		if slices.Contains(Models, retiredModel) {
+			t.Fatalf("expected retired provider model %q to be excluded from global catalog: %v", retiredModel, Models)
+		}
 	}
-
-	// The bridge reports the finished sign-in from its own goroutine.
-	go e.s.handleClaudeAuthFinished(ProviderOAuthState{
-		State: "connected", AccountName: "Ada", AccountEmail: "ada@example.com", PlanUsage: true,
-		Models: []string{"claude-subscription/claude-sonnet-5-6"},
-		Quota:  []ProviderQuotaBucket{quotaBucket(quotaLabelFiveHour, 42, resets), quotaBucket(quotaLabelWeekly, 93, "")},
-	}, nil)
-	waitForCondition(t, ct, 5*time.Second, func() bool {
-		return e.s.settings.get().ClaudeSubscription.State == "connected"
-	})
-	// Fill-to-remaining: 42% used shows 58% left, 93% used shows 7% left.
-	waitForText(t, ct, "ada@example.com", "5 小时", "剩余 58%", "7 天", "剩余 7%", "后重置", "claude-subscription/claude-sonnet-5-6")
-	if p.claudeChallenge != nil {
-		t.Fatal("the challenge must be gone once connected")
-	}
-	if !slices.Contains(Models, "claude-subscription/claude-sonnet-5-6") {
-		t.Fatalf("model switcher lacks the Claude subscription model: %v", Models)
-	}
-
-	mustClick(t, ct, "刷新额度")
-	waitForText(t, ct, "剩余 29%")
-
-	mustClick(t, ct, "退出 Claude 登录")
-	settle(ct)
-	mustClick(t, ct, "确认退出 Claude")
-	waitForCondition(t, ct, 5*time.Second, func() bool {
-		return e.s.settings.get().ClaudeSubscription.State == "signed-out"
-	})
-	if slices.Contains(Models, "claude-subscription/claude-sonnet-5-6") {
-		t.Fatalf("model switcher still lists a signed-out provider's model: %v", Models)
-	}
-	mustClick(t, ct, "← 返回服务商")
-	settle(ct)
-
-	// ---- GitHub Copilot: device code, per-account models ----
-	mustClick(t, ct, "GitHub Copilot")
-	settle(ct)
-	mustClick(t, ct, "使用 GitHub 登录")
-	waitForCondition(t, ct, 5*time.Second, func() bool { return p.copilotChallenge != nil })
-	waitForText(t, ct, "WDJB-MJHT", "打开 GitHub 设备验证页面 ↗", "https://github.com/login/device")
-
-	go e.s.handleCopilotAuthFinished(ProviderOAuthState{
-		State: "connected", AccountName: "GitHub Copilot", PlanUsage: true,
-		Models: []string{"github-copilot/acct-model-a", "github-copilot/acct-model-b"},
-	}, nil)
-	waitForCondition(t, ct, 5*time.Second, func() bool {
-		return e.s.settings.get().GitHubCopilot.State == "connected"
-	})
-	waitForText(t, ct, "github-copilot/acct-model-a", "github-copilot/acct-model-b")
-	if strings.Contains(collectText(ct), "WDJB-MJHT") {
-		t.Fatal("the device code must be gone once connected")
-	}
-
-	mustClick(t, ct, "同步模型")
-	waitForText(t, ct, "github-copilot/acct-model-c")
-	if got := e.s.settings.get().GitHubCopilot.Models; !slices.Equal(got, []string{"github-copilot/acct-model-a", "github-copilot/acct-model-c"}) {
-		t.Fatalf("synced Copilot models = %v", got)
+	if got := ResolveAuthenticatedDefaultModel(e.s.settings.get(), ""); strings.HasPrefix(got, "claude-subscription/") || strings.HasPrefix(got, "github-copilot/") {
+		t.Fatalf("expected retired OAuth default model to fall back cleanly, got %q", got)
 	}
 }
 

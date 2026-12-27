@@ -767,9 +767,9 @@ type quotaGlanceItem struct {
 	Remaining int    // percent left, 0-100
 }
 
-// quotaGlance reads what is left of the signed-in plans' quota windows:
-// the Claude subscription's and each connected Antigravity account's. It
-// is what the settings pages already fetched; it asks nothing itself.
+// quotaGlance reads what is left of each connected Antigravity account's
+// quota windows. It is what the settings page already fetched; it asks
+// nothing itself.
 func quotaGlance(st Settings) []quotaGlanceItem {
 	var out []quotaGlanceItem
 	add := func(provider string, buckets []ProviderQuotaBucket) {
@@ -780,9 +780,6 @@ func quotaGlance(st Settings) []quotaGlanceItem {
 			}
 			out = append(out, quotaGlanceItem{Provider: provider, Window: label, Remaining: max(0, min(100, b.RemainingPct))})
 		}
-	}
-	if cs := st.ClaudeSubscription; cs.State == "connected" || len(cs.Quota) > 0 {
-		add("Claude", cs.Quota)
 	}
 	for _, acc := range st.AntigravityACP.Accounts {
 		if acc.State != "" && acc.State != "connected" {

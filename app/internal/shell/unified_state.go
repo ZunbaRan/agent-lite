@@ -974,7 +974,7 @@ func (s *Shell) renderPanelModelPopover() {
 			})
 		} else {
 			groups := s.groupedCatalogModels(Models)
-			ui.ScrollView().Key("p-mdl-pop-scroll").Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
+			ui.ScrollView().Key("p-mdl-pop-scroll").TrackScroll(s.consoleScrollState("panel-mdl-pop")).Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
 					for _, grp := range groups {
 						grp := grp

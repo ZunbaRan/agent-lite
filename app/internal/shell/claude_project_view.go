@@ -778,7 +778,7 @@ func (s *Shell) renderClaudeProjectThreadsBoard(
 	accent := s.consoleAccent()
 	st := cpUI(s)
 
-	sv := ui.ScrollView().Key("cp-threads-sv").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	sv := ui.ScrollView().Key("cp-threads-sv").TrackScroll(s.consoleScrollState("cp-threads:"+p.ID)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	sv.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, 14, 24, 14), style.Gap(12)).Children(func() {
 			// Search & Action toolbar
@@ -1196,7 +1196,7 @@ func (s *Shell) renderClaudeProjectContextTab(p memory.ProjectMeta, cfg ClaudePr
 		s.setStr("cp:ctx:mem", &st.ctxMemDraft, autoMem)
 	}
 
-	sv := ui.ScrollView().Key("cp-ctx-sv").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	sv := ui.ScrollView().Key("cp-ctx-sv").TrackScroll(s.consoleScrollState("cp-ctx:"+p.ID)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	sv.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 14, 28, 14), style.Gap(14)).Children(func() {
 			// 1. Project Instructions (AGENTS.md)
@@ -1338,7 +1338,7 @@ func (s *Shell) renderClaudeProjectScheduledTab(p memory.ProjectMeta) {
 	st := cpUI(s)
 	list := s.projectSchedulesFor(p.ID)
 
-	sv := ui.ScrollView().Key("cp-sched-sv").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	sv := ui.ScrollView().Key("cp-sched-sv").TrackScroll(s.consoleScrollState("cp-sched:"+p.ID)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	sv.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 14, 24, 14), style.Gap(12)).Children(func() {
 			ui.Row().Style(style.Align(style.Center)).Children(func() {
@@ -1459,7 +1459,7 @@ func (s *Shell) renderClaudeProjectScheduledTab(p memory.ProjectMeta) {
 // ==================== RIGHT PANE TAB 4: CUSTOM VIEWS & ARTIFACTS ====================
 
 func (s *Shell) renderClaudeProjectViewsTab(p memory.ProjectMeta, dm consoleDomainModule, cfg ClaudeProjectConfig) {
-	sv := ui.ScrollView().Key("cp-views-sv").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	sv := ui.ScrollView().Key("cp-views-sv").TrackScroll(s.consoleScrollState("cp-views:"+p.ID)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 	sv.Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(14, 14, 28, 14), style.Gap(12)).Children(func() {
 			// Pinned Artifacts (Claude Projects 04:00 "Custom view -> Pin an artifact to see it here")
@@ -1602,7 +1602,7 @@ func (s *Shell) renderClaudeProjectSettingsModal(p memory.ProjectMeta, cfg Claud
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-				sv := ui.ScrollView().Key("cp-set-sv-"+st.settingsTab).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+				sv := ui.ScrollView().Key("cp-set-sv-"+st.settingsTab).TrackScroll(s.consoleScrollState("cp-set:"+p.ID+":"+st.settingsTab)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 				sv.Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20, 28, 20), style.Gap(16)).Children(func() {
 						switch st.settingsTab {

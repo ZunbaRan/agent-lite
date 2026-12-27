@@ -1900,16 +1900,6 @@ func syncProviderModelsToGlobalCatalog(st Settings) {
 		}
 	}
 
-	// Claude Subscription and GitHub Copilot: expose all synced models of a connected account.
-	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
-		if oa.State != "connected" {
-			continue
-		}
-		for _, m := range oa.Models {
-			add(m)
-		}
-	}
-
 	// Anthropic, Google Gemini and OpenRouter: built-in models once a key is set.
 	for _, spec := range builtinKeySpecs {
 		if normalizeAPIKeys(spec.get(st)) == "" {
@@ -1981,7 +1971,9 @@ func syncProviderModelsToGlobalCatalog(st Settings) {
 	}
 
 	if cur := strings.TrimSpace(st.Model); cur != "" && !seen[cur] {
-		if strings.Contains(cur, "/") {
+		if strings.Contains(cur, "/") &&
+			!strings.HasPrefix(cur, providerClaudeSub+"/") &&
+			!strings.HasPrefix(cur, providerCopilot+"/") {
 			add(cur)
 		}
 	}
@@ -1997,16 +1989,14 @@ func syncProviderModelsToGlobalCatalog(st Settings) {
 
 // HasConfiguredModelAuth reports whether the user has at least one usable model
 // provider configured (DeepSeek API key, OpenAI OAuth, Antigravity ACP Google
-// sign-in, Claude Subscription, GitHub Copilot, built-in provider API key, or
-// enabled Custom API provider) so keyless OAuth / ACP users are never blocked
-// on the DeepSeek API key onboarding screen.
+// sign-in, built-in provider API key, or enabled Custom API provider) so
+// keyless OAuth / ACP users are never blocked on the DeepSeek API key
+// onboarding screen.
 func HasConfiguredModelAuth(st Settings, agentDir string) bool {
 	if strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
 		return true
 	}
-	if effectiveOpenAIState(st).State == "connected" ||
-		st.ClaudeSubscription.State == "connected" ||
-		st.GitHubCopilot.State == "connected" {
+	if effectiveOpenAIState(st).State == "connected" {
 		return true
 	}
 	if _, ok := EffectiveActiveACPAccount(st); ok {
@@ -2024,7 +2014,7 @@ func HasConfiguredModelAuth(st Settings, agentDir string) bool {
 	}
 	if strings.TrimSpace(agentDir) != "" {
 		if store, err := ai.LoadAuthStorage(filepath.Join(agentDir, "auth.json")); err == nil && store != nil {
-			for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT, providerClaudeSub, providerCopilot} {
+			for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT} {
 				if _, ok := usableOAuth(store, pid); ok {
 					return true
 				}
@@ -2039,6 +2029,9 @@ func HasConfiguredModelAuth(st Settings, agentDir string) bool {
 // model of the first authenticated OAuth / ACP / API-key / Custom provider.
 func ResolveAuthenticatedDefaultModel(st Settings, agentDir string) string {
 	cur := strings.TrimSpace(st.Model)
+	if strings.HasPrefix(cur, providerClaudeSub+"/") || strings.HasPrefix(cur, providerCopilot+"/") {
+		cur = ""
+	}
 	hasDS := strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != ""
 	if cur != "" {
 		if strings.Contains(cur, "/") {
@@ -2068,11 +2061,6 @@ func ResolveAuthenticatedDefaultModel(st Settings, agentDir string) string {
 		}
 		if list := antigravityModelIDs(); len(list) > 0 {
 			return list[0]
-		}
-	}
-	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
-		if oa.State == "connected" && len(oa.Models) > 0 {
-			return oa.Models[0]
 		}
 	}
 	for _, spec := range builtinKeySpecs {

@@ -367,7 +367,7 @@ func (s *Shell) consoleAttentionView() {
 		}
 	}
 
-	ui.ScrollView().Key("c-attn-scroll").Style(
+	ui.ScrollView().Key("c-attn-scroll").TrackScroll(s.consoleScrollState("attention")).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest),
 	).Children(func() {
 		ui.Column().Style(

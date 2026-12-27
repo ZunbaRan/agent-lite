@@ -1804,7 +1804,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 			})
 
 			// Scrollable thread list (Working N + Bots & Groups + Side chats + unpinned quiet "工作台" collapsible tab)
-			ui.ScrollView().Key("c-sr-list").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.ScrollView().Key("c-sr-list").TrackScroll(s.consoleScrollState("subrail-list")).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Gap(2)).Children(func() {
 					sectionsAbove := false
 					if s.renderSubrailBotsAndGroupsSection(q) {
@@ -3991,7 +3991,7 @@ func (s *Shell) consoleRightDrawer() {
 		}
 
 		// Scrollable Drawer Body
-		ui.ScrollView().Key("c-rd-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Key("c-rd-scroll-"+tab).TrackScroll(s.consoleScrollState("right-drawer:"+tab)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 			ui.Column().Style(style.Padding(14, 14, 24, 14), style.Gap(10)).Children(func() {
 				switch tab {
 				case "botcfg":
@@ -4786,7 +4786,7 @@ func (s *Shell) consoleFeedModal() {
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
 			// Post-card feed stream (Lowest cards on SurfaceLow dialog, zero shadow)
-			ui.ScrollView().Key("c-feed-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLow)).Children(func() {
+			ui.ScrollView().Key("c-feed-scroll").TrackScroll(s.consoleScrollState("feed-drawer")).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLow)).Children(func() {
 				ui.Column().Style(style.Padding(14, 18, 20, 18), style.Gap(10)).Children(func() {
 					postCard := func(key, source, ts, title, body, ctaLbl string, onClick func()) {
 						if feedMode == "brief" {

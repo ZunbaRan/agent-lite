@@ -202,6 +202,9 @@ type viewsExtState struct {
 	agentNameLoaded     bool
 	peerAddrDraft       string
 	a2aDiscovering      bool
+
+	// Persistent scroll offsets across ConsoleView ui.Dynamic invalidation rebuilds
+	scrollStates map[string]*ui.ScrollState
 }
 
 var (
@@ -242,9 +245,36 @@ func viewsExt(s *Shell) *viewsExtState {
 		settingsTab:           "models",
 		addRuleTier:           "personal",
 		rulesEditPersLine:     -1,
+		scrollStates:          map[string]*ui.ScrollState{},
 	}
 	consoleViewsExt[s] = st
 	return st
+}
+
+// consoleScrollState returns a persistent *ui.ScrollState keyed by id so
+// ScrollViews inside ConsoleView's reactive ui.Dynamic scope preserve their
+// scroll offset when buttons or controls call s.invalidate().
+func (s *Shell) consoleScrollState(id string) *ui.ScrollState {
+	ve := viewsExt(s)
+	if ve.scrollStates == nil {
+		ve.scrollStates = map[string]*ui.ScrollState{}
+	}
+	st, ok := ve.scrollStates[id]
+	if !ok || st == nil {
+		st = ui.NewScrollState()
+		ve.scrollStates[id] = st
+	}
+	return st
+}
+
+func (s *Shell) deleteConsoleScrollState(id string) {
+	consoleViewsExtMu.Lock()
+	ve, ok := consoleViewsExt[s]
+	consoleViewsExtMu.Unlock()
+	if !ok || ve == nil || ve.scrollStates == nil {
+		return
+	}
+	delete(ve.scrollStates, id)
 }
 
 func (s *Shell) viewsSetNotice(msg string) {
@@ -370,7 +400,7 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 func (s *Shell) consolePageScroll(key string, pad, gap style.Attr, floating bool, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
 	lk := curLook()
-	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+	ui.ScrollView().Key(key).TrackScroll(s.consoleScrollState("page:"+key)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1140), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			pad, gap,

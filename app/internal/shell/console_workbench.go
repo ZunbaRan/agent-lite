@@ -5028,7 +5028,7 @@ func (s *Shell) consoleWbTraceLogsView() {
 	ui.Column().Key("c-wb-term").Style(
 		style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Background(theme.SurfaceLow),
 	).Children(func() {
-		ui.ScrollView().Key("c-wb-term-body").Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.ScrollView().Key("c-wb-term-body").TrackScroll(s.consoleScrollState("wb-term-logs")).Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Column().Style(style.Padding(8, 14), style.Gap(3)).Children(func() {
 				type termLine struct {
 					at   time.Time
@@ -5129,7 +5129,7 @@ func (s *Shell) consoleWbRightPanel() {
 				}
 			})
 		default:
-			ui.ScrollView().Key("c-wb-rp-body").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().Key("c-wb-rp-body-"+s.console.wbRightTab).TrackScroll(s.consoleScrollState("wb-rp:"+s.console.wbRightTab)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				switch s.console.wbRightTab {
 				case "diff":
 					s.consoleWbDiffSurface()

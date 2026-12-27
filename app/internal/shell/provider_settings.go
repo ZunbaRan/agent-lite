@@ -101,8 +101,6 @@ type providerUIState struct {
 	//   "custom:<id>"      -> edit existing Custom API
 	//   "openai-auth"      -> OpenAI / ChatGPT OAuth page
 	//   "antigravity-acp"  -> Antigravity ACP Google Auth page
-	//   "claude-subscription" -> Claude Pro/Max OAuth page
-	//   "github-copilot"   -> GitHub Copilot device sign-in page
 	//   "apikey:<id>"      -> Anthropic / Google Gemini / OpenRouter API key page
 	//   "network-proxy"    -> network proxy page
 	page string
@@ -346,11 +344,6 @@ func (s *Shell) providersSummarySubtitle(st Settings) string {
 			break
 		}
 	}
-	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
-		if oa.State == "connected" {
-			connected++
-		}
-	}
 	for _, spec := range builtinKeySpecs {
 		if normalizeAPIKeys(spec.get(st)) != "" {
 			connected++
@@ -358,7 +351,7 @@ func (s *Shell) providersSummarySubtitle(st Settings) string {
 	}
 	customN := len(st.CustomProviders)
 	return fmt.Sprintf(
-		s.tr("%d 个已就绪 · %d 个自定义 API（OpenAI / Claude 订阅 / GitHub Copilot / Antigravity / API Key）", "%d connected · %d custom APIs (OpenAI / Claude Subscription / GitHub Copilot / Antigravity / API keys)"),
+		s.tr("%d 个已就绪 · %d 个自定义 API（OpenAI / Antigravity / API Key）", "%d connected · %d custom APIs (OpenAI / Antigravity / API keys)"),
 		connected+customN, customN,
 	)
 }
@@ -367,6 +360,9 @@ func (s *Shell) providersSummarySubtitle(st Settings) string {
 // both Board Settings -> Models and floating tear-out cards.
 func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 	p := providerUI(s)
+	if p.page == providerClaudeSub || p.page == providerCopilot {
+		p.page = ""
+	}
 	st := Settings{}
 	if s.settings != nil {
 		st = s.settings.get()
@@ -414,7 +410,7 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 				}
 				ui.Row().Style(style.Align(style.Center), style.Gap(sgRowGapX)).Children(func() {
 					sgRowText(s.tr("模型服务商与认证", "Model Providers & Auth"),
-						s.tr("管理 API 密钥、订阅登录（OpenAI / Claude / GitHub Copilot / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Claude / GitHub Copilot / Antigravity), Custom APIs and the network proxy."))
+						s.tr("管理 API 密钥、订阅登录（OpenAI / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Antigravity), Custom APIs and the network proxy."))
 					s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
 						s.openCustomProviderDraft(nil)
 					})
@@ -628,7 +624,7 @@ func (s *Shell) renderProvidersOverviewHead(host SurfaceHost) {
 			if host != HostFloatingCard {
 				ui.Text(s.tr("模型服务商与认证", "Model Providers & Auth")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
 			}
-			ui.Text(s.tr("管理 API 密钥、订阅登录（OpenAI / Claude / GitHub Copilot / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Claude / GitHub Copilot / Antigravity), Custom APIs and the network proxy.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("管理 API 密钥、订阅登录（OpenAI / Antigravity）、自定义 API 与网络代理。", "Manage API keys, subscription sign-ins (OpenAI / Antigravity), Custom APIs and the network proxy.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 		})
 		s.consolePrimaryBtn("prov-add-custom", s.tr("+ 自定义 API", "+ Custom API"), func() {
 			s.openCustomProviderDraft(nil)

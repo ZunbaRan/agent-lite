@@ -974,7 +974,7 @@ func (s *Shell) consoleSideTaskBody() {
 
 			// Message stream reading s.sess.cache[activeID]
 			st := s.sess.cache[activeID]
-			ui.ScrollView().Key("c-stask-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+			ui.ScrollView().Key("c-stask-scroll").TrackScroll(s.consoleScrollState("stask:"+activeID)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Padding(10, 12, 16, 12), style.Gap(10)).Children(func() {
 					if st == nil || len(st.msgs) == 0 {
 						ui.Column().Style(

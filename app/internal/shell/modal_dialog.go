@@ -211,6 +211,7 @@ func (s *Shell) flushModalDialogs(hostKey string, start int) {
 		if h == hostKey && !drawn[k] {
 			delete(st.hostOf, k)
 			delete(st.shown, k)
+			s.deleteConsoleScrollState("modal:" + k)
 		}
 	}
 }
@@ -268,7 +269,7 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 					size: 28, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 14,
 				}).OnClick(closeIt)
 			})
-			ui.ScrollView().Key(e.key+"-sv").Style(
+			ui.ScrollView().Key(e.key+"-sv").TrackScroll(s.consoleScrollState("modal:"+e.key)).Style(
 				style.Width(style.Fill), style.Shrink(1), style.MinHeight(0), style.MaxHeight(modalBodyMaxH),
 			).Children(func() {
 				ui.Column().Key(e.key+"-body").Style(
@@ -331,7 +332,8 @@ func (s *Shell) closeCreationModals() {
 	st := modalExt(s)
 	st.sweepModalWindowLayer()
 	closers := make([]func(), 0, len(st.shown))
-	for _, fn := range st.shown {
+	for k, fn := range st.shown {
+		s.deleteConsoleScrollState("modal:" + k)
 		if fn != nil {
 			closers = append(closers, fn)
 		}

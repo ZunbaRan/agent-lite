@@ -625,26 +625,25 @@ func TestQuotaGlanceReadsSettings(t *testing.T) {
 		t.Fatalf("no plan, no glance: %+v", got)
 	}
 	st := Settings{}
-	st.ClaudeSubscription.State = "connected"
-	st.ClaudeSubscription.Quota = []ProviderQuotaBucket{{Label: "5h", RemainingPct: 62}, {Label: "Weekly", RemainingPct: 140}, {Label: " ", RemainingPct: 9}}
 	st.AntigravityACP.Accounts = []AntigravityACPAccount{
+		{ID: "global", IsGlobal: true, State: "connected", Quota: []ProviderQuotaBucket{{Label: "5h", RemainingPct: 62}, {Label: "Weekly", RemainingPct: 140}, {Label: " ", RemainingPct: 9}}},
 		{Label: "Work", State: "connected", Quota: []ProviderQuotaBucket{{Label: "Pro", RemainingPct: 8}}},
 		{Label: "Old", State: "expired", QuotaPct: 50},
 	}
 	got := quotaGlance(st)
-	want := []quotaGlanceItem{{"Claude", "5h", 62}, {"Claude", "Weekly", 100}, {"Antigravity · Work", "Pro", 8}}
+	want := []quotaGlanceItem{{"Antigravity", "5h", 62}, {"Antigravity", "Weekly", 100}, {"Antigravity · Work", "Pro", 8}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("quota glance = %+v, want %+v", got, want)
 	}
 
 	e := newEnv(t)
 	e.s.settings.update(func(x *Settings) {
-		x.ClaudeSubscription = st.ClaudeSubscription
+		x.AntigravityACP = st.AntigravityACP
 	})
 	ct := sidebarTester(t, e)
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
-	for _, w := range []string{"Claude 5h", "62%"} {
+	for _, w := range []string{"Antigravity 5h", "62%"} {
 		if !ct.HasText(w) {
 			t.Fatalf("sidebar foot is missing %q: %q", w, ct.Texts())
 		}

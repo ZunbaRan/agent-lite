@@ -866,13 +866,6 @@ func (p *providerUIState) busyLabel(key, label, busy string) string {
 	return label
 }
 
-func effectiveOAuthState(oa ProviderOAuthState) ProviderOAuthState {
-	if strings.TrimSpace(oa.State) == "" {
-		oa.State = "signed-out"
-	}
-	return oa
-}
-
 func (s *Shell) currentModelBroker() interface{ SetProviderKey(providerID, key string) } {
 	s.modRTMu.Lock()
 	defer s.modRTMu.Unlock()
@@ -882,9 +875,9 @@ func (s *Shell) currentModelBroker() interface{ SetProviderKey(providerID, key s
 	return s.modelBroker
 }
 
-// initProviderExtras runs once at startup: it applies the saved proxy, drops Claude and
-// Copilot states that auth.json no longer backs, and makes sure the first-party API keys
-// of Settings are in auth.json, where every runtime and the model broker read them.
+// initProviderExtras runs once at startup: it applies the saved proxy, migrates any
+// retired OAuth default model, and makes sure the first-party API keys of Settings
+// are in auth.json, where every runtime and the model broker read them.
 func (s *Shell) initProviderExtras(b *PiGoProviderBridge) {
 	if s.settings == nil {
 		return
@@ -893,12 +886,7 @@ func (s *Shell) initProviderExtras(b *PiGoProviderBridge) {
 	if err := applyNetworkProxy(st.NetworkProxy); err != nil {
 		providerUI(s).proxyError = err.Error()
 	}
-	if next, changed := b.HydrateOAuthState(providerClaudeSub, st.ClaudeSubscription); changed {
-		s.settings.update(func(x *Settings) { x.ClaudeSubscription = next })
-	}
-	if next, changed := b.HydrateOAuthState(providerCopilot, st.GitHubCopilot); changed {
-		s.settings.update(func(x *Settings) { x.GitHubCopilot = next })
-	}
+	s.leaveProviderModels(providerClaudeSub, providerCopilot)
 	if strings.TrimSpace(s.agentDir) == "" {
 		return
 	}
@@ -1260,19 +1248,7 @@ func (s *Shell) proxySummary(np NetworkProxySettings) string {
 	}
 }
 
-func (s *Shell) oauthRowSubtitle(oa ProviderOAuthState, fallback string) string {
-	switch {
-	case oa.AccountEmail != "" && oa.AccountName != "":
-		return oa.AccountName + " · " + oa.AccountEmail
-	case oa.AccountEmail != "":
-		return oa.AccountEmail
-	case oa.State == "connected" && oa.AccountName != "":
-		return oa.AccountName
-	}
-	return fallback
-}
-
-// providerExtraRows are the overview rows of the Wave 2A providers and the network proxy.
+// providerExtraRows are the overview rows of the built-in API-key providers, Speech ASR, and the network proxy.
 func (s *Shell) providerExtraRows(st Settings, p *providerUIState) []provRowSpec {
 	modelsMeta := func(n int) string {
 		if n == 0 {
@@ -1281,37 +1257,7 @@ func (s *Shell) providerExtraRows(st Settings, p *providerUIState) []provRowSpec
 		return fmt.Sprintf(s.tr("%d 模型", "%d models"), n)
 	}
 
-	cs := effectiveOAuthState(st.ClaudeSubscription)
-	csBadge, csBg, csFg := openAIStatePill(s, cs.State)
-	cp := effectiveOAuthState(st.GitHubCopilot)
-	cpBadge, cpBg, cpFg := openAIStatePill(s, cp.State)
-
-	rows := []provRowSpec{
-		{
-			key: "prov-row-claude-sub", monogram: "CL",
-			title:    s.tr("Claude 订阅（Pro / Max）", "Claude Subscription (Pro / Max)"),
-			subtitle: s.oauthRowSubtitle(cs, s.tr("Claude Pro / Max OAuth · 浏览器授权 + 授权码", "Claude Pro / Max OAuth · browser sign-in + code")),
-			badgeText: csBadge, badgeBg: csBg, badgeFg: csFg, extraMeta: modelsMeta(len(cs.Models)),
-			onClick: func() {
-				p.page = providerClaudeSub
-				p.claudeNotice, p.claudeError, p.claudeConfirmOut = "", "", false
-				s.invalidate()
-				if cs.State == "connected" {
-					s.refreshClaudeSubscription(true)
-				}
-			},
-		},
-		{
-			key: "prov-row-copilot", monogram: "GH", title: "GitHub Copilot",
-			subtitle:  s.oauthRowSubtitle(cp, s.tr("GitHub 设备码登录 · 按账号同步可用模型", "GitHub device sign-in · per-account models")),
-			badgeText: cpBadge, badgeBg: cpBg, badgeFg: cpFg, extraMeta: modelsMeta(len(cp.Models)),
-			onClick: func() {
-				p.page = providerCopilot
-				p.copilotNotice, p.copilotError, p.copilotConfirmOut = "", "", false
-				s.invalidate()
-			},
-		},
-	}
+	rows := make([]provRowSpec, 0, len(builtinKeySpecs)+2)
 
 	for _, spec := range builtinKeySpecs {
 		spec := spec
@@ -1364,16 +1310,10 @@ func (s *Shell) providerExtraRows(st Settings, p *providerUIState) []provRowSpec
 	return rows
 }
 
-// renderProviderExtraPage draws the Wave 2A page p.page names. It reports false for a page
-// it does not own.
+// renderProviderExtraPage draws the built-in API-key, ASR, or network-proxy page p.page names.
+// It reports false for a page it does not own.
 func (s *Shell) renderProviderExtraPage(st Settings, p *providerUIState) bool {
 	switch p.page {
-	case providerClaudeSub:
-		s.renderClaudeSubscriptionView(st, p)
-		return true
-	case providerCopilot:
-		s.renderCopilotView(st, p)
-		return true
 	case "speech-asr":
 		s.renderSpeechASRProviderView(st, p)
 		return true
@@ -1456,431 +1396,6 @@ func (s *Shell) renderNoticeAndError(notice, errText string) {
 	if errText != "" {
 		ui.Text(errText).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.ErrFg))
 	}
-}
-
-// ==================== SHELL: CLAUDE SUBSCRIPTION PAGE ====================
-
-// refreshClaudeSubscription re-reads the profile and quota in the background.
-func (s *Shell) refreshClaudeSubscription(quiet bool) {
-	p := providerUI(s)
-	bridge, ok := s.ensureProviderBridge().(claudeSubscriptionBridge)
-	if !ok {
-		return
-	}
-	if !quiet {
-		p.claudeError = ""
-	}
-	s.providerAsync("claude-refresh", func() func() {
-		next, err := bridge.ClaudeRefresh()
-		return func() {
-			if next.State == "" { // nothing could be read
-				if err != nil && !quiet {
-					p.claudeError = err.Error()
-				}
-				return
-			}
-			if s.settings != nil {
-				prev := s.settings.get().ClaudeSubscription
-				if prev.State != "connected" {
-					return // signed out while the refresh was in flight
-				}
-				if next.AccountName == "" {
-					next.AccountName = prev.AccountName
-				}
-				if next.AccountEmail == "" {
-					next.AccountEmail = prev.AccountEmail
-				}
-				if next.Quota == nil && err != nil {
-					next.Quota = prev.Quota
-				}
-			}
-			s.saveOAuthState(providerClaudeSub, next)
-			if quiet {
-				return
-			}
-			if err != nil {
-				p.claudeError = err.Error()
-				return
-			}
-			p.claudeNotice = s.tr("已刷新账号信息与额度", "Refreshed account & quota")
-		}
-	})
-}
-
-func (s *Shell) renderClaudeSubscriptionView(st Settings, p *providerUIState) {
-	cs := effectiveOAuthState(st.ClaudeSubscription)
-	if cs.State == "signing-in" && p.claudeChallenge == nil && !p.busy["claude-signin"] {
-		cs.State = "signed-out" // no live sign-in behind the saved state
-	}
-	badgeText, badgeBg, badgeFg := openAIStatePill(s, cs.State)
-	bridge, ok := s.ensureProviderBridge().(claudeSubscriptionBridge)
-
-	s.providerPageHeader("prov-claude-back", s.tr("Claude 订阅 · Pro / Max", "Claude Subscription · Pro / Max"), p)
-	if !ok {
-		ui.Text(s.tr("当前后端不支持 Claude 订阅登录。", "This backend does not support Claude Subscription sign-in.")).
-			Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-		return
-	}
-
-	startSignIn := func() {
-		p.claudeError, p.claudeNotice, p.claudeConfirmOut = "", "", false
-		s.setStr("prov:claude:code", &p.claudeCodeDraft, "")
-		s.providerAsync("claude-signin", func() func() {
-			next, ch, err := bridge.ClaudeSignIn()
-			return func() {
-				if err != nil {
-					p.claudeChallenge = nil
-					p.claudeError = err.Error()
-					return
-				}
-				if s.settings != nil && s.settings.get().ClaudeSubscription.State == "connected" {
-					return // the sign-in already finished
-				}
-				if ch.State != "" {
-					c := ch
-					p.claudeChallenge = &c
-				}
-				s.saveOAuthState(providerClaudeSub, next)
-			}
-		})
-	}
-	submitCode := func() {
-		raw := strings.TrimSpace(s.strSig("prov:claude:code", &p.claudeCodeDraft).Peek())
-		if err := bridge.ClaudeSubmitCode(raw); err != nil {
-			p.claudeError = err.Error()
-			s.invalidate()
-			return
-		}
-		p.claudeError = ""
-		p.claudeNotice = s.tr("正在校验授权码并交换令牌…", "Exchanging the authorization code…")
-		s.invalidate()
-	}
-
-	ui.Column().Style(
-		style.Padding(13, 15), style.Radius(14), style.Gap(10),
-		style.Background(theme.Paper2),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-				title := s.tr("Claude 账号", "Claude Account")
-				if cs.AccountName != "" {
-					title = cs.AccountName
-				}
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					s.consolePill(badgeText, badgeBg, badgeFg)
-				})
-				if cs.AccountEmail != "" {
-					ui.Text(cs.AccountEmail).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-				}
-				hint := s.tr("使用 Claude Pro / Max 订阅登录，按订阅额度使用 Claude 模型，无需 API Key。", "Sign in with a Claude Pro / Max subscription — no API key required.")
-				switch cs.State {
-				case "signing-in":
-					hint = s.tr("在浏览器完成授权后，把页面显示的授权码粘贴到下方。", "Authorize in your browser, then paste the code shown there below.")
-				case "connected":
-					hint = s.tr("已通过 Claude 订阅连接。", "Connected with your Claude subscription.")
-					if cs.LastCheckedAt != "" {
-						hint += " · " + cs.LastCheckedAt
-					}
-				}
-				ui.Text(hint).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-			})
-
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				switch cs.State {
-				case "signing-in":
-					s.consoleQuietBtn("prov-claude-cancel", s.tr("取消", "Cancel"), func() {
-						_ = bridge.ClaudeCancelSignIn()
-						p.claudeChallenge = nil
-						p.claudeNotice = ""
-						s.setStr("prov:claude:code", &p.claudeCodeDraft, "")
-						next := cs
-						next.State = "signed-out"
-						s.saveOAuthState(providerClaudeSub, next)
-						s.invalidate()
-					})
-				case "connected":
-					s.consoleQuietBtn("prov-claude-refresh",
-						p.busyLabel("claude-refresh", s.tr("刷新额度", "Refresh quota"), s.tr("刷新中…", "Refreshing…")),
-						func() { s.refreshClaudeSubscription(false) })
-					if p.claudeConfirmOut {
-						s.consoleQuietBtn("prov-claude-signout-keep", s.tr("保留登录", "Keep"), func() {
-							p.claudeConfirmOut = false
-							s.invalidate()
-						})
-						s.renderConfirmDanger("prov-claude-signout-yes", s.tr("确认退出 Claude", "Sign out of Claude"), func() {
-							p.claudeConfirmOut = false
-							p.claudeChallenge = nil
-							s.providerAsync("claude-signout", func() func() {
-								next, err := bridge.ClaudeSignOut()
-								return func() {
-									if err != nil {
-										p.claudeError = err.Error()
-										return
-									}
-									p.claudeNotice, p.claudeError = "", ""
-									s.leaveProviderModels(providerClaudeSub)
-									s.saveOAuthState(providerClaudeSub, next)
-								}
-							})
-						})
-					} else {
-						s.consoleGhostBtn("prov-claude-signout", s.tr("退出 Claude 登录", "Sign out"), func() {
-							p.claudeConfirmOut = true
-							s.invalidate()
-						})
-					}
-				default:
-					s.consolePrimaryBtn("prov-claude-signin",
-						p.busyLabel("claude-signin", s.tr("使用 Claude 登录", "Sign in with Claude"), s.tr("正在打开浏览器…", "Opening browser…")),
-						startSignIn)
-				}
-			})
-		})
-
-		if cs.State == "signing-in" && p.claudeChallenge != nil {
-			s.renderAuthChallengeBox("prov-claude-ch", p.claudeChallenge)
-			ui.Column().Key("prov-claude-code-box").Style(
-				style.Padding(10, 12), style.Radius(10), style.Gap(6),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				ui.Text(s.tr("粘贴 Claude 页面显示的授权码（格式 code#state）：", "Paste the authorization code Claude shows (code#state):")).
-					Style(style.FontSize(11), style.TextColor(theme.Ink3))
-				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-					s.bindInput("prov:claude:code", &p.claudeCodeDraft, func(string) {
-						p.claudeError = ""
-					}).Placeholder("code#state").OnSubmit(submitCode).
-						Key("prov-claude-code-in").Label(s.tr("Claude 授权码", "Claude authorization code")).
-						Style(style.Grow(1), s.consoleInputStyle())
-					s.consolePrimaryBtn("prov-claude-code-submit", s.tr("提交授权码", "Submit code"), submitCode)
-				})
-			})
-		}
-
-		if cs.State == "connected" {
-			if len(cs.Quota) > 0 {
-				ui.Column().Style(style.Gap(6)).Children(func() {
-					ui.Text(s.tr("订阅额度（剩余）", "Subscription quota (remaining)")).
-						Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
-					s.renderQuotaBars("prov-claude-quota", cs.Quota)
-				})
-			} else if p.busy["claude-refresh"] {
-				ui.Text(s.tr("正在读取 5 小时 / 7 天额度…", "Reading 5-hour / 7-day quota…")).
-					Style(style.FontSize(11), style.TextColor(theme.Ink3))
-			}
-			s.renderModelChips("prov-claude-mdl-",
-				fmt.Sprintf(s.tr("可用模型 (%d) · 点击切换默认模型", "Available Models (%d) · Click to select"), len(cs.Models)),
-				cs.Models, strings.TrimSpace(st.Model), s.pickDefaultModel)
-		}
-
-		s.renderNoticeAndError(p.claudeNotice, p.claudeError)
-	})
-}
-
-// ==================== SHELL: GITHUB COPILOT PAGE ====================
-
-func (s *Shell) renderCopilotView(st Settings, p *providerUIState) {
-	cp := effectiveOAuthState(st.GitHubCopilot)
-	if cp.State == "signing-in" && p.copilotChallenge == nil && !p.busy["copilot-signin"] {
-		cp.State = "signed-out"
-	}
-	badgeText, badgeBg, badgeFg := openAIStatePill(s, cp.State)
-	bridge, ok := s.ensureProviderBridge().(copilotBridge)
-
-	s.providerPageHeader("prov-cp-back", "GitHub Copilot", p)
-	if !ok {
-		ui.Text(s.tr("当前后端不支持 GitHub Copilot 登录。", "This backend does not support GitHub Copilot sign-in.")).
-			Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-		return
-	}
-
-	startSignIn := func() {
-		p.copilotError, p.copilotNotice, p.copilotConfirmOut = "", "", false
-		s.providerAsync("copilot-signin", func() func() {
-			next, ch, err := bridge.CopilotSignIn()
-			return func() {
-				if err != nil {
-					p.copilotChallenge = nil
-					p.copilotError = err.Error()
-					return
-				}
-				if s.settings != nil && s.settings.get().GitHubCopilot.State == "connected" {
-					return // the sign-in already finished
-				}
-				if ch.State != "" {
-					c := ch
-					p.copilotChallenge = &c
-				}
-				s.saveOAuthState(providerCopilot, next)
-			}
-		})
-	}
-
-	ui.Column().Style(
-		style.Padding(13, 15), style.Radius(14), style.Gap(10),
-		style.Background(theme.Paper2),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-					ui.Text(s.tr("GitHub Copilot 账号", "GitHub Copilot Account")).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					s.consolePill(badgeText, badgeBg, badgeFg)
-				})
-				if cp.AccountEmail != "" {
-					ui.Text(cp.AccountEmail).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-				}
-				hint := s.tr("用 GitHub 设备码登录，使用 Copilot 订阅内的模型。", "Sign in with a GitHub device code to use your Copilot models.")
-				switch cp.State {
-				case "signing-in":
-					hint = s.tr("在 GitHub 页面输入下方验证码并授权，登录会自动完成。", "Enter the code below on GitHub and authorize; sign-in then completes by itself.")
-				case "connected":
-					hint = s.tr("已连接 GitHub Copilot，模型列表按该账号同步。", "Connected. The model list is synced for this account.")
-					if cp.LastCheckedAt != "" {
-						hint += " · " + cp.LastCheckedAt
-					}
-				}
-				ui.Text(hint).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-			})
-
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				switch cp.State {
-				case "signing-in":
-					s.consoleQuietBtn("prov-cp-cancel", s.tr("取消", "Cancel"), func() {
-						_ = bridge.CopilotCancelSignIn()
-						p.copilotChallenge = nil
-						p.copilotNotice = ""
-						next := cp
-						next.State = "signed-out"
-						s.saveOAuthState(providerCopilot, next)
-						s.invalidate()
-					})
-				case "connected":
-					s.consoleQuietBtn("prov-cp-refresh",
-						p.busyLabel("copilot-refresh", s.tr("同步模型", "Sync models"), s.tr("同步中…", "Syncing…")),
-						func() {
-							p.copilotError = ""
-							s.providerAsync("copilot-refresh", func() func() {
-								models, err := bridge.CopilotRefreshModels()
-								return func() {
-									if err != nil {
-										p.copilotError = err.Error()
-										return
-									}
-									next := cp
-									if s.settings != nil {
-										next = s.settings.get().GitHubCopilot
-									}
-									if next.State != "connected" {
-										return
-									}
-									next.Models = models
-									next.LastCheckedAt = time.Now().Format("15:04:05")
-									s.saveOAuthState(providerCopilot, next)
-									p.copilotNotice = fmt.Sprintf(s.tr("已同步 %d 个可用模型", "Synced %d available models"), len(models))
-								}
-							})
-						})
-					if p.copilotConfirmOut {
-						s.consoleQuietBtn("prov-cp-signout-keep", s.tr("保留登录", "Keep"), func() {
-							p.copilotConfirmOut = false
-							s.invalidate()
-						})
-						s.renderConfirmDanger("prov-cp-signout-yes", s.tr("确认退出 Copilot", "Sign out of Copilot"), func() {
-							p.copilotConfirmOut = false
-							p.copilotChallenge = nil
-							s.providerAsync("copilot-signout", func() func() {
-								next, err := bridge.CopilotSignOut()
-								return func() {
-									if err != nil {
-										p.copilotError = err.Error()
-										return
-									}
-									p.copilotNotice, p.copilotError = "", ""
-									s.leaveProviderModels(providerCopilot)
-									s.saveOAuthState(providerCopilot, next)
-								}
-							})
-						})
-					} else {
-						s.consoleGhostBtn("prov-cp-signout", s.tr("退出 Copilot 登录", "Sign out"), func() {
-							p.copilotConfirmOut = true
-							s.invalidate()
-						})
-					}
-				default:
-					s.consolePrimaryBtn("prov-cp-signin",
-						p.busyLabel("copilot-signin", s.tr("使用 GitHub 登录", "Sign in with GitHub"), s.tr("正在获取验证码…", "Requesting a code…")),
-						startSignIn)
-				}
-			})
-		})
-
-		if cp.State == "signing-in" && p.copilotChallenge != nil {
-			s.renderDeviceCodeBox("prov-cp-device", p.copilotChallenge)
-		}
-
-		if cp.State == "connected" {
-			s.renderModelChips("prov-cp-mdl-",
-				fmt.Sprintf(s.tr("该账号可用模型 (%d) · 点击切换默认模型", "Models for this account (%d) · Click to select"), len(cp.Models)),
-				cp.Models, strings.TrimSpace(st.Model), s.pickDefaultModel)
-		}
-
-		s.renderNoticeAndError(p.copilotNotice, p.copilotError)
-	})
-}
-
-// renderDeviceCodeBox shows a device-flow challenge: the user code, large and copyable,
-// and the page to type it into.
-func (s *Shell) renderDeviceCodeBox(key string, ch *AuthChallenge) {
-	if ch == nil {
-		return
-	}
-	accent := s.consoleAccent()
-	code := strings.TrimSpace(ch.DeviceCode)
-	safeURL := safeProviderAuthURL(ch.AuthURL)
-	ui.Column().Key(key).Style(
-		style.Padding(12, 14), style.Radius(12), style.Gap(8),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
-		if ch.Message != "" {
-			ui.Text(ch.Message).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink2))
-		}
-		if code != "" {
-			ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-				ui.Row().Key(key+"-code").Style(
-					style.Height(44), style.Padding(0, 18), style.Radius(12), style.Align(style.Center),
-					style.Background(accent.Container), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(s.tr("复制验证码", "Copy code")).Children(func() {
-					ui.Text(code).Style(
-						style.FontSize(22), style.FontWeight(700), style.LetterSpacing(2), style.FontFeatures("tnum"),
-						style.TextColor(accent.OnContainer), style.SingleLine(true),
-					)
-				}).OnClick(func() {
-					s.copyText(code)
-					s.consoleToast(s.tr("已复制验证码：", "Copied code: ") + code)
-				})
-				s.consoleQuietBtn(key+"-copy-code", s.tr("复制验证码", "Copy code"), func() {
-					s.copyText(code)
-					s.consoleToast(s.tr("已复制验证码：", "Copied code: ") + code)
-				})
-			})
-		}
-		if safeURL != "" {
-			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				ui.Link(s.tr("打开 GitHub 设备验证页面 ↗", "Open GitHub device page ↗"), safeURL).Style(style.FontSize(12), style.FontWeight(600))
-				ui.Text(safeURL).Style(style.Grow(1), style.MinWidth(0), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-				s.consoleGhostBtn(key+"-copy-url", s.tr("复制链接", "Copy URL"), func() {
-					s.copyText(safeURL)
-					s.consoleToast(s.tr("已复制验证链接", "Verification URL copied"))
-				})
-			})
-		}
-		if rem := time.Until(ch.ExpiresAt); !ch.ExpiresAt.IsZero() && rem > 0 {
-			sec := int(rem.Seconds())
-			ui.Text(fmt.Sprintf(s.tr("验证码有效期剩余 %d:%02d", "Code expires in %d:%02d"), sec/60, sec%60)).
-				Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(theme.Ink3))
-		}
-	})
 }
 
 // ==================== SHELL: FIRST-PARTY API KEY PAGES ====================

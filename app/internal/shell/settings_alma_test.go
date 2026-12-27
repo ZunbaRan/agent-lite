@@ -653,3 +653,62 @@ func TestSettingsVisualSnapshots(t *testing.T) {
 	renderSnap("settings-models-paper", theme.SkinPaper, setTabModels, false)
 	renderSnap("settings-general-dark", theme.SkinDark, setTabGeneral, true)
 }
+
+func TestSettingsButtonClicksPreserveScrollPosition(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	ct.Resize(1280, 520)
+	e.s.consoleSwitchView(cViewSettings)
+	e.s.openSettingsTab(setTabModels)
+	settle(ct)
+
+	stModels := e.s.consoleScrollState("set-page:" + setTabModels)
+	if stModels.MaxY() < 120 {
+		t.Fatalf("expected scrollable Models page in 520px viewport, MaxY=%v", stModels.MaxY())
+	}
+	wantY := stModels.MaxY()
+	stModels.ScrollTo(0, wantY)
+	settle(ct)
+	if got := stModels.Y(); got != wantY {
+		t.Fatalf("initial scroll Y = %v, want %v", got, wantY)
+	}
+	beforeOR, ok := ct.Find("OpenRouter")
+	if !ok {
+		t.Fatal("expected OpenRouter row to be visible after scrolling to bottom")
+	}
+
+	for _, target := range []string{"OpenRouter", "Anthropic API", "网络代理", "← 返回服务商"} {
+		if err := ct.Click(target); err != nil {
+			t.Fatalf("click %q: %v", target, err)
+		}
+		settle(ct)
+		if got := stModels.Y(); got != wantY {
+			t.Fatalf("clicking %q reset scroll Y to %v, want %v", target, got, wantY)
+		}
+		afterOR, ok := ct.Find("OpenRouter")
+		if !ok || afterOR.Y != beforeOR.Y {
+			t.Fatalf("clicking %q shifted OpenRouter row Y from %v to %v (ok=%v)", target, beforeOR.Y, afterOR.Y, ok)
+		}
+	}
+
+	// Switching to another Settings tab uses its own independent scroll state
+	// and also preserves scroll when clicking buttons at the bottom of that page.
+	e.s.openSettingsTab(setTabGeneral)
+	settle(ct)
+	stGen := e.s.consoleScrollState("set-page:" + setTabGeneral)
+	if stGen.Y() != 0 {
+		t.Fatalf("fresh General tab started at Y=%v, want 0", stGen.Y())
+	}
+	if stGen.MaxY() > 80 {
+		genY := stGen.MaxY()
+		stGen.ScrollTo(0, genY)
+		settle(ct)
+		if err := ct.Click("刷新状态"); err != nil {
+			t.Fatalf("click 刷新状态 on scrolled General page: %v", err)
+		}
+		settle(ct)
+		if got := stGen.Y(); got != genY {
+			t.Fatalf("clicking button on General tab reset scroll Y to %v, want %v", got, genY)
+		}
+	}
+}

@@ -323,7 +323,7 @@ func (s *Shell) consoleWbExplorerPane(showCollapseBtn bool) {
 		}
 
 		// Scrollable recursive tree body
-		ui.ScrollView().Key("wbr-exp-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+		ui.ScrollView().Key("wbr-exp-scroll").TrackScroll(s.consoleScrollState("wbr-exp")).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 			ui.Column().Key("wbr-files").Style(style.Width(style.Fill), style.Padding(6, 6, 14, 6), style.Gap(1)).Children(func() {
 				if len(nodes) == 0 {
 					msg := s.tr("工作区暂无文件", "No workspace files yet")

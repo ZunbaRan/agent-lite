@@ -211,7 +211,7 @@ func (s *Shell) consoleModelPopover(returnView string) {
 			})
 		})
 
-		ui.ScrollView().Key("c-mdl-pop-scroll").Style(style.Width(style.Fill), style.MaxHeight(310)).Children(func() {
+		ui.ScrollView().Key("c-mdl-pop-scroll").TrackScroll(s.consoleScrollState("mdl-pop")).Style(style.Width(style.Fill), style.MaxHeight(310)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 				for _, grp := range groups {
 					grp := grp
@@ -326,7 +326,7 @@ func (s *Shell) consoleOverviewView() {
 		s.consoleSendIM(txt)
 	}
 
-	ui.ScrollView().Key("c-ov-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+	ui.ScrollView().Key("c-ov-scroll").TrackScroll(s.consoleScrollState("overview")).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ovPad := style.Padding(20, 24, 28, 24)
 		if s.currentSurfaceHost() == HostFloatingCard {
 			ovPad = style.Padding(6, 4, 16, 4)

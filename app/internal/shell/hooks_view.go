@@ -388,7 +388,7 @@ func (s *Shell) consoleHooksView() {
 				}
 			})
 			s.consolePrimaryBtn("hooks-add-btn", s.tr("+ 新增 Hook", "+ New Hook"), func() {
-				st.addOpen = !st.addOpen
+				st.addOpen = true
 				st.lastErr = ""
 				s.invalidate()
 			})
@@ -419,7 +419,8 @@ func (s *Shell) consoleHooksView() {
 				}
 			})
 
-			// Inline "+ 新增 Hook" Form
+			// "+ 新增 Hook" dialog: over the page (or over Settings, inside
+			// 更多 → Hooks), the list under it does not move.
 			if st.addOpen {
 				submitHook := func() {
 					name := strings.TrimSpace(s.strSig("hooks:in:name", &st.name).Peek())
@@ -452,54 +453,59 @@ func (s *Shell) consoleHooksView() {
 					s.viewsSetNotice(s.tr("已保存 Hook 到 hooks.json", "Hook saved to hooks.json"))
 				}
 
-				s.consoleCard("hooks-add-form", func() {
-					ui.Text(s.tr("新增生命周期 Hook", "Create Lifecycle Hook")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					// Event selector pills
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("触发事件：", "Event:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
-						for _, ev := range hookEventNames {
-							ev := ev
-							active := st.event == ev
-							bg, fg := theme.SurfaceContainer, theme.Ink2
-							weight := 500
-							if active {
-								bg, fg = theme.SecContainer, theme.OnSecContainer
-								weight = 600
-							}
-							ui.Box().Key("hk-ev-"+ev).Style(
-								style.Padding(4, 11), style.Radius(999), style.Background(bg),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(ev).Children(func() {
-								ui.Text(ev).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(weight), style.TextColor(fg))
-							}).OnClick(func() {
-								st.event = ev
-								s.invalidate()
-							})
+				closeHookForm := func() {
+					st.addOpen = false
+					st.lastErr = ""
+					s.invalidate()
+				}
+				s.consoleModalDialog("hooks-add-form", s.tr("新增生命周期 Hook", "Create Lifecycle Hook"),
+					s.tr("命令通过 stdin 接收事件 JSON；退出码 2 可拦截工具执行。", "The command gets the event JSON on stdin; exit code 2 blocks the tool."),
+					500, closeHookForm, func() {
+						if st.lastErr != "" {
+							ui.Text(st.lastErr).Key("hk-form-err").Style(style.FontSize(sgTextDesc), style.TextColor(theme.ErrFg))
 						}
-					})
-					ui.Row().Style(style.Gap(8)).Children(func() {
+						// Event selector
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(s.tr("触发事件：", "Event:")).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
+							for _, ev := range hookEventNames {
+								ev := ev
+								active := st.event == ev
+								bg, fg := theme.SurfaceContainer, theme.Ink2
+								weight := 500
+								if active {
+									bg, fg = theme.SecContainer, theme.OnSecContainer
+									weight = 600
+								}
+								ui.Box().Key("hk-ev-"+ev).Style(
+									style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(ev).Children(func() {
+									ui.Text(ev).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(weight), style.TextColor(fg))
+								}).OnClick(func() {
+									st.event = ev
+									s.invalidate()
+								})
+							}
+						})
 						s.bindInput("hooks:in:name", &st.name, nil).
 							Placeholder(s.tr("Hook 名称（如：命令审计）", "Hook name")).
-							OnSubmit(submitHook).Key("hk-in-name").Style(style.Grow(1), s.consoleInputStyle())
-						s.bindInput("hooks:in:match", &st.toolMatch, nil).
-							Placeholder(s.tr("工具过滤 tool_match（如 bash，留空匹配全部）", "Tool match (optional, e.g. bash)")).
-							OnSubmit(submitHook).Key("hk-in-match").Style(style.Width(250), s.consoleInputStyle())
-						s.bindInput("hooks:in:timeout", &st.timeout, nil).
-							Placeholder(s.tr("超时 ms", "Timeout ms")).
-							OnSubmit(submitHook).Key("hk-in-timeout").Style(style.Width(100), s.consoleInputStyle())
-					})
-					s.bindInput("hooks:in:cmd", &st.command, nil).
-						Placeholder(s.tr("Shell 命令（通过 stdin 接收事件 JSON，例如：cat >> /tmp/hooks.log）", "Shell command (receives JSON payload on stdin)")).
-						OnSubmit(submitHook).Key("hk-in-cmd").Style(style.Width(style.Fill), s.consoleInputStyle())
-					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-						s.consoleQuietBtn("hk-cancel", s.tr("取消", "Cancel"), func() {
-							st.addOpen = false
-							st.lastErr = ""
-							s.invalidate()
+							OnSubmit(submitHook).Key("hk-in-name").Style(style.Width(style.Fill), s.consoleInputStyle())
+						ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+							s.bindInput("hooks:in:match", &st.toolMatch, nil).
+								Placeholder(s.tr("工具过滤 tool_match（如 bash，留空匹配全部）", "Tool match (optional, e.g. bash)")).
+								OnSubmit(submitHook).Key("hk-in-match").Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+							s.bindInput("hooks:in:timeout", &st.timeout, nil).
+								Placeholder(s.tr("超时 ms", "Timeout ms")).
+								OnSubmit(submitHook).Key("hk-in-timeout").Style(style.Width(100), s.consoleInputStyle())
 						})
-						s.consolePrimaryBtn("hk-save", s.tr("保存 Hook", "Save Hook"), submitHook)
+						s.bindInput("hooks:in:cmd", &st.command, nil).
+							Placeholder(s.tr("Shell 命令（通过 stdin 接收事件 JSON，例如：cat >> /tmp/hooks.log）", "Shell command (receives JSON payload on stdin)")).
+							OnSubmit(submitHook).Key("hk-in-cmd").Style(style.Width(style.Fill), s.consoleInputStyle())
+						modalFooter(func() {
+							s.consoleQuietBtn("hk-cancel", s.tr("取消", "Cancel"), closeHookForm)
+							s.consolePrimaryBtn("hk-save", s.tr("保存 Hook", "Save Hook"), submitHook)
+						})
 					})
-				})
 			}
 
 			// Configured Hooks List

@@ -323,6 +323,7 @@ func (s *Shell) closeConsoleOverlays() {
 	s.console.newWBOpen = false
 	s.closeBotCreateModal()
 	s.closeBotInspector()
+	s.closeCreationModals()
 	s.console.reviewConfirmID = 0
 	s.console.renamingSessID = ""
 	wbE := wbExt(s)
@@ -774,6 +775,12 @@ func (s *Shell) ConsoleView() {
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		wbE := wbExt(s)
+		// A creation dialog (弹窗卡片) closes first, before anything under it.
+		if s.anyCreationModalOpen() {
+			s.closeCreationModals()
+			s.invalidate()
+			return
+		}
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
 			s.console.renamingSessID != "" || iaExt(s).modelPopOpen ||

@@ -99,6 +99,83 @@ func (s *Shell) consoleModelCapsuleBtn(anchor string) {
 	})
 }
 
+type catalogModelGroup struct {
+	providerID string
+	title      string
+	models     []string
+}
+
+func (s *Shell) providerGroupLabel(providerID string) string {
+	switch strings.ToLower(strings.TrimSpace(providerID)) {
+	case "", "deepseek":
+		return "DeepSeek"
+	case "openai-codex":
+		return s.tr("OpenAI · ChatGPT Plan", "OpenAI · ChatGPT Plan")
+	case "openai":
+		return "OpenAI"
+	case "antigravity":
+		return "Google Antigravity · ACP"
+	case "claude-subscription":
+		return s.tr("Claude 订阅", "Claude Subscription")
+	case "anthropic":
+		return "Anthropic"
+	case "google":
+		return "Google Gemini"
+	case "github-copilot":
+		return "GitHub Copilot"
+	case "openrouter":
+		return "OpenRouter"
+	default:
+		if s.settings != nil {
+			for _, cp := range s.settings.get().CustomProviders {
+				if strings.EqualFold(strings.TrimSpace(cp.ID), providerID) && strings.TrimSpace(cp.DisplayName) != "" {
+					return strings.TrimSpace(cp.DisplayName)
+				}
+			}
+		}
+		return providerID
+	}
+}
+
+func (s *Shell) groupedCatalogModels(models []string) []catalogModelGroup {
+	var groups []catalogModelGroup
+	idxByProv := map[string]int{}
+	for _, m := range models {
+		prov, _ := catalogModelDisplayMeta(m)
+		if idx, ok := idxByProv[prov]; ok {
+			groups[idx].models = append(groups[idx].models, m)
+			continue
+		}
+		idxByProv[prov] = len(groups)
+		groups = append(groups, catalogModelGroup{
+			providerID: prov,
+			title:      s.providerGroupLabel(prov),
+			models:     []string{m},
+		})
+	}
+	return groups
+}
+
+func (s *Shell) modelOptionSubtitle(modelSpec string) string {
+	prov, disp := catalogModelDisplayMeta(modelSpec)
+	if prov == "deepseek" {
+		if strings.Contains(strings.ToLower(modelSpec), "pro") {
+			return s.tr("推理更强，适合深度分析与复杂任务", "Stronger reasoning for complex tasks")
+		}
+		return s.tr("响应更快，适合日常问答", "Fast responses for everyday tasks")
+	}
+	levels := wbSupportedThinkingLevels(modelSpec)
+	lbls := make([]string, 0, len(levels))
+	for _, lv := range levels {
+		lbls = append(lbls, s.thinkingDepthLabel(lv))
+	}
+	thinkInfo := strings.Join(lbls, " / ")
+	if disp != "" && !strings.HasSuffix(modelSpec, "/"+disp) {
+		return fmt.Sprintf("%s · %s%s", disp, s.tr("思考：", "Think: "), thinkInfo)
+	}
+	return s.tr("思考档位：", "Thinking: ") + thinkInfo
+}
+
 // consoleModelPopover renders the lightweight Elev2 Popover for switching
 // default model and thinking depth in-place without leaving Overview or Chat.
 func (s *Shell) consoleModelPopover(returnView string) {
@@ -116,9 +193,10 @@ func (s *Shell) consoleModelPopover(returnView string) {
 	}
 	curThink := wbClampThinkingForModel(curModel, st.Thinking)
 	levels := wbSupportedThinkingLevels(curModel)
+	groups := s.groupedCatalogModels(Models)
 
 	ui.Column().Key("c-mdl-pop").Style(
-		style.Width(320), style.Padding(14, 16), style.Radius(16), style.Gap(10),
+		style.Width(340), style.Padding(14, 16), style.Radius(16), style.Gap(10),
 		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 		style.Shadow(theme.Elev2),
 	).Children(func() {
@@ -133,42 +211,48 @@ func (s *Shell) consoleModelPopover(returnView string) {
 			})
 		})
 
-		ui.Column().Style(style.Gap(4)).Children(func() {
-			for _, m := range Models {
-				m := m
-				act := curModel == m
-				bg, fg, fw := theme.SurfaceLow, theme.Ink, style.Weight(500)
-				if act {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-				}
-				sub := s.tr("响应更快，适合日常问答", "Fast responses for everyday tasks")
-				if strings.Contains(m, "pro") {
-					sub = s.tr("推理更强，适合深度分析与复杂任务", "Stronger reasoning for complex tasks")
-				}
-				ui.Row().Key("mpop-m-"+m).Style(
-					style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
-					style.Background(bg), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(m).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Gap(1)).Children(func() {
-						ui.Text(m).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg))
-						ui.Text(sub).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-					})
-					if act {
-						ui.Icon(lucide.Check()).Style(style.FontSize(14), style.TextColor(fg))
+		ui.ScrollView().Key("c-mdl-pop-scroll").Style(style.Width(style.Fill), style.MaxHeight(310)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				for _, grp := range groups {
+					grp := grp
+					if len(groups) > 1 {
+						ui.Text(grp.title).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 4, 0, 4))
 					}
-				}).OnClick(func() {
-					s.applyDefaultModelThinking(m, curThink)
-					s.consoleToast(s.tr("已切换：", "Switched: ") + s.modelCapsuleLabel(m, curThink))
-				})
-			}
+					for _, m := range grp.models {
+						m := m
+						act := curModel == m
+						bg, fg, fw := theme.SurfaceLow, theme.Ink, style.Weight(500)
+						if act {
+							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+						}
+						sub := s.modelOptionSubtitle(m)
+						ui.Row().Key("mpop-m-"+m).Style(
+							style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Center),
+							style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(m).Children(func() {
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+								ui.Text(m).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+								ui.Text(sub).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
+							})
+							if act {
+								ui.Icon(lucide.Check()).Style(style.FontSize(14), style.TextColor(fg), style.NoShrink(true))
+							}
+						}).OnClick(func() {
+							nextThink := wbClampThinkingForModel(m, curThink)
+							s.applyDefaultModelThinking(m, nextThink)
+							s.consoleToast(s.tr("已切换：", "Switched: ") + s.modelCapsuleLabel(m, nextThink))
+						})
+					}
+				}
+			})
 		})
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			ui.Text(s.tr("思考深度", "Thinking")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
 			ui.Spacer()
-			ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer)).Children(func() {
+			ui.Row().Style(style.Padding(3), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Wrap(true)).Children(func() {
 				for _, lv := range levels {
 					lv := lv
 					act := curThink == lv
@@ -178,7 +262,7 @@ func (s *Shell) consoleModelPopover(returnView string) {
 					}
 					lbl := s.thinkingDepthLabel(lv)
 					ui.Row().Key("mpop-t-"+lv).Style(
-						style.Height(24), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+						style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
 						style.Background(bg), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(s.tr("思考：", "Think: ") + lbl).Children(func() {
 						ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))

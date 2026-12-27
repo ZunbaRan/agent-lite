@@ -152,11 +152,7 @@ func (f *fragment) workspaceSessionsTab() {
 	ui.Column().Key("ws-projects").Style(style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			lab(s.tr("项目目录 · PROJECTS（可挂载）", "PROJECTS (MOUNTABLE)")).Style(style.Grow(1))
-			addingPrj := f.fields["add_project_space"] == "1"
 			lbl := s.tr("+ 项目", "+ Project")
-			if addingPrj {
-				lbl = s.tr("取消", "Cancel")
-			}
 			ui.Box().Key("ws-add-prjspace-toggle").Style(
 				style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
 				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
@@ -164,45 +160,51 @@ func (f *fragment) workspaceSessionsTab() {
 			).Role(ui.RoleButton).Label(s.tr("新建项目目录", "New project")).Children(func() {
 				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 			}).OnClick(func() {
-				if addingPrj {
-					f.fields["add_project_space"] = ""
-				} else {
-					f.fields["add_project_space"] = "1"
-				}
+				f.fields["add_project_space"] = "1"
 				s.invalidate()
 			})
 		})
 
 		if f.fields["add_project_space"] == "1" {
-			ui.Row().Key("ws-new-prjspace-row").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				prjDraft := f.fields["prjspace_draft"]
-				prjSig := s.strSig(f.inst+":ws-prjspace-name", &prjDraft)
-				createPrj := func() {
-					name := strings.TrimSpace(prjSig.Peek())
-					if name != "" && s.mem != nil {
-						meta, err := s.mem.CreateProjectSpace("", name, "general", "")
-						if err != nil {
-							s.toast(err.Error())
-						} else {
-							_ = s.MountProject(s.sess.activeID, meta.ID)
-							f.fields["prjspace_draft"] = ""
-							prjSig.Set("")
-							f.fields["add_project_space"] = ""
-							s.toast(s.tr("已创建并挂载项目：", "Created & mounted project: ") + meta.Title)
+			// A dialog over the card: the projects under it do not move.
+			closePrj := func() {
+				f.fields["add_project_space"] = ""
+				s.invalidate()
+			}
+			s.consoleModalDialog(f.inst+"-ws-new-prjspace", s.tr("新建项目目录", "New Project"),
+				s.tr("独立目录（sources/ + wiki/ + deliverables/），创建后挂载到当前会话。", "Its own folder (sources/ + wiki/ + deliverables/), mounted to this chat."),
+				380, closePrj, func() {
+					prjDraft := f.fields["prjspace_draft"]
+					prjSig := s.strSig(f.inst+":ws-prjspace-name", &prjDraft)
+					createPrj := func() {
+						name := strings.TrimSpace(prjSig.Peek())
+						if name != "" && s.mem != nil {
+							meta, err := s.mem.CreateProjectSpace("", name, "general", "")
+							if err != nil {
+								s.toast(err.Error())
+							} else {
+								_ = s.MountProject(s.sess.activeID, meta.ID)
+								f.fields["prjspace_draft"] = ""
+								prjSig.Set("")
+								f.fields["add_project_space"] = ""
+								s.toast(s.tr("已创建并挂载项目：", "Created & mounted project: ") + meta.Title)
+							}
+							s.invalidate()
 						}
-						s.invalidate()
 					}
-				}
-				s.bindInput(f.inst+":ws-prjspace-name", &prjDraft, func(v string) {
-					f.fields["prjspace_draft"] = v
-				}).
-					Placeholder(s.tr("输入项目名，如 星海并购…", "Project name…")).
-					OnSubmit(createPrj).
-					Key("ws-prjspace-name").
-					Label(s.tr("项目名称", "Project name")).
-					Style(fieldStyle(), style.Grow(1))
-				btnEl(s.tr("创建", "Create"), btnPrimary, true).Key("ws-prjspace-create").OnClick(createPrj)
-			})
+					s.bindInput(f.inst+":ws-prjspace-name", &prjDraft, func(v string) {
+						f.fields["prjspace_draft"] = v
+					}).
+						Placeholder(s.tr("输入项目名，如 星海并购…", "Project name…")).
+						OnSubmit(createPrj).
+						Key("ws-prjspace-name").
+						Label(s.tr("项目名称", "Project name")).
+						Style(style.Width(style.Fill), s.consoleInputStyle())
+					modalFooter(func() {
+						s.consoleQuietBtn("ws-prjspace-cancel", s.tr("取消", "Cancel"), closePrj)
+						s.consolePrimaryBtn("ws-prjspace-create", s.tr("创建", "Create"), createPrj)
+					})
+				})
 		}
 
 		if len(projects) == 0 {
@@ -340,11 +342,7 @@ func (f *fragment) workspaceSessionsTab() {
 	ui.Column().Key("ws-events").Style(style.Gap(6)).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			lab(s.tr("活跃事项 · EVENTS", "ACTIVE EVENTS")).Style(style.Grow(1))
-			addingEv := f.fields["add_proj"] == "1"
 			lbl := s.tr("+ 事项", "+ Event")
-			if addingEv {
-				lbl = s.tr("取消", "Cancel")
-			}
 			ui.Box().Key("ws-add-proj-toggle").Style(
 				style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
 				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
@@ -352,40 +350,45 @@ func (f *fragment) workspaceSessionsTab() {
 			).Role(ui.RoleButton).Label(s.tr("新建事项", "New event")).Children(func() {
 				ui.Text(lbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
 			}).OnClick(func() {
-				if addingEv {
-					f.fields["add_proj"] = ""
-					s.setStr(f.inst+":ws-proj-name", &f.draft, "")
-				} else {
-					f.fields["add_proj"] = "1"
-				}
+				f.fields["add_proj"] = "1"
 				s.invalidate()
 			})
 		})
 
 		if f.fields["add_proj"] == "1" {
-			ui.Row().Key("ws-new-proj-row").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-				draftSig := s.strSig(f.inst+":ws-proj-name", &f.draft)
-				createEv := func() {
-					name := strings.TrimSpace(draftSig.Peek())
-					if name != "" && s.mem != nil {
-						if _, err := s.mem.CreateEvent(name, ""); err != nil {
-							s.toast(err.Error())
-						} else {
-							s.setStr(f.inst+":ws-proj-name", &f.draft, "")
-							f.fields["add_proj"] = ""
-							s.toast(s.tr("已创建事项：", "Created event: ") + name)
+			// A dialog over the card: the events under it do not move.
+			closeEv := func() {
+				f.fields["add_proj"] = ""
+				s.setStr(f.inst+":ws-proj-name", &f.draft, "")
+				s.invalidate()
+			}
+			s.consoleModalDialog(f.inst+"-ws-new-proj", s.tr("新建事项", "New Event"),
+				s.tr("建立 L1 总览 + L2 笔记空间。", "An overview and a notes space for ongoing work."), 380, closeEv, func() {
+					draftSig := s.strSig(f.inst+":ws-proj-name", &f.draft)
+					createEv := func() {
+						name := strings.TrimSpace(draftSig.Peek())
+						if name != "" && s.mem != nil {
+							if _, err := s.mem.CreateEvent(name, ""); err != nil {
+								s.toast(err.Error())
+							} else {
+								s.setStr(f.inst+":ws-proj-name", &f.draft, "")
+								f.fields["add_proj"] = ""
+								s.toast(s.tr("已创建事项：", "Created event: ") + name)
+							}
+							s.invalidate()
 						}
-						s.invalidate()
 					}
-				}
-				s.bindInput(f.inst+":ws-proj-name", &f.draft, nil).
-					Placeholder(s.tr("输入事项名称，如 Q4发布…", "Event name…")).
-					OnSubmit(createEv).
-					Key("ws-proj-name").
-					Label(s.tr("事项名称", "Event name")).
-					Style(fieldStyle(), style.Grow(1))
-				btnEl(s.tr("创建", "Create"), btnPrimary, true).Key("ws-proj-create").OnClick(createEv)
-			})
+					s.bindInput(f.inst+":ws-proj-name", &f.draft, nil).
+						Placeholder(s.tr("输入事项名称，如 Q4发布…", "Event name…")).
+						OnSubmit(createEv).
+						Key("ws-proj-name").
+						Label(s.tr("事项名称", "Event name")).
+						Style(style.Width(style.Fill), s.consoleInputStyle())
+					modalFooter(func() {
+						s.consoleQuietBtn("ws-proj-cancel", s.tr("取消", "Cancel"), closeEv)
+						s.consolePrimaryBtn("ws-proj-create", s.tr("创建", "Create"), createEv)
+					})
+				})
 		}
 
 		if len(memSum.Events) == 0 {

@@ -116,8 +116,9 @@ func TestTeamProjectRunsOnServerOnly(t *testing.T) {
 	}
 	e.s.console.activeProjectID = p.ID
 	e.s.console.projectDetailTab = "cockpit"
-	cpUI(e.s).newThreadOpen = true
 	e.s.consoleSwitchView(cViewProjectDetail)
+	cpUI(e.s).newThreadOpen = true // after the switch: changing views closes open dialogs
+	e.s.invalidate()
 	settle(ct)
 	check := func(where string, want, not []string) {
 		t.Helper()

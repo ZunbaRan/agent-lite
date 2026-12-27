@@ -498,241 +498,237 @@ func (s *Shell) consoleFeedView() {
 	}
 	visiblePosts := s.filteredFeedPosts(fu, allPosts)
 
-	ui.ScrollView().Key("c-feed-page-scroll").Style(
-		style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest),
-	).Children(func() {
-		ui.Column().Key("c-feed-page").Style(
-			style.MaxWidth(880), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-			style.Padding(22, 28, 52, 28), style.Gap(16),
+	s.consoleModalRoot("c-feed", ui.Column().Key("c-feed-host").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), modalHostStyle(),
+	), func() {
+		ui.ScrollView().Key("c-feed-page-scroll").Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest),
 		).Children(func() {
-			// 1. Editorial Header Bar
-			ui.Row().Style(style.Align(style.Center), style.Gap(12), style.Wrap(true)).Children(func() {
-				ui.Box().Style(
-					style.Width(38), style.Height(38), style.Radius(12),
-					style.Background(accent.Container), style.NoShrink(true),
-				).Children(func() {
-					ui.Icon(lucide.Rss()).Style(style.FontSize(18), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
-				})
-				ui.Column().Style(style.Grow(1), style.MinWidth(210), style.Gap(2)).Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-						ui.Text(s.tr("动态", "Feed")).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(650), style.LetterSpacing(-0.3), style.TextColor(theme.Ink))
-						s.consolePill(
-							fmt.Sprintf(s.tr("已启用 %d/%d 个定时监控源", "%d/%d scheduled topics"), enabledSources, len(sources)),
-							theme.SurfaceContainer, theme.Ink2,
-						)
+			ui.Column().Key("c-feed-page").Style(
+				style.MaxWidth(880), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+				style.Padding(22, 28, 52, 28), style.Gap(16),
+			).Children(func() {
+				// 1. Editorial Header Bar
+				ui.Row().Style(style.Align(style.Center), style.Gap(12), style.Wrap(true)).Children(func() {
+					ui.Box().Style(
+						style.Width(38), style.Height(38), style.Radius(12),
+						style.Background(accent.Container), style.NoShrink(true),
+					).Children(func() {
+						ui.Icon(lucide.Rss()).Style(style.FontSize(18), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 					})
-					ui.Text(s.tr("依托周期定时任务持续巡检你关注的话题、网站与项目信息源，按「摘要 + 证据链文章」独立沉淀推送。",
-						"Backed by recurring scheduled tasks: monitors your followed topics and curates evidence-backed articles.")).
-						Style(style.FontSize(12), style.TextColor(theme.Ink3))
-				})
-
-				// Search capsule
-				ui.Row().Key("c-feed-search-box").Style(
-					style.Width(196), style.Height(32), style.Padding(0, 10), style.Radius(999),
-					style.Align(style.Center), style.Gap(6),
-					style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-				).Children(func() {
-					ui.Icon(lucide.Search()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
-					s.bindInput("feed:search", &fu.searchQuery, func(string) { s.invalidate() }).
-						Placeholder(s.tr("搜索动态…", "Search feed…")).
-						Key("c-feed-search-inp").
-						Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0))
-					if strings.TrimSpace(fu.searchQuery) != "" {
-						ui.Box().Key("c-feed-search-clear").Style(
-							style.Width(18), style.Height(18), style.Radius(9), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(s.tr("清除搜索", "Clear search")).Children(func() {
-							ui.Icon(lucide.X()).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-						}).OnClick(func() {
-							s.setStr("feed:search", &fu.searchQuery, "")
-							s.invalidate()
+					ui.Column().Style(style.Grow(1), style.MinWidth(210), style.Gap(2)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+							ui.Text(s.tr("动态", "Feed")).Style(style.Font(theme.Display), style.FontSize(20), style.FontWeight(650), style.LetterSpacing(-0.3), style.TextColor(theme.Ink))
+							s.consolePill(
+								fmt.Sprintf(s.tr("已启用 %d/%d 个定时监控源", "%d/%d scheduled topics"), enabledSources, len(sources)),
+								theme.SurfaceContainer, theme.Ink2,
+							)
 						})
-					}
-				})
+						ui.Text(s.tr("依托周期定时任务持续巡检你关注的话题、网站与项目信息源，按「摘要 + 证据链文章」独立沉淀推送。",
+							"Backed by recurring scheduled tasks: monitors your followed topics and curates evidence-backed articles.")).
+							Style(style.FontSize(12), style.TextColor(theme.Ink3))
+					})
 
-				// 图文 / 简要 density pill
-				ui.Row().Key("c-feed-mode").Style(
-					style.Padding(3), style.Radius(999), style.Gap(2), style.Background(theme.SurfaceContainer), style.NoShrink(true),
-				).Children(func() {
-					modePill := func(id, lbl string) {
-						act := feedMode == id
-						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
-						if act {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Box().Key("c-feed-m-" + id).Style(
-							style.Padding(4, 11), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(lbl).Children(func() {
-							ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
-						}).OnClick(func() {
-							s.console.feedMode = id
-							s.invalidate()
-						})
-					}
-					modePill("rich", s.tr("图文", "Rich"))
-					modePill("brief", s.tr("简要", "Brief"))
-				})
-
-				if enabledSources > 0 {
-					s.consoleQuietBtn("c-feed-run-all", s.tr("立即巡检", "Update All"), func() {
-						n := s.triggerAllEnabledFeedSources()
-						if n > 0 {
-							s.consoleToast(fmt.Sprintf(s.tr("已触发 %d 个监控源定时巡检", "Triggered %d scheduled feed checks"), n))
+					// Search capsule
+					ui.Row().Key("c-feed-search-box").Style(
+						style.Width(196), style.Height(32), style.Padding(0, 10), style.Radius(999),
+						style.Align(style.Center), style.Gap(6),
+						style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+					).Children(func() {
+						ui.Icon(lucide.Search()).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+						s.bindInput("feed:search", &fu.searchQuery, func(string) { s.invalidate() }).
+							Placeholder(s.tr("搜索动态…", "Search feed…")).
+							Key("c-feed-search-inp").
+							Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0))
+						if strings.TrimSpace(fu.searchQuery) != "" {
+							ui.Box().Key("c-feed-search-clear").Style(
+								style.Width(18), style.Height(18), style.Radius(9), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(s.tr("清除搜索", "Clear search")).Children(func() {
+								ui.Icon(lucide.X()).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+							}).OnClick(func() {
+								s.setStr("feed:search", &fu.searchQuery, "")
+								s.invalidate()
+							})
 						}
 					})
-				}
 
-				packsLbl := s.tr("场景包", "Starter Packs")
-				if fu.packsOpen {
-					packsLbl = s.tr("收起场景包", "Hide Packs")
-				}
-				s.consoleQuietBtn("c-feed-packs-btn", packsLbl, func() {
-					fu.packsOpen = !fu.packsOpen
-					s.invalidate()
-				})
+					// 图文 / 简要 density pill
+					ui.Row().Key("c-feed-mode").Style(
+						style.Padding(3), style.Radius(999), style.Gap(2), style.Background(theme.SurfaceContainer), style.NoShrink(true),
+					).Children(func() {
+						modePill := func(id, lbl string) {
+							act := feedMode == id
+							bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+							if act {
+								bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+							}
+							ui.Box().Key("c-feed-m-"+id).Style(
+								style.Padding(4, 11), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(lbl).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg))
+							}).OnClick(func() {
+								s.console.feedMode = id
+								s.invalidate()
+							})
+						}
+						modePill("rich", s.tr("图文", "Rich"))
+						modePill("brief", s.tr("简要", "Brief"))
+					})
 
-				addLbl := s.tr("+ 添加监控源", "+ Follow Topic")
-				if fu.addOpen && fu.editingSourceID == "" {
-					addLbl = s.tr("取消", "Cancel")
-				}
-				s.consolePrimaryBtn("c-feed-add-btn", addLbl, func() {
-					if fu.addOpen && fu.editingSourceID == "" {
-						fu.addOpen = false
+					if enabledSources > 0 {
+						s.consoleQuietBtn("c-feed-run-all", s.tr("立即巡检", "Update All"), func() {
+							n := s.triggerAllEnabledFeedSources()
+							if n > 0 {
+								s.consoleToast(fmt.Sprintf(s.tr("已触发 %d 个监控源定时巡检", "Triggered %d scheduled feed checks"), n))
+							}
+						})
+					}
+
+					packsLbl := s.tr("场景包", "Starter Packs")
+					if fu.packsOpen {
+						packsLbl = s.tr("收起场景包", "Hide Packs")
+					}
+					s.consoleQuietBtn("c-feed-packs-btn", packsLbl, func() {
+						fu.packsOpen = !fu.packsOpen
 						s.invalidate()
-						return
-					}
-					s.openNewFeedSourceForm(fu)
+					})
+
+					s.consolePrimaryBtn("c-feed-add-btn", s.tr("+ 添加监控源", "+ Follow Topic"), func() {
+						s.openNewFeedSourceForm(fu)
+					})
 				})
-			})
 
-			if fu.packsOpen {
-				s.renderStarterPacksCard(fu)
-			}
-
-			// 2. Unified Visual Add / Edit Topic Form (LanOffice visual schedule picker)
-			if fu.addOpen {
-				s.renderAddFeedSourceCard(fu)
-			}
-
-			// 3. LanOffice Chip Strip: 全部 | 未读 | 收藏 | 监控源管理  |  Topic Chips  +  Actions
-			ui.Row().Key("c-feed-chip-strip").Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-				filterChip := func(key, lbl string, count int, active bool, onClick func()) {
-					bg, fg, borderC, fw := style.Transparent, theme.Ink2, theme.Line, style.Weight(500)
-					if active {
-						bg, fg, borderC, fw = theme.Ink, theme.SurfaceLowest, theme.Ink, style.Weight(650)
-					}
-					ui.Row().Key(key).Style(
-						style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
-						style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
-						style.Hover(style.Background(func() style.Color {
-							if active {
-								return theme.Ink
-							}
-							return theme.SurfaceLow
-						}())),
-						style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(lbl).Children(func() {
-						ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						if count > 0 {
-							cntCol := theme.Ink3
-							if active {
-								cntCol = theme.SurfaceLowest.Alpha(0.78)
-							}
-							ui.Text(fmt.Sprint(count)).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(cntCol))
-						}
-					}).OnClick(onClick)
+				if fu.packsOpen {
+					s.renderStarterPacksCard(fu)
 				}
 
-				filterChip("c-feed-flt-all", s.tr("全部", "All"), len(scopedPosts), fu.tab == "posts" && fu.onlyFilter == "all", func() {
-					fu.tab = "posts"
-					fu.onlyFilter = "all"
-					s.invalidate()
-				})
-				filterChip("c-feed-flt-unread", s.tr("未读", "Unread"), scopedUnread, fu.tab == "posts" && fu.onlyFilter == "unread", func() {
-					fu.tab = "posts"
-					fu.onlyFilter = "unread"
-					s.invalidate()
-				})
-				filterChip("c-feed-flt-starred", s.tr("收藏", "Starred"), scopedStarred, fu.tab == "posts" && fu.onlyFilter == "starred", func() {
-					fu.tab = "posts"
-					fu.onlyFilter = "starred"
-					s.invalidate()
-				})
-				filterChip("c-feed-flt-sources", s.tr("监控源管理", "Topics"), len(sources), fu.tab == "sources", func() {
-					fu.tab = "sources"
-					s.invalidate()
-				})
+				// 2. Unified Visual Add / Edit Topic dialog (LanOffice visual schedule
+				// picker): over the feed, the posts do not move.
+				if fu.addOpen {
+					s.renderAddFeedSourceCard(fu)
+				}
 
-				if len(sources) > 0 {
-					ui.Box().Style(style.Width(1), style.Height(16), style.Background(theme.Line), style.Margin(0, 3))
-					for _, src := range sources {
-						src := src
-						act := fu.tab == "posts" && fu.sourceFilterID == src.ID
-						sp := feedTopicSeed(src.ID)
-						bg, fg, borderC := theme.SurfaceLow, theme.Ink2, theme.Line
-						if act {
-							bg, fg, borderC = sp.Container, sp.OnContainer, sp.Primary.Alpha(0.45)
+				// 3. LanOffice Chip Strip: 全部 | 未读 | 收藏 | 监控源管理  |  Topic Chips  +  Actions
+				ui.Row().Key("c-feed-chip-strip").Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					filterChip := func(key, lbl string, count int, active bool, onClick func()) {
+						bg, fg, borderC, fw := style.Transparent, theme.Ink2, theme.Line, style.Weight(500)
+						if active {
+							bg, fg, borderC, fw = theme.Ink, theme.SurfaceLowest, theme.Ink, style.Weight(650)
 						}
-						srcUnread := 0
-						for _, p := range allPosts {
-							if p.SourceID == src.ID && !p.Read {
-								srcUnread++
-							}
-						}
-						ui.Row().Key("c-feed-topic-" + src.ID).Style(
-							style.Height(30), style.Padding(0, 11), style.Radius(999), style.Gap(6), style.Align(style.Center),
+						ui.Row().Key(key).Style(
+							style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(5), style.Align(style.Center),
 							style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
+							style.Hover(style.Background(func() style.Color {
+								if active {
+									return theme.Ink
+								}
+								return theme.SurfaceLow
+							}())),
 							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(src.Name).Children(func() {
-							ui.Icon(feedTopicGlyphSVG(src.Icon)).Style(style.FontSize(12.5), style.TextColor(sp.Primary))
-							ui.Text(oneLine(src.Name, 18)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
-							if srcUnread > 0 {
-								ui.Box().Style(
-									style.Padding(1, 6), style.Radius(999), style.Background(sp.Primary),
-								).Children(func() {
-									ui.Text(fmt.Sprint(srcUnread)).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(sp.OnPrimary))
-								})
+						).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+							if count > 0 {
+								cntCol := theme.Ink3
+								if active {
+									cntCol = theme.SurfaceLowest.Alpha(0.78)
+								}
+								ui.Text(fmt.Sprint(count)).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(cntCol))
 							}
-						}).OnClick(func() {
-							fu.tab = "posts"
-							if fu.sourceFilterID == src.ID {
-								fu.sourceFilterID = ""
-							} else {
-								fu.sourceFilterID = src.ID
+						}).OnClick(onClick)
+					}
+
+					filterChip("c-feed-flt-all", s.tr("全部", "All"), len(scopedPosts), fu.tab == "posts" && fu.onlyFilter == "all", func() {
+						fu.tab = "posts"
+						fu.onlyFilter = "all"
+						s.invalidate()
+					})
+					filterChip("c-feed-flt-unread", s.tr("未读", "Unread"), scopedUnread, fu.tab == "posts" && fu.onlyFilter == "unread", func() {
+						fu.tab = "posts"
+						fu.onlyFilter = "unread"
+						s.invalidate()
+					})
+					filterChip("c-feed-flt-starred", s.tr("收藏", "Starred"), scopedStarred, fu.tab == "posts" && fu.onlyFilter == "starred", func() {
+						fu.tab = "posts"
+						fu.onlyFilter = "starred"
+						s.invalidate()
+					})
+					filterChip("c-feed-flt-sources", s.tr("监控源管理", "Topics"), len(sources), fu.tab == "sources", func() {
+						fu.tab = "sources"
+						s.invalidate()
+					})
+
+					if len(sources) > 0 {
+						ui.Box().Style(style.Width(1), style.Height(16), style.Background(theme.Line), style.Margin(0, 3))
+						for _, src := range sources {
+							src := src
+							act := fu.tab == "posts" && fu.sourceFilterID == src.ID
+							sp := feedTopicSeed(src.ID)
+							bg, fg, borderC := theme.SurfaceLow, theme.Ink2, theme.Line
+							if act {
+								bg, fg, borderC = sp.Container, sp.OnContainer, sp.Primary.Alpha(0.45)
 							}
-							s.invalidate()
+							srcUnread := 0
+							for _, p := range allPosts {
+								if p.SourceID == src.ID && !p.Read {
+									srcUnread++
+								}
+							}
+							ui.Row().Key("c-feed-topic-"+src.ID).Style(
+								style.Height(30), style.Padding(0, 11), style.Radius(999), style.Gap(6), style.Align(style.Center),
+								style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
+								style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(src.Name).Children(func() {
+								ui.Icon(feedTopicGlyphSVG(src.Icon)).Style(style.FontSize(12.5), style.TextColor(sp.Primary))
+								ui.Text(oneLine(src.Name, 18)).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
+								if srcUnread > 0 {
+									ui.Box().Style(
+										style.Padding(1, 6), style.Radius(999), style.Background(sp.Primary),
+									).Children(func() {
+										ui.Text(fmt.Sprint(srcUnread)).Style(style.FontSize(10), style.FontWeight(700), style.TextColor(sp.OnPrimary))
+									})
+								}
+							}).OnClick(func() {
+								fu.tab = "posts"
+								if fu.sourceFilterID == src.ID {
+									fu.sourceFilterID = ""
+								} else {
+									fu.sourceFilterID = src.ID
+								}
+								s.invalidate()
+							})
+						}
+					}
+
+					ui.Spacer()
+
+					if scopedUnread > 0 && fu.tab == "posts" {
+						s.consoleQuietBtn("c-feed-mark-read", s.tr("全部标为已读", "Mark All Read"), func() {
+							if s.data != nil && s.data.Feeds != nil {
+								s.data.Feeds.MarkAllRead()
+								s.invalidate()
+							}
 						})
 					}
-				}
-
-				ui.Spacer()
-
-				if scopedUnread > 0 && fu.tab == "posts" {
-					s.consoleQuietBtn("c-feed-mark-read", s.tr("全部标为已读", "Mark All Read"), func() {
-						if s.data != nil && s.data.Feeds != nil {
-							s.data.Feeds.MarkAllRead()
-							s.invalidate()
-						}
+					s.consoleQuietBtn("c-feed-goto-sched", s.tr("查看周期定时任务 →", "Scheduled Tasks →"), func() {
+						s.consoleSwitchView(cViewAutomations)
 					})
-				}
-				s.consoleQuietBtn("c-feed-goto-sched", s.tr("查看周期定时任务 →", "Scheduled Tasks →"), func() {
-					s.consoleSwitchView(cViewAutomations)
 				})
-			})
 
-			// 4. Active Topic Status Strip (LanOffice `mon-line` when a topic chip is selected)
-			if fu.tab == "posts" && fu.sourceFilterID != "" {
-				if activeSrc, ok := sourceByID[fu.sourceFilterID]; ok {
-					s.renderActiveFeedTopicBar(fu, activeSrc)
+				// 4. Active Topic Status Strip (LanOffice `mon-line` when a topic chip is selected)
+				if fu.tab == "posts" && fu.sourceFilterID != "" {
+					if activeSrc, ok := sourceByID[fu.sourceFilterID]; ok {
+						s.renderActiveFeedTopicBar(fu, activeSrc)
+					}
 				}
-			}
 
-			if fu.tab == "sources" {
-				s.renderFeedSourcesSection(fu, sources, allPosts)
-				return
-			}
+				if fu.tab == "sources" {
+					s.renderFeedSourcesSection(fu, sources, allPosts)
+					return
+				}
 
-			// 5. LanOffice Editorial Feed Stream
-			s.renderFeedPostsSection(fu, visiblePosts, allPosts, sources, sourceByID, feedMode, now)
+				// 5. LanOffice Editorial Feed Stream
+				s.renderFeedPostsSection(fu, visiblePosts, allPosts, sources, sourceByID, feedMode, now)
+			})
 		})
 	})
 }
@@ -747,7 +743,7 @@ func (s *Shell) renderActiveFeedTopicBar(fu *feedUIState, src apps.FeedSource) {
 	}
 	armed := fu.armedDeleteKey == "src:"+src.ID
 
-	ui.Row().Key("c-feed-mon-line-" + src.ID).Style(
+	ui.Row().Key("c-feed-mon-line-"+src.ID).Style(
 		style.Width(style.Fill), style.Padding(10, 14), style.Radius(13),
 		style.Align(style.Center), style.Gap(10), style.Wrap(true),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
@@ -772,7 +768,7 @@ func (s *Shell) renderActiveFeedTopicBar(fu *feedUIState, src apps.FeedSource) {
 			})
 		}
 		if src.LastRunAt != nil {
-			ui.Text(s.tr("最近更新：", "Last run: ") + src.LastRunAt.Format("01-02 15:04")).
+			ui.Text(s.tr("最近更新：", "Last run: ")+src.LastRunAt.Format("01-02 15:04")).
 				Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 		}
 
@@ -907,20 +903,24 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 	)
 	detectedURLs := apps.ExtractFeedTargetURLs(s.strSig("feed:new:target", &fu.newTarget).Peek())
 
-	s.consoleCard("c-feed-add-card", func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			titleText := s.tr("添加关注动态", "Follow New Topic")
-			if isEditing {
-				titleText = s.tr("编辑关注动态", "Edit Followed Topic")
-			}
-			ui.Text(titleText).Style(style.FontSize(15), style.FontWeight(650), style.TextColor(theme.Ink), style.Grow(1))
-			if len(detectedURLs) > 0 {
+	titleText := s.tr("添加关注动态", "Follow New Topic")
+	if isEditing {
+		titleText = s.tr("编辑关注动态", "Edit Followed Topic")
+	}
+	closeForm := func() {
+		fu.addOpen = false
+		fu.editingSourceID = ""
+		s.invalidate()
+	}
+	s.consoleModalDialog("c-feed-add-card", titleText, "", 540, closeForm, func() {
+		if len(detectedURLs) > 0 {
+			ui.Row().Children(func() {
 				s.consolePill(
 					fmt.Sprintf(s.tr("已识别 %d 个参考网址", "%d reference URL(s)"), len(detectedURLs)),
 					accent.Container, accent.OnContainer,
 				)
-			}
-		})
+			})
+		}
 
 		// 1. Topic Icon Picker
 		ui.Column().Style(style.Gap(6)).Children(func() {
@@ -996,7 +996,7 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 						if act {
 							bg, fg, fw = accent.Container, accent.OnContainer, style.Weight(650)
 						}
-						ui.Box().Key("c-feed-freq-" + f.id).Style(
+						ui.Box().Key("c-feed-freq-"+f.id).Style(
 							style.Grow(1), style.Height(28), style.Radius(7),
 							style.Background(bg), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(f.lbl).Children(func() {
@@ -1090,7 +1090,7 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 							}
 							lbl := fmt.Sprintf(s.tr("%d 日", "Day %d"), d)
 							ui.Row().Key(fmt.Sprintf("c-feed-dom-q-%d", d)).Style(
-								style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+								style.Height(26), style.Padding(0, 10), style.Radius(mgBtnRadius), style.Align(style.Center),
 								style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
 								style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -1116,7 +1116,7 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 							}
 							lbl := fmt.Sprintf(s.tr("每 %d 小时", "Every %dh"), h)
 							ui.Row().Key(fmt.Sprintf("c-feed-intv-%d", h)).Style(
-								style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+								style.Height(28), style.Padding(0, 12), style.Radius(mgBtnRadius), style.Align(style.Center),
 								style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
 								style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -1164,8 +1164,8 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 							if act {
 								bg, fg, borderC = accent.Container, accent.OnContainer, accent.Primary
 							}
-							ui.Row().Key("c-feed-tod-" + tp.tod).Style(
-								style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+							ui.Row().Key("c-feed-tod-"+tp.tod).Style(
+								style.Height(26), style.Padding(0, 10), style.Radius(mgBtnRadius), style.Align(style.Center),
 								style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
 								style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(tp.lbl).Children(func() {
@@ -1190,12 +1190,8 @@ func (s *Shell) renderAddFeedSourceCard(fu *feedUIState) {
 			})
 		})
 
-		ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-			s.consoleQuietBtn("c-feed-add-cancel", s.tr("取消", "Cancel"), func() {
-				fu.addOpen = false
-				fu.editingSourceID = ""
-				s.invalidate()
-			})
+		modalFooter(func() {
+			s.consoleQuietBtn("c-feed-add-cancel", s.tr("取消", "Cancel"), closeForm)
 			saveLbl := s.tr("保存并开启定时监控", "Save & Follow")
 			if isEditing {
 				saveLbl = s.tr("保存修改", "Save Changes")
@@ -1363,7 +1359,7 @@ func (s *Shell) renderFeedPostsSection(
 		}
 
 		if feedMode == "brief" {
-			ui.Row().Key("c-fpost-" + post.ID).Style(
+			ui.Row().Key("c-fpost-"+post.ID).Style(
 				style.Padding(11, 14), style.Radius(14), style.Gap(10), style.Align(style.Center),
 				style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
 				style.Cursor(style.CursorPointer),
@@ -1389,17 +1385,17 @@ func (s *Shell) renderFeedPostsSection(
 
 		// LanOffice Editorial Stream Entry (`40x40` left topic avatar + editorial right column)
 		armedDel := fu.armedDeleteKey == "post:"+post.ID
-		ui.Column().Key("c-fpost-wrap-" + post.ID).Style(
+		ui.Column().Key("c-fpost-wrap-"+post.ID).Style(
 			style.Width(style.Fill), style.Gap(0),
 		).Children(func() {
 			if idx > 0 {
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 			}
-			ui.Row().Key("c-fpost-" + post.ID).Style(
+			ui.Row().Key("c-fpost-"+post.ID).Style(
 				style.Width(style.Fill), style.Padding(20, 4, 18, 4), style.Gap(14), style.Align(style.Start),
 			).Children(func() {
 				// Left 40x40 Tinted Topic Avatar Button
-				ui.Box().Key("c-fpost-ava-" + post.ID).Style(
+				ui.Box().Key("c-fpost-ava-"+post.ID).Style(
 					style.Width(40), style.Height(40), style.Radius(12),
 					style.Background(sp.Container), style.NoShrink(true),
 					style.Cursor(style.CursorPointer),
@@ -1420,7 +1416,7 @@ func (s *Shell) renderFeedPostsSection(
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(8)).Children(func() {
 					// Headline + Unread Blue Dot + Relative Time
 					ui.Row().Style(style.Align(style.Start), style.Gap(10)).Children(func() {
-						ui.Row().Key("c-fpost-title-" + post.ID).Style(
+						ui.Row().Key("c-fpost-title-"+post.ID).Style(
 							style.Grow(1), style.MinWidth(0), style.Gap(7), style.Align(style.Center), style.Wrap(true),
 							style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(post.Title).Children(func() {
@@ -1438,7 +1434,7 @@ func (s *Shell) renderFeedPostsSection(
 
 					// Summary Excerpt (clickable to open full article)
 					if post.Overview != "" {
-						ui.Box().Key("c-fpost-sum-" + post.ID).Style(
+						ui.Box().Key("c-fpost-sum-"+post.ID).Style(
 							style.Width(style.Fill), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(s.tr("阅读全文", "Read article")).Children(func() {
 							ui.Text(truncateFeedDigestExcerpt(post.Overview, 210)).
@@ -1460,7 +1456,7 @@ func (s *Shell) renderFeedPostsSection(
 							starFg = rose.Primary
 							starBg = rose.Container.Alpha(0.65)
 						}
-						ui.Row().Key("c-fpost-star-" + post.ID).Style(
+						ui.Row().Key("c-fpost-star-"+post.ID).Style(
 							style.Height(30), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
 							style.Background(starBg), style.Hover(style.Background(theme.SurfaceLow)),
 							style.Cursor(style.CursorPointer),
@@ -1483,7 +1479,7 @@ func (s *Shell) renderFeedPostsSection(
 						} else if mins := post.EstimatedReadMins(); mins > 1 {
 							readPillText = fmt.Sprintf(s.tr("%d 分钟 · 阅读全文", "%d min read"), mins)
 						}
-						ui.Row().Key("c-fpost-read-" + post.ID).Style(
+						ui.Row().Key("c-fpost-read-"+post.ID).Style(
 							style.Height(30), style.Padding(0, 12), style.Radius(999), style.Gap(6), style.Align(style.Center),
 							style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
 							style.Cursor(style.CursorPointer),
@@ -1494,7 +1490,7 @@ func (s *Shell) renderFeedPostsSection(
 
 						// Primary external URL chip
 						if dom := feedURLDomain(post.URL); dom != "" {
-							ui.Row().Key("c-fpost-url-" + post.ID).Style(
+							ui.Row().Key("c-fpost-url-"+post.ID).Style(
 								style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(4), style.Align(style.Center),
 								style.Hover(style.Background(theme.SurfaceLow)), style.Cursor(style.CursorPointer),
 							).Role(ui.RoleButton).Label(post.URL).Children(func() {
@@ -1518,7 +1514,7 @@ func (s *Shell) renderFeedPostsSection(
 						ui.Spacer()
 
 						// Topic attribution button
-						ui.Box().Key("c-fpost-srclbl-" + post.ID).Style(
+						ui.Box().Key("c-fpost-srclbl-"+post.ID).Style(
 							style.Padding(3, 8), style.Radius(999), style.Cursor(style.CursorPointer),
 						).Role(ui.RoleButton).Label(post.SourceName).Children(func() {
 							ui.Text(post.SourceName).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
@@ -1583,7 +1579,7 @@ func (s *Shell) renderFeedPostsSection(
 
 func (s *Shell) renderFeedPostGallery(fu *feedUIState, post apps.FeedPost) {
 	accent := s.consoleAccent()
-	ui.Row().Key("c-fpost-imgs-" + post.ID).Style(
+	ui.Row().Key("c-fpost-imgs-"+post.ID).Style(
 		style.Gap(8), style.Wrap(true), style.Align(style.Center),
 	).Children(func() {
 		for imgIdx, imgRef := range post.Images {
@@ -1841,7 +1837,7 @@ func (s *Shell) renderFeedArticleReaderView(
 		})
 
 		// Editorial Article Body Scroll
-		ui.ScrollView().Key("c-feed-reader-scroll-" + post.ID).Style(
+		ui.ScrollView().Key("c-feed-reader-scroll-"+post.ID).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 		).Children(func() {
 			ui.Column().Style(
@@ -1864,7 +1860,7 @@ func (s *Shell) renderFeedArticleReaderView(
 						s.invalidate()
 					})
 					ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3))
-					ui.Text(post.CreatedAt.Format("2006-01-02 15:04") + " (" + s.feedRelativeTime(now, post.CreatedAt) + ")").
+					ui.Text(post.CreatedAt.Format("2006-01-02 15:04")+" ("+s.feedRelativeTime(now, post.CreatedAt)+")").
 						Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 					ui.Text("·").Style(style.FontSize(12), style.TextColor(theme.Ink3))
 					ui.Text(fmt.Sprintf(s.tr("%d 分钟阅读", "%d min read"), post.EstimatedReadMins())).

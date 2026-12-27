@@ -22,9 +22,13 @@ import (
 
 	"pi-go/pkg/ai"
 	"pi-go/pkg/ai/acp"
+	"pi-go/pkg/ai/builtins"
 	"pi-go/pkg/ai/modelcaps"
 	"pi-go/pkg/ai/oauth"
 	piopenai "pi-go/pkg/ai/openai"
+
+	"agentlite/internal/agent/pigo"
+	"agentlite/internal/sandbox"
 )
 
 const (
@@ -100,6 +104,7 @@ type PiGoProviderBridge struct {
 	OnAntigravityStateChange func(acc AntigravityACPAccount, err error)
 	OnAuthMutated            func()
 	ACPBinaryPath            func() string
+	ACPArgs                  func() []string
 	// ACPAccountConfigDir returns the isolated config folder of an Antigravity account, or
 	// "" for the global account.
 	ACPAccountConfigDir func(accountID string) string
@@ -109,6 +114,7 @@ type PiGoProviderBridge struct {
 	acpLogout    func(ctx context.Context, opts acp.AuthOptions) error
 	acpProbe     func(opts acp.AuthOptions) acp.SignInStatus
 	acpQuota     func(ctx context.Context, opts acp.AuthOptions) (acp.QuotaSnapshot, error)
+	acpDiscover  func(ctx context.Context, opts acp.DiscoverOptions) ([]ai.Model, error)
 	codexCatalog func() ([]modelcaps.CodexModel, error)
 }
 
@@ -141,6 +147,7 @@ func NewPiGoProviderBridge(agentDir string) *PiGoProviderBridge {
 		acpLogout:    acp.Logout,
 		acpProbe:     acp.ProbeSignIn,
 		acpQuota:     acp.QueryQuota,
+		acpDiscover:  func(ctx context.Context, opts acp.DiscoverOptions) ([]ai.Model, error) { return acp.DiscoverModels(ctx, opts) },
 		codexCatalog: modelcaps.LoadCodexCatalog,
 	}
 }
@@ -190,6 +197,12 @@ func newShellPiGoProviderBridge(s *Shell) *PiGoProviderBridge {
 			return ""
 		}
 		return strings.TrimSpace(s.settings.get().AntigravityACP.Command)
+	}
+	b.ACPArgs = func() []string {
+		if s.settings == nil {
+			return nil
+		}
+		return parseACPArgs(s.settings.get().AntigravityACP.Args)
 	}
 	return b
 }
@@ -316,6 +329,7 @@ func (b *PiGoProviderBridge) HydrateOpenAIState(current ProviderOAuthState) (Pro
 			if cred, ok := usableOAuth(store, pid); ok {
 				b.OpenAISetAuthMode(pid)
 				hydrated := buildOpenAIStateFromCredential(pid, cred)
+				hydrated.Models = b.openAIModels(pid)
 				if current.State != "connected" ||
 					len(current.Models) == 0 ||
 					(current.AccountEmail == "" && hydrated.AccountEmail != "") ||
@@ -1195,7 +1209,11 @@ func (b *PiGoProviderBridge) AntigravitySignIn(accountID, configDir string) (Ant
 			} else {
 				acc := account("connected")
 				acc.Email = st.AccountHint
-				acc.Models = antigravityModelIDs()
+				acc.Models, acc.ModelNames, acc.ModelEfforts = b.discoverAntigravityAccountModels(opts)
+				if quota, qerr := b.antigravityQuota(opts); qerr == nil {
+					acc.Quota = quota
+					acc.QuotaPct = lowestRemainingPct(quota)
+				}
 				res = loginResult{acc: acc}
 			}
 		}
@@ -1296,12 +1314,79 @@ func (b *PiGoProviderBridge) AntigravityRefresh(accountID string) (AntigravityAC
 	}
 	acc.State = "connected"
 	acc.Email = st.AccountHint
-	acc.Models = antigravityModelIDs()
+	acc.Models, acc.ModelNames, acc.ModelEfforts = b.discoverAntigravityAccountModels(opts)
 	if quota, err := b.antigravityQuota(opts); err == nil {
 		acc.Quota = quota
 		acc.QuotaPct = lowestRemainingPct(quota)
 	}
 	return acc, nil
+}
+
+func parseACPArgs(raw string) []string {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+// discoverAntigravityAccountModels runs a short-lived `agy acp` `session/new`
+// discovery (plus per-model `thought_level` capability probing) for opts,
+// falling back to pi-go's built-in Antigravity catalog when live discovery is
+// unavailable (e.g. headless unit tests with fake `acpProbe` hooks).
+func (b *PiGoProviderBridge) discoverAntigravityAccountModels(opts acp.AuthOptions) (ids []string, names map[string]string, efforts map[string][]string) {
+	var models []ai.Model
+	if b.acpDiscover != nil {
+		var args []string
+		if b.ACPArgs != nil {
+			args = b.ACPArgs()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		discovered, err := b.acpDiscover(ctx, acp.DiscoverOptions{
+			BinaryPath: opts.BinaryPath,
+			Args:       args,
+			ProfileDir: opts.ProfileDir,
+			Env:        opts.Env,
+			ExtraEnv:   opts.ExtraEnv,
+		})
+		cancel()
+		if err == nil && len(discovered) > 0 {
+			models = discovered
+		}
+	}
+	if len(models) == 0 {
+		models = acp.BuiltinModels()
+	}
+	return extractACPModelCatalogMeta(models)
+}
+
+func extractACPModelCatalogMeta(models []ai.Model) (ids []string, names map[string]string, efforts map[string][]string) {
+	names = make(map[string]string, len(models))
+	efforts = make(map[string][]string, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, m := range models {
+		rawID := strings.TrimSpace(m.ID)
+		if rawID == "" || rawID == "default" {
+			continue
+		}
+		qual := acp.ProviderID + "/" + rawID
+		if seen[qual] {
+			continue
+		}
+		seen[qual] = true
+		ids = append(ids, qual)
+		if nm := strings.TrimSpace(m.Name); nm != "" && nm != rawID {
+			names[qual] = nm
+		}
+		efforts[qual] = uiThinkingLevelsForAIModel(m)
+	}
+	if len(names) == 0 {
+		names = nil
+	}
+	if len(efforts) == 0 {
+		efforts = nil
+	}
+	return ids, names, efforts
 }
 
 // AntigravityQuota runs `agy usage` for accountID's profile.
@@ -1464,11 +1549,19 @@ func openAIModelsForProvider(providerID string) []string {
 	}
 
 	preferred := []string{
+		"gpt-6.3-astra",
+		"gpt-6.1-sol",
+		"gpt-6-astra",
+		"gpt-6-sol",
+		"gpt-6-luna",
+		"gpt-5.6-sol",
+		"gpt-5.6-terra",
+		"gpt-5.6-luna",
+		"gpt-5.5",
 		"gpt-5.4",
 		"gpt-5.3-codex",
 		"gpt-5.2-codex",
 		"gpt-5.3-codex-spark",
-		"gpt-5.5",
 		"gpt-5",
 		"gpt-5-mini",
 		"o3",
@@ -1508,8 +1601,8 @@ func openAIModelsForProvider(providerID string) []string {
 	for _, id := range rest {
 		add(id)
 	}
-	if len(out) > 12 {
-		out = out[:12]
+	if len(out) > 32 {
+		out = out[:32]
 	}
 	return out
 }
@@ -1560,10 +1653,216 @@ func openSafeExternalURL(raw string) error {
 	return cmd.Start()
 }
 
-// syncProviderModelsToGlobalCatalog updates package-level Models so the model
-// switcher across Overview / Settings / Chat seamlessly exposes connected
-// OpenAI OAuth, Antigravity ACP, and enabled Custom API models while keeping
-// DeepSeek's built-in defaults anchored at indices 0..1.
+// modelCatalogMeta holds UI display and per-model thinking capability metadata
+// synchronized from pi-go's built-in registries, Codex catalog, live Antigravity
+// ACP session discovery, and user-configured Custom API providers.
+type modelCatalogMeta struct {
+	ProviderID  string
+	DisplayName string
+	Reasoning   bool
+	Levels      []string
+}
+
+var (
+	modelCatalogMu   sync.RWMutex
+	modelCatalogInfo = map[string]modelCatalogMeta{}
+)
+
+var builtinStaticModelMeta = sync.OnceValue(func() map[string]modelCatalogMeta {
+	reg := ai.NewRegistry()
+	builtins.RegisterCore(reg)
+	acp.Register(reg)
+	builtins.RegisterExtended(reg)
+	out := make(map[string]modelCatalogMeta, 64)
+	for _, m := range reg.AllModels() {
+		lvls := uiThinkingLevelsForAIModel(m)
+		meta := modelCatalogMeta{
+			ProviderID:  m.Provider,
+			DisplayName: strings.TrimSpace(m.Name),
+			Reasoning:   m.Reasoning,
+			Levels:      lvls,
+		}
+		out[m.Provider+"/"+m.ID] = meta
+		if m.Provider == ai.ProviderDeepSeek {
+			out[m.ID] = meta
+		}
+	}
+	return out
+})
+
+func uiThinkingLevelsForAIModel(m ai.Model) []string {
+	if m.Provider == ai.ProviderDeepSeek {
+		low := strings.ToLower(strings.TrimSpace(m.ID))
+		if strings.Contains(low, "pro") || strings.Contains(low, "reasoner") {
+			return []string{"off", "high", "max"}
+		}
+		return []string{"off", "low", "high", "max"}
+	}
+	if !m.Reasoning {
+		return []string{"off"}
+	}
+	avail := ai.AvailableThinkingLevels(m)
+	if len(avail) == 0 {
+		return []string{"off"}
+	}
+	hasLow := slices.Contains(avail, ai.ThinkingLow)
+	out := make([]string, 0, len(avail))
+	for _, lvl := range avail {
+		// Hide "minimal" in UI pills when it merely aliases "low" in ThinkingLevelMap
+		// and "low" is already offered, preventing duplicate low-effort pills.
+		if lvl == ai.ThinkingMinimal && hasLow {
+			if mapped, ok := m.ThinkingLevelMap["minimal"].(string); !ok || mapped == "low" {
+				continue
+			}
+		}
+		out = append(out, string(lvl))
+	}
+	if len(out) == 0 {
+		return []string{"off"}
+	}
+	return out
+}
+
+func lookupModelCatalogMeta(modelSpec string) (modelCatalogMeta, bool) {
+	key := strings.TrimSpace(modelSpec)
+	if key == "" {
+		return modelCatalogMeta{}, false
+	}
+	modelCatalogMu.RLock()
+	meta, ok := modelCatalogInfo[key]
+	modelCatalogMu.RUnlock()
+	if ok && len(meta.Levels) > 0 {
+		return meta, true
+	}
+	if stMeta, ok := builtinStaticModelMeta()[key]; ok && len(stMeta.Levels) > 0 {
+		return stMeta, true
+	}
+	return modelCatalogMeta{}, false
+}
+
+// catalogSupportedThinkingLevels returns the exact thinking effort levels
+// supported by modelSpec across DeepSeek, OpenAI OAuth / Codex, Antigravity ACP,
+// Claude Subscription, Gemini, Copilot, and Custom API providers.
+func catalogSupportedThinkingLevels(modelSpec string) []string {
+	if meta, ok := lookupModelCatalogMeta(modelSpec); ok && len(meta.Levels) > 0 {
+		return append([]string(nil), meta.Levels...)
+	}
+	m := strings.ToLower(strings.TrimSpace(modelSpec))
+	if strings.HasPrefix(m, acp.ProviderID+"/") {
+		return []string{"low", "medium", "high"}
+	}
+	if strings.HasPrefix(m, openAIAuthModeCodex+"/") || strings.HasPrefix(m, openAIAuthModeChatGPT+"/") {
+		return []string{"off", "low", "medium", "high", "xhigh"}
+	}
+	if strings.Contains(m, "pro") || strings.Contains(m, "reasoner") {
+		return []string{"off", "high", "max"}
+	}
+	return []string{"off", "low", "high", "max"}
+}
+
+// catalogClampThinking normalizes a requested thinking level to one supported
+// by modelSpec without silently flattening non-DeepSeek "medium" or "xhigh" tiers.
+func catalogClampThinking(modelSpec, thinking string) string {
+	levels := catalogSupportedThinkingLevels(modelSpec)
+	if len(levels) == 0 {
+		return "off"
+	}
+	lvl := strings.ToLower(strings.TrimSpace(thinking))
+	if lvl != "" && slices.Contains(levels, lvl) {
+		return lvl
+	}
+	switch lvl {
+	case "minimal":
+		if slices.Contains(levels, "low") {
+			return "low"
+		}
+	case "max":
+		for _, cand := range []string{"xhigh", "high"} {
+			if slices.Contains(levels, cand) {
+				return cand
+			}
+		}
+	case "xhigh":
+		for _, cand := range []string{"max", "high"} {
+			if slices.Contains(levels, cand) {
+				return cand
+			}
+		}
+	case "medium":
+		lowSpec := strings.ToLower(strings.TrimSpace(modelSpec))
+		isDeepSeekPro := (!strings.Contains(lowSpec, "/") || strings.HasPrefix(lowSpec, "deepseek/")) &&
+			(strings.Contains(lowSpec, "pro") || strings.Contains(lowSpec, "reasoner"))
+		if isDeepSeekPro && slices.Contains(levels, "high") {
+			return "high"
+		}
+		for _, cand := range []string{"low", "high"} {
+			if slices.Contains(levels, cand) {
+				return cand
+			}
+		}
+	case "off":
+		for _, cand := range []string{"low", "medium", "high"} {
+			if slices.Contains(levels, cand) {
+				return cand
+			}
+		}
+		return levels[0]
+	}
+
+	lowSpec := strings.ToLower(strings.TrimSpace(modelSpec))
+	isDeepSeekPro := (!strings.Contains(lowSpec, "/") || strings.HasPrefix(lowSpec, "deepseek/")) &&
+		(strings.Contains(lowSpec, "pro") || strings.Contains(lowSpec, "reasoner"))
+	if isDeepSeekPro && slices.Contains(levels, "high") {
+		return "high"
+	}
+	for _, cand := range []string{"low", "medium", "high", "off"} {
+		if slices.Contains(levels, cand) {
+			return cand
+		}
+	}
+	return levels[0]
+}
+
+// catalogModelDisplayMeta returns human-friendly provider group and display name
+// for model switchers across Overview, Chat, Panel, Workbench, and Settings.
+func catalogModelDisplayMeta(modelSpec string) (providerID, displayName string) {
+	spec := strings.TrimSpace(modelSpec)
+	prov := ai.ProviderDeepSeek
+	shortID := spec
+	if slash := strings.IndexByte(spec, '/'); slash > 0 {
+		prov = spec[:slash]
+		shortID = spec[slash+1:]
+	}
+	if meta, ok := lookupModelCatalogMeta(spec); ok && meta.DisplayName != "" {
+		return prov, meta.DisplayName
+	}
+	return prov, shortID
+}
+
+// EffectiveActiveACPAccount returns the active connected Antigravity ACP account
+// (matching st.AntigravityACP.ActiveAccountID when connected, else the first
+// connected account).
+func EffectiveActiveACPAccount(st Settings) (AntigravityACPAccount, bool) {
+	want := strings.TrimSpace(st.AntigravityACP.ActiveAccountID)
+	if want != "" {
+		for _, acc := range st.AntigravityACP.Accounts {
+			if acc.ID == want && acc.State == "connected" {
+				return acc, true
+			}
+		}
+	}
+	for _, acc := range st.AntigravityACP.Accounts {
+		if acc.State == "connected" {
+			return acc, true
+		}
+	}
+	return AntigravityACPAccount{}, false
+}
+
+// syncProviderModelsToGlobalCatalog updates package-level Models and per-model
+// capability metadata so model switchers across Overview / Settings / Chat /
+// Workbench expose the user's FULL unlocked OpenAI OAuth, Antigravity ACP, and
+// enabled Custom API models with accurate per-model thinking effort levels.
 func syncProviderModelsToGlobalCatalog(st Settings) {
 	base := []string{"deepseek-v4-flash", "deepseek-v4-pro"}
 	seen := map[string]bool{
@@ -1580,71 +1879,439 @@ func syncProviderModelsToGlobalCatalog(st Settings) {
 		out = append(out, id)
 	}
 
-	if effectiveOpenAIState(st).State == "connected" {
-		// Expose the top OpenAI subscription models directly in the model switcher.
-		limit := 4
-		if len(st.OpenAIAuth.Models) < limit {
-			limit = len(st.OpenAIAuth.Models)
+	nextMeta := make(map[string]modelCatalogMeta, 64)
+	for k, v := range builtinStaticModelMeta() {
+		nextMeta[k] = v
+	}
+	// Overlay live local Codex CLI catalog ($CODEX_HOME/models_cache.json) when present.
+	for _, cm := range piopenai.OpenAICodexModels() {
+		qual := openAIAuthModeCodex + "/" + cm.ID
+		nextMeta[qual] = modelCatalogMeta{
+			ProviderID:  openAIAuthModeCodex,
+			DisplayName: strings.TrimSpace(cm.Name),
+			Reasoning:   cm.Reasoning,
+			Levels:      uiThinkingLevelsForAIModel(cm),
 		}
-		for _, m := range st.OpenAIAuth.Models[:limit] {
+	}
+
+	if effectiveOpenAIState(st).State == "connected" {
+		for _, m := range st.OpenAIAuth.Models {
 			add(m)
 		}
 	}
 
-	// Claude Subscription and GitHub Copilot: the first few models of a connected account.
+	// Claude Subscription and GitHub Copilot: expose all synced models of a connected account.
 	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
 		if oa.State != "connected" {
 			continue
 		}
-		for _, m := range oa.Models[:min(4, len(oa.Models))] {
+		for _, m := range oa.Models {
 			add(m)
 		}
 	}
 
-	// Anthropic, Google Gemini and OpenRouter: the first few built-in models once a key is set.
+	// Anthropic, Google Gemini and OpenRouter: built-in models once a key is set.
 	for _, spec := range builtinKeySpecs {
 		if normalizeAPIKeys(spec.get(st)) == "" {
 			continue
 		}
 		models := builtinProviderModelIDs(spec.providerID)
-		for _, m := range models[:min(3, len(models))] {
+		for _, m := range models[:min(6, len(models))] {
 			add(m)
 		}
 	}
 
 	for _, cp := range st.CustomProviders {
-		if !cp.Enabled || strings.TrimSpace(cp.ID) == "" || ai.IsReservedProviderID(strings.TrimSpace(cp.ID)) {
+		pid := strings.TrimSpace(cp.ID)
+		if !cp.Enabled || pid == "" || ai.IsReservedProviderID(pid) {
 			continue
 		}
 		for _, m := range cp.Models {
-			if strings.TrimSpace(m.ID) != "" {
-				add(cp.ID + "/" + strings.TrimSpace(m.ID))
+			mid := strings.TrimSpace(m.ID)
+			if mid == "" {
+				continue
+			}
+			qual := pid + "/" + mid
+			add(qual)
+			lvls := []string{"off"}
+			if m.Reasoning {
+				lvls = []string{"off", "low", "medium", "high"}
+			}
+			nextMeta[qual] = modelCatalogMeta{
+				ProviderID:  pid,
+				DisplayName: strings.TrimSpace(m.Name),
+				Reasoning:   m.Reasoning,
+				Levels:      lvls,
 			}
 		}
 	}
 
-	for _, acc := range st.AntigravityACP.Accounts {
-		if acc.State != "connected" {
-			continue
-		}
-		limit := 3
-		if len(acc.Models) < limit {
-			limit = len(acc.Models)
-		}
-		for _, m := range acc.Models[:limit] {
+	// Antigravity ACP: expose all models of the active connected account first,
+	// then any extra models from secondary connected profiles, overlaying live
+	// discovered names and thought_level tiers.
+	recordACPAccount := func(acc AntigravityACPAccount) {
+		for _, m := range acc.Models {
+			m = strings.TrimSpace(m)
+			if m == "" {
+				continue
+			}
 			add(m)
+			meta := nextMeta[m]
+			meta.ProviderID = acp.ProviderID
+			if nm := strings.TrimSpace(acc.ModelNames[m]); nm != "" {
+				meta.DisplayName = nm
+			}
+			if eff, hasEff := acc.ModelEfforts[m]; hasEff && len(eff) > 0 {
+				meta.Levels = append([]string(nil), eff...)
+				meta.Reasoning = !(len(eff) == 1 && eff[0] == "off")
+			} else if len(meta.Levels) == 0 {
+				meta.Levels = []string{"low", "medium", "high"}
+				meta.Reasoning = true
+			}
+			nextMeta[m] = meta
+		}
+	}
+	if activeAcc, ok := EffectiveActiveACPAccount(st); ok {
+		recordACPAccount(activeAcc)
+	}
+	for _, acc := range st.AntigravityACP.Accounts {
+		if acc.State == "connected" {
+			recordACPAccount(acc)
 		}
 	}
 
 	if cur := strings.TrimSpace(st.Model); cur != "" && !seen[cur] {
-		// Keep currently active model selectable if it's from an authenticated provider.
 		if strings.Contains(cur, "/") {
 			add(cur)
 		}
 	}
 
+	modelCatalogMu.Lock()
+	modelCatalogInfo = nextMeta
+	modelCatalogMu.Unlock()
+
 	if !slices.Equal(Models, out) {
 		Models = out
+	}
+}
+
+// HasConfiguredModelAuth reports whether the user has at least one usable model
+// provider configured (DeepSeek API key, OpenAI OAuth, Antigravity ACP Google
+// sign-in, Claude Subscription, GitHub Copilot, built-in provider API key, or
+// enabled Custom API provider) so keyless OAuth / ACP users are never blocked
+// on the DeepSeek API key onboarding screen.
+func HasConfiguredModelAuth(st Settings, agentDir string) bool {
+	if strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
+		return true
+	}
+	if effectiveOpenAIState(st).State == "connected" ||
+		st.ClaudeSubscription.State == "connected" ||
+		st.GitHubCopilot.State == "connected" {
+		return true
+	}
+	if _, ok := EffectiveActiveACPAccount(st); ok {
+		return true
+	}
+	for _, spec := range builtinKeySpecs {
+		if normalizeAPIKeys(spec.get(st)) != "" {
+			return true
+		}
+	}
+	for _, cp := range st.CustomProviders {
+		if cp.Enabled && strings.TrimSpace(cp.ID) != "" && !ai.IsReservedProviderID(strings.TrimSpace(cp.ID)) && len(cp.Models) > 0 {
+			return true
+		}
+	}
+	if strings.TrimSpace(agentDir) != "" {
+		if store, err := ai.LoadAuthStorage(filepath.Join(agentDir, "auth.json")); err == nil && store != nil {
+			for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT, providerClaudeSub, providerCopilot} {
+				if _, ok := usableOAuth(store, pid); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ResolveAuthenticatedDefaultModel returns st.Model when its provider is
+// authenticated; otherwise, when DeepSeek has no API key, it selects the top
+// model of the first authenticated OAuth / ACP / API-key / Custom provider.
+func ResolveAuthenticatedDefaultModel(st Settings, agentDir string) string {
+	cur := strings.TrimSpace(st.Model)
+	hasDS := strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != ""
+	if cur != "" {
+		if strings.Contains(cur, "/") {
+			return cur
+		}
+		if hasDS {
+			return cur
+		}
+	}
+	if effectiveOpenAIState(st).State == "connected" && len(st.OpenAIAuth.Models) > 0 {
+		return st.OpenAIAuth.Models[0]
+	}
+	if strings.TrimSpace(agentDir) != "" {
+		if store, err := ai.LoadAuthStorage(filepath.Join(agentDir, "auth.json")); err == nil && store != nil {
+			for _, pid := range []string{openAIAuthModeCodex, openAIAuthModeChatGPT} {
+				if _, ok := usableOAuth(store, pid); ok {
+					if list := openAIModelsForProvider(pid); len(list) > 0 {
+						return list[0]
+					}
+				}
+			}
+		}
+	}
+	if acc, ok := EffectiveActiveACPAccount(st); ok {
+		if len(acc.Models) > 0 {
+			return acc.Models[0]
+		}
+		if list := antigravityModelIDs(); len(list) > 0 {
+			return list[0]
+		}
+	}
+	for _, oa := range []ProviderOAuthState{st.ClaudeSubscription, st.GitHubCopilot} {
+		if oa.State == "connected" && len(oa.Models) > 0 {
+			return oa.Models[0]
+		}
+	}
+	for _, spec := range builtinKeySpecs {
+		if normalizeAPIKeys(spec.get(st)) != "" {
+			if list := builtinProviderModelIDs(spec.providerID); len(list) > 0 {
+				return list[0]
+			}
+		}
+	}
+	for _, cp := range st.CustomProviders {
+		pid := strings.TrimSpace(cp.ID)
+		if cp.Enabled && pid != "" && !ai.IsReservedProviderID(pid) && len(cp.Models) > 0 {
+			if mid := strings.TrimSpace(cp.Models[0].ID); mid != "" {
+				return pid + "/" + mid
+			}
+		}
+	}
+	if cur != "" {
+		return cur
+	}
+	return "deepseek-v4-flash"
+}
+
+// BuildInitialACPRuntimeConfig builds a pigo.ACPRuntimeConfig from Settings for
+// the active Antigravity Google profile and CLI command/arguments.
+func BuildInitialACPRuntimeConfig(
+	st Settings,
+	permHandler func(ctx context.Context, req acp.PermissionRequest) (string, error),
+	onDiscovered func(models []ai.Model),
+) pigo.ACPRuntimeConfig {
+	var profileDir string
+	var discovered []ai.Model
+	if acc, ok := EffectiveActiveACPAccount(st); ok {
+		profileDir = expandHomeDir(strings.TrimSpace(acc.ConfigDir))
+		discovered = reconstructDiscoveredACPModels(acc)
+	}
+	return pigo.ACPRuntimeConfig{
+		Command:            strings.TrimSpace(st.AntigravityACP.Command),
+		Args:               parseACPArgs(st.AntigravityACP.Args),
+		ProfileDir:         profileDir,
+		Mode:               acp.DefaultMode,
+		DiscoveredModels:   discovered,
+		PermissionHandler:  permHandler,
+		OnModelsDiscovered: onDiscovered,
+	}
+}
+
+func reconstructDiscoveredACPModels(acc AntigravityACPAccount) []ai.Model {
+	if len(acc.Models) == 0 {
+		return nil
+	}
+	builtinByID := make(map[string]ai.Model)
+	for _, bm := range acp.BuiltinModels() {
+		builtinByID[bm.ID] = bm
+	}
+	out := make([]ai.Model, 0, len(acc.Models))
+	for _, qual := range acc.Models {
+		rawID := strings.TrimPrefix(strings.TrimSpace(qual), acp.ProviderID+"/")
+		if rawID == "" {
+			continue
+		}
+		m, ok := builtinByID[rawID]
+		if !ok {
+			ctxWin, maxTok := 1_048_576, 65_536
+			if strings.HasPrefix(rawID, "claude-") {
+				ctxWin, maxTok = 200_000, 64_000
+			}
+			m = ai.Model{
+				ID:            rawID,
+				Name:          rawID,
+				API:           acp.DriverName,
+				Provider:      acp.ProviderID,
+				BaseURL:       acp.DefaultBaseURL,
+				Reasoning:     true,
+				Input:         []string{"text", "image"},
+				ContextWindow: ctxWin,
+				MaxTokens:     maxTok,
+			}
+		}
+		if nm := strings.TrimSpace(acc.ModelNames[qual]); nm != "" {
+			m.Name = nm
+		}
+		if eff, hasEff := acc.ModelEfforts[qual]; hasEff && len(eff) > 0 {
+			if len(eff) == 1 && eff[0] == "off" {
+				m.Reasoning = false
+				m.ThinkingLevelMap = nil
+			} else {
+				m.Reasoning = true
+				tMap := map[string]any{"off": nil}
+				for _, lvl := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+					if slices.Contains(eff, lvl) {
+						tMap[lvl] = lvl
+					} else if lvl == "minimal" && slices.Contains(eff, "low") {
+						tMap[lvl] = "low"
+					} else {
+						tMap[lvl] = nil
+					}
+				}
+				m.ThinkingLevelMap = tMap
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// BuildSessionACPRuntimeConfig builds a session-aware pigo.ACPRuntimeConfig
+// mapping the session's sandbox mode (`full` -> ACP `"auto"`, `ask`/`auto-safe`
+// -> `"default"` gated by PermissionHandler).
+func (s *Shell) BuildSessionACPRuntimeConfig(
+	sessionID string,
+	permHandler func(ctx context.Context, req acp.PermissionRequest) (string, error),
+) pigo.ACPRuntimeConfig {
+	st := Settings{}
+	if s.settings != nil {
+		st = s.settings.get()
+	}
+	cfg := BuildInitialACPRuntimeConfig(st, permHandler, s.OnLiveACPModelsDiscovered)
+	mode, _ := s.SessionSandboxPolicy(sessionID)
+	if mode == sandbox.ModeFull {
+		cfg.Mode = acp.ModeAuto
+	} else {
+		cfg.Mode = acp.DefaultMode
+	}
+	return cfg
+}
+
+type acpConfigurableBackend interface {
+	SetACPConfig(cfg pigo.ACPRuntimeConfig)
+}
+
+// SyncBackendsACPConfig hot-pushes the current Antigravity ACP CLI binary/args,
+// active Google profile directory, session permission mode, and discovered model
+// catalog into every active in-process backend.
+func (s *Shell) SyncBackendsACPConfig() {
+	type target struct {
+		sid string
+		b   acpConfigurableBackend
+	}
+	var targets []target
+	seen := map[any]bool{}
+	if s.backend != nil {
+		if cb, ok := s.backend.(acpConfigurableBackend); ok {
+			seen[s.backend] = true
+			targets = append(targets, target{sid: mainSessionID, b: cb})
+		}
+	}
+	s.sessRT.mu.Lock()
+	for sid, b := range s.sessRT.backends {
+		if b == nil || seen[b] {
+			continue
+		}
+		if cb, ok := b.(acpConfigurableBackend); ok {
+			seen[b] = true
+			targets = append(targets, target{sid: sid, b: cb})
+		}
+	}
+	s.sessRT.mu.Unlock()
+
+	for _, t := range targets {
+		cfg := s.BuildSessionACPRuntimeConfig(t.sid, nil)
+		t.b.SetACPConfig(cfg)
+	}
+}
+
+// OnLiveACPModelsDiscovered folds models reported by a live `agy acp` session
+// back into the active Antigravity account in Settings and the global switcher.
+func (s *Shell) OnLiveACPModelsDiscovered(models []ai.Model) {
+	if len(models) == 0 {
+		return
+	}
+	ids, names, efforts := extractACPModelCatalogMeta(models)
+	if len(ids) == 0 {
+		return
+	}
+	s.onMain(func() {
+		if s.settings == nil {
+			return
+		}
+		st := s.settings.get()
+		active, ok := EffectiveActiveACPAccount(st)
+		if !ok {
+			return
+		}
+		if slices.Equal(active.Models, ids) && mapsEqualStr(active.ModelNames, names) && mapsEqualSlice(active.ModelEfforts, efforts) {
+			return
+		}
+		active.Models = ids
+		active.ModelNames = names
+		active.ModelEfforts = efforts
+		s.mergeACPAccount(active)
+	})
+}
+
+func mapsEqualStr(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func mapsEqualSlice(a, b map[string][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if !slices.Equal(b[k], v) {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshSetupAuthState clears the first-run DeepSeek setup lock as soon as ANY
+// OAuth, Antigravity ACP, built-in API key, or Custom provider is connected,
+// and switches away from an unauthenticated bare `deepseek-*` default model.
+func (s *Shell) refreshSetupAuthState() {
+	if s.settings == nil {
+		return
+	}
+	st := s.settings.get()
+	if !HasConfiguredModelAuth(st, s.agentDir) {
+		return
+	}
+	if !s.hasKey {
+		s.markSetupDoneMain(true, false)
+	}
+	hasDS := strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != ""
+	cur := strings.TrimSpace(st.Model)
+	if !hasDS && (cur == "" || !strings.Contains(cur, "/")) {
+		nextModel := ResolveAuthenticatedDefaultModel(st, s.agentDir)
+		if nextModel != "" && nextModel != cur {
+			s.applyDefaultModelThinking(nextModel, st.Thinking)
+		}
 	}
 }
 
@@ -1690,6 +2357,8 @@ func (s *Shell) initProviderAuthBridge() {
 			}
 		}
 		syncProviderModelsToGlobalCatalog(st)
+		s.SyncBackendsACPConfig()
+		s.refreshSetupAuthState()
 	}
 }
 
@@ -1762,6 +2431,7 @@ func (s *Shell) handleOpenAIAuthFinished(state ProviderOAuthState, err error) {
 			})
 			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
+		s.refreshSetupAuthState()
 		s.recordSettingTouch("providers")
 		s.consoleToast(s.tr("OpenAI Auth 已连接", "OpenAI Auth connected"))
 	})
@@ -1814,6 +2484,7 @@ func (s *Shell) syncCustomProvidersToBackend() {
 		return
 	}
 	syncProviderModelsToGlobalCatalog(s.settings.get())
+	s.refreshSetupAuthState()
 	syncer, ok := s.ensureProviderBridge().(customProviderSyncBridge)
 	if !ok {
 		return

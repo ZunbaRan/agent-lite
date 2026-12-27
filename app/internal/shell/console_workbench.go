@@ -670,39 +670,18 @@ func (s *Shell) wbSendWithChipsMode(raw string, steer bool) {
 }
 
 // wbSupportedThinkingLevels returns the exact thinking depth options supported
-// by pi-go's DeepSeek model catalog (pi-go/pkg/ai/deepseek/deepseek.go) so the
-// UI capsule and persisted JSONL thinking_level_change always stay 100% in sync.
+// by model across DeepSeek, OpenAI OAuth / Codex, Antigravity ACP (including
+// live `session/new` probed `thought_level` options), Claude, Gemini, Copilot,
+// and Custom API providers so UI pills and session JSONL stay 100% in sync.
 func wbSupportedThinkingLevels(model string) []string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(m, "pro") || strings.Contains(m, "reasoner") {
-		return []string{"off", "high", "max"}
-	}
-	return []string{"off", "low", "high", "max"}
+	return catalogSupportedThinkingLevels(model)
 }
 
 // wbClampThinkingForModel normalizes a requested thinking level to one actually
-// supported by model in pi-go (preventing silent clamp drift like UI="medium"
-// while pi-go writes "low" to JSONL).
+// supported by model in pi-go (preserving "medium" and "xhigh" on OpenAI Codex
+// and Antigravity ACP models while keeping DeepSeek Flash/Pro clamping exact).
 func wbClampThinkingForModel(model, thinking string) string {
-	lvl := strings.ToLower(strings.TrimSpace(thinking))
-	m := strings.ToLower(strings.TrimSpace(model))
-	isPro := strings.Contains(m, "pro") || strings.Contains(m, "reasoner")
-	if isPro {
-		switch lvl {
-		case "off", "high", "max":
-			return lvl
-		default:
-			return "high"
-		}
-	}
-	switch lvl {
-	case "off", "low", "high", "max":
-		return lvl
-	case "medium", "minimal", "":
-		return "low"
-	default:
-		return "low"
-	}
+	return catalogClampThinking(model, thinking)
 }
 
 func (s *Shell) wbEffectiveModelThinking(rec *SessionRecord) (model, thinking string) {
@@ -4549,6 +4528,7 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPop
 								rec.PermissionMode = po.id
 								s.saveSessions()
 							}
+							s.SyncBackendsACPConfig()
 							s.wbAppendLog("info", "permission_mode -> "+po.id)
 							s.invalidate()
 						})

@@ -258,16 +258,8 @@ func sw(key any, label string, on bool, onToggle func(bool)) {
 		bg, knob, bdW, bdC = lk.Accent.Primary, lk.Accent.OnPrimary, 0, style.Transparent
 		knobSz, x, top = 16, 19, 3
 	}
-	w, h := float32(38), float32(22)
-	if inSettingsKit() { // Alma neutral switch: 32×19, a 15px knob, foreground ink when on
-		w, h, knobSz, top, x = sgSwitchW, sgSwitchH, sgSwitchKnob, 2, 2
-		bg, knob, bdW, bdC = theme.Outline, theme.SurfaceLowest, 0, style.Transparent
-		if on {
-			bg, x = theme.Ink, sgSwitchW-sgSwitchKnob-2
-		}
-	}
 	b := ui.Box().Key(key).Style(
-		style.Width(w), style.Height(h), style.Radius(h/2),
+		style.Width(38), style.Height(22), style.Radius(11),
 		style.Cursor(style.CursorPointer), style.Background(bg),
 		style.BorderWidth(bdW), style.BorderColor(bdC),
 		ui.Animate(&ui.Transition{Colors: true, Animation: curve(curveOut, 200)}),

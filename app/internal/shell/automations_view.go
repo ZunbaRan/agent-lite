@@ -504,16 +504,12 @@ func (s *Shell) consoleAutomationsView() {
 		s.tr("管理一次性任务与周期任务，支持零 Token 预检脚本（Check script）、试跑与立即执行。", "Manage one-shot and recurring tasks with zero-token Check scripts, dry-run testing, and instant run."),
 		func() {
 			s.consolePrimaryBtn("auto-new-btn", s.tr("+ 新建任务", "+ New Task"), func() {
-				if st.addOpen && st.editingID == "" {
-					st.addOpen = false
-				} else {
-					st.addOpen = true
-					st.editingID = ""
-					st.clearTestPreview()
-					if st.kindTab == "once" {
-						st.presetKind = "once"
-						s.setStr("auto:in:expr", &st.expr, "+30m")
-					}
+				st.addOpen = true
+				st.editingID = ""
+				st.clearTestPreview()
+				if st.kindTab == "once" {
+					st.presetKind = "once"
+					s.setStr("auto:in:expr", &st.expr, "+30m")
 				}
 				st.lastErr = ""
 				s.invalidate()
@@ -559,13 +555,14 @@ func (s *Shell) consoleAutomationsView() {
 				})
 			})
 
-			if st.lastErr != "" {
+			if st.lastErr != "" && !st.addOpen { // the open dialog shows its own error
 				s.consoleFilledCard("auto-err-bar", func() {
 					ui.Text(st.lastErr).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.ErrFg))
 				})
 			}
 
-			// Inline "+ 新建任务" / "编辑任务" Form
+			// "+ 新建任务" / "编辑任务" dialog: over the page, the task list does
+			// not move.
 			if st.addOpen {
 				isEditing := st.editingID != ""
 				isScriptMode := st.mode == apps.ScheduleModeCheckScript
@@ -613,15 +610,23 @@ func (s *Shell) consoleAutomationsView() {
 					}
 				}
 
-				s.consoleCard("auto-add-form", func() {
-					// Form header + "Prompt | Check script" segmented switch
+				closeAutoForm := func() {
+					st.addOpen = false
+					st.editingID = ""
+					st.lastErr = ""
+					st.clearTestPreview()
+					s.invalidate()
+				}
+				formTitle := s.tr("新建任务", "Create Task")
+				if isEditing {
+					formTitle = s.tr("编辑任务", "Edit Task")
+				}
+				s.consoleModalDialog("auto-add-form", formTitle, "", 540, closeAutoForm, func() {
+					if st.lastErr != "" {
+						ui.Text(st.lastErr).Key("auto-form-err").Style(style.FontSize(sgTextDesc), style.FontWeight(500), style.TextColor(theme.ErrFg))
+					}
+					// "Prompt | Check script" segmented switch
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-						formTitle := s.tr("新建任务", "Create Task")
-						if isEditing {
-							formTitle = s.tr("编辑任务", "Edit Task")
-						}
-						ui.Text(formTitle).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Spacer()
 						modeIdx := 0
 						if isScriptMode {
 							modeIdx = 1
@@ -750,14 +755,8 @@ func (s *Shell) consoleAutomationsView() {
 							OnSubmit(submitAuto).Key("auto-in-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
 					}
 
-					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-						s.consoleQuietBtn("auto-cancel", s.tr("取消", "Cancel"), func() {
-							st.addOpen = false
-							st.editingID = ""
-							st.lastErr = ""
-							st.clearTestPreview()
-							s.invalidate()
-						})
+					modalFooter(func() {
+						s.consoleQuietBtn("auto-cancel", s.tr("取消", "Cancel"), closeAutoForm)
 						submitLbl := s.tr("创建任务", "Create")
 						if isEditing {
 							submitLbl = s.tr("保存修改", "Save")

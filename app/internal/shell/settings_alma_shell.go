@@ -235,7 +235,11 @@ func (s *Shell) consoleSettingsView() {
 		}
 	}
 
-	ui.Row().Key("c-settings").Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest)).Children(func() {
+	// The Settings root hosts the pages' dialogs (弹窗卡片): they cover the
+	// whole pane and the page under them does not move.
+	s.consoleModalRoot("c-settings", ui.Row().Key("c-settings").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLowest), modalHostStyle(),
+	), func() {
 		withSettingsKit(func() {
 			s.consoleSettingsSidebar()
 
@@ -257,21 +261,25 @@ func (s *Shell) consoleSettingsView() {
 }
 
 // sgHeaderGap is how much of the page's top padding the header already gives.
-const sgHeaderGap = 13
+const sgHeaderGap = 10
 
-// consoleSettingsNotice is the one-line notice a page action leaves.
+// consoleSettingsNotice is the one-line Quiet-M3E tonal notice a page action leaves.
 func (s *Shell) consoleSettingsNotice() {
 	ve := viewsExt(s)
 	if ve.notice == "" {
 		return
 	}
-	sgNote("cv-notice", func() {
-		ui.Text(ve.notice).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0))
+	lk := curLook()
+	ui.Row().Key("cv-notice").Style(
+		style.Width(style.Fill), style.Padding(9, 14), style.Radius(lk.RInner), style.Gap(8),
+		style.Align(style.Center), style.Background(lk.Accent.Container),
+	).Children(func() {
+		ui.Text(ve.notice).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(lk.Accent.OnContainer), style.Grow(1), style.MinWidth(0))
 		ui.Box().Key("cv-notice-x").Style(
-			style.Padding(0, 6), style.Radius(mgBtnRadius), style.Cursor(style.CursorPointer),
-			style.Hover(style.Background(theme.RowHover())),
+			style.Padding(2, 7), style.Radius(999), style.Cursor(style.CursorPointer),
+			style.Hover(style.Background(lk.RowHover)),
 		).Role(ui.RoleButton).Label(s.tr("关闭提示", "Dismiss")).Children(func() {
-			ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink3))
+			ui.Text("×").Style(style.FontSize(13), style.FontWeight(600), style.TextColor(lk.Accent.OnContainer))
 		}).OnClick(func() {
 			ve.notice = ""
 			s.invalidate()
@@ -346,29 +354,30 @@ func (s *Shell) settingsInlinePage(key, subtitle string, rightActions func(), bo
 func (s *Shell) consoleSettingsSidebar() {
 	ve := viewsExt(s)
 	ia := iaExt(s)
+	lk := curLook()
 	q := strings.TrimSpace(ia.settingsQuery)
 
 	ui.Row().Key("c-set-side").Style(style.Width(sgNavW), style.Height(style.Fill), style.NoShrink(true)).Children(func() {
 		ui.Column().Key("c-set-nav-col").Style(
-			style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLow),
+			style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.Background(theme.SurfaceLowest),
 		).Children(func() {
-			// Search: the first thing in the sidebar (no "设置" title above it).
+			// Quiet-M3E filled capsule search bar at top of Settings rail
 			ui.Row().Key("cset-filter-wrap").Style(
-				style.Height(sgNavSearchH), style.Margin(12, 10, 8, 10), style.Padding(0, 8), style.Gap(6),
-				style.Radius(mgBtnRadius), style.Align(style.Center), style.NoShrink(true),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				style.FocusWithin(style.BorderColor(curLook().Accent.Primary.Alpha(0.70))),
+				style.Height(sgNavSearchH), style.Margin(16, 12, 10, 12), style.Padding(0, 12), style.Gap(7),
+				style.Radius(999), style.Align(style.Center), style.NoShrink(true),
+				style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+				style.FocusWithin(style.Background(theme.SurfaceLowest), style.BorderColor(lk.Accent.Primary.Alpha(0.45))),
 			).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+				ui.Icon(iconSearch).Style(style.FontSize(13.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 				s.bindInput("console:set:query", &ia.settingsQuery, func(string) { s.invalidate() }).
 					Placeholder(s.tr("搜索设置", "Search settings")).
 					Label(s.tr("搜索设置", "Search settings")).
 					Key("cset-filter-in").Style(
-					style.Grow(1), style.MinWidth(0), style.FontSize(sgTextTitle), style.TextColor(theme.Ink),
+					style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(theme.Ink),
 					style.Background(style.Transparent), style.BorderWidth(0),
 				)
 				if q != "" {
-					ui.Box().Key("cset-filter-clr").Style(style.Padding(0, 4), style.Radius(4), style.Cursor(style.CursorPointer)).
+					ui.Box().Key("cset-filter-clr").Style(style.Padding(0, 4), style.Radius(999), style.Cursor(style.CursorPointer)).
 						Role(ui.RoleButton).Label(s.tr("清空搜索", "Clear search")).Children(func() {
 						ui.Text("×").Style(style.FontSize(13), style.TextColor(theme.Ink3))
 					}).OnClick(func() {
@@ -379,7 +388,7 @@ func (s *Shell) consoleSettingsSidebar() {
 			})
 
 			ui.ScrollView().Key("c-set-nav-scroll").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
-				ui.Column().Key("c-set-nav").Style(style.Width(style.Fill), style.Padding(0, 0, 12, 0), style.Gap(0)).Children(func() {
+				ui.Column().Key("c-set-nav").Style(style.Width(style.Fill), style.Padding(0, 0, 16, 0), style.Gap(0)).Children(func() {
 					if q != "" {
 						s.consoleSettingsSearchResults(q)
 						return
@@ -396,9 +405,9 @@ func (s *Shell) consoleSettingsSidebar() {
 					s.settingsMoreRow()
 					if s.settingsMoreOpen() {
 						for _, sec := range s.settingsNavMore() {
-							ui.Text(strings.ToUpper(sec.title)).Key("settab-sec-"+sec.title).Style(
-								style.FontSize(sgTextCap), style.FontWeight(500), style.LetterSpacing(0.44),
-								style.TextColor(theme.Ink3), style.Padding(14, 18, 4, 18), style.SingleLine(true),
+							ui.Text(sec.title).Key("settab-sec-"+sec.title).Style(
+								style.FontSize(11.5), style.FontWeight(600),
+								style.TextColor(theme.Ink3), style.Padding(14, 22, 4, 22), style.SingleLine(true),
 							)
 							for _, it := range sec.items {
 								s.settingsNavRow(it, ve.settingsTab == it.id)
@@ -408,42 +417,40 @@ func (s *Shell) consoleSettingsSidebar() {
 				})
 			})
 		})
-		// The 1px hairline that separates the navigation from the page.
-		ui.Box().Key("c-set-side-line").Style(style.Width(1), style.Height(style.Fill), style.Background(theme.Line), style.NoShrink(true))
 	})
 }
 
-// settingsNavRowStyle is a nav row: 30 high, radius 7; the active row is a
-// card-white row with a 1px ring, never a tinted pill.
+// settingsNavRowStyle renders Agent Lite's MD3 SecContainer capsule pill indicator.
 func settingsNavRowStyle(active bool) style.Attr {
 	st := style.Of(
-		style.Height(sgNavRowH), style.Margin(1, 10), style.Padding(0, 8), style.Radius(sgNavRadius), style.Gap(9),
+		style.Height(sgNavRowH), style.Margin(1, 12), style.Padding(0, 12), style.Radius(999), style.Gap(9),
 		style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true),
-		style.BorderWidth(1),
 	)
 	if active {
-		return style.Of(st, style.Background(theme.SurfaceLowest), style.BorderColor(theme.Outline))
+		return style.Of(st, style.Background(theme.SecContainer))
 	}
-	return style.Of(st, style.Background(style.Transparent), style.BorderColor(style.Transparent),
-		style.Hover(style.Background(theme.RowHover())))
+	return style.Of(st, style.Background(style.Transparent),
+		style.Hover(style.Background(theme.SurfaceHigh)))
 }
 
 func (s *Shell) settingsNavRow(it settingsNavItem, active bool) {
-	fg, fw := theme.Ink2, style.Weight(400)
+	fg, fw := theme.Ink2, style.Weight(500)
+	badgeBg, badgeFg := theme.SurfaceContainer, theme.Ink2
 	if active {
-		fg, fw = theme.Ink, style.Weight(500)
+		fg, fw = theme.OnSecContainer, style.Weight(600)
+		badgeBg, badgeFg = theme.SurfaceLowest.Alpha(0.75), theme.OnSecContainer
 	}
 	ui.Row().Key("settab-" + it.id).Style(settingsNavRowStyle(active)).Role(ui.RoleButton).Label(it.label).Children(func() {
-		ui.Icon(it.icon).Style(style.FontSize(15), style.TextColor(fg), style.NoShrink(true))
+		ui.Icon(it.icon).Style(style.FontSize(14.5), style.TextColor(fg), style.NoShrink(true))
 		ui.Text(it.label).Style(
-			style.FontSize(13), style.LineHeight(1.25), style.FontWeight(fw), style.TextColor(fg),
+			style.FontSize(12.5), style.LineHeight(1.25), style.FontWeight(fw), style.TextColor(fg),
 			style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 		)
 		if it.badge != "" {
 			ui.Box().Key("settab-badge-"+it.id).Style(
-				style.Padding(0, 6), style.Radius(5), style.Background(theme.SurfaceContainer), style.NoShrink(true),
+				style.Padding(1, 7), style.Radius(999), style.Background(badgeBg), style.NoShrink(true),
 			).Children(func() {
-				ui.Text(it.badge).Style(style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(theme.Ink2))
+				ui.Text(it.badge).Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(badgeFg))
 			})
 		}
 	}).OnClick(func() { s.openSettingsTab(it.id) })
@@ -514,12 +521,13 @@ func (s *Shell) consoleSettingsStickyHeader() {
 	})
 
 	ui.Row().Key("cset-sticky-wrap").Style(
-		style.Width(style.Fill), style.Padding(sgHeaderGap, sgPagePadX), style.NoShrink(true),
+		style.Width(style.Fill), style.Padding(16, sgPagePadX, 8, sgPagePadX), style.NoShrink(true),
 		style.Background(theme.SurfaceLowest),
 	).Children(func() {
+		lk := curLook()
 		ui.Row().Key("cset-head-bar").Style(
 			style.Width(style.Fill), style.MaxWidth(sgPageMaxW), style.Margin(0, style.AutoMargin),
-			style.Align(style.Center), style.Gap(7), style.MinHeight(mgBtnH),
+			style.Align(style.Center), style.Gap(8), style.MinHeight(mgBtnH),
 		).Children(func() {
 			if ia.returnView != "" && ia.returnView != cViewSettings {
 				mgBtn("cset-back-btn", s.tr("← 返回对话", "← Back to Chat"), mgOutline, true, func() {
@@ -532,11 +540,11 @@ func (s *Shell) consoleSettingsStickyHeader() {
 			}
 			ui.Row().Key("cset-crumb").Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				crumb := func(txt string, last bool) {
-					fg, fw := theme.Ink3, style.Weight(400)
 					if last {
-						fg, fw = theme.Ink, style.Weight(600)
+						ui.Text(txt).Style(style.Font(theme.Display), style.FontSize(15.5), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+						return
 					}
-					ui.Text(txt).Style(style.FontSize(13.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+					ui.Text(txt).Style(style.FontSize(13.5), style.FontWeight(500), style.TextColor(theme.Ink3), style.SingleLine(true))
 				}
 				sep := func() {
 					ui.Text("/").Style(style.FontSize(13), style.TextColor(theme.Ink3))
@@ -550,8 +558,7 @@ func (s *Shell) consoleSettingsStickyHeader() {
 						sep()
 						crumb(ia.lastBreadcrumbItem, true)
 					}
-					// The target card is ringed; this names it once, quietly.
-					sgChip(s.tr("已定位", "Located"), theme.SurfaceContainer, theme.Ink2)
+					sgChip(s.tr("已定位", "Located"), lk.TonalBg, lk.Accent.Primary)
 				}
 			})
 		})

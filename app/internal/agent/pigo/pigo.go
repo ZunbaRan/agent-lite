@@ -141,6 +141,23 @@ type Config struct {
 	// write this machine's disk, so they are left out when RoutedBuiltins
 	// routes the session's file tools elsewhere.
 	EnableHashlineEdit bool
+
+	// ACP configures the live Antigravity ACP driver (custom `agy` binary/args,
+	// active Google account profile directory, permission mode, native tool
+	// approval callback, and live model discovery).
+	ACP ACPRuntimeConfig
+}
+
+// ACPRuntimeConfig configures the Antigravity ACP driver owned by Backend.
+type ACPRuntimeConfig struct {
+	Command            string
+	Args               []string
+	ProfileDir         string
+	Mode               string
+	NativeTools        bool
+	DiscoveredModels   []ai.Model
+	PermissionHandler  func(ctx context.Context, req acp.PermissionRequest) (string, error)
+	OnModelsDiscovered func(models []ai.Model)
 }
 
 type statsCache struct {
@@ -178,6 +195,8 @@ type Backend struct {
 	events          chan agent.Event
 
 	mu                sync.Mutex
+	acpDriver         *acp.Driver
+	acpCfg            ACPRuntimeConfig
 	unsubRT           func()
 	closed            bool
 	done              chan struct{}
@@ -234,10 +253,11 @@ func New(cfg Config) *Backend {
 	}
 	extra = append(extra, cfg.ExtraMCPEntries...)
 
-	envCopy := make(map[string]string, len(cfg.Env))
+	envCopy := make(map[string]string, len(cfg.Env)+3)
 	for k, v := range cfg.Env {
 		envCopy[k] = v
 	}
+	applyACPEnv(envCopy, cfg.ACP)
 
 	var inlineExts []extensions.InlineExtension
 	var bgCtrl *bgworker.Controller
@@ -249,8 +269,8 @@ func New(cfg Config) *Backend {
 	// Managed background OS process supervision (pi-go ext/bgproc):
 	// replaces `nohup ... & disown` inside synchronous bash with isolated
 	// process groups, bounded rolling logs, and clean SIGTERM->SIGKILL teardown.
-	bgProcEnv := make(map[string]string, len(cfg.Env))
-	for k, v := range cfg.Env {
+	bgProcEnv := make(map[string]string, len(envCopy))
+	for k, v := range envCopy {
 		bgProcEnv[k] = v
 	}
 	var bgProcLogDir string
@@ -265,8 +285,8 @@ func New(cfg Config) *Backend {
 	inlineExts = append(inlineExts, bgProcExt)
 
 	if cfg.EnableBackgroundTasks {
-		bgEnv = make(map[string]string, len(cfg.Env)+1)
-		for k, v := range cfg.Env {
+		bgEnv = make(map[string]string, len(envCopy)+1)
+		for k, v := range envCopy {
 			bgEnv[k] = v
 		}
 		if cfg.AgentDir != "" {
@@ -326,8 +346,8 @@ func New(cfg Config) *Backend {
 	// and context:"fork" (ephemeral child mirroring parent KV-Cache prefix, never
 	// mutating or forking the parent's pi-go session tree).
 	if !cfg.DisableSubagents {
-		subEnv = make(map[string]string, len(cfg.Env)+1)
-		for k, v := range cfg.Env {
+		subEnv = make(map[string]string, len(envCopy)+1)
+		for k, v := range envCopy {
 			subEnv[k] = v
 		}
 		if cfg.AgentDir != "" {
@@ -560,6 +580,7 @@ func New(cfg Config) *Backend {
 
 	b := &Backend{
 		cfg:             cfg,
+		acpCfg:          cfg.ACP,
 		bgCtrl:          bgCtrl,
 		subagentCtrl:    subagentCtrl,
 		bgProcMgr:       bgProcMgr,
@@ -572,6 +593,14 @@ func New(cfg Config) *Backend {
 		stats:           stats,
 		events:          make(chan agent.Event, 1024),
 		done:            make(chan struct{}),
+	}
+	b.cfg.Env = envCopy
+
+	effectiveReg := cfg.Registry
+	if effectiveReg == nil {
+		effectiveReg = runtime.DefaultRegistry()
+		b.acpDriver = acp.Register(effectiveReg, toACPDriverConfig(cfg.ACP, cfg.Cwd))
+		foldDiscoveredACPModelsIntoRegistry(effectiveReg, cfg.ACP.DiscoveredModels)
 	}
 
 	inlineExts = append(inlineExts, b.armor.Extension())
@@ -647,7 +676,7 @@ func New(cfg Config) *Backend {
 		ExtraMCPEntries:    extra,
 		AutoEnableCodemode: cfg.AutoEnableCodemode,
 		StreamFn:           b.wrapStreamFn(cfg.StreamFn),
-		Registry:           cfg.Registry,
+		Registry:           effectiveReg,
 		BeforeStart:        beforeStart,
 		TrimToolPrefix:     "mcp__lite__",
 		// A message the user sends mid-turn is acted on at once: the tool
@@ -1271,6 +1300,10 @@ func (b *Backend) IsCompacting() bool {
 // active runtime, background workers, built-in subagents, and future restarts.
 func (b *Backend) SetEnv(k, v string) {
 	b.mu.Lock()
+	if b.cfg.Env == nil {
+		b.cfg.Env = make(map[string]string)
+	}
+	b.cfg.Env[k] = v
 	if b.bgEnv != nil {
 		b.bgEnv[k] = v
 	}
@@ -1280,6 +1313,146 @@ func (b *Backend) SetEnv(k, v string) {
 	b.mu.Unlock()
 	b.hooks.SetEnv(k, v)
 	b.inner.SetEnv(k, v)
+}
+
+// SetACPConfig hot-updates the live Antigravity ACP driver configuration
+// (custom `agy` binary, CLI arguments, active Google profile directory,
+// permission mode, and discovered model catalog) across the active runtime,
+// background workers, and subagents without restarting the session.
+func (b *Backend) SetACPConfig(next ACPRuntimeConfig) {
+	b.mu.Lock()
+	if next.PermissionHandler == nil {
+		next.PermissionHandler = b.acpCfg.PermissionHandler
+	}
+	if next.OnModelsDiscovered == nil {
+		next.OnModelsDiscovered = b.acpCfg.OnModelsDiscovered
+	}
+	b.acpCfg = next
+	drv := b.acpDriver
+	cwd := b.cfg.Cwd
+	b.mu.Unlock()
+
+	if drv != nil {
+		dcfg := toACPDriverConfig(next, cwd)
+		drv.UpdateConfig(func(c *acp.DriverConfig) {
+			c.BinaryPath = dcfg.BinaryPath
+			c.Args = dcfg.Args
+			c.ProfileDir = dcfg.ProfileDir
+			c.Mode = dcfg.Mode
+			c.NativeTools = dcfg.NativeTools
+			if dcfg.PermissionHandler != nil {
+				c.PermissionHandler = dcfg.PermissionHandler
+			}
+		})
+	}
+	b.SetEnv("PI_AGY_BINARY", strings.TrimSpace(next.Command))
+	b.SetEnv("PI_ACP_PROFILE_DIR", strings.TrimSpace(next.ProfileDir))
+	b.SetEnv("PI_ACP_MODE", strings.TrimSpace(next.Mode))
+
+	if rt := b.inner.Runtime(); rt != nil && rt.Registry() != nil {
+		foldDiscoveredACPModelsIntoRegistry(rt.Registry(), next.DiscoveredModels)
+	}
+}
+
+func toACPDriverConfig(c ACPRuntimeConfig, cwd string) acp.DriverConfig {
+	args := append([]string(nil), c.Args...)
+	return acp.DriverConfig{
+		BinaryPath:         strings.TrimSpace(c.Command),
+		Args:               args,
+		ProfileDir:         strings.TrimSpace(c.ProfileDir),
+		Cwd:                strings.TrimSpace(cwd),
+		Mode:               strings.TrimSpace(c.Mode),
+		NativeTools:        c.NativeTools,
+		PermissionHandler:  c.PermissionHandler,
+		OnModelsDiscovered: c.OnModelsDiscovered,
+	}
+}
+
+func applyACPEnv(dst map[string]string, c ACPRuntimeConfig) {
+	if dst == nil {
+		return
+	}
+	if v := strings.TrimSpace(c.Command); v != "" {
+		dst["PI_AGY_BINARY"] = v
+	}
+	if v := strings.TrimSpace(c.ProfileDir); v != "" {
+		dst["PI_ACP_PROFILE_DIR"] = v
+	}
+	if v := strings.TrimSpace(c.Mode); v != "" {
+		dst["PI_ACP_MODE"] = v
+	}
+}
+
+func foldDiscoveredACPModelsIntoRegistry(reg *ai.Registry, discovered []ai.Model) {
+	if reg == nil || len(discovered) == 0 {
+		return
+	}
+	p, ok := reg.Provider(acp.ProviderID)
+	if !ok || p == nil {
+		return
+	}
+	p.Models = acp.MergeDiscoveredModels(p.Models, discovered)
+	reg.RegisterProvider(*p)
+}
+
+// ACPFormatPermissionToolCall maps a native `agy acp` `session/request_permission`
+// tool payload onto Agent Lite's canonical sandbox tool names and inputs so the
+// exact same Human-in-the-Loop approval policy and UI card govern native ACP tools.
+func ACPFormatPermissionToolCall(tc acp.PermissionToolCall) (toolName string, input map[string]any) {
+	input = make(map[string]any, len(tc.Args)+2)
+	for k, v := range tc.Args {
+		input[k] = v
+	}
+	if len(input) == 0 {
+		if m, ok := tc.RawInput.(map[string]any); ok {
+			for k, v := range m {
+				input[k] = v
+			}
+		}
+	}
+	rawName := strings.TrimSpace(tc.ToolName)
+	if rawName == "" {
+		rawName = strings.TrimSpace(tc.Name)
+	}
+	switch strings.ToLower(strings.TrimSpace(tc.Kind)) {
+	case "read", "search", "think":
+		if _, ok := input["path"]; !ok && strings.TrimSpace(tc.Title) != "" {
+			input["path"] = strings.TrimSpace(tc.Title)
+		}
+		return "read", input
+	case "execute":
+		if _, ok := input["command"]; !ok {
+			if cmd, ok := input["cmd"].(string); ok && cmd != "" {
+				input["command"] = cmd
+			} else if strings.TrimSpace(tc.Title) != "" {
+				input["command"] = strings.TrimSpace(tc.Title)
+			}
+		}
+		return "bash", input
+	case "edit", "move":
+		if _, ok := input["path"]; !ok {
+			if fp, ok := input["file_path"].(string); ok && fp != "" {
+				input["path"] = fp
+			} else if strings.TrimSpace(tc.Title) != "" {
+				input["path"] = strings.TrimSpace(tc.Title)
+			}
+		}
+		return "edit", input
+	case "delete":
+		if _, ok := input["command"]; !ok {
+			target, _ := input["path"].(string)
+			if target == "" {
+				target = strings.TrimSpace(tc.Title)
+			}
+			input["command"] = "rm " + target
+		}
+		return "bash", input
+	default:
+		if rawName != "" {
+			return rawName, input
+		}
+		return "acp_native_tool", input
+	}
 }
 
 // BGTasks returns point-in-time snapshots of all background worker tasks.
@@ -2347,11 +2520,16 @@ func (b *Backend) Close() error {
 	}
 	err := b.inner.Close()
 	b.mu.Lock()
+	drv := b.acpDriver
+	b.acpDriver = nil
 	if !b.closed {
 		b.closed = true
 		close(b.done)
 	}
 	b.mu.Unlock()
+	if drv != nil {
+		_ = drv.Close()
+	}
 	return err
 }
 

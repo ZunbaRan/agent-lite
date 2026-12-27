@@ -678,18 +678,11 @@ func (s *Shell) renderChannelChoice(key, label, cur string, opts [][2]string, pi
 		ui.Text(label).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink2))
 		for _, o := range opts {
 			bg, fg, fw := theme.SurfaceContainer, theme.Ink2, style.Weight(500)
-			h, r := float32(28), float32(999)
 			if o[0] == cur {
 				bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 			}
-			if inSettingsKit() { // Alma: radius 6, the picked one in the foreground ink
-				h, r = mgBtnSmH, mgBtnRadius
-				if o[0] == cur {
-					bg, fg, fw = theme.Ink, theme.SurfaceLowest, style.Weight(500)
-				}
-			}
 			ui.Row().Key(key+"-"+o[0]).Style(
-				style.Height(h), style.Padding(0, 12), style.Radius(r), style.Align(style.Center),
+				style.Height(28), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
 				style.Background(bg), style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(o[1]).Children(func() {
 				ui.Text(o[1]).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))

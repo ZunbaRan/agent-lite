@@ -83,6 +83,7 @@ func (s *Shell) Run() {
 	s.refreshBadge()
 	macos.RefreshNotificationsGranted()
 	s.startAutoUpdateCheck()
+	s.startAutoDetectLocalACP()
 	s.initA2A()
 	s.initFeishuBridge()
 	s.initTelegramBridge()

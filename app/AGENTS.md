@@ -68,14 +68,8 @@ Development overrides (environment):
   `lab`, `fine`, `cardBox`, `statusPill`), `toneOf(id)`, and the curves and
   poses in `anim.go` (`curveSpring` is the prototype's `--spring`), not
   stock widgets or ad-hoc colors.
-- **Settings uses the Alma kit.** Settings pages (`settings_alma_shell.go`,
-  `settings_alma_pages.go`) are drawn inside `withSettingsKit`, where the
-  console helpers (`consolePrimaryBtn`, `consoleToggleSwitch`, `consoleInputStyle`
-  …) turn into the kit's controls from `settings_alma_kit.go` (`sGroup`, `sRow`,
-  `mgBtn`, `sgSwitch`, `sgTabStrip`). A new setting gets a catalog entry in
-  `consoleSettingCatalog` (its page comes from `settingHomeTab`) and a row in
-  its page's `sGroup`. The 扩展 view is retired: `openExtensionsTab` and
-  `cViewExtensions` redirect to the matching Settings page.
+- **Settings keeps the 18-page IA layout with Quiet-M3E visual style.** Settings pages (`settings_alma_shell.go`,
+  `settings_alma_pages.go`, `settings_alma_kit.go`) keep the 2-column navigation + grouped card layout (`sGroup`, `sRow`, `sgCard`, `sgSection`), while all controls (`consolePrimaryBtn`, `consoleQuietBtn`, `consoleToggleSwitch`, `consoleSegmented`, `consoleInputStyle`, `mgBtn`, `sgSwitch`, `sgTabStrip`, `sgChip`) render Agent Lite's Quiet-M3E tokens (capsule `Radius(999)` pills/buttons/segments, MD3 Slate switches, `lk.ROuter` 16px cards, and borderless filled `lk.Field` inputs). The 扩展 view is retired: `openExtensionsTab` and `cViewExtensions` redirect to the matching Settings page.
 - **Every tool goes through `BeforeTool`** (mcpserver). It names the card
   the tool touches (`toolInfo`), snapshots its items for Before → After,
   yields while the user's pointer is on that card, and marks the rows it
@@ -115,6 +109,15 @@ Development overrides (environment):
   5. **Always verify live motion on real macOS recordings (`12–20fps` frames).**
      Headless `ui.Tester` cannot catch `s.panel != nil` rebuild leaks or feel;
      validate major motion changes with real screen captures before shipping.
+- **No push-down creation forms.** A "+ 新…" / "+ 添加…" button never draws
+  its form into the page's flow above the list. It opens a dialog card
+  (`s.consoleModalDialog` in `modal_dialog.go`: scrim, ×, 取消, Esc, drawn with
+  Quiet-M3E capsule buttons and filled `lk.Field` inputs) or the view's side inspector where it has one (the calendar's
+  new event, the Bots detail pane). The button keeps its label while the form
+  is open. A view's root is a host (`s.consoleModalRoot(key, root, body)`, with
+  `modalHostStyle()`); a dialog asked for outside every host, as in a floating
+  card's `lookDynamic` body, is drawn over the window. A new form's open flag
+  goes in `creationModalFlags`, so that Esc and a view switch close it.
 - **Covered windows don't redraw.** Cards on the bottom layer under an app
   keep their last frame until they show again; screenshots of them are
   blank until then.

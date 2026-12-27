@@ -174,23 +174,26 @@ type ProviderOAuthState struct {
 // AntigravityACPAccount persists a Global or named Google account profile for
 // Antigravity ACP (mirrors DS-Bot's local-agent account profile UX).
 type AntigravityACPAccount struct {
-	ID        string                `json:"id"`                   // "global" or named slug e.g. "work"
-	Label     string                `json:"label"`                // e.g. "全局账号", "Work"
-	Email     string                `json:"email,omitempty"`      // signed-in Google email
-	ConfigDir string                `json:"config_dir,omitempty"` // optional isolated config folder
-	State     string                `json:"state,omitempty"`      // "signed-out" | "waiting" | "connected" | "expired" | "failed"
-	Plan      string                `json:"plan,omitempty"`       // e.g. "Google AI Pro"
-	QuotaPct  int                   `json:"quota_pct,omitempty"`  // 0-100 remaining quota indicator
-	Quota     []ProviderQuotaBucket `json:"quota,omitempty"`      // detailed 5h / weekly quota buckets from `agy usage`
-	Models    []string              `json:"models,omitempty"`
-	IsGlobal  bool                  `json:"is_global,omitempty"`
+	ID           string                `json:"id"`                     // "global" or named slug e.g. "work"
+	Label        string                `json:"label"`                  // e.g. "全局账号", "Work"
+	Email        string                `json:"email,omitempty"`        // signed-in Google email
+	ConfigDir    string                `json:"config_dir,omitempty"`   // optional isolated config folder
+	State        string                `json:"state,omitempty"`        // "signed-out" | "waiting" | "connected" | "expired" | "failed"
+	Plan         string                `json:"plan,omitempty"`         // e.g. "Google AI Pro"
+	QuotaPct     int                   `json:"quota_pct,omitempty"`    // 0-100 remaining quota indicator
+	Quota        []ProviderQuotaBucket `json:"quota,omitempty"`        // detailed 5h / weekly quota buckets from `agy usage`
+	Models       []string              `json:"models,omitempty"`       // qualified IDs ("antigravity/<id>")
+	ModelNames   map[string]string     `json:"model_names,omitempty"`  // qualified ID -> display name from live `agy acp` discovery
+	ModelEfforts map[string][]string   `json:"model_efforts,omitempty"` // qualified ID -> supported thinking effort levels
+	IsGlobal     bool                  `json:"is_global,omitempty"`
 }
 
 // AntigravityACPConfig holds Antigravity ACP CLI settings and Google Auth accounts.
 type AntigravityACPConfig struct {
-	Command  string                  `json:"command,omitempty"` // default "agy"
-	Args     string                  `json:"args,omitempty"`    // default "acp"
-	Accounts []AntigravityACPAccount `json:"accounts,omitempty"`
+	Command         string                  `json:"command,omitempty"`           // default "agy"
+	Args            string                  `json:"args,omitempty"`              // default "acp"
+	ActiveAccountID string                  `json:"active_account_id,omitempty"` // active Google profile ("global" or named account ID)
+	Accounts        []AntigravityACPAccount `json:"accounts,omitempty"`
 }
 
 // defaultGroups are the groups before the user changes them.

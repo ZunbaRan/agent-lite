@@ -238,6 +238,9 @@ func (s *Shell) gemComposerOpen() bool {
 	if s.console.view != cViewChat {
 		return false
 	}
+	if s.anyCreationModalOpen() { // typing belongs to the open dialog
+		return false
+	}
 	wbE := wbExt(s)
 	return !(s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 		s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() ||

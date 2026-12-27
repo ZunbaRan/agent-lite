@@ -29,6 +29,8 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pi"
 	"agentlite/internal/agent/pigo"
+	"pi-go/pkg/ai"
+	"pi-go/pkg/ai/acp"
 	"agentlite/internal/applog"
 	"agentlite/internal/apps"
 	"agentlite/internal/artifact"
@@ -263,7 +265,8 @@ func start() error {
 			key = []byte(envKey)
 		}
 	}
-	hasKey := len(key) > 0
+	agentDir := filepath.Join(userData, "pi-agent")
+	hasKey := len(key) > 0 || (!fake && !legacyPi && shell.HasConfiguredModelAuth(cfg, agentDir))
 
 	var keyMu sync.RWMutex
 	activeKey := string(key)
@@ -316,7 +319,6 @@ func start() error {
 	mcp.SetWebSearch(getAPIKey)
 	mcp.SetMemoryStore(memStore)
 	mcp.SetSessionDB(sessDB)
-	agentDir := filepath.Join(userData, "pi-agent")
 	pluginsDir := filepath.Join(userData, "plugins")
 	bgDir := filepath.Join(userData, "bgworker")
 	pb := pbhost.NewHost(filepath.Join(userData, "pb_data"))
@@ -345,7 +347,7 @@ func start() error {
 		distiller = suggester
 		wikiLLM = suggester.CallModel
 		mcp.SetWikiLLM(wikiLLM)
-		defaultMod := cfg.Model
+		defaultMod := shell.ResolveAuthenticatedDefaultModel(cfg, agentDir)
 		if defaultMod == "" {
 			defaultMod = "deepseek-v4-flash"
 		}
@@ -363,7 +365,7 @@ func start() error {
 		hasKey, piOK = true, true
 		shell.SetPiVersion(pigo.Version)
 	} else {
-		model, thinking := cfg.Model, cfg.Thinking
+		model, thinking := shell.ResolveAuthenticatedDefaultModel(cfg, agentDir), cfg.Thinking
 		if model == "" {
 			model = "deepseek-v4-flash"
 		}
@@ -391,6 +393,13 @@ func start() error {
 				func() map[string]bool { return loadDisabledSet(settingPath, dir, "apps") },
 			)
 			mcp.SetBGArtifactDir(bgDir)
+			makeACPPermHandler := func(sessID string) func(context.Context, acp.PermissionRequest) (string, error) {
+				return func(_ context.Context, req acp.PermissionRequest) (string, error) {
+					toolName, input := pigo.ACPFormatPermissionToolCall(req.ToolCall)
+					block, _ := enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
+					return acp.SelectPermissionOption(req.Options, !block), nil
+				}
+			}
 			mainCore, mainStudio, mainWorker := mcp.SessionServersForKind(mainSessionID, "main", cwdDir)
 			pg := pigo.New(pigo.Config{
 				AgentDir: agentDir, Cwd: cwdDir, SessionDir: sessionDir,
@@ -402,6 +411,11 @@ func start() error {
 				BGArtifactDir:         bgDir,
 				MaxBGConcurrency:      3,
 				WorkerServer:          mainWorker,
+				ACP: shell.BuildInitialACPRuntimeConfig(cfg, makeACPPermHandler("main"), func(models []ai.Model) {
+					if sh != nil {
+						sh.OnLiveACPModelsDiscovered(models)
+					}
+				}),
 				OnCompact: func(sessionLabel, summary string) {
 					runCompactionMemoryHook(sh, memStore, distiller, wikiLLM, "main", sessionLabel, summary)
 				},
@@ -484,6 +498,12 @@ func start() error {
 					}
 				}
 				sessEnv["DEEPSEEK_API_KEY"] = getAPIKey()
+				var sessACP pigo.ACPRuntimeConfig
+				if sh != nil {
+					sessACP = sh.BuildSessionACPRuntimeConfig(sessID, makeACPPermHandler(sessID))
+				} else {
+					sessACP = shell.BuildInitialACPRuntimeConfig(cfg, makeACPPermHandler(sessID), nil)
+				}
 				spg := pigo.New(pigo.Config{
 					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
 					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
@@ -496,6 +516,7 @@ func start() error {
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
 					WorkerServer:          worker,
+					ACP:                   sessACP,
 					FirstTurnMessages:     layers.MemberProfile,
 					ProjectUpdate:         layers.ProjectUpdate,
 					OnCompact: func(sessionLabel, summary string) {

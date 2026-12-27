@@ -1,6 +1,9 @@
 package shell
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -450,7 +453,7 @@ func TestSettingsKitGeometry(t *testing.T) {
 	}
 }
 
-// Settings pages draw the kit's controls; the same helpers elsewhere do not.
+// Settings pages and the rest of Console share unified Quiet-M3E control geometry.
 func TestSettingsPagesUseTheKitControls(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	e, ct := newConsoleViewsTestEnv(t)
@@ -460,7 +463,7 @@ func TestSettingsPagesUseTheKitControls(t *testing.T) {
 	settle(ct)
 	sw, ok := ct.Find("切换记录剪贴板历史")
 	if !ok || sw.W != sgSwitchW || sw.H != sgSwitchH {
-		t.Fatalf("the privacy switch should be the 32x19 kit switch: ok=%v %+v", ok, sw)
+		t.Fatalf("the privacy switch should be the 36x20 Quiet-M3E switch: ok=%v %+v", ok, sw)
 	}
 	if sw.X < sgNavW || sw.X+sw.W > sgNavW+(float32(consoleDefaultW)-sgNavW+sgPageMaxW)/2 {
 		t.Fatalf("the switch is outside the centered 880px page: %+v", sw)
@@ -470,20 +473,20 @@ func TestSettingsPagesUseTheKitControls(t *testing.T) {
 	settle(ct)
 	for _, l := range []string{"保存身份", "随机生成", "保存密钥"} {
 		b, ok := ct.Find(l)
-		if !ok || (b.H != mgBtnH && b.H != mgBtnSmH) {
-			t.Fatalf("button %q should be a kit button (27 or 26 tall): ok=%v %+v", l, ok, b)
+		if !ok || b.H < mgBtnSmH || b.H > mgBtnH {
+			t.Fatalf("button %q should use Quiet-M3E button height (%v..%v): ok=%v %+v", l, mgBtnSmH, mgBtnH, ok, b)
 		}
 	}
 
-	// Outside Settings the console helpers keep their own look.
+	// Outside Settings the console helpers share the exact same Quiet-M3E primary button height.
 	var out ui.Rect
 	ot := ui.NewTester(func() {
 		ui.Current().SetTheme(theme.Pieces())
 		e.s.consolePrimaryBtn("x", "外部按钮", func() {})
 	}, 400, 200)
 	settle(ot)
-	if out, ok = ot.Find("外部按钮"); !ok || out.H == mgBtnH || out.H == mgBtnSmH {
-		t.Fatalf("outside Settings the primary button should not be the kit's: ok=%v %+v", ok, out)
+	if out, ok = ot.Find("外部按钮"); !ok || out.H != mgBtnH {
+		t.Fatalf("outside Settings the primary button should match Quiet-M3E height %v: ok=%v %+v", mgBtnH, ok, out)
 	}
 }
 
@@ -612,4 +615,41 @@ func TestSidebarShowsNoShortcutBadgesButCmdDigitsStillJump(t *testing.T) {
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
 	check("in a workbench session")
+}
+
+func TestSettingsVisualSnapshots(t *testing.T) {
+	dir := os.Getenv("AL_SNAP")
+	if dir == "" {
+		t.Skip("set AL_SNAP to render Settings PNG snapshots")
+	}
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.RegisterFonts()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	renderSnap := func(name, skin, tab string, moreOpen bool) {
+		t.Helper()
+		theme.SetSkin(skin)
+		e, ct := newConsoleViewsTestEnv(t)
+		e.s.themeSig().Set(theme.Pieces())
+		ct.Resize(1280, 960)
+		e.s.consoleSwitchView(cViewSettings)
+		e.s.setSettingsMoreOpen(moreOpen)
+		e.s.openSettingsTab(tab)
+		settle(ct)
+		ct.Frame()
+		f, err := os.Create(filepath.Join(dir, name+".png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, ct.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	renderSnap("settings-general-paper", theme.SkinPaper, setTabGeneral, true)
+	renderSnap("settings-models-paper", theme.SkinPaper, setTabModels, false)
+	renderSnap("settings-general-dark", theme.SkinDark, setTabGeneral, true)
 }

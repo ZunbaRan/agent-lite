@@ -181,8 +181,8 @@ func (f *fragment) rulesCardView() {
 				s.tr("三层规则治理", "3-Tier Rules"),
 				s.tr("参考依据底单 (CTX-05)", "Evidence Receipts"),
 			)
-			// Keep the L2 add-rule form pinned above the scroll container so typing
-			// never jumps scroll position or hides the Save button.
+			// The L2 add-rule form is a dialog over the card: the rules under
+			// it do not move.
 			if tab == 0 && f.fields["add_opt_rule"] == "1" {
 				tDraft := f.fields["opt_title"]
 				bDraft := f.fields["opt_body"]
@@ -206,23 +206,21 @@ func (f *fragment) rulesCardView() {
 					s.toast(s.tr("已启用 L2 规则：", "Added L2 rule: ") + t)
 					s.invalidate()
 				}
-				ui.Column().Key("opt-add-form").Style(
-					style.Padding(10), style.Radius(13), style.Gap(6),
-					style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.35)),
-				).Children(func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("新增 L2 可选规则", "New L2 Optional Rule")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(iris.Primary), style.Grow(1))
-						mini("opt-form-cancel", s.tr("取消", "Cancel")).OnClick(func() {
-							f.fields["add_opt_rule"] = ""
-							s.invalidate()
+				closeOpt := func() {
+					f.fields["add_opt_rule"] = ""
+					s.invalidate()
+				}
+				s.consoleModalDialog(f.inst+"-opt-add-form", s.tr("新增 L2 可选规则", "New L2 Optional Rule"),
+					s.tr("不可覆盖 L1 强制红线。", "It cannot override the L1 rules."), 420, closeOpt, func() {
+						s.bindInput(f.inst+":opt-title", &tDraft, func(v string) { f.fields["opt_title"] = v }).
+							Placeholder(s.tr("规则名称，如 跨境并购审查标准…", "Rulebook title…")).Key("opt-in-t").Label(s.tr("规则名称", "Title")).Style(style.Width(style.Fill), s.consoleInputStyle())
+						s.bindInput(f.inst+":opt-body", &bDraft, func(v string) { f.fields["opt_body"] = v }).
+							Placeholder(s.tr("输入规则正文（不可覆盖 L1 强制红线）…", "Rule content…")).OnSubmit(saveOpt).Key("opt-in-b").Label(s.tr("规则正文", "Body")).Style(style.Width(style.Fill), s.consoleInputStyle())
+						modalFooter(func() {
+							s.consoleQuietBtn("opt-form-cancel", s.tr("取消", "Cancel"), closeOpt)
+							s.consolePrimaryBtn("opt-in-save", s.tr("保存并启用", "Save & Enable"), saveOpt)
 						})
 					})
-					s.bindInput(f.inst+":opt-title", &tDraft, func(v string) { f.fields["opt_title"] = v }).
-						Placeholder(s.tr("规则名称，如 跨境并购审查标准…", "Rulebook title…")).Key("opt-in-t").Label(s.tr("规则名称", "Title")).Style(fieldStyle())
-					s.bindInput(f.inst+":opt-body", &bDraft, func(v string) { f.fields["opt_body"] = v }).
-						Placeholder(s.tr("输入规则正文（不可覆盖 L1 强制红线）…", "Rule content…")).OnSubmit(saveOpt).Key("opt-in-b").Label(s.tr("规则正文", "Body")).Style(fieldStyle())
-					btnEl(s.tr("保存并启用", "Save & Enable"), btnPrimary, true).Key("opt-in-save").OnClick(saveOpt)
-				})
 			}
 		})
 
@@ -272,17 +270,8 @@ func (f *fragment) threeTierRulesTab(seed, iris theme.SeedPalette) {
 		// Tier 2: Optional Toggleable Rules
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			lab(s.tr("L2 · 全局可选规则（按条线开关）", "L2 · OPTIONAL DOMAIN RULES")).Style(style.Grow(1))
-			adding := f.fields["add_opt_rule"] == "1"
-			lbl := s.tr("+ 新增规则", "+ Add Rule")
-			if adding {
-				lbl = s.tr("取消", "Cancel")
-			}
-			mini("opt-rule-add-btn", lbl).OnClick(func() {
-				if adding {
-					f.fields["add_opt_rule"] = ""
-				} else {
-					f.fields["add_opt_rule"] = "1"
-				}
+			mini("opt-rule-add-btn", s.tr("+ 新增规则", "+ Add Rule")).OnClick(func() {
+				f.fields["add_opt_rule"] = "1"
 				s.invalidate()
 			})
 		})

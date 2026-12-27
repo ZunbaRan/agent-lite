@@ -35,22 +35,14 @@ func (f *fragment) connectorsCardView() {
 					ui.Text(s.tr("兼容 Claude Code / Codex / MCP 标准包 · 默认仅只读", "Compatible with standard Plugin+MCP packages · Read-only default")).
 						Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 				})
-				importing := f.fields["import_plugin"] == "1"
 				btnLbl := s.tr("+ 导入 Plugin", "+ Import Plugin")
-				if importing {
-					btnLbl = s.tr("取消", "Cancel")
-				}
 				ui.Box().Key("conn-import-toggle").Style(
 					style.Padding(4, 9), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(btnLbl).Children(func() {
 					ui.Text(btnLbl).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
-					if importing {
-						f.fields["import_plugin"] = ""
-					} else {
-						f.fields["import_plugin"] = "1"
-					}
+					f.fields["import_plugin"] = "1"
 					s.invalidate()
 				})
 			})
@@ -75,15 +67,21 @@ func (f *fragment) connectorsCardView() {
 					s.toast(fmt.Sprintf(s.tr("已导入并连接 Plugin：%s（仅只读）", "Imported & connected plugin: %s (read-only)"), imp.Name))
 					s.invalidate()
 				}
-				ui.Column().Style(style.Padding(10), style.Radius(13), style.Gap(6), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
-					ui.Text(s.tr("输入本地标准 Plugin 目录（含 plugin.json / .claude-plugin/plugin.json + mcp.json + skills/）", "Local Plugin directory (plugin.json + mcp.json + skills/)")).
-						Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+				// A dialog over the card: the connectors under it do not move.
+				closeImport := func() {
+					f.fields["import_plugin"] = ""
+					s.invalidate()
+				}
+				s.consoleModalDialog(f.inst+"-conn-import", s.tr("导入 Plugin", "Import a Plugin"),
+					s.tr("输入本地标准 Plugin 目录（含 plugin.json / .claude-plugin/plugin.json + mcp.json + skills/）", "Local Plugin directory (plugin.json + mcp.json + skills/)"),
+					400, closeImport, func() {
 						s.bindInput(f.inst+":conn-plugdir", &dirDraft, func(v string) { f.fields["plugin_dir"] = v }).
-							Placeholder("/path/to/my-plugin").OnSubmit(doImport).Key("conn-in-dir").Label("Plugin directory").Style(fieldStyle(), style.Grow(1))
-						btnEl(s.tr("导入连接", "Import"), btnPrimary, true).Key("conn-in-go").OnClick(doImport)
+							Placeholder("/path/to/my-plugin").OnSubmit(doImport).Key("conn-in-dir").Label("Plugin directory").Style(style.Width(style.Fill), s.consoleInputStyle())
+						modalFooter(func() {
+							s.consoleQuietBtn("conn-in-cancel", s.tr("取消", "Cancel"), closeImport)
+							s.consolePrimaryBtn("conn-in-go", s.tr("导入连接", "Import"), doImport)
+						})
 					})
-				})
 			}
 		})
 

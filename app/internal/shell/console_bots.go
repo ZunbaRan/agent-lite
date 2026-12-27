@@ -1918,9 +1918,11 @@ func (s *Shell) consoleSettingsBotsTab() {
 		bu.settingsBotID = selectedID
 	}
 
+	// "+ 新建专职 Bot" opens the form in the detail pane beside the roster
+	// (左右开). The button keeps its label; the form has its own 取消.
 	toggleNewForm := func() {
-		bu.settingsNewOpen = !bu.settingsNewOpen
-		if bu.settingsNewOpen {
+		if !bu.settingsNewOpen {
+			bu.settingsNewOpen = true
 			s.setStr("bot:new:name", &bu.newBotName, "")
 			s.setStr("bot:new:handle", &bu.newBotHandle, "")
 			s.setStr("bot:new:role", &bu.newBotRole, "")
@@ -2358,9 +2360,6 @@ func (s *Shell) consoleSettingsBotsTab() {
 	}
 
 	newLbl := s.tr("+ 新建专职 Bot", "+ New Bot")
-	if bu.settingsNewOpen {
-		newLbl = s.tr("收起新建", "Cancel")
-	}
 
 	if s.useMasterDetailLayout(lk) {
 		ui.Row().Key("c-set-bots-split").Style(

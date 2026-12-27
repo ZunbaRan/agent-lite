@@ -100,20 +100,15 @@ var (
 	InvBg    = style.Hex("#1A1C21")
 	InvFg    = style.Hex("#FFFFFF")
 
-	// Elevation shadows (only for composer & floating layers). The light
-	// Paper skin is flat (Alma Flat Light Mode): no blurred drop shadow at
-	// all, a crisp hairline ring instead, so the 1px Outline border edges
-	// every floating layer. Dark skins keep compact tucked drops.
-	Elev1 = style.BoxShadow{}
-	Elev2 = flatRing
-	Elev3 = flatRing
+	// Elevation shadows (only for composer & floating layers).
+	Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
+	Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
+	Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
 
 	// PopShadow is a floating menu, dropdown or popover's elevation and
 	// TipShadow a tooltip, toast or compact floating pill's: two compact
-	// layers each (a tucked drop with negative spread and a contact edge)
-	// instead of a wide 24-48px halo. Flat in the light Paper skin.
-	PopShadow = []style.BoxShadow{flatRing}
-	TipShadow = []style.BoxShadow{flatRing}
+	// layers each (a tucked drop with negative spread and a contact edge).
+	PopShadow, TipShadow = compactShadows(false)
 
 	Tomato  = style.Hex("#B8563A") // V6 Terracotta
 	TomatoD = style.Hex("#9B4229")
@@ -321,10 +316,10 @@ func SetSkin(skin string) {
 		InvFg = style.Hex("#FFFFFF")
 		Blue = style.Hex("#335CBD")
 		TomatoD = style.Hex("#B8563A")
-		// Flat Light Mode: zero blurred drop shadows, the 1px border edges it.
-		Elev1 = style.BoxShadow{}
-		Elev2, Elev3 = flatRing, flatRing
-		PopShadow, TipShadow = []style.BoxShadow{flatRing}, []style.BoxShadow{flatRing}
+		Elev1 = style.BoxShadow{X: 0, Y: 2, Blur: 6, Spread: -2, Color: style.RGBA(26, 28, 33, 0.08)}
+		Elev2 = style.BoxShadow{X: 0, Y: 8, Blur: 24, Spread: -8, Color: style.RGBA(26, 28, 33, 0.16)}
+		Elev3 = style.BoxShadow{X: 0, Y: 24, Blur: 48, Spread: -16, Color: style.RGBA(26, 28, 33, 0.24)}
+		PopShadow, TipShadow = compactShadows(false)
 
 		OkBg, OkFg = style.Hex("#DDF3E4"), style.Hex("#1F6E3D")
 		RunBg, RunFg = style.Hex("#ECE7F8"), style.Hex("#3F3166")
@@ -482,9 +477,8 @@ func compactShadows(dark bool) (pop, tip []style.BoxShadow) {
 		}
 }
 
-// FlatLight reports whether the active skin is the flat light one (Paper):
-// no blurred drop shadows, floating layers edged by their 1px border.
-func FlatLight() bool { return Skin() == SkinPaper }
+// FlatLight reports whether the active skin suppresses drop shadows (false in Quiet-M3E).
+func FlatLight() bool { return false }
 
 // Chromatic is whether c is a colour rather than a grey: its channels
 // more than 24 apart.

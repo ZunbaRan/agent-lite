@@ -351,7 +351,6 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 		s.settingsInlinePage(key, subtitle, rightActions, body)
 		return
 	}
-	ve := viewsExt(s)
 	lk := curLook()
 	floating := s.currentSurfaceHost() == HostFloatingCard
 	pad := style.Padding(lk.PadPageV, lk.PadPageH, lk.PadPageV+8, lk.PadPageH)
@@ -359,6 +358,18 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 		pad = style.Padding(lk.PadPageV, lk.PadPageH, 16, lk.PadPageH)
 	}
 	gap := style.Gap(lk.Gap)
+	// The page's root hosts its dialogs: they cover the page, outside the
+	// scroll view, so the page under them never moves.
+	s.consoleModalRoot(key, ui.Column().Key(key+"-host").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), modalHostStyle(),
+	), func() {
+		s.consolePageScroll(key, pad, gap, floating, title, subtitle, rightActions, body)
+	})
+}
+
+func (s *Shell) consolePageScroll(key string, pad, gap style.Attr, floating bool, title, subtitle string, rightActions func(), body func()) {
+	ve := viewsExt(s)
+	lk := curLook()
 	ui.ScrollView().Key(key).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1140), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
@@ -452,9 +463,6 @@ func (s *Shell) consoleFilledCard(key string, body func()) ui.Element {
 
 // consolePrimaryBtn renders an adaptive Filled button (lk.Accent.Primary + pill radius).
 func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgPrimary, false, onClick)
-	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(32), style.Padding(0, 16), style.Radius(999), style.Align(style.Center),
@@ -467,9 +475,6 @@ func (s *Shell) consolePrimaryBtn(key, label string, onClick func()) ui.Element 
 
 // consoleTintedBtn renders an adaptive Tonal button (soft Accent.Container + OnContainer + pill radius).
 func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgOutline, false, onClick)
-	}
 	lk := curLook()
 	bg := lk.Accent.Container.Over(lk.Tile)
 	fg := lk.Accent.OnContainer
@@ -485,9 +490,6 @@ func (s *Shell) consoleTintedBtn(key, label string, onClick func()) ui.Element {
 
 // consoleQuietBtn renders an adaptive Outlined button (transparent + calm/expressive border).
 func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgOutline, false, onClick)
-	}
 	lk := curLook()
 	bdCol := theme.Outline
 	fg := theme.Ink2
@@ -507,9 +509,6 @@ func (s *Shell) consoleQuietBtn(key, label string, onClick func()) ui.Element {
 
 // consoleGhostBtn renders an adaptive Text button (transparent + lk.Accent.Primary text).
 func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgGhost, true, onClick)
-	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
 		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
@@ -523,33 +522,24 @@ func (s *Shell) consoleGhostBtn(key, label string, onClick func()) ui.Element {
 // consoleMutedGhostBtn renders a low-emphasis ghost button for dismissive or
 // destructive row actions (e.g. 忽略 / 删除) so they never out-compete the row CTA.
 func (s *Shell) consoleMutedGhostBtn(key, label string, danger bool, onClick func()) ui.Element {
-	if inSettingsKit() {
-		v := mgGhost
-		if danger {
-			v = mgDanger
-		}
-		return mgBtn(key, label, v, true, onClick)
-	}
 	lk := curLook()
 	hoverBg := lk.RowHover
+	fg := theme.Ink2
 	if danger {
 		hoverBg = theme.ErrBg
+		fg = theme.TomatoD
 	}
 	return ui.Row().Key(key).Style(
 		style.Height(26), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
 		style.Background(style.Transparent), style.Hover(style.Background(hoverBg)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
 // consoleToggleSwitch renders a genuine MD3 36x20 toggle switch using curLook().Accent.
 func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func()) {
-	if inSettingsKit() { // Alma neutral 32×19 switch
-		sgSwitch(key, label, on, onToggle)
-		return
-	}
 	lk := curLook()
 	trackSt := style.Of(
 		style.Width(36), style.Height(20), style.Padding(3), style.Radius(999),
@@ -573,10 +563,6 @@ func (s *Shell) consoleToggleSwitch(key, label string, on bool, onToggle func())
 }
 
 func (s *Shell) consolePill(label string, bg, fg style.Color) {
-	if inSettingsKit() {
-		sgChip(label, bg, fg)
-		return
-	}
 	lk := curLook()
 	ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(bg), style.NoShrink(true)).Children(func() {
 		ui.Text(label).Style(style.FontSize(lk.Type.Caption), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
@@ -635,14 +621,12 @@ func (s *Shell) consoleAvatarStack(members []string) {
 }
 
 func (s *Shell) consoleInputStyle() style.Attr {
-	if inSettingsKit() { // Alma 27px 1px-bordered field
-		return sgInputStyle()
-	}
 	lk := curLook()
 	return style.Of(
 		style.Height(34), style.Padding(0, 12), style.Radius(lk.RField),
-		style.Background(lk.Field), style.BorderWidth(0),
-		style.FontSize(lk.Type.Body),
+		style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+		style.FontSize(lk.Type.Body), style.TextColor(theme.Ink),
+		style.Focused(style.Background(theme.SurfaceLowest), style.BorderColor(lk.Accent.Primary.Alpha(0.45))),
 	)
 }
 
@@ -705,139 +689,137 @@ func (s *Shell) consoleProjectsView() {
 				s.invalidate()
 			})
 			s.consolePrimaryBtn("c-new-proj-btn", s.tr("+ 新建项目", "+ New Project"), func() {
-				s.console.newProjOpen = !s.console.newProjOpen
+				s.console.newProjOpen = true
 				s.invalidate()
 			}).Label(s.tr("新建项目", "New Project"))
 		},
 		func() {
 
-			// Inline New Project Creator Card (NO local filesystem path picker!)
+			// New Project dialog (NO local filesystem path picker!): over the
+			// page, the project grid does not move.
 			if s.console.newProjOpen {
-				s.consoleCard("c-newproj-form", func() {
-					ui.Row().Style(style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("新建项目空间", "Create Project Space")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Spacer()
-						ui.Text(s.tr("系统自动分配隔离工作区，无需选择本地路径", "Auto-allocated workspace copy · no local path picker")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-					})
-					ui.Row().Style(style.Gap(10)).Children(func() {
+				closeNewProj := func() {
+					s.console.newProjOpen = false
+					s.invalidate()
+				}
+				s.consoleModalDialog("c-newproj-form", s.tr("新建项目空间", "Create Project Space"),
+					s.tr("系统自动分配隔离工作区，无需选择本地路径", "Auto-allocated workspace copy · no local path picker"),
+					520, closeNewProj, func() {
 						s.bindInput("console:newproj:name", &s.console.newProjName, nil).
 							Placeholder(s.tr("项目名称（如：Nova v2.0 改版）", "Project title")).
-							Key("np-name-in").Style(style.Grow(1), s.consoleInputStyle())
+							Key("np-name-in").Style(style.Width(style.Fill), s.consoleInputStyle())
 						s.bindInput("console:newproj:desc", &s.console.newProjDesc, nil).
 							Placeholder(s.tr("一句话目标说明（可选）", "Short summary (optional)")).
-							Key("np-desc-in").Style(style.Grow(1), s.consoleInputStyle())
-					})
-					// Scope selector: 我的项目 / 团队项目 (connected only) / 仅本机隔离
-					scopes := []string{"my", "isolated"}
-					if teamOn {
-						scopes = []string{"my", "team", "isolated"}
-					}
-					if !slices.Contains(scopes, ve.newProjScope) {
-						ve.newProjScope = "my"
-					}
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						ui.Text(s.tr("可见与隔离范围：", "Scope:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						for _, id := range scopes {
-							id, lbl := id, s.bucketLabel(id)
-							active := ve.newProjScope == id
-							bg, fg := theme.Paper2, theme.Ink2
-							if active {
-								bg, fg = accent.Container, accent.OnContainer
+							Key("np-desc-in").Style(style.Width(style.Fill), s.consoleInputStyle())
+						// Scope selector: 我的项目 / 团队项目 (connected only) / 仅本机隔离
+						scopes := []string{"my", "isolated"}
+						if teamOn {
+							scopes = []string{"my", "team", "isolated"}
+						}
+						if !slices.Contains(scopes, ve.newProjScope) {
+							ve.newProjScope = "my"
+						}
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(s.tr("可见与隔离范围：", "Scope:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+							for _, id := range scopes {
+								id, lbl := id, s.bucketLabel(id)
+								active := ve.newProjScope == id
+								bg, fg := theme.Paper2, theme.Ink2
+								if active {
+									bg, fg = accent.Container, accent.OnContainer
+								}
+								ui.Box().Key("npsc-"+id).Style(
+									style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
+									style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(lbl).Children(func() {
+									ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+								}).OnClick(func() {
+									ve.newProjScope = id
+									s.invalidate()
+								})
 							}
-							ui.Box().Key("npsc-"+id).Style(
-								style.Padding(4, 10), style.Radius(8), style.Background(bg),
-								style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(lbl).Children(func() {
-								ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-							}).OnClick(func() {
-								ve.newProjScope = id
-								s.invalidate()
-							})
-						}
-						if !teamOn {
-							ui.Text(s.tr("连接服务器后可创建多人团队项目", "Connect a server to create team projects")).
-								Style(style.FontSize(11), style.TextColor(theme.Ink3))
-						}
-					})
-					// Project Type Selector (fixed at creation; includes developer-installed Module categories)
-					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						type typeOpt struct{ id, name string }
-						opts := make([]typeOpt, 0, len(consoleDomainModules)+4)
-						for _, dm := range consoleDomainModules {
-							opts = append(opts, typeOpt{dm.ID, dm.Name})
-						}
-						for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
-							opts = append(opts, typeOpt{mc.ID, mc.Label})
-						}
-						for _, dm := range opts {
-							dm := dm
-							active := s.console.newProjKind == dm.id
-							bg, fg := theme.Paper2, theme.Ink2
-							if active {
-								bg, fg = accent.Container, accent.OnContainer
+							if !teamOn {
+								ui.Text(s.tr("连接服务器后可创建多人团队项目", "Connect a server to create team projects")).
+									Style(style.FontSize(11), style.TextColor(theme.Ink3))
 							}
-							ui.Box().Key("npk-"+dm.id).Style(
-								style.Padding(4, 10), style.Radius(8), style.Background(bg),
-								style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(dm.name).Children(func() {
-								ui.Text(dm.name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-							}).OnClick(func() {
-								s.console.newProjKind = dm.id
-								s.invalidate()
-							})
-						}
-						ui.Spacer()
-						s.consoleQuietBtn("np-cancel", s.tr("取消", "Cancel"), func() {
-							s.console.newProjOpen = false
-							s.invalidate()
 						})
-						s.consolePrimaryBtn("np-create", s.tr("创建", "Create"), func() {
-							title := strings.TrimSpace(s.strSig("console:newproj:name", &s.console.newProjName).Peek())
-							desc := strings.TrimSpace(s.strSig("console:newproj:desc", &s.console.newProjDesc).Peek())
-							if title == "" {
-								s.viewsSetNotice(s.tr("请输入项目名称", "Please enter a project title"))
-								return
+						// Project Type Selector (fixed at creation; includes developer-installed Module categories)
+						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+							ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+							type typeOpt struct{ id, name string }
+							opts := make([]typeOpt, 0, len(consoleDomainModules)+4)
+							for _, dm := range consoleDomainModules {
+								opts = append(opts, typeOpt{dm.ID, dm.Name})
 							}
-							if s.mem == nil {
-								s.viewsSetNotice(s.tr("记忆工作区尚未初始化", "Memory workspace unavailable"))
-								return
+							for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
+								opts = append(opts, typeOpt{mc.ID, mc.Label})
 							}
-							// A team project is created on the server; there is no
-							// local stand-in for one.
-							meta, onServer, err := s.teamCreateShared(ve.newProjScope, title, s.console.newProjKind, desc)
-							if err != nil {
-								s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + s.teamErrText(err))
-								return
+							for _, dm := range opts {
+								dm := dm
+								active := s.console.newProjKind == dm.id
+								bg, fg := theme.Paper2, theme.Ink2
+								if active {
+									bg, fg = accent.Container, accent.OnContainer
+								}
+								ui.Box().Key("npk-"+dm.id).Style(
+									style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
+									style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(dm.name).Children(func() {
+									ui.Text(dm.name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+								}).OnClick(func() {
+									s.console.newProjKind = dm.id
+									s.invalidate()
+								})
 							}
-							if !onServer {
-								id := fmt.Sprintf("proj-%d", time.Now().UnixNano()%1000000)
-								meta, err = s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
-								if err != nil {
-									s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
+						})
+						modalFooter(func() {
+							s.consoleQuietBtn("np-cancel", s.tr("取消", "Cancel"), closeNewProj)
+							s.consolePrimaryBtn("np-create", s.tr("创建", "Create"), func() {
+								title := strings.TrimSpace(s.strSig("console:newproj:name", &s.console.newProjName).Peek())
+								desc := strings.TrimSpace(s.strSig("console:newproj:desc", &s.console.newProjDesc).Peek())
+								if title == "" {
+									s.viewsSetNotice(s.tr("请输入项目名称", "Please enter a project title"))
 									return
 								}
-								scope := "personal"
-								if ve.newProjScope == "isolated" {
-									scope = "isolated"
+								if s.mem == nil {
+									s.viewsSetNotice(s.tr("记忆工作区尚未初始化", "Memory workspace unavailable"))
+									return
 								}
-								ve.projectScopes[meta.ID] = scope
-								_ = s.bizSetProjectScope(meta.ID, scope)
-							}
-							s.setStr("console:newproj:name", &s.console.newProjName, "")
-							s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
-							s.console.newProjOpen = false
-							s.console.activeProjectID = meta.ID
-							if s.console.newProjKind == "" || s.console.newProjKind == "general" {
-								s.console.projectDetailTab = "cockpit"
-							} else {
-								s.console.projectDetailTab = "business"
-							}
-							ve.projDeleteConfirmID = ""
-							s.consoleSwitchView(cViewProjectDetail)
+								// A team project is created on the server; there is no
+								// local stand-in for one.
+								meta, onServer, err := s.teamCreateShared(ve.newProjScope, title, s.console.newProjKind, desc)
+								if err != nil {
+									s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + s.teamErrText(err))
+									return
+								}
+								if !onServer {
+									id := fmt.Sprintf("proj-%d", time.Now().UnixNano()%1000000)
+									meta, err = s.mem.CreateProjectSpace(id, title, s.console.newProjKind, desc)
+									if err != nil {
+										s.viewsSetNotice(s.tr("创建项目失败：", "Failed to create project: ") + err.Error())
+										return
+									}
+									scope := "personal"
+									if ve.newProjScope == "isolated" {
+										scope = "isolated"
+									}
+									ve.projectScopes[meta.ID] = scope
+									_ = s.bizSetProjectScope(meta.ID, scope)
+								}
+								s.setStr("console:newproj:name", &s.console.newProjName, "")
+								s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
+								s.console.newProjOpen = false
+								s.console.activeProjectID = meta.ID
+								if s.console.newProjKind == "" || s.console.newProjKind == "general" {
+									s.console.projectDetailTab = "cockpit"
+								} else {
+									s.console.projectDetailTab = "business"
+								}
+								ve.projDeleteConfirmID = ""
+								s.consoleSwitchView(cViewProjectDetail)
+							})
 						})
 					})
-				})
 			}
 
 			if filter == "all" || filter == "team" {
@@ -1172,7 +1154,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 							s.invalidate()
 							return
 						}
-						ve.inviteOpen = !ve.inviteOpen
+						ve.inviteOpen = true
 						s.invalidate()
 					})
 				})
@@ -1193,12 +1175,21 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 						ve.inviteOpen = false
 						s.viewsSetNotice(fmt.Sprintf(s.tr("已邀请 %s 加入项目「%s」协作空间", "Invited %s to %s"), name, p.Title))
 					}
-					ui.Row().Key("pd-invite-form").Style(style.Gap(8), style.Align(style.Center), style.Padding(6, 0, 0, 0)).Children(func() {
-						s.bindInput("console:proj:invite", &ve.inviteDraft, nil).
-							Placeholder(s.tr("输入成员姓名或局域网 Agent 名称，回车邀请…", "Member or peer Agent name…")).
-							OnSubmit(addMember).Key("pd-invite-in").Style(style.Grow(1), s.consoleInputStyle())
-						s.consolePrimaryBtn("pd-invite-ok", s.tr("确认邀请", "Send Invite"), addMember)
-					})
+					closeInvite := func() {
+						ve.inviteOpen = false
+						s.invalidate()
+					}
+					s.consoleModalDialog("pd-invite-form", s.tr("邀请成员协作", "Invite a Member"),
+						fmt.Sprintf(s.tr("加入项目「%s」的协作空间。", "Joins the collaboration space of %s."), p.Title),
+						440, closeInvite, func() {
+							s.bindInput("console:proj:invite", &ve.inviteDraft, nil).
+								Placeholder(s.tr("输入成员姓名或局域网 Agent 名称，回车邀请…", "Member or peer Agent name…")).
+								OnSubmit(addMember).Key("pd-invite-in").Style(style.Width(style.Fill), s.consoleInputStyle())
+							modalFooter(func() {
+								s.consoleQuietBtn("pd-invite-cancel", s.tr("取消", "Cancel"), closeInvite)
+								s.consolePrimaryBtn("pd-invite-ok", s.tr("确认邀请", "Send Invite"), addMember)
+							})
+						})
 				}
 			})
 
@@ -1393,7 +1384,7 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 			ui.Text(fmt.Sprintf(s.tr("项目文件（%d）", "Project Files (%d)"), len(names))).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
 			s.consolePrimaryBtn("pd-addsrc-btn", s.tr("+ 添加源文件", "+ Add Source"), func() {
-				ve.projAddSrcOpen = !ve.projAddSrcOpen
+				ve.projAddSrcOpen = true
 				s.invalidate()
 			})
 		})
@@ -1403,46 +1394,46 @@ func (s *Shell) consoleProjectFilesTab(p memory.ProjectMeta) {
 		}
 
 		if ve.projAddSrcOpen {
-			ui.Column().Key("pd-addsrc-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-			).Children(func() {
-				s.bindInput("console:proj:srcname", &ve.projSrcName, nil).
-					Placeholder(s.tr("文件名（如：api-contract.md）", "Filename (e.g. spec.md)")).
-					Key("pd-src-name").Style(style.Width(style.Fill), s.consoleInputStyle())
-				s.bindArea("console:proj:srcbody", &ve.projSrcBody, nil).Lines(3, 6).
-					Placeholder(s.tr("输入或粘贴源文件内容…", "Paste source file content…")).
-					Key("pd-src-body").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line), style.Font(mono), style.FontSize(12))
-				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					s.consoleQuietBtn("psrc-cancel", s.tr("取消", "Cancel"), func() {
-						ve.projAddSrcOpen = false
-						s.invalidate()
-					})
-					s.consolePrimaryBtn("pd-src-save", s.tr("保存源文件", "Save Source"), func() {
-						fn := strings.TrimSpace(s.strSig("console:proj:srcname", &ve.projSrcName).Peek())
-						body := s.strSig("console:proj:srcbody", &ve.projSrcBody).Peek()
-						if fn == "" || s.mem == nil {
-							return
-						}
-						_, err := s.mem.AddProjectSource(p.ID, fn, []byte(body))
-						note, proposed := s.proposedNotice(err)
-						if err != nil && !proposed {
-							s.viewsSetNotice(s.teamErrText(err))
-							return
-						}
-						s.setStr("console:proj:srcname", &ve.projSrcName, "")
-						s.setStr("console:proj:srcbody", &ve.projSrcBody, "")
-						ve.projAddSrcOpen = false
-						if proposed {
-							s.collabStale(p.ID)
-							s.viewsSetNotice(note)
-							return
-						}
-						ve.projSelectedSrc = filepath.Base(fn)
-						s.viewsSetNotice(s.tr("已添加项目源文件：", "Added source file: ") + filepath.Base(fn))
+			closeAddSrc := func() {
+				ve.projAddSrcOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("pd-addsrc-form", s.tr("添加项目源文件", "Add a Source File"),
+				s.tr("源文件随项目沉淀，项目内的对话都能引用。", "Source files stay with the project and can be cited in its chats."),
+				520, closeAddSrc, func() {
+					s.bindInput("console:proj:srcname", &ve.projSrcName, nil).
+						Placeholder(s.tr("文件名（如：api-contract.md）", "Filename (e.g. spec.md)")).
+						Key("pd-src-name").Style(style.Width(style.Fill), s.consoleInputStyle())
+					s.bindArea("console:proj:srcbody", &ve.projSrcBody, nil).Lines(3, 6).
+						Placeholder(s.tr("输入或粘贴源文件内容…", "Paste source file content…")).
+						Key("pd-src-body").Style(modalAreaStyle(), style.Font(mono), style.FontSize(12))
+					modalFooter(func() {
+						s.consoleQuietBtn("psrc-cancel", s.tr("取消", "Cancel"), closeAddSrc)
+						s.consolePrimaryBtn("pd-src-save", s.tr("保存源文件", "Save Source"), func() {
+							fn := strings.TrimSpace(s.strSig("console:proj:srcname", &ve.projSrcName).Peek())
+							body := s.strSig("console:proj:srcbody", &ve.projSrcBody).Peek()
+							if fn == "" || s.mem == nil {
+								return
+							}
+							_, err := s.mem.AddProjectSource(p.ID, fn, []byte(body))
+							note, proposed := s.proposedNotice(err)
+							if err != nil && !proposed {
+								s.viewsSetNotice(s.teamErrText(err))
+								return
+							}
+							s.setStr("console:proj:srcname", &ve.projSrcName, "")
+							s.setStr("console:proj:srcbody", &ve.projSrcBody, "")
+							ve.projAddSrcOpen = false
+							if proposed {
+								s.collabStale(p.ID)
+								s.viewsSetNotice(note)
+								return
+							}
+							ve.projSelectedSrc = filepath.Base(fn)
+							s.viewsSetNotice(s.tr("已添加项目源文件：", "Added source file: ") + filepath.Base(fn))
+						})
 					})
 				})
-			})
 		}
 
 		if len(names) == 0 {
@@ -1896,33 +1887,29 @@ func (s *Shell) consoleFilesView() {
 		if !ve.fsUploadOpen {
 			return
 		}
-		s.consoleCard("fs-upload-form", func() {
-			title := s.tr("上传团队资料到工作区", "Upload Team File")
-			if isPersonal {
-				title = s.tr("上传私密资料到个人空间", "Upload Private File")
-			}
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Spacer()
-				s.consoleQuietBtn("fs-up-cancel", s.tr("取消", "Cancel"), func() {
-					ve.fsUploadOpen = false
-					s.invalidate()
-				})
-			})
-			ui.Row().Style(style.Gap(10)).Children(func() {
+		title := s.tr("上传团队资料到工作区", "Upload Team File")
+		if isPersonal {
+			title = s.tr("上传私密资料到个人空间", "Upload Private File")
+		}
+		closeUpload := func() {
+			ve.fsUploadOpen = false
+			s.invalidate()
+		}
+		s.consoleModalDialog("fs-upload-form", title, "", 500, closeUpload, func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 				s.bindInput("console:fs:upname", &ve.fsUploadName, nil).
 					Placeholder(s.tr("文件名（如：brand-palette.md）", "Filename (e.g. guide.md)")).
-					Key("fs-up-name").Style(style.Grow(1), s.consoleInputStyle())
+					Key("fs-up-name").Style(style.Width(style.Fill), s.consoleInputStyle())
 				if !isPersonal {
-					// Target folder selector pills
-					ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
+					// Target folder selector
+					ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						pick := func(fid, lbl string) {
 							act := ve.fsUploadFolder == fid
 							bg, fg := theme.Paper2, theme.Ink2
 							if act {
 								bg, fg = accent.Container, accent.OnContainer
 							}
-							ui.Box().Key("fsupf-"+fid).Style(style.Padding(4, 8), style.Radius(7), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Children(func() {
+							ui.Box().Key("fsupf-"+fid).Style(style.Padding(4, 8), style.Radius(mgBtnRadius), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(lbl).Children(func() {
 								ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true))
 							}).OnClick(func() {
 								ve.fsUploadFolder = fid
@@ -1938,8 +1925,9 @@ func (s *Shell) consoleFilesView() {
 			})
 			s.bindArea("console:fs:upnote", &ve.fsUploadNote, nil).Lines(2, 5).
 				Placeholder(s.tr("文件内容或用途说明…", "File content or purpose note…")).
-				Key("fs-up-note").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line), style.FontSize(12))
-			ui.Row().Style(style.Justify(style.End)).Children(func() {
+				Key("fs-up-note").Style(modalAreaStyle())
+			modalFooter(func() {
+				s.consoleQuietBtn("fs-up-cancel", s.tr("取消", "Cancel"), closeUpload)
 				s.consolePrimaryBtn("fs-up-save", s.tr("确认上传", "Upload File"), func() {
 					fn := filepath.Base(strings.TrimSpace(s.strSig("console:fs:upname", &ve.fsUploadName).Peek()))
 					body := s.strSig("console:fs:upnote", &ve.fsUploadNote).Peek()
@@ -2829,27 +2817,30 @@ func (s *Shell) consoleTasksView() {
 		s.tr("管理自动触发的定时任务、间隔监控与后台执行队列。", "Scheduled automations and background execution tasks."),
 		func() {
 			s.consolePrimaryBtn("task-new-btn", s.tr("+ 新建任务", "+ New Task"), func() {
-				ve.taskAddOpen = !ve.taskAddOpen
+				ve.taskAddOpen = true
 				s.invalidate()
 			})
 		},
 		func() {
 			if ve.taskAddOpen {
-				s.consoleCard("c-task-form", func() {
-					ui.Text(s.tr("创建定时或周期任务", "Create Scheduled Task")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Row().Style(style.Gap(10)).Children(func() {
+				closeTaskAdd := func() {
+					ve.taskAddOpen = false
+					s.invalidate()
+				}
+				s.consoleModalDialog("c-task-form", s.tr("创建定时或周期任务", "Create Scheduled Task"), "", 480, closeTaskAdd, func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 						s.bindInput("console:task:title", &ve.taskTitle, nil).
 							Placeholder(s.tr("任务标题（如：每日站会纪要汇总）", "Task title")).
-							Key("task-in-title").Style(style.Grow(1), s.consoleInputStyle())
+							Key("task-in-title").Style(style.Width(style.Fill), s.consoleInputStyle())
 						specPh := s.tr("Cron（如 0 9 * * 1-5）或间隔（如 30m）", "Cron or interval")
 						if ve.taskKind == "once" {
 							specPh = s.tr("如 +30m / 15:30 / 明天 9点 / 2026-12-20 10:00", "+30m, 15:30, tomorrow 9am, or YYYY-MM-DD HH:MM")
 						}
 						s.bindInput("console:task:spec", &ve.taskSpec, nil).
 							Placeholder(specPh).
-							Key("task-in-spec").Style(style.Width(220), s.consoleInputStyle())
+							Key("task-in-spec").Style(style.Width(style.Fill), s.consoleInputStyle())
 					})
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						ui.Text(s.tr("触发方式：", "Kind:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 						for _, kd := range []struct{ id, lbl, defSpec string }{
 							{"cron", s.tr("周期 Cron", "Cron"), "0 9 * * 1-5"},
@@ -2862,7 +2853,7 @@ func (s *Shell) consoleTasksView() {
 							if act {
 								bg, fg = accent.Container, accent.OnContainer
 							}
-							ui.Box().Key("tkk-"+kd.id).Style(style.Padding(4, 10), style.Radius(8), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(kd.lbl).Children(func() {
+							ui.Box().Key("tkk-"+kd.id).Style(style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg), style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(kd.lbl).Children(func() {
 								ui.Text(kd.lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
 							}).OnClick(func() {
 								ve.taskKind = kd.id
@@ -2874,11 +2865,8 @@ func (s *Shell) consoleTasksView() {
 					s.bindInput("console:task:prompt", &ve.taskPrompt, nil).
 						Placeholder(s.tr("执行指令 Prompt（可选，留空则发送桌面提醒）", "Agent prompt (optional)")).
 						Key("task-in-prompt").Style(style.Width(style.Fill), s.consoleInputStyle())
-					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-						s.consoleQuietBtn("task-cancel", s.tr("取消", "Cancel"), func() {
-							ve.taskAddOpen = false
-							s.invalidate()
-						})
+					modalFooter(func() {
+						s.consoleQuietBtn("task-cancel", s.tr("取消", "Cancel"), closeTaskAdd)
 						s.consolePrimaryBtn("task-create-ok", s.tr("创建任务", "Save Task"), func() {
 							title := strings.TrimSpace(s.strSig("console:task:title", &ve.taskTitle).Peek())
 							spec := strings.TrimSpace(s.strSig("console:task:spec", &ve.taskSpec).Peek())
@@ -3945,19 +3933,12 @@ func (s *Shell) consoleSettingsRulesTab() {
 				formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
 			}
 		}
-		ui.Column().Key("set-rule-form").Style(
-			style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
-			style.Background(lk.Tile), style.BorderWidth(1.2), style.BorderColor(lk.Accent.Primary.Alpha(0.40)),
-		).Children(func() {
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(formTitle).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Spacer()
-				s.consoleQuietBtn("rule-cancel", s.tr("取消", "Cancel"), func() {
-					ve.addRuleOpen = false
-					ve.rulesEditOptSlug = ""
-					s.invalidate()
-				})
-			})
+		closeRuleForm := func() {
+			ve.addRuleOpen = false
+			ve.rulesEditOptSlug = ""
+			s.invalidate()
+		}
+		s.consoleModalDialog("set-rule-form", formTitle, "", 500, closeRuleForm, func() {
 			if ve.addRuleTier == "optional" {
 				s.bindInput("console:rule:title", &ve.addRuleTitle, nil).
 					Placeholder(s.tr("规则名称（如：对外邮件口径规范）", "Rule title")).
@@ -3965,8 +3946,9 @@ func (s *Shell) consoleSettingsRulesTab() {
 			}
 			s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
 				Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
-				Key("rule-in-b").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(lk.RField), style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider), style.FontSize(12))
-			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				Key("rule-in-b").Style(modalAreaStyle())
+			modalFooter(func() {
+				s.consoleQuietBtn("rule-cancel", s.tr("取消", "Cancel"), closeRuleForm)
 				s.consolePrimaryBtn("rule-save-btn", s.tr("保存规则", "Save Rule"), func() {
 					content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
 					if content == "" {
@@ -4302,4 +4284,3 @@ func (s *Shell) consoleSettingsRulesTab() {
 		}, nil)
 	})
 }
-

@@ -491,6 +491,13 @@ func (s *Shell) modelShort() string {
 	} else if s.settings != nil {
 		model = s.settings.get().Model
 	}
+	model = strings.TrimSpace(model)
+	if strings.Contains(model, "/") {
+		_, disp := catalogModelDisplayMeta(model)
+		if disp != "" {
+			return disp
+		}
+	}
 	if strings.Contains(strings.ToLower(model), "pro") {
 		return "V4 Pro"
 	}

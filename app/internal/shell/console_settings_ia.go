@@ -135,12 +135,16 @@ func (s *Shell) thinkingDepthLabel(lvl string) string {
 	switch strings.ToLower(strings.TrimSpace(lvl)) {
 	case "off", "none":
 		return s.tr("关", "Off")
-	case "low", "minimal":
+	case "minimal":
+		return s.tr("极快", "Min")
+	case "low":
 		return s.tr("低", "Low")
 	case "medium":
 		return s.tr("中", "Med")
 	case "high":
 		return s.tr("高", "High")
+	case "xhigh":
+		return s.tr("超高", "XHigh")
 	case "max":
 		return s.tr("极深", "Max")
 	default:
@@ -865,81 +869,15 @@ func (s *Shell) consoleSettingsMCPSection() {
 				ui.Text("MCP").Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Text(s.tr("右侧总开关控制启停；暴露策略分 4 档：Direct 直连（对话随时可见）· Code 脚本 · Defer 按需加载 · Hide 隐藏（后台运行但不暴露给模型）。", "Switch starts/stops the server; Exposure has 4 modes: Direct · Code · Defer · Hide (runs hidden).")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 			})
-			addLbl := s.tr("+ 添加 MCP", "+ Add MCP")
-			if ia.mcpAddOpen {
-				addLbl = s.tr("取消", "Cancel")
-			}
-			s.consoleQuietBtn("cset-mcp-add-btn", addLbl, func() {
-				ia.mcpAddOpen = !ia.mcpAddOpen
+			s.consoleQuietBtn("cset-mcp-add-btn", s.tr("+ 添加 MCP", "+ Add MCP"), func() {
+				ia.mcpAddOpen = true
 				ia.mcpAddErr = ""
 				s.invalidate()
 			})
 		})
 
 		if ia.mcpAddOpen {
-			nameSig := s.strSig("console:mcp:name", &ia.mcpAddName)
-			targetSig := s.strSig("console:mcp:target", &ia.mcpAddTarget)
-			ui.Column().Key("cset-mcp-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLow),
-			).Children(func() {
-				if ia.mcpAddErr != "" {
-					ui.Text(ia.mcpAddErr).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
-				}
-				ui.Row().Style(style.Gap(8)).Children(func() {
-					s.bindInput("console:mcp:name", &ia.mcpAddName, nil).
-						Placeholder(s.tr("名称，如 figma-dev", "Name, e.g. github")).
-						Key("cset-mcp-name").Style(style.Width(170), s.consoleInputStyle())
-					s.bindInput("console:mcp:target", &ia.mcpAddTarget, nil).
-						Placeholder(s.tr("命令或 https://… 地址", "Command or https://… URL")).
-						Key("cset-mcp-target").Style(style.Grow(1), s.consoleInputStyle())
-					s.consolePrimaryBtn("cset-mcp-save", s.tr("保存", "Save"), func() {
-						if s.mcpStore == nil {
-							return
-						}
-						n := strings.TrimSpace(nameSig.Peek())
-						tgt := strings.TrimSpace(targetSig.Peek())
-						if n == "" || tgt == "" {
-							ia.mcpAddErr = s.tr("请填写名称与地址/命令", "Name and target are required")
-							s.invalidate()
-							return
-						}
-						srv := buildMCPServer(n, tgt, ia.mcpAddExpIdx)
-						if err := s.mcpStore.Upsert(srv); err != nil {
-							ia.mcpAddErr = err.Error()
-							s.invalidate()
-							return
-						}
-						ia.mcpAddOpen = false
-						ia.mcpAddErr = ""
-						s.setStr("console:mcp:name", &ia.mcpAddName, "")
-						s.setStr("console:mcp:target", &ia.mcpAddTarget, "")
-						s.recordSettingTouch("mcp-list")
-						s.reloadAgentAsync(s.tr("已保存 MCP 服务：", "Saved MCP server: ") + srv.Name)
-					})
-				})
-				ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-					ui.Text(s.tr("暴露策略：", "Exposure:")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-					for idx, exp := range sysmgr.Exposures {
-						idx, exp := idx, exp
-						eShort, eDesc, _, _ := s.mcpExposureMeta(exp)
-						act := ia.mcpAddExpIdx == idx
-						bg, fg, fw := theme.SurfaceLowest, theme.Ink2, style.Weight(500)
-						if act {
-							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-						}
-						ui.Row().Key("cset-mcp-add-exp-"+exp).Style(
-							style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
-							style.Background(bg), style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(eShort).Tooltip(eDesc).Children(func() {
-							ui.Text(eShort).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							ia.mcpAddExpIdx = idx
-							s.invalidate()
-						})
-					}
-				})
-			})
+			s.renderMCPAddForm(ia)
 		}
 
 		if s.mcpStore == nil {

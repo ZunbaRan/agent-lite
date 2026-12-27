@@ -974,7 +974,7 @@ func (s *Shell) consoleBizProductDevPersisted(p memory.ProjectMeta, projTodos []
 				ui.Text(s.tr("点击状态胶囊流转（待审 → 评审中 → 已合并），变更自动持久化", "Click status pill to cycle (Open → Review → Merged); persisted on disk")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 			})
 			s.consoleTintedBtn("pd-pr-toggle", s.tr("+ 新增 PR", "+ Add PR"), func() {
-				st.prAddOpen = !st.prAddOpen
+				st.prAddOpen = true
 				s.invalidate()
 			})
 		})
@@ -991,11 +991,12 @@ func (s *Shell) consoleBizProductDevPersisted(p memory.ProjectMeta, projTodos []
 					st.prAddOpen = false
 				}
 			}
-			ui.Column().Key("pd-pr-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
+			closeForm := func() {
+				st.prAddOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("pd-pr-form", s.tr("新增 PR", "Add a Pull Request"), "", 480, closeForm, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					s.bindInput("biz:pr:title", &st.prTitle, nil).
 						Placeholder(s.tr("PR 标题（如：重构权限中间件）", "PR title")).
 						OnSubmit(submitPR).Key("biz-pr-in-title").Style(style.Grow(1), s.consoleInputStyle())
@@ -1006,11 +1007,8 @@ func (s *Shell) consoleBizProductDevPersisted(p memory.ProjectMeta, projTodos []
 						Placeholder(s.tr("作者", "Author")).
 						OnSubmit(submitPR).Key("biz-pr-in-author").Style(style.Width(96), s.consoleInputStyle())
 				})
-				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					s.consoleQuietBtn("biz-pr-cancel", s.tr("取消", "Cancel"), func() {
-						st.prAddOpen = false
-						s.invalidate()
-					})
+				modalFooter(func() {
+					s.consoleQuietBtn("biz-pr-cancel", s.tr("取消", "Cancel"), closeForm)
 					s.consolePrimaryBtn("biz-pr-save", s.tr("保存 PR", "Save PR"), submitPR)
 				})
 			})
@@ -1083,7 +1081,7 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 			})
 			s.consolePill(fmt.Sprintf("%d / %d %s", doneMs, len(data.Milestones), s.tr("已完成", "Done")), theme.SecContainer, theme.OnSecContainer)
 			s.consoleTintedBtn("cd-ms-toggle", s.tr("+ 新增里程碑", "+ Add Milestone"), func() {
-				st.msAddOpen = !st.msAddOpen
+				st.msAddOpen = true
 				s.invalidate()
 			})
 		})
@@ -1100,11 +1098,12 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 					st.msAddOpen = false
 				}
 			}
-			ui.Column().Key("cd-ms-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
+			closeForm := func() {
+				st.msAddOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("cd-ms-form", s.tr("新增里程碑", "Add a Milestone"), "", 480, closeForm, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					s.bindInput("biz:ms:title", &st.msTitle, nil).
 						Placeholder(s.tr("里程碑名称（如：安全渗透验收）", "Milestone title")).
 						OnSubmit(submitMS).Key("biz-ms-in-title").Style(style.Grow(1), s.consoleInputStyle())
@@ -1115,11 +1114,8 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 						Placeholder(s.tr("截止日期 05-15", "Due date")).
 						OnSubmit(submitMS).Key("biz-ms-in-due").Style(style.Width(120), s.consoleInputStyle())
 				})
-				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					s.consoleQuietBtn("biz-ms-cancel", s.tr("取消", "Cancel"), func() {
-						st.msAddOpen = false
-						s.invalidate()
-					})
+				modalFooter(func() {
+					s.consoleQuietBtn("biz-ms-cancel", s.tr("取消", "Cancel"), closeForm)
 					s.consolePrimaryBtn("biz-ms-save", s.tr("保存里程碑", "Save Milestone"), submitMS)
 				})
 			})
@@ -1161,7 +1157,7 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Text(s.tr("交付物与客户签收台账", "Deliverables & Sign-off Checklist")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
 			s.consoleTintedBtn("cd-dl-toggle", s.tr("+ 新增交付物", "+ Add Deliverable"), func() {
-				st.delivAddOpen = !st.delivAddOpen
+				st.delivAddOpen = true
 				s.invalidate()
 			})
 		})
@@ -1176,11 +1172,12 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 					st.delivAddOpen = false
 				}
 			}
-			ui.Column().Key("cd-dl-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
+			closeForm := func() {
+				st.delivAddOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("cd-dl-form", s.tr("新增交付物", "Add a Deliverable"), "", 480, closeForm, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					s.bindInput("biz:dl:title", &st.delivTitle, nil).
 						Placeholder(s.tr("交付物名称（如：运维培训手册）", "Deliverable title")).
 						OnSubmit(submitDeliv).Key("biz-dl-in-title").Style(style.Grow(1), s.consoleInputStyle())
@@ -1188,11 +1185,8 @@ func (s *Shell) consoleBizClientDeliveryPersisted(p memory.ProjectMeta) {
 						Placeholder(s.tr("类型（SOW / 报告 / SLA）", "Kind")).
 						OnSubmit(submitDeliv).Key("biz-dl-in-kind").Style(style.Width(160), s.consoleInputStyle())
 				})
-				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					s.consoleQuietBtn("biz-dl-cancel", s.tr("取消", "Cancel"), func() {
-						st.delivAddOpen = false
-						s.invalidate()
-					})
+				modalFooter(func() {
+					s.consoleQuietBtn("biz-dl-cancel", s.tr("取消", "Cancel"), closeForm)
 					s.consolePrimaryBtn("biz-dl-save", s.tr("保存交付物", "Save Deliverable"), submitDeliv)
 				})
 			})
@@ -1314,7 +1308,7 @@ func (s *Shell) consoleBizGrowthCampaignPersisted(p memory.ProjectMeta) {
 				s.consoleSwitchView(cViewFiles)
 			})
 			s.consoleTintedBtn("gc-add-toggle", s.tr("+ 新增内容", "+ Add Content"), func() {
-				st.contentAddOpen = !st.contentAddOpen
+				st.contentAddOpen = true
 				s.invalidate()
 			})
 		})
@@ -1331,11 +1325,12 @@ func (s *Shell) consoleBizGrowthCampaignPersisted(p memory.ProjectMeta) {
 					st.contentAddOpen = false
 				}
 			}
-			ui.Column().Key("gc-add-form").Style(
-				style.Padding(12, 14), style.Radius(12), style.Gap(8),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-			).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
+			closeForm := func() {
+				st.contentAddOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("gc-add-form", s.tr("新增内容", "Add Content"), "", 480, closeForm, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					s.bindInput("biz:cnt:title", &st.contentTitle, nil).
 						Placeholder(s.tr("内容标题（如：Agent Lite 场景拆解）", "Content title")).
 						OnSubmit(submitContent).Key("biz-cnt-in-title").Style(style.Grow(1), s.consoleInputStyle())
@@ -1346,11 +1341,8 @@ func (s *Shell) consoleBizGrowthCampaignPersisted(p memory.ProjectMeta) {
 						Placeholder(s.tr("负责人", "Owner")).
 						OnSubmit(submitContent).Key("biz-cnt-in-owner").Style(style.Width(96), s.consoleInputStyle())
 				})
-				ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-					s.consoleQuietBtn("biz-cnt-cancel", s.tr("取消", "Cancel"), func() {
-						st.contentAddOpen = false
-						s.invalidate()
-					})
+				modalFooter(func() {
+					s.consoleQuietBtn("biz-cnt-cancel", s.tr("取消", "Cancel"), closeForm)
 					s.consolePrimaryBtn("biz-cnt-save", s.tr("保存内容", "Save Content"), submitContent)
 				})
 			})

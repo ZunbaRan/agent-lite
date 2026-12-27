@@ -208,22 +208,18 @@ func TestHoverFillIsMonochromeAndLightModeIsFlat(t *testing.T) {
 	if got := theme.NeutralHover(theme.Tomato); theme.Chromatic(got) {
 		t.Errorf("NeutralHover kept a chromatic fill")
 	}
-	if !theme.FlatLight() {
-		t.Fatalf("the Paper skin is the flat light mode")
+	if theme.FlatLight() {
+		t.Fatalf("Quiet-M3E Paper skin retains soft ambient elevation shadows")
 	}
-	for name, list := range map[string][]style.BoxShadow{
-		"PopShadow": theme.PopShadow, "TipShadow": theme.TipShadow,
-		"Elev2": {theme.Elev2}, "Elev3": {theme.Elev3},
-	} {
-		for _, b := range list {
-			if b.Blur != 0 || b.Spread != 1 {
-				t.Errorf("%s = blur %v spread %v in flat light mode, want the 1px outline ring", name, b.Blur, b.Spread)
-			}
-		}
+	if theme.Elev2.Blur <= 0 || theme.Elev3.Blur <= 0 {
+		t.Errorf("Paper skin Elev2/Elev3 must retain soft blur, got %+v / %+v", theme.Elev2, theme.Elev3)
+	}
+	if len(theme.PopShadow) != 2 || len(theme.TipShadow) != 2 {
+		t.Fatalf("Paper keeps two compact layers per popover shadow, got pop %d tip %d", len(theme.PopShadow), len(theme.TipShadow))
 	}
 	theme.SetSkin(theme.SkinDark)
 	if theme.FlatLight() {
-		t.Fatalf("dark is not the flat light mode")
+		t.Fatalf("dark is not flat")
 	}
 	if len(theme.PopShadow) != 2 || len(theme.TipShadow) != 2 {
 		t.Fatalf("dark keeps two compact layers a shadow, got pop %d tip %d", len(theme.PopShadow), len(theme.TipShadow))

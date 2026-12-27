@@ -112,7 +112,29 @@ func (s *Shell) highlightedMarkdownOpts(m *message, marked string, baseOpts *mar
 	if baseOpts == nil || m == nil || marked == m.text || !strings.Contains(marked, "<mark>") {
 		return baseOpts
 	}
-	hOpts := *baseOpts
+	hOpts := markdown.Options{
+		Theme:          baseOpts.Theme,
+		Extensions:     baseOpts.Extensions,
+		OnLink:         baseOpts.OnLink,
+		LinkMenu:       baseOpts.LinkMenu,
+		Preview:        baseOpts.Preview,
+		LinkIcon:       baseOpts.LinkIcon,
+		LinkColor:      baseOpts.LinkColor,
+		OnTask:         baseOpts.OnTask,
+		Resolve:        baseOpts.Resolve,
+		CodeLink:       baseOpts.CodeLink,
+		Anchor:         baseOpts.Anchor,
+		AnchorBlock:    baseOpts.AnchorBlock,
+		LoadImage:      baseOpts.LoadImage,
+		CodeBlock:      baseOpts.CodeBlock,
+		Code:           baseOpts.Code,
+		WrapCode:       baseOpts.WrapCode,
+		Math:           baseOpts.Math,
+		InlineMath:     baseOpts.InlineMath,
+		HTML:           baseOpts.HTML,
+		Reveal:         baseOpts.Reveal,
+		ShareSelection: baseOpts.ShareSelection,
+	}
 	prevBlock := baseOpts.Block
 	msgID := m.id
 	hOpts.Block = func(d *parser.Document, i int) bool {
@@ -945,9 +967,20 @@ func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes [
 		return
 	}
 	live := s.panel != nil && !s.reduceMotion()
-	ui.Box().Key(key).Style(
+	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill), style.Height(36), style.NoShrink(true),
-	).Draw(func(p *ui.Painter, bounds ui.Rect) {
+	)
+	ui.Effect(func() {
+		for _, szR := range pillSizes {
+			if szR != nil {
+				_ = szR.Get()
+			}
+		}
+		if el.Valid() {
+			el.Repaint()
+		}
+	})
+	el.Draw(func(p *ui.Painter, bounds ui.Rect) {
 		if bounds.W <= 48 || bounds.H <= 14 {
 			return
 		}
@@ -959,7 +992,7 @@ func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes [
 		for i, szR := range pillSizes {
 			var w float32
 			if szR != nil {
-				w = szR.Get().Width
+				w = szR.Peek().Width
 			}
 			if w <= 0 {
 				w = 190

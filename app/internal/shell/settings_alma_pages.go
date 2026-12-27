@@ -445,26 +445,22 @@ func (s *Shell) renderConnectorsSettingCard(host SurfaceHost) {
 		// Toolbar: search on the left, "+ 自定义连接器" on the right.
 		ui.Row().Key("c-set-conns-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sgInlineX)).Children(func() {
 			ui.Row().Key("cset-conn-search").Style(
-				style.Grow(1), style.MinWidth(0), style.MaxWidth(320), style.Height(sgInputH), style.Padding(0, 8), style.Gap(6),
-				style.Radius(mgBtnRadius), style.Align(style.Center),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				style.FocusWithin(style.BorderColor(curLook().Accent.Primary.Alpha(0.70))),
+				style.Grow(1), style.MinWidth(0), style.MaxWidth(320), style.Height(sgInputH), style.Padding(0, 12), style.Gap(7),
+				style.Radius(999), style.Align(style.Center),
+				style.Background(curLook().Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+				style.FocusWithin(style.Background(theme.SurfaceLowest), style.BorderColor(curLook().Accent.Primary.Alpha(0.45))),
 			).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+				ui.Icon(iconSearch).Style(style.FontSize(13.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 				s.bindInput("console:conn:q", &ia.connQuery, func(string) { s.invalidate() }).
 					Placeholder(s.tr("搜索连接器", "Search connectors")).Label(s.tr("搜索连接器", "Search connectors")).
 					Key("cset-conn-q").Style(
-					style.Grow(1), style.MinWidth(0), style.FontSize(sgTextTitle), style.TextColor(theme.Ink),
+					style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(theme.Ink),
 					style.Background(style.Transparent), style.BorderWidth(0),
 				)
 			})
 			ui.Spacer()
-			addLbl := s.tr("+ 自定义连接器", "+ Custom Connector")
-			if ia.customConnOpen {
-				addLbl = s.tr("取消", "Cancel")
-			}
-			s.consoleQuietBtn("cset-conn-custom-btn", addLbl, func() {
-				ia.customConnOpen = !ia.customConnOpen
+			s.consoleQuietBtn("cset-conn-custom-btn", s.tr("+ 自定义连接器", "+ Custom Connector"), func() {
+				ia.customConnOpen = true
 				ia.customConnErr = ""
 				if ia.customConnAuth == "" {
 					ia.customConnAuth = "api_key"
@@ -524,7 +520,7 @@ func (s *Shell) renderConnectorRow(c sysmgr.Connector, cur Settings, ia *console
 				renderConnectorMonogram(curLook(), glyph, seedName)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(sgTextY)).Children(func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-						ui.Text(name).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+						ui.Text(name).Style(style.FontSize(sgTextTitle), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 						switch {
 						case on:
 							ui.Row().Key("sconn-dot-" + c.ID).Label(s.tr("已连接", "Connected")).Children(func() { sgDot(theme.OkFg, 6) })
@@ -642,26 +638,22 @@ func (s *Shell) consoleSettingsMCPTab() {
 	ui.Column().Key("c-set-mcp").Style(style.Width(style.Fill), style.Gap(sgCardGap)).Children(func() {
 		ui.Row().Key("c-set-mcp-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sgInlineX)).Children(func() {
 			ui.Row().Key("cset-mcp-search").Style(
-				style.Grow(1), style.MinWidth(0), style.MaxWidth(320), style.Height(sgInputH), style.Padding(0, 8), style.Gap(6),
-				style.Radius(mgBtnRadius), style.Align(style.Center),
-				style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				style.FocusWithin(style.BorderColor(curLook().Accent.Primary.Alpha(0.70))),
+				style.Grow(1), style.MinWidth(0), style.MaxWidth(320), style.Height(sgInputH), style.Padding(0, 12), style.Gap(7),
+				style.Radius(999), style.Align(style.Center),
+				style.Background(curLook().Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+				style.FocusWithin(style.Background(theme.SurfaceLowest), style.BorderColor(curLook().Accent.Primary.Alpha(0.45))),
 			).Children(func() {
-				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+				ui.Icon(iconSearch).Style(style.FontSize(13.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 				s.bindInput("console:mcp:q", &ia.mcpQuery, func(string) { s.invalidate() }).
 					Placeholder(s.tr("搜索 MCP 服务器", "Search MCP servers")).Label(s.tr("搜索 MCP 服务器", "Search MCP servers")).
 					Key("cset-mcp-q").Style(
-					style.Grow(1), style.MinWidth(0), style.FontSize(sgTextTitle), style.TextColor(theme.Ink),
+					style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(theme.Ink),
 					style.Background(style.Transparent), style.BorderWidth(0),
 				)
 			})
 			ui.Spacer()
-			addLbl := s.tr("+ 添加服务器", "+ Add Server")
-			if ia.mcpAddOpen {
-				addLbl = s.tr("取消", "Cancel")
-			}
-			mgBtn("cset-mcp-add-btn", addLbl, mgPrimary, false, func() {
-				ia.mcpAddOpen = !ia.mcpAddOpen
+			mgBtn("cset-mcp-add-btn", s.tr("+ 添加服务器", "+ Add Server"), mgPrimary, false, func() {
+				ia.mcpAddOpen = true
 				ia.mcpAddErr = ""
 				s.invalidate()
 			})
@@ -711,23 +703,29 @@ func (s *Shell) consoleSettingsMCPTab() {
 	})
 }
 
-// renderMCPAddForm is the card "+ 添加服务器" opens: name, command or URL,
+// renderMCPAddForm is the dialog "+ 添加服务器" opens: name, command or URL,
 // and the exposure the server starts with.
 func (s *Shell) renderMCPAddForm(ia *consoleIAState) {
 	nameSig := s.strSig("console:mcp:name", &ia.mcpAddName)
 	targetSig := s.strSig("console:mcp:target", &ia.mcpAddTarget)
-	sgCardHL("cset-mcp-form", s.isSettingHighlighted("mcp-list"), func() {
-		if ia.mcpAddErr != "" {
-			ui.Text(ia.mcpAddErr).Style(style.FontSize(sgTextDesc), style.TextColor(theme.TomatoD))
-		}
-		ui.Row().Style(style.Gap(sgInlineX), style.Align(style.Center)).Children(func() {
+	closeForm := func() {
+		ia.mcpAddOpen = false
+		ia.mcpAddErr = ""
+		s.invalidate()
+	}
+	s.consoleModalDialog("cset-mcp-form", s.tr("添加 MCP 服务器", "Add an MCP Server"),
+		s.tr("填写启动命令或 https 地址，保存后立即加载。", "A command or an https URL. It loads as soon as it is saved."),
+		480, closeForm, func() {
+			if ia.mcpAddErr != "" {
+				ui.Text(ia.mcpAddErr).Style(style.FontSize(sgTextDesc), style.TextColor(theme.TomatoD))
+			}
 			s.bindInput("console:mcp:name", &ia.mcpAddName, nil).
 				Placeholder(s.tr("名称，如 figma-dev", "Name, e.g. github")).
-				Key("cset-mcp-name").Style(style.Width(170), sgInputStyle())
+				Key("cset-mcp-name").Style(style.Width(style.Fill), sgInputStyle())
 			s.bindInput("console:mcp:target", &ia.mcpAddTarget, nil).
 				Placeholder(s.tr("命令或 https://… 地址", "Command or https://… URL")).
-				Key("cset-mcp-target").Style(style.Grow(1), style.MinWidth(0), sgInputStyle())
-			mgBtn("cset-mcp-save", s.tr("保存", "Save"), mgPrimary, false, func() {
+				Key("cset-mcp-target").Style(style.Width(style.Fill), sgInputStyle())
+			save := func() {
 				if s.mcpStore == nil {
 					return
 				}
@@ -750,29 +748,32 @@ func (s *Shell) renderMCPAddForm(ia *consoleIAState) {
 				s.setStr("console:mcp:target", &ia.mcpAddTarget, "")
 				s.recordSettingTouch("mcp-list")
 				s.reloadAgentAsync(s.tr("已保存 MCP 服务：", "Saved MCP server: ") + srv.Name)
-			})
-		})
-		ui.Row().Style(style.Gap(sgInlineX), style.Align(style.Center)).Children(func() {
-			ui.Text(s.tr("暴露策略", "Exposure")).Style(style.FontSize(sgTextDesc), style.FontWeight(500), style.TextColor(theme.Ink2))
-			tabs := make([]sgTab, 0, len(sysmgr.Exposures))
-			active := ""
-			for idx, exp := range sysmgr.Exposures {
-				short, desc, _, _ := s.mcpExposureMeta(exp)
-				tabs = append(tabs, sgTab{ID: exp, Label: short, Tip: desc})
-				if idx == ia.mcpAddExpIdx {
-					active = exp
-				}
 			}
-			sgTabStrip("cset-mcp-add-exp", tabs, active, false, func(id string) {
+			ui.Row().Style(style.Gap(sgInlineX), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				ui.Text(s.tr("暴露策略", "Exposure")).Style(style.FontSize(sgTextDesc), style.FontWeight(500), style.TextColor(theme.Ink2))
+				tabs := make([]sgTab, 0, len(sysmgr.Exposures))
+				active := ""
 				for idx, exp := range sysmgr.Exposures {
-					if exp == id {
-						ia.mcpAddExpIdx = idx
+					short, desc, _, _ := s.mcpExposureMeta(exp)
+					tabs = append(tabs, sgTab{ID: exp, Label: short, Tip: desc})
+					if idx == ia.mcpAddExpIdx {
+						active = exp
 					}
 				}
-				s.invalidate()
+				sgTabStrip("cset-mcp-add-exp", tabs, active, false, func(id string) {
+					for idx, exp := range sysmgr.Exposures {
+						if exp == id {
+							ia.mcpAddExpIdx = idx
+						}
+					}
+					s.invalidate()
+				})
+			})
+			modalFooter(func() {
+				mgBtn("cset-mcp-cancel", s.tr("取消", "Cancel"), mgOutline, false, closeForm)
+				mgBtn("cset-mcp-save", s.tr("保存", "Save"), mgPrimary, false, save)
 			})
 		})
-	})
 }
 
 // renderMCPServerCard is one MCP server on the list.
@@ -802,7 +803,7 @@ func (s *Shell) renderMCPServerCard(srv sysmgr.MCPServer) {
 			}
 		})
 		ui.Box().Style(
-			style.Width(style.Fill), style.Padding(5, 8), style.Radius(mgBtnRadius), style.Background(theme.SurfaceLow),
+			style.Width(style.Fill), style.Padding(7, 10), style.Radius(curLook().RInner), style.Background(curLook().TonalBg),
 		).Children(func() {
 			ui.Text(srv.TransportSummary()).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2), style.SingleLine(true))
 		})

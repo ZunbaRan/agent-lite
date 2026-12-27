@@ -428,7 +428,7 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 }
 
 // sgProvListW is the provider list card's width in the 模型 page's split.
-const sgProvListW = 208
+const sgProvListW = 244
 
 // provListCompact is on while renderProvidersOverview draws the split's
 // narrow list card: rows are one line (monogram, name, a status dot) and
@@ -637,27 +637,31 @@ func (s *Shell) renderProvidersOverviewHead(host SurfaceHost) {
 }
 
 // renderProviderCompactRow is one provider in the split's 208px list card:
-// a 20px monogram, the name on one line, and a green dot when configured.
-// The row of the provider whose detail is open is filled.
+// rendered with Quiet-M3E MD3 SecContainer capsule indicator when active.
 func (s *Shell) renderProviderCompactRow(r provRowSpec, p *providerUIState) {
+	lk := curLook()
 	id := strings.TrimPrefix(r.key, "prov-row-")
 	active := p.page != "" && (p.page == id || "custom-"+strings.TrimPrefix(p.page, "custom:") == id)
-	bg, hover := style.Transparent, theme.RowHover()
+	bg, hover := style.Transparent, theme.SurfaceHigh
+	fg, fw := theme.Ink2, style.Weight(500)
+	monoBg, monoFg := lk.TonalBg, lk.TonalFg
 	if active {
-		bg, hover = theme.SurfaceContainer, theme.SurfaceContainer
+		bg, hover = theme.SecContainer, theme.SecContainer
+		fg, fw = theme.OnSecContainer, style.Weight(600)
+		monoBg, monoFg = theme.SurfaceLowest.Alpha(0.82), theme.OnSecContainer
 	}
 	row := ui.Row().Key(r.key).Style(
-		style.Width(style.Fill), style.Height(sgNavRowH), style.Padding(0, 8), style.Radius(sgNavRadius), style.Gap(8),
+		style.Width(style.Fill), style.Height(sgNavRowH), style.Padding(0, 10), style.Radius(999), style.Gap(8),
 		style.Align(style.Center), style.Background(bg), style.Hover(style.Background(hover)), style.Cursor(style.CursorPointer),
 	).Role(ui.RoleButton).Label(r.title).Tooltip(r.badgeText + " · " + r.subtitle).Children(func() {
 		ui.Box().Style(
-			style.Width(20), style.Height(20), style.Radius(5), style.Background(theme.SurfaceContainer),
+			style.Width(22), style.Height(22), style.Radius(7), style.Background(monoBg),
 			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 		).Children(func() {
-			ui.Text(r.monogram).Style(style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+			ui.Text(r.monogram).Style(style.FontSize(9.5), style.FontWeight(700), style.TextColor(monoFg), style.SingleLine(true))
 		})
 		ui.Text(r.title).Style(
-			style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink),
+			style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg),
 			style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 		)
 		if r.badgeBg == theme.OkBg {
@@ -1299,6 +1303,7 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 			s.settings.update(func(x *Settings) { x.OpenAIAuth = next })
 			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
+		s.refreshSetupAuthState()
 		s.recordSettingTouch("providers")
 		s.invalidate()
 	}
@@ -1484,12 +1489,22 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 			})
 		}
 
-		// Active OAuth challenge strip + manual callback URL/code paste fallback (signing-in)
+		// Alma RemoteSignInDialog modal card: opens over the Settings page without
+		// pushing the account card down, and supports both browser redirect and
+		// manual callback URL / authorization code paste.
 		if oa.State == "signing-in" && p.openAIChallenge != nil {
-			s.renderAuthChallengeBox("prov-oa-ch", p.openAIChallenge)
-
+			chSnap := *p.openAIChallenge
+			cancelOASignIn := func() {
+				_ = bridge.OpenAICancelSignIn()
+				p.openAIChallenge = nil
+				s.setStr("prov:oa:callback", &p.openAICallbackDraft, "")
+				next := oa
+				next.State = "signed-out"
+				updateOA(next)
+			}
+			var submitManualCallback func()
 			if hasManualBridge {
-				submitManualCallback := func() {
+				submitManualCallback = func() {
 					raw := strings.TrimSpace(s.strSig("prov:oa:callback", &p.openAICallbackDraft).Peek())
 					if err := manualBridge.OpenAISubmitCallback(raw); err != nil {
 						p.openAIError = err.Error()
@@ -1500,23 +1515,46 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 					p.openAINotice = s.tr("正在校验并交换 OpenAI 授权令牌…", "Exchanging OpenAI authorization code…")
 					s.invalidate()
 				}
-				ui.Column().Key("prov-oa-cb-fallback").Style(
-					style.Padding(10, 12), style.Radius(10), style.Gap(6),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
-				).Children(func() {
-					ui.Text(s.tr("浏览器未自动跳回？粘贴回调链接或授权码完成登录：", "Browser didn't redirect? Paste the callback URL or authorization code:")).
-						Style(style.FontSize(11), style.TextColor(theme.Ink3))
-					ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
-						s.bindInput("prov:oa:callback", &p.openAICallbackDraft, func(string) {
-							p.openAIError = ""
-						}).Placeholder("http://localhost:1455/auth/callback?code=...&state=...").
-							OnSubmit(submitManualCallback).
-							Key("prov-oa-cb-in").Label(s.tr("回调链接或授权码", "Callback URL or code")).
-							Style(style.Grow(1), s.consoleInputStyle())
-						s.consolePrimaryBtn("prov-oa-cb-submit", s.tr("完成授权", "Complete"), submitManualCallback)
-					})
-				})
 			}
+			s.consoleModalDialog(
+				"prov-oa-signin-modal",
+				s.tr("登录 OpenAI / ChatGPT", "Sign in to OpenAI / ChatGPT"),
+				s.tr("在浏览器中完成官方 PKCE 授权；若浏览器未自动跳回本机，可在下方粘贴回调链接。", "Complete PKCE authorization in your browser, or paste the redirect URL below if localhost did not auto-return."),
+				440,
+				cancelOASignIn,
+				func() {
+					if hasManualBridge {
+						ui.Text(s.tr("1. 在浏览器中打开授权页面并登录", "1. Open the authorization page in your browser")).
+							Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink))
+					}
+					s.renderAuthChallengeBox("prov-oa-ch", &chSnap)
+
+					if hasManualBridge {
+						ui.Column().Key("prov-oa-cb-fallback").Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+							ui.Text(s.tr("2. 浏览器未自动跳回？粘贴回调链接或授权码：", "2. Browser didn't redirect? Paste the callback URL or code:")).
+								Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink))
+							s.bindInput("prov:oa:callback", &p.openAICallbackDraft, func(string) {
+								p.openAIError = ""
+							}).Placeholder("http://localhost:1455/auth/callback?code=...&state=...").
+								OnSubmit(submitManualCallback).
+								Key("prov-oa-cb-in").Label(s.tr("回调链接或授权码", "Callback URL or code")).
+								Style(style.Width(style.Fill), s.consoleInputStyle())
+							if p.openAIError != "" {
+								ui.Text(p.openAIError).Style(style.FontSize(sgTextDesc), style.TextColor(theme.ErrFg))
+							}
+							if p.openAINotice != "" {
+								ui.Text(p.openAINotice).Style(style.FontSize(sgTextDesc), style.TextColor(theme.Ink2))
+							}
+						})
+					}
+					modalFooter(func() {
+						s.consoleQuietBtn("prov-oa-modal-cancel", s.tr("取消", "Cancel"), cancelOASignIn)
+						if submitManualCallback != nil {
+							s.consolePrimaryBtn("prov-oa-cb-submit", s.tr("完成授权", "Complete"), submitManualCallback)
+						}
+					})
+				},
+			)
 		}
 
 		// Connected models chips (clickable to switch active default model immediately)
@@ -1583,9 +1621,13 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 			})
 			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
+		s.SyncBackendsACPConfig()
+		s.refreshSetupAuthState()
 		s.recordSettingTouch("providers")
 		s.invalidate()
 	}
+
+	activeAcc, hasActiveAcc := EffectiveActiveACPAccount(st)
 
 	upsertAccount := func(acc AntigravityACPAccount) {
 		next := append([]AntigravityACPAccount(nil), accs...)
@@ -1610,25 +1652,28 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 			ui.Text(s.tr("通过 Antigravity ACP 走 Google OAuth 登录，支持默认全局账号与多个隔离的命名账号（如 Work / Personal）。", "Authenticate Antigravity ACP via Google OAuth with a Global account plus named isolated profiles.")).
 				Style(style.FontSize(11), style.TextColor(theme.Ink3))
 		})
-		if !p.acpAddingProfile {
-			s.consoleQuietBtn("prov-acp-add-acc", s.tr("+ 添加账号", "+ Add account"), func() {
-				p.acpAddingProfile = true
-				p.acpError = ""
-				s.setStr("prov:acp:newlabel", &p.acpNewLabel, "")
-				s.setStr("prov:acp:newdir", &p.acpNewConfigDir, "")
-				s.invalidate()
-			})
-		}
+		s.consoleQuietBtn("prov-acp-add-acc", s.tr("+ 添加账号", "+ Add account"), func() {
+			p.acpAddingProfile = true
+			p.acpError = ""
+			s.setStr("prov:acp:newlabel", &p.acpNewLabel, "")
+			s.setStr("prov:acp:newdir", &p.acpNewConfigDir, "")
+			s.invalidate()
+		})
 	})
 
-	// Inline Add Named Account Form (DS-Bot ProfileForm)
+	// Add Named Account dialog (DS-Bot ProfileForm): over the page, the
+	// account rows do not move.
 	if p.acpAddingProfile {
-		ui.Column().Key("prov-acp-profile-form").Style(
-			style.Padding(12, 14), style.Radius(12), style.Gap(8),
-			style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-		).Children(func() {
-			ui.Text(s.tr("新建命名 Google 账号配置", "New Named Google Account")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Row().Style(style.Gap(8)).Children(func() {
+		closeProfile := func() {
+			p.acpAddingProfile = false
+			p.acpError = ""
+			s.invalidate()
+		}
+		s.consoleModalDialog("prov-acp-profile-form", s.tr("新建命名 Google 账号配置", "New Named Google Account"), "", 480, closeProfile, func() {
+			if p.acpError != "" {
+				ui.Text(p.acpError).Key("prov-acp-form-err").Style(style.FontSize(sgTextDesc), style.TextColor(theme.TomatoD))
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
 					ui.Text(s.tr("账号名称 *", "Account name *")).Style(style.FontSize(11), style.TextColor(theme.Ink2))
 					s.bindInput("prov:acp:newlabel", &p.acpNewLabel, nil).
@@ -1644,11 +1689,8 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 						Style(style.Width(style.Fill), s.consoleInputStyle())
 				})
 			})
-			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-				s.consoleQuietBtn("prov-acp-prof-cancel", s.tr("取消", "Cancel"), func() {
-					p.acpAddingProfile = false
-					s.invalidate()
-				})
+			modalFooter(func() {
+				s.consoleQuietBtn("prov-acp-prof-cancel", s.tr("取消", "Cancel"), closeProfile)
 				s.consolePrimaryBtn("prov-acp-prof-save", s.tr("创建配置", "Create"), func() {
 					lbl := strings.TrimSpace(s.strSig("prov:acp:newlabel", &p.acpNewLabel).Peek())
 					if lbl == "" {
@@ -1705,6 +1747,9 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							s.consolePill(s.tr("全局", "Global"), theme.SurfaceLowest, theme.Ink3)
 						}
 						s.consolePill(stBadge, stBg, stFg)
+						if hasActiveAcc && activeAcc.ID == acc.ID && acc.State == "connected" {
+							s.consolePill(s.tr("当前使用", "Active"), accent.Container, accent.OnContainer)
+						}
 						if acc.Plan != "" && acc.State == "connected" {
 							s.consolePill(acc.Plan, accent.Container, accent.OnContainer)
 						}
@@ -1730,6 +1775,19 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							upsertAccount(next)
 						})
 					case "connected":
+						if !hasActiveAcc || activeAcc.ID != acc.ID {
+							s.consoleQuietBtn("prov-acp-use-"+acc.ID, s.tr("设为当前", "Set active"), func() {
+								if s.settings != nil {
+									s.settings.update(func(x *Settings) {
+										x.AntigravityACP.ActiveAccountID = acc.ID
+									})
+									syncProviderModelsToGlobalCatalog(s.settings.get())
+								}
+								s.SyncBackendsACPConfig()
+								s.consoleToast(s.tr("已切换 Antigravity 账号：", "Active Google account: ") + acc.Label)
+								s.invalidate()
+							})
+						}
 						s.consoleQuietBtn("prov-acp-ref-"+acc.ID, p.busyLabel("acp-refresh:"+acc.ID, s.tr("刷新", "Refresh"), s.tr("刷新中…", "Refreshing…")), func() {
 							s.refreshAntigravityAccount(acc.ID, false)
 						})
@@ -1824,12 +1882,32 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 				})
 			})
 
-			// Guided OAuth challenge box when waiting
+			// Alma RemoteSignInDialog modal card when waiting for Google OAuth
 			if acc.State == "waiting" && ch != nil {
-				s.renderAuthChallengeBox("prov-acp-ch-"+acc.ID, ch)
+				chSnap := *ch
+				cancelACPSignIn := func() {
+					_ = s.ensureProviderBridge().AntigravityCancelSignIn(acc.ID)
+					delete(p.acpChallenges, acc.ID)
+					next := acc
+					next.State = "signed-out"
+					upsertAccount(next)
+				}
+				s.consoleModalDialog(
+					"prov-acp-signin-modal-"+acc.ID,
+					s.tr("Google 账号授权 · Antigravity ACP", "Google Sign-In · Antigravity ACP"),
+					acc.Label,
+					430,
+					cancelACPSignIn,
+					func() {
+						s.renderAuthChallengeBox("prov-acp-ch-"+acc.ID, &chSnap)
+						modalFooter(func() {
+							s.consoleQuietBtn("prov-acp-modal-cancel-"+acc.ID, s.tr("取消", "Cancel"), cancelACPSignIn)
+						})
+					},
+				)
 			}
 
-			// Quota strip + model tags when connected (DS-Bot QuotaHoverRow parity)
+			// Quota strip + clickable live-discovered model tags when connected
 			if acc.State == "connected" {
 				// Fill-to-remaining quota bars: the 5-hour and weekly windows `agy usage`
 				// reports, or the single remaining figure of an older profile.
@@ -1845,10 +1923,48 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 						Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				}
 				if len(acc.Models) > 0 {
-					ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-						for _, m := range acc.Models {
-							s.consolePill(m, theme.SurfaceLowest, theme.Ink2)
-						}
+					curModel := strings.TrimSpace(st.Model)
+					ui.Column().Style(style.Gap(5)).Children(func() {
+						ui.Text(fmt.Sprintf(s.tr("已解锁模型 (%d) · 点击切换默认模型", "Unlocked Models (%d) · Click to select"), len(acc.Models))).
+							Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+						ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+							for _, m := range acc.Models {
+								m := m
+								targetSpec := m
+								if !strings.Contains(targetSpec, "/") {
+									targetSpec = "antigravity/" + targetSpec
+								}
+								isCur := curModel == m || curModel == targetSpec
+								bg, fg := theme.SurfaceLowest, theme.Ink2
+								if isCur && (!hasActiveAcc || activeAcc.ID == acc.ID) {
+									bg, fg = accent.Container, accent.OnContainer
+								}
+								tip := m
+								if nm := strings.TrimSpace(acc.ModelNames[targetSpec]); nm != "" {
+									tip = nm + " (" + targetSpec + ")"
+								}
+								if eff := acc.ModelEfforts[targetSpec]; len(eff) > 0 {
+									tip += " · " + strings.Join(eff, "/")
+								}
+								ui.Row().Key("prov-acp-mdl-"+acc.ID+"-"+m).Style(
+									style.Height(24), style.Padding(0, 9), style.Radius(mgBtnRadius), style.Align(style.Center),
+									style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
+									style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(m).Tooltip(tip).Children(func() {
+									ui.Text(m).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+								}).OnClick(func() {
+									if s.settings != nil && s.settings.get().AntigravityACP.ActiveAccountID != acc.ID {
+										s.settings.update(func(x *Settings) {
+											x.AntigravityACP.ActiveAccountID = acc.ID
+										})
+										syncProviderModelsToGlobalCatalog(s.settings.get())
+										s.SyncBackendsACPConfig()
+									}
+									s.applyDefaultModelThinking(targetSpec, st.Thinking)
+									s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + targetSpec)
+								})
+							}
+						})
 					})
 				}
 			}
@@ -1898,6 +2014,7 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 							x.AntigravityACP.Args = args
 						})
 					}
+					s.SyncBackendsACPConfig()
 					p.acpNotice = s.tr("已保存 Antigravity ACP 启动参数。", "Saved Antigravity ACP CLI settings.")
 					s.invalidate()
 				})

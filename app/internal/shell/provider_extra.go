@@ -984,6 +984,7 @@ func (s *Shell) saveOAuthState(providerID string, next ProviderOAuthState) {
 		s.settings.update(func(x *Settings) { *oauthStateField(x, providerID) = next })
 		syncProviderModelsToGlobalCatalog(s.settings.get())
 	}
+	s.refreshSetupAuthState()
 	s.recordSettingTouch("providers")
 }
 
@@ -999,16 +1000,25 @@ func (s *Shell) setOAuthSignedOutIfSigningIn(providerID string) {
 	syncProviderModelsToGlobalCatalog(s.settings.get())
 }
 
-// leaveProviderModels moves the default model back to DeepSeek when it belongs to a
-// provider that was just signed out.
+// leaveProviderModels moves the default model to another authenticated provider
+// (or back to DeepSeek) when its provider was just signed out.
 func (s *Shell) leaveProviderModels(prefixes ...string) {
 	if s.settings == nil {
 		return
 	}
 	st := s.settings.get()
 	for _, prefix := range prefixes {
+		if prefix == "antigravity" {
+			if _, stillConnected := EffectiveActiveACPAccount(st); stillConnected {
+				continue
+			}
+		}
 		if strings.HasPrefix(st.Model, prefix+"/") {
-			s.applyDefaultModelThinking(deepSeekBuiltinModels[0], st.Thinking)
+			next := ResolveAuthenticatedDefaultModel(st, s.agentDir)
+			if strings.HasPrefix(next, prefix+"/") || next == "" {
+				next = deepSeekBuiltinModels[0]
+			}
+			s.applyDefaultModelThinking(next, st.Thinking)
 			return
 		}
 	}
@@ -1045,6 +1055,12 @@ func (s *Shell) mergeACPAccount(next AntigravityACPAccount) {
 			if next.Quota == nil {
 				next.Quota, next.QuotaPct = accs[i].Quota, accs[i].QuotaPct
 			}
+			if len(next.ModelNames) == 0 && len(accs[i].ModelNames) > 0 {
+				next.ModelNames = accs[i].ModelNames
+			}
+			if len(next.ModelEfforts) == 0 && len(accs[i].ModelEfforts) > 0 {
+				next.ModelEfforts = accs[i].ModelEfforts
+			}
 		}
 		next.IsGlobal = accs[i].IsGlobal
 		accs[i] = next
@@ -1054,8 +1070,23 @@ func (s *Shell) mergeACPAccount(next AntigravityACPAccount) {
 	if !found {
 		accs = append(accs, next)
 	}
-	s.settings.update(func(x *Settings) { x.AntigravityACP.Accounts = accs })
+	s.settings.update(func(x *Settings) {
+		x.AntigravityACP.Accounts = accs
+		if next.State == "connected" && strings.TrimSpace(x.AntigravityACP.ActiveAccountID) == "" {
+			x.AntigravityACP.ActiveAccountID = next.ID
+		} else if next.State != "connected" && x.AntigravityACP.ActiveAccountID == next.ID {
+			x.AntigravityACP.ActiveAccountID = ""
+			for _, cand := range accs {
+				if cand.State == "connected" {
+					x.AntigravityACP.ActiveAccountID = cand.ID
+					break
+				}
+			}
+		}
+	})
 	syncProviderModelsToGlobalCatalog(s.settings.get())
+	s.SyncBackendsACPConfig()
+	s.refreshSetupAuthState()
 	s.recordSettingTouch("providers")
 }
 
@@ -1101,15 +1132,50 @@ func (s *Shell) refreshAntigravityAccount(accountID string, quiet bool) {
 }
 
 // refreshAntigravityQuotas refreshes every connected account, as the page opens.
+// In the real desktop app (s.panel != nil), it also probes the default global
+// profile when signed out so an existing local `agy login` is picked up automatically.
 func (s *Shell) refreshAntigravityQuotas() {
 	if s.settings == nil {
 		return
 	}
-	for _, acc := range s.settings.get().AntigravityACP.Accounts {
-		if acc.State == "connected" {
+	st := s.settings.get()
+	accs := st.AntigravityACP.Accounts
+	if s.panel != nil {
+		accs = effectiveACPAccounts(st, s)
+	}
+	for _, acc := range accs {
+		if acc.State == "connected" || (s.panel != nil && acc.IsGlobal && acc.State == "signed-out") {
 			s.refreshAntigravityAccount(acc.ID, true)
 		}
 	}
+}
+
+// startAutoDetectLocalACP checks non-destructively at desktop startup whether
+// the user's machine already has `agy` signed in with Google; if so, it hydrates
+// the global Antigravity ACP account's live models and quota in the background.
+func (s *Shell) startAutoDetectLocalACP() {
+	if s.panel == nil || s.settings == nil {
+		return
+	}
+	st := s.settings.get()
+	if _, alreadyConnected := EffectiveActiveACPAccount(st); alreadyConnected {
+		return
+	}
+	pb, ok := s.ensureProviderBridge().(*PiGoProviderBridge)
+	if !ok || pb == nil || pb.acpProbe == nil {
+		return
+	}
+	go func() {
+		probe := pb.acpProbe(pb.acpAuthOptions(""))
+		if !probe.BinaryFound || !probe.SignedIn {
+			return
+		}
+		s.onMain(func() {
+			if _, ok := EffectiveActiveACPAccount(s.settings.get()); !ok {
+				s.refreshAntigravityAccount("global", true)
+			}
+		})
+	}()
 }
 
 // ==================== SHELL: OVERVIEW ROWS ====================

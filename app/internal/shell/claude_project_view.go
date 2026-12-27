@@ -165,10 +165,10 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 		glyph = "密"
 	}
 
-	ui.Column().Key("cp-cockpit-"+p.ID).Style(
+	s.consoleModalRoot("cp-cockpit", ui.Column().Key("cp-cockpit-"+p.ID).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
-		style.Background(theme.Surface), style.Position(style.Relative),
-	).Children(func() {
+		style.Background(theme.Surface), modalHostStyle(),
+	), func() {
 		// 1. Compact Top Cockpit Header Bar (48px)
 		ui.Row().Key("cp-top-bar").Style(
 			style.Height(48), style.Width(style.Fill), style.Padding(0, 16),
@@ -366,48 +366,45 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 			}
 		})
 
-		// Local folder chooser popover when toggled
+		// Local folder chooser: a dialog over the cockpit, the chat does not move.
 		if st.localDirOpen && !team {
-			ui.Column().Key("cp-localdir-bar").Style(
-				style.Margin(0, 18, 4, 18), style.Padding(10, 12), style.Radius(14), style.Gap(8),
-				style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				style.NoShrink(true),
-			).Children(func() {
-				ui.Text(s.tr("选择此项目可直接访问的本地工作目录（无需每次重复确认）：", "Choose a local folder this project can use without asking:")).
-					Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-				applyFolder := func() {
-					dir := strings.TrimSpace(s.strSig("cp:localdir", &st.localDirDraft).Peek())
-					if dir != "" {
-						exp := expandHomeTilde(dir)
-						if fi, err := os.Stat(exp); err != nil || !fi.IsDir() {
-							s.viewsSetNotice(s.tr("目录不存在：", "Folder not found: ") + dir)
-							return
-						}
-						_, _ = s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
-							c.ActiveLocalFolder = exp
-							if !slices.Contains(c.Environment.TrustedFolders, exp) {
-								c.Environment.TrustedFolders = append(c.Environment.TrustedFolders, exp)
+			closeLocalDir := func() {
+				st.localDirOpen = false
+				s.invalidate()
+			}
+			s.consoleModalDialog("cp-localdir-bar", s.tr("绑定本地工作目录", "Bind a Local Folder"),
+				s.tr("选择此项目可直接访问的本地工作目录（无需每次重复确认）。", "Choose a local folder this project can use without asking."),
+				460, closeLocalDir, func() {
+					applyFolder := func() {
+						dir := strings.TrimSpace(s.strSig("cp:localdir", &st.localDirDraft).Peek())
+						if dir != "" {
+							exp := expandHomeTilde(dir)
+							if fi, err := os.Stat(exp); err != nil || !fi.IsDir() {
+								s.viewsSetNotice(s.tr("目录不存在：", "Folder not found: ") + dir)
+								return
 							}
-						})
-					} else {
-						_, _ = s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
-							c.ActiveLocalFolder = ""
-						})
-					}
-					st.localDirOpen = false
-					s.invalidate()
-				}
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					s.bindInput("cp:localdir", &st.localDirDraft, nil).
-						Placeholder(s.tr("例如 ~/Downloads 或 ~/Documents/my-repo（留空清除）", "e.g. ~/Downloads or ~/code/repo")).
-						OnSubmit(applyFolder).Key("cp-localdir-in").Style(style.Grow(1), s.consoleInputStyle())
-					s.consoleQuietBtn("cp-localdir-cancel", s.tr("取消", "Cancel"), func() {
+							_, _ = s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
+								c.ActiveLocalFolder = exp
+								if !slices.Contains(c.Environment.TrustedFolders, exp) {
+									c.Environment.TrustedFolders = append(c.Environment.TrustedFolders, exp)
+								}
+							})
+						} else {
+							_, _ = s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
+								c.ActiveLocalFolder = ""
+							})
+						}
 						st.localDirOpen = false
 						s.invalidate()
+					}
+					s.bindInput("cp:localdir", &st.localDirDraft, nil).
+						Placeholder(s.tr("例如 ~/Downloads 或 ~/Documents/my-repo（留空清除）", "e.g. ~/Downloads or ~/code/repo")).
+						OnSubmit(applyFolder).Key("cp-localdir-in").Style(style.Width(style.Fill), s.consoleInputStyle())
+					modalFooter(func() {
+						s.consoleQuietBtn("cp-localdir-cancel", s.tr("取消", "Cancel"), closeLocalDir)
+						s.consolePrimaryBtn("cp-localdir-save", s.tr("绑定目录", "Bind Folder"), applyFolder)
 					})
-					s.consolePrimaryBtn("cp-localdir-save", s.tr("绑定目录", "Bind Folder"), applyFolder)
 				})
-			})
 		}
 
 		// Bottom Main Chat Composer
@@ -798,72 +795,67 @@ func (s *Shell) renderClaudeProjectThreadsBoard(
 					s.invalidate()
 				})
 				s.consolePrimaryBtn("cp-th-new-btn", s.tr("+ 新线程", "+ Thread"), func() {
-					st.newThreadOpen = !st.newThreadOpen
+					st.newThreadOpen = true
 					s.invalidate()
 				})
 			})
 
-			// Inline New Thread creator
+			// New Thread creator: a dialog over the cockpit, the list stays put.
 			if st.newThreadOpen {
-				ui.Column().Key("cp-new-th-card").Style(
-					style.Padding(12, 14), style.Radius(14), style.Gap(8),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				).Children(func() {
-					ui.Text(s.tr("派发新项目子线程", "Start a Project Thread")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					s.bindInput("cp:newth:title", &st.newThreadTitle, nil).
-						Placeholder(s.tr("子线程标题（可选，留空自动提取）", "Thread title (optional)")).
-						Key("cp-newth-title").Style(style.Width(style.Fill), s.consoleInputStyle())
-					s.bindArea("cp:newth:prompt", &st.newThreadPrompt, nil).Lines(2, 5).
-						Placeholder(s.tr("描述要独立并行执行的任务…", "Describe the independent task for this thread…")).
-						Key("cp-newth-prompt").Style(
-						style.Width(style.Fill), style.Padding(8, 10), style.Radius(10),
-						style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-						style.FontSize(12.5),
-					)
-					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-						ui.Text(s.tr("执行位置：", "Run on:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				closeNewThread := func() {
+					st.newThreadOpen = false
+					s.invalidate()
+				}
+				s.consoleModalDialog("cp-new-th-card", s.tr("派发新项目子线程", "Start a Project Thread"),
+					s.tr("子线程在项目内独立并行执行，完成后向主对话汇报。", "A thread runs on its own inside the project and reports back to the main chat."),
+					500, closeNewThread, func() {
+						modalFieldLabel(s.tr("标题", "Title"))
+						s.bindInput("cp:newth:title", &st.newThreadTitle, nil).
+							Placeholder(s.tr("子线程标题（可选，留空自动提取）", "Thread title (optional)")).
+							Key("cp-newth-title").Style(style.Width(style.Fill), s.consoleInputStyle())
+						modalFieldLabel(s.tr("任务", "Task"))
+						s.bindArea("cp:newth:prompt", &st.newThreadPrompt, nil).Lines(2, 5).
+							Placeholder(s.tr("描述要独立并行执行的任务…", "Describe the independent task for this thread…")).
+							Key("cp-newth-prompt").Style(modalAreaStyle())
 						targets, picked := s.newThreadTargets(p.ID, st.newThreadTarget)
-						for _, opt := range targets {
-							opt := opt
-							if picked == opt.id {
-								s.consoleTintedBtn("cp-nt-tgt-"+opt.id, opt.lbl, func() {})
-							} else {
-								s.consoleQuietBtn("cp-nt-tgt-"+opt.id, opt.lbl, func() {
-									st.newThreadTarget = opt.id
-									s.invalidate()
-								})
+						modalFieldLabel(s.tr("执行位置", "Run on"))
+						ui.Row().Style(style.Width(style.Fill)).Children(func() {
+							tabs := make([]sgTab, 0, len(targets))
+							for _, opt := range targets {
+								tabs = append(tabs, sgTab{ID: opt.id, Label: opt.lbl})
 							}
-						}
-						ui.Spacer()
-						s.consoleQuietBtn("cp-nt-cancel", s.tr("取消", "Cancel"), func() {
-							st.newThreadOpen = false
-							s.invalidate()
-						})
-						s.consolePrimaryBtn("cp-nt-submit", s.tr("立即派发", "Start Thread"), func() {
-							pr := strings.TrimSpace(s.strSig("cp:newth:prompt", &st.newThreadPrompt).Peek())
-							ti := strings.TrimSpace(s.strSig("cp:newth:title", &st.newThreadTitle).Peek())
-							if pr == "" {
-								s.viewsSetNotice(s.tr("请输入子线程任务描述", "Please enter a task prompt"))
-								return
-							}
-							item, err := s.SpawnProjectThread(context.Background(), mcpserver.ProjectThreadSpawnRequest{
-								ProjectID: p.ID,
-								Title:     ti,
-								Prompt:    pr,
-								Target:    picked,
+							sgTabStrip("cp-nt-tgt", tabs, picked, false, func(id string) {
+								st.newThreadTarget = id
+								s.invalidate()
 							})
-							if err != nil {
-								s.viewsSetNotice(err.Error())
-								return
-							}
-							s.setStr("cp:newth:title", &st.newThreadTitle, "")
-							s.setStr("cp:newth:prompt", &st.newThreadPrompt, "")
-							st.newThreadOpen = false
-							st.openThreadID = item.SessionID
-							s.invalidate()
+						})
+						modalFooter(func() {
+							s.consoleQuietBtn("cp-nt-cancel", s.tr("取消", "Cancel"), closeNewThread)
+							s.consolePrimaryBtn("cp-nt-submit", s.tr("立即派发", "Start Thread"), func() {
+								pr := strings.TrimSpace(s.strSig("cp:newth:prompt", &st.newThreadPrompt).Peek())
+								ti := strings.TrimSpace(s.strSig("cp:newth:title", &st.newThreadTitle).Peek())
+								if pr == "" {
+									s.viewsSetNotice(s.tr("请输入子线程任务描述", "Please enter a task prompt"))
+									return
+								}
+								item, err := s.SpawnProjectThread(context.Background(), mcpserver.ProjectThreadSpawnRequest{
+									ProjectID: p.ID,
+									Title:     ti,
+									Prompt:    pr,
+									Target:    picked,
+								})
+								if err != nil {
+									s.viewsSetNotice(err.Error())
+									return
+								}
+								s.setStr("cp:newth:title", &st.newThreadTitle, "")
+								s.setStr("cp:newth:prompt", &st.newThreadPrompt, "")
+								st.newThreadOpen = false
+								st.openThreadID = item.SessionID
+								s.invalidate()
+							})
 						})
 					})
-				})
 			}
 
 			s.renderWorkClaimsCard(p)
@@ -1354,8 +1346,8 @@ func (s *Shell) renderClaudeProjectScheduledTab(p memory.ProjectMeta) {
 					Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 				ui.Spacer()
 				s.consolePrimaryBtn("cp-sched-new", s.tr("+ 新建定时任务", "+ New Schedule"), func() {
-					st.schedNewOpen = !st.schedNewOpen
-					if st.schedNewOpen && st.schedSpec == "" {
+					st.schedNewOpen = true
+					if st.schedSpec == "" {
 						s.setStr("cp:sched:spec", &st.schedSpec, "09:00")
 					}
 					s.invalidate()
@@ -1363,61 +1355,57 @@ func (s *Shell) renderClaudeProjectScheduledTab(p memory.ProjectMeta) {
 			})
 
 			if st.schedNewOpen {
-				ui.Column().Key("cp-sched-form").Style(
-					style.Padding(12, 14), style.Radius(14), style.Gap(8),
-					style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-				).Children(func() {
-					s.bindInput("cp:sched:title", &st.schedTitle, nil).
-						Placeholder(s.tr("定时任务标题（如：每日竞品动态巡检）", "Task title")).
-						Key("cp-sched-title").Style(style.Width(style.Fill), s.consoleInputStyle())
-					s.bindInput("cp:sched:spec", &st.schedSpec, nil).
-						Placeholder(s.tr("每日触发时间 HH:MM（如 09:00）", "Daily HH:MM (e.g. 09:00)")).
-						Key("cp-sched-spec").Style(style.Width(style.Fill), s.consoleInputStyle())
-					s.bindArea("cp:sched:prompt", &st.schedPrompt, nil).Lines(2, 4).
-						Placeholder(s.tr("每次触发时在项目子线程中执行的指令…", "Prompt to execute in a project thread…")).
-						Key("cp-sched-prompt").Style(
-						style.Width(style.Fill), style.Padding(8, 10), style.Radius(10),
-						style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-						style.FontSize(12.5),
-					)
-					ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
-						s.consoleQuietBtn("cp-sched-cancel", s.tr("取消", "Cancel"), func() {
-							st.schedNewOpen = false
-							s.invalidate()
-						})
-						s.consolePrimaryBtn("cp-sched-save", s.tr("保存定时任务", "Create"), func() {
-							if s.data == nil || s.data.Schedules == nil {
-								return
-							}
-							ti := strings.TrimSpace(s.strSig("cp:sched:title", &st.schedTitle).Peek())
-							sp := strings.TrimSpace(s.strSig("cp:sched:spec", &st.schedSpec).Peek())
-							pr := strings.TrimSpace(s.strSig("cp:sched:prompt", &st.schedPrompt).Peek())
-							if ti == "" || pr == "" {
-								return
-							}
-							if sp == "" {
-								sp = "09:00"
-							}
-							_, err := s.data.Schedules.Add(apps.NewSchedule{
-								Title:           ti,
-								Kind:            apps.ScheduleKind("cron"),
-								CronExpr:        toCronExpr(sp),
-								Action:          apps.ActionPrompt,
-								Prompt:          "[project:" + p.ID + "] " + pr,
-								TargetSession:   "proj-coord-" + p.ID,
-								MountedProjects: []string{p.ID},
+				closeSched := func() {
+					st.schedNewOpen = false
+					s.invalidate()
+				}
+				s.consoleModalDialog("cp-sched-form", s.tr("新建项目定时任务", "New Project Schedule"),
+					s.tr("每天到点在项目子线程中执行一次。", "Runs once a day in a project thread."),
+					480, closeSched, func() {
+						s.bindInput("cp:sched:title", &st.schedTitle, nil).
+							Placeholder(s.tr("定时任务标题（如：每日竞品动态巡检）", "Task title")).
+							Key("cp-sched-title").Style(style.Width(style.Fill), s.consoleInputStyle())
+						s.bindInput("cp:sched:spec", &st.schedSpec, nil).
+							Placeholder(s.tr("每日触发时间 HH:MM（如 09:00）", "Daily HH:MM (e.g. 09:00)")).
+							Key("cp-sched-spec").Style(style.Width(style.Fill), s.consoleInputStyle())
+						s.bindArea("cp:sched:prompt", &st.schedPrompt, nil).Lines(2, 4).
+							Placeholder(s.tr("每次触发时在项目子线程中执行的指令…", "Prompt to execute in a project thread…")).
+							Key("cp-sched-prompt").Style(modalAreaStyle())
+						modalFooter(func() {
+							s.consoleQuietBtn("cp-sched-cancel", s.tr("取消", "Cancel"), closeSched)
+							s.consolePrimaryBtn("cp-sched-save", s.tr("保存定时任务", "Create"), func() {
+								if s.data == nil || s.data.Schedules == nil {
+									return
+								}
+								ti := strings.TrimSpace(s.strSig("cp:sched:title", &st.schedTitle).Peek())
+								sp := strings.TrimSpace(s.strSig("cp:sched:spec", &st.schedSpec).Peek())
+								pr := strings.TrimSpace(s.strSig("cp:sched:prompt", &st.schedPrompt).Peek())
+								if ti == "" || pr == "" {
+									return
+								}
+								if sp == "" {
+									sp = "09:00"
+								}
+								_, err := s.data.Schedules.Add(apps.NewSchedule{
+									Title:           ti,
+									Kind:            apps.ScheduleKind("cron"),
+									CronExpr:        toCronExpr(sp),
+									Action:          apps.ActionPrompt,
+									Prompt:          "[project:" + p.ID + "] " + pr,
+									TargetSession:   "proj-coord-" + p.ID,
+									MountedProjects: []string{p.ID},
+								})
+								if err != nil {
+									s.viewsSetNotice(err.Error())
+									return
+								}
+								s.setStr("cp:sched:title", &st.schedTitle, "")
+								s.setStr("cp:sched:prompt", &st.schedPrompt, "")
+								st.schedNewOpen = false
+								s.invalidate()
 							})
-							if err != nil {
-								s.viewsSetNotice(err.Error())
-								return
-							}
-							s.setStr("cp:sched:title", &st.schedTitle, "")
-							s.setStr("cp:sched:prompt", &st.schedPrompt, "")
-							st.schedNewOpen = false
-							s.invalidate()
 						})
 					})
-				})
 			}
 
 			if len(list) == 0 {

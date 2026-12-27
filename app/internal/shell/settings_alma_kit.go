@@ -1,96 +1,80 @@
 package shell
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/theme"
 )
 
-// ==================== ALMA SETTINGS KIT ====================
+// ==================== SETTINGS GRID & QUIET-M3E KIT ====================
 //
-// The settings grid and its one set of controls (Alma's settings_grid.go and
-// settings_kit.go). Settings pages use these names, never a number of their
-// own, so every card on every page starts on one line, ends on one line and
-// sits the same distance from the next.
-//
-//	┌ content area ─────────────────────────────────────────────┐
-//	│ ← sgPagePadX →┌ card ──────────────────────┐← sgPagePadX → │
-//	│               │← sgCardPadX  text  ctrl  → │               │
-//	│               ├──── sgRuleLine ────────────┤               │
-//	│               │ row: sgRowH tall at least  │               │
-//	│               └────────────────────────────┘               │
-//	│                 ↕ sgCardGap                                │
-//
-// Everything drawn inside withSettingsKit also gets the kit through the
-// console helpers: consolePrimaryBtn / consoleQuietBtn / consoleTintedBtn /
-// consoleGhostBtn, consoleToggleSwitch, consoleInputStyle, consoleCard,
-// consolePage, consolePill and consoleSegmented check inSettingsKit() and
-// draw the Alma control instead of the Board's pill.
+// Preserves the 18-page Settings IA and aligned card/group layout (`sgPage`,
+// `sgSection`, `sgCard`, `sGroup`, `sRow`) while rendering every control in
+// Agent Lite's native Quiet-M3E visual language (capsule `Radius(999)` pills,
+// buttons, and segmented strips; MD3 36×20 Slate switches; `lk.ROuter` 16px
+// cards with generous breathing room; and borderless filled `lk.Field` inputs).
 
 const (
-	sgPagePadX = 20  // content area's sides → the cards' outer edges
+	sgPagePadX = 28  // content area's sides → the cards' outer edges
 	sgPagePadY = 20  // content area's top → the first card
 	sgPageMaxW = 880 // the page column's widest
 	sgCardGap  = 16  // one card, section or block → the next
-	sgTitleGap = 6   // a section title → its card
-	sgCardPadX = 14  // a card's edge → its text and controls
-	sgCardPadY = 12  // a card's edge → its first and last line
-	sgRadius   = 12  // a card's corners
+	sgTitleGap = 8   // a section title → its card
+	sgCardPadX = 20  // a card's edge → its text and controls
+	sgCardPadY = 16  // a card's edge → its first and last line
+	sgRadius   = 16  // Quiet-M3E outer tile radius (lk.ROuter)
 	sgRule     = 1   // a card's border and the hairline between rows
-	sgRowH     = 48  // a row's least height
-	sgRowPadY  = 8   // a row's top and bottom
+	sgRowH     = 56  // a row's least height (mgBtnH 32 + 2*(sgRowPadY+2) 24)
+	sgRowPadY  = 10  // a row's top and bottom
 	sgRowGapX  = 20  // a row's title → its control
 	sgStackY   = 12  // pieces stacked inside a card
 	sgInlineX  = 8   // controls side by side
-	sgTextY    = 2   // a title → its one-line description
-	sgListGap  = 8   // item cards in a list
+	sgTextY    = 3   // a title → its one-line description
+	sgListGap  = 10  // item cards in a list
 
-	mgBtnH      = 27 // a button
-	mgBtnSmH    = 26 // a small button
-	mgBtnRadius = 6
-	mgBtnPadX   = 12
-	mgBtnSmPadX = 10
+	mgBtnH      = 32 // standard Quiet-M3E capsule button
+	mgBtnSmH    = 28 // compact Quiet-M3E capsule button
+	mgBtnRadius = 999
+	mgBtnPadX   = 16
+	mgBtnSmPadX = 12
 
-	sgSwitchW    = 32
-	sgSwitchH    = 19
-	sgSwitchKnob = 15
+	sgSwitchW    = 36
+	sgSwitchH    = 20
+	sgSwitchKnob = 14
 
-	sgInputH    = 27
-	sgInputPadX = 10
+	sgInputH    = 34
+	sgInputPadX = 12
 
-	sgTabsH      = 32.5 // a tab strip
+	sgTabsH      = 34 // capsule segmented tab strip
 	sgTabsPad    = 3
-	sgTabsRadius = 7
-	sgTabRadius  = 6
+	sgTabsRadius = 999
+	sgTabRadius  = 999
 
 	sgNavW        = 212 // the Settings sidebar
-	sgNavRowH     = 30
-	sgNavRadius   = 7
-	sgNavSearchH  = 26
+	sgNavRowH     = 36
+	sgNavRadius   = 999
+	sgNavSearchH  = 34
 	sgNavGroupGap = 10
 
-	sgTextTitle = 12.5 // a row's title, a button's label
-	sgTextDesc  = 11.5 // a description
-	sgTextCap   = 11   // a section caption
+	sgTextTitle = 13.5 // a row's title
+	sgTextDesc  = 12   // a description
+	sgTextCap   = 12   // a section caption
 )
 
 // ---------- kit scope ----------
 
 var settingsKitDepth int
 
-// withSettingsKit runs fn with the Alma kit on: the console helpers called
-// inside draw Alma controls.
+// withSettingsKit marks the structural Settings page scope (inline page headers
+// and grouped sGroup rows) while keeping Quiet-M3E visual controls everywhere.
 func withSettingsKit(fn func()) {
 	settingsKitDepth++
 	defer func() { settingsKitDepth-- }()
 	fn()
 }
 
-// withoutSettingsKit runs fn with the kit off (a Board surface drawn from
-// inside a Settings page).
+// withoutSettingsKit runs fn with the Settings layout scope off.
 func withoutSettingsKit(fn func()) {
 	saved := settingsKitDepth
 	settingsKitDepth = 0
@@ -98,7 +82,7 @@ func withoutSettingsKit(fn func()) {
 	fn()
 }
 
-// inSettingsKit reports whether the view being built is a Settings page.
+// inSettingsKit reports whether the view being built is inside Settings layout scope.
 func inSettingsKit() bool { return settingsKitDepth > 0 }
 
 // ---------- page, section, card ----------
@@ -112,12 +96,11 @@ func sgPage(key string, fn func()) ui.Element {
 	).Children(fn)
 }
 
-// sgSectionTitle is a section's caption: 11px semibold capitals in muted
-// ink, 2px in from the card's edge.
+// sgSectionTitle renders a Quiet-M3E section heading over a grouped card.
 func sgSectionTitle(title string) {
-	ui.Text(strings.ToUpper(title)).Style(
-		style.FontSize(sgTextCap), style.FontWeight(600), style.LetterSpacing(0.55),
-		style.TextColor(theme.Ink3), style.Padding(6, 2, 0, 2), style.SingleLine(true),
+	ui.Text(title).Style(
+		style.FontSize(sgTextCap), style.FontWeight(600),
+		style.TextColor(theme.Ink2), style.Padding(4, 4, 0, 4), style.SingleLine(true),
 	)
 }
 
@@ -131,21 +114,24 @@ func sgSection(key, title string, fn func()) ui.Element {
 	})
 }
 
-// sgCardBoxStyle is a settings card's frame: fill, border and corners, no
-// padding. hl rings it in the accent (a search or deep-link target).
+// sgCardBoxStyle is a settings card's frame in Quiet-M3E tokens (`lk.Tile`,
+// `lk.TileBorder`, `sgRadius`). `hl` rings it softly in the accent.
 func sgCardBoxStyle(hl bool) style.Attr {
-	bc, bw := theme.Line, float32(sgRule)
+	lk := curLook()
+	bc, bw := lk.TileBorder, float32(sgRule)
+	if lk.TileBorderW > 0 {
+		bw = lk.TileBorderW
+	}
 	if hl {
-		bc, bw = curLook().Accent.Primary.Alpha(0.55), 1.5
+		bc, bw = lk.Accent.Primary.Alpha(0.48), 1.5
 	}
 	return style.Of(
 		style.Width(style.Fill), style.Radius(sgRadius),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(bw), style.BorderColor(bc),
+		style.Background(lk.Tile), style.BorderWidth(bw), style.BorderColor(bc),
 	)
 }
 
-// sgCard is a card holding free-form content: sgCardPadX in from its sides,
-// sgCardPadY from its top and bottom, its pieces sgStackY apart.
+// sgCard is a card holding free-form content.
 func sgCard(key string, fn func()) ui.Element {
 	return sgCardHL(key, false, fn)
 }
@@ -158,22 +144,21 @@ func sgCardHL(key string, hl bool, fn func()) ui.Element {
 	})
 }
 
-// sgRuleLine is the 1px hairline between a card's rows, edge to edge.
+// sgRuleLine is the 1px divider between a card's rows (inset cleanly within sGroup cards).
 func sgRuleLine() {
-	ui.Box().Style(style.Width(style.Fill), style.Height(sgRule), style.Background(theme.Line), style.NoShrink(true))
+	if sgInGroup() {
+		ui.Box().Style(style.Height(sgRule), style.Margin(0, sgCardPadX), style.Background(curLook().Divider), style.NoShrink(true))
+		return
+	}
+	ui.Box().Style(style.Width(style.Fill), style.Height(sgRule), style.Background(curLook().Divider), style.NoShrink(true))
 }
 
 // ---------- group and rows ----------
 
-// A group is one card of rows split by hairlines. The stack counts the rows
-// drawn so far in the open group, so each row after the first draws its own
-// rule above it and a row that draws nothing leaves no stray line.
 var sgGroupStack []*int
 
 func sgInGroup() bool { return len(sgGroupStack) > 0 }
 
-// sgOutsideGroup runs fn as free-form card content: rows drawn in it are
-// not rows of the enclosing group.
 func sgOutsideGroup(fn func()) {
 	saved := sgGroupStack
 	sgGroupStack = nil
@@ -181,11 +166,10 @@ func sgOutsideGroup(fn func()) {
 	fn()
 }
 
-// sGroup is a section caption over one card of rows. Everything fn draws
-// through sRow, sgGroupItem or renderSettingItem becomes a row of the card.
+// sGroup is a section caption over one Quiet-M3E card of rows.
 func sGroup(key, title string, fn func()) ui.Element {
 	return sgSection(key, title, func() {
-		ui.Column().Key(key+"-card").Style(sgCardBoxStyle(false), style.Gap(0)).Children(func() {
+		ui.Column().Key(key+"-card").Style(sgCardBoxStyle(false), style.Overflow(style.Clip), style.Gap(0)).Children(func() {
 			n := 0
 			sgGroupStack = append(sgGroupStack, &n)
 			defer func() { sgGroupStack = sgGroupStack[:len(sgGroupStack)-1] }()
@@ -194,9 +178,7 @@ func sGroup(key, title string, fn func()) ui.Element {
 	})
 }
 
-// sgGroupItem is one row of the open group holding free-form content: the
-// rule above it (but for the first), the card's side padding, its pieces
-// sgInlineX+2 apart. hl tints it (a search or deep-link target).
+// sgGroupItem is one row of the open group holding free-form content.
 func sgGroupItem(key string, hl bool, body func()) ui.Element {
 	if sgInGroup() {
 		n := sgGroupStack[len(sgGroupStack)-1]
@@ -207,7 +189,7 @@ func sgGroupItem(key string, hl bool, body func()) ui.Element {
 	}
 	bg := style.Transparent
 	if hl {
-		bg = curLook().Accent.Primary.Alpha(0.07)
+		bg = curLook().Accent.Container.Alpha(0.32)
 	}
 	return ui.Column().Key(key).Style(
 		style.Width(style.Fill), style.MinHeight(sgRowH), style.Padding(sgRowPadY+2, sgCardPadX),
@@ -215,18 +197,17 @@ func sgGroupItem(key string, hl bool, body func()) ui.Element {
 	).Children(func() { sgOutsideGroup(body) })
 }
 
-// sgRowText is a row's title over its one-line description.
+// sgRowText renders a row's semibold title over its muted description.
 func sgRowText(title, desc string) {
 	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(sgTextY)).Children(func() {
-		ui.Text(title).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink))
+		ui.Text(title).Style(style.FontSize(sgTextTitle), style.FontWeight(600), style.TextColor(theme.Ink))
 		if desc != "" {
-			ui.Text(desc).Style(style.FontSize(sgTextDesc), style.LineHeight(1.4), style.TextColor(theme.Ink3))
+			ui.Text(desc).Style(style.FontSize(sgTextDesc), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 		}
 	})
 }
 
-// sRow is one settings row: a title and description on the left, the
-// control fn draws on the right, sgRowGapX apart, sgRowH tall at least.
+// sRow is one settings row: title + description on the left, controls on the right.
 func sRow(key, title, desc string, control func()) ui.Element {
 	return sgGroupItem(key, false, func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sgRowGapX)).Children(func() {
@@ -238,169 +219,187 @@ func sRow(key, title, desc string, control func()) ui.Element {
 	})
 }
 
-// ---------- button ----------
+// ---------- Quiet-M3E capsule buttons ----------
 
 type mgVariant int
 
 const (
-	mgPrimary     mgVariant = iota // accent fill
-	mgOutline                      // muted fill
-	mgGhost                        // fill on hover only
-	mgDestructive                  // red fill
-	mgDanger                       // red text, fill on hover only
+	mgPrimary     mgVariant = iota // filled Accent.Primary capsule
+	mgOutline                      // outlined transparent Quiet-M3E capsule
+	mgGhost                        // text capsule in Accent.Primary
+	mgDestructive                  // filled red capsule
+	mgDanger                       // red text capsule, ErrBg on hover
 )
 
-// mgBtnColors is a variant's fill, hover fill and ink.
-func mgBtnColors(v mgVariant) (bg, hover, fg style.Color) {
+func mgBtnStyle(v mgVariant, h, px float32) (st style.Attr, fg style.Color) {
 	lk := curLook()
+	base := style.Of(
+		style.Height(h), style.Padding(0, px), style.Radius(mgBtnRadius), style.Gap(6),
+		style.Align(style.Center), style.Justify(style.Center),
+		style.Pressed(style.Scale(0.97)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	)
 	switch v {
 	case mgPrimary:
-		return lk.Accent.Primary, lk.Accent.Primary.Alpha(0.90), lk.Accent.OnPrimary
+		return style.Of(base,
+			style.Background(lk.Accent.Primary),
+			style.Hover(style.Background(lk.Accent.Primary.Alpha(0.90))),
+		), lk.Accent.OnPrimary
 	case mgOutline:
-		return theme.SurfaceContainer, theme.SurfaceContainer.Mix(theme.Ink, 0.07), theme.Ink
+		bdCol := theme.Outline
+		fgCol := theme.Ink2
+		if lk.E >= 0.5 {
+			bdCol = lk.Identity.Primary.Alpha(0.30)
+			fgCol = lk.Identity.OnContainer
+		}
+		return style.Of(base,
+			style.Background(style.Transparent),
+			style.BorderWidth(1), style.BorderColor(bdCol),
+			style.Hover(style.Background(lk.RowHover)),
+		), fgCol
 	case mgDestructive:
-		return theme.TomatoD, theme.TomatoD.Alpha(0.90), theme.SurfaceLowest
+		return style.Of(base,
+			style.Background(theme.TomatoD),
+			style.Hover(style.Background(theme.TomatoD.Alpha(0.90))),
+		), theme.SurfaceLowest
 	case mgDanger:
-		return style.Transparent, theme.ErrBg, theme.TomatoD
-	default:
-		return style.Transparent, theme.RowHover(), theme.Ink2
+		return style.Of(base,
+			style.Background(style.Transparent),
+			style.Hover(style.Background(theme.ErrBg)),
+		), theme.TomatoD
+	default: // mgGhost
+		return style.Of(base,
+			style.Background(style.Transparent),
+			style.Hover(style.Background(lk.RowHover)),
+		), lk.Accent.Primary
 	}
 }
 
-// mgBtn is the one Settings button: mgBtnH tall (mgBtnSmH small), radius 6,
-// a 12.5px/500 label, no border or shadow, scale .96 while pressed.
 func mgBtn(key, label string, v mgVariant, small bool, onClick func()) ui.Element {
 	h, px := float32(mgBtnH), float32(mgBtnPadX)
+	fontSz := float32(12)
 	if small {
-		h, px = mgBtnSmH, mgBtnSmPadX
+		h, px, fontSz = mgBtnSmH, mgBtnSmPadX, 11.5
 	}
-	bg, hover, fg := mgBtnColors(v)
-	return ui.Row().Key(key).Style(
-		style.Height(h), style.Padding(0, px), style.Radius(mgBtnRadius), style.Gap(6),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(bg), style.Hover(style.Background(hover)), style.Pressed(style.Scale(0.96)),
-		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+	st, fg := mgBtnStyle(v, h, px)
+	return ui.Row().Key(key).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
+		ui.Text(label).Style(style.FontSize(fontSz), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// mgIconBtn is mgBtn with a leading 13px icon.
 func mgIconBtn(key, label string, icon *ui.SVG, v mgVariant, small bool, onClick func()) ui.Element {
 	h, px := float32(mgBtnH), float32(mgBtnPadX)
+	fontSz := float32(12)
 	if small {
-		h, px = mgBtnSmH, mgBtnSmPadX
+		h, px, fontSz = mgBtnSmH, mgBtnSmPadX, 11.5
 	}
-	bg, hover, fg := mgBtnColors(v)
-	return ui.Row().Key(key).Style(
-		style.Height(h), style.Padding(0, px), style.Radius(mgBtnRadius), style.Gap(6),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Background(bg), style.Hover(style.Background(hover)), style.Pressed(style.Scale(0.96)),
-		style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Children(func() {
+	st, fg := mgBtnStyle(v, h, px)
+	return ui.Row().Key(key).Style(st).Role(ui.RoleButton).Label(label).Children(func() {
 		if icon != nil {
-			ui.Icon(icon).Style(style.FontSize(13), style.TextColor(fg), style.NoShrink(true))
+			ui.Icon(icon).Style(style.FontSize(13.5), style.TextColor(fg), style.NoShrink(true))
 		}
-		ui.Text(label).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(fontSz), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// ---------- switch, input, chip, dot ----------
+// ---------- MD3 switch, Quiet-M3E filled input, capsule pill, note ----------
 
-// sgSwitch is the one Settings switch: 32×19, neutral. Off is the line
-// colour, on is the foreground ink; a 15px knob slides to the far end.
+// sgSwitch renders Agent Lite's genuine MD3 36×20 switch (Accent.Primary when on,
+// SurfaceHighest + 1px Outline + Ink3 knob when off).
 func sgSwitch(key, label string, on bool, onToggle func()) ui.Element {
-	track, knob := theme.Outline, theme.SurfaceLowest
-	just := style.Start
+	lk := curLook()
+	trackSt := style.Of(
+		style.Width(sgSwitchW), style.Height(sgSwitchH), style.Padding(3),
+		style.Radius(999), style.Align(style.Center),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	)
+	thumbSz := float32(12)
+	thumbCol := theme.Ink3
 	if on {
-		track, just = theme.Ink, style.End
+		trackSt = style.Of(trackSt, style.Background(lk.Accent.Primary), style.Justify(style.End))
+		thumbSz = sgSwitchKnob
+		thumbCol = lk.Accent.OnPrimary
+	} else {
+		trackSt = style.Of(trackSt, style.Background(theme.SurfaceHighest), style.BorderWidth(1), style.BorderColor(theme.Outline), style.Justify(style.Start))
 	}
-	return ui.Row().Key(key).Style(
-		style.Width(sgSwitchW), style.Height(sgSwitchH), style.Padding((sgSwitchH-sgSwitchKnob)/2),
-		style.Radius(sgSwitchH/2), style.Align(style.Center), style.Justify(just),
-		style.Background(track), style.Cursor(style.CursorPointer), style.NoShrink(true),
-	).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
+	return ui.Row().Key(key).Style(trackSt).Role(ui.RoleButton).Label(label).Tooltip(label).Children(func() {
 		ui.Box().Style(
-			style.Width(sgSwitchKnob), style.Height(sgSwitchKnob), style.Radius(sgSwitchKnob/2),
-			style.Background(knob),
+			style.Width(thumbSz), style.Height(thumbSz), style.Radius(thumbSz/2),
+			style.Background(thumbCol),
 		)
 	}).OnClick(onToggle)
 }
 
-// sgInputStyle is the one Settings field: 27 tall, a 1px border, radius 6,
-// and a ring in the accent while it has the focus.
+// sgInputStyle renders Agent Lite's Quiet-M3E 34px filled borderless field.
 func sgInputStyle() style.Attr {
+	lk := curLook()
 	return style.Of(
-		style.Height(sgInputH), style.Padding(0, sgInputPadX), style.Radius(mgBtnRadius),
-		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
-		style.FontSize(sgTextTitle), style.TextColor(theme.Ink),
-		style.Focused(style.BorderColor(curLook().Accent.Primary.Alpha(0.70))),
+		style.Height(sgInputH), style.Padding(0, sgInputPadX), style.Radius(lk.RField),
+		style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+		style.FontSize(lk.Type.Body), style.TextColor(theme.Ink),
+		style.Focused(style.Background(theme.SurfaceLowest), style.BorderColor(lk.Accent.Primary.Alpha(0.45))),
 	)
 }
 
-// sgChip is a small status tag: padding 2×8, radius 5.
+// sgChip renders a Quiet-M3E capsule status pill.
 func sgChip(label string, bg, fg style.Color) {
-	ui.Box().Style(style.Padding(2, 8), style.Radius(5), style.Background(bg), style.NoShrink(true)).Children(func() {
-		ui.Text(label).Style(style.FontSize(sgTextCap), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+	ui.Box().Style(style.Padding(2, 9), style.Radius(999), style.Background(bg), style.NoShrink(true)).Children(func() {
+		ui.Text(label).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	})
 }
 
-// sgDot is a status dot, size across (8, or 6 small).
 func sgDot(col style.Color, size float32) {
 	ui.Box().Style(style.Width(size), style.Height(size), style.Radius(size/2), style.Background(col), style.NoShrink(true))
 }
 
-// sgNote is a quiet one-line note box: padding 10, radius 6, 1px border.
+// sgNote renders a soft Quiet-M3E tonal info banner (zero hard border).
 func sgNote(key string, fn func()) ui.Element {
+	lk := curLook()
 	return ui.Row().Key(key).Style(
-		style.Width(style.Fill), style.Padding(8, 10), style.Radius(mgBtnRadius), style.Gap(8),
-		style.Align(style.Center), style.BorderWidth(1), style.BorderColor(theme.Line),
-		style.Background(theme.SurfaceLow),
+		style.Width(style.Fill), style.Padding(10, 14), style.Radius(lk.RInner), style.Gap(8),
+		style.Align(style.Center), style.Background(lk.TonalBg),
 	).Children(fn)
 }
 
-// sgLink is an inline text link in the accent.
 func sgLink(key, label string, onClick func()) ui.Element {
 	return ui.Box().Key(key).Style(style.Cursor(style.CursorPointer), style.NoShrink(true)).
 		Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(sgTextDesc), style.FontWeight(500), style.TextColor(curLook().Accent.Primary), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(sgTextDesc), style.FontWeight(600), style.TextColor(curLook().Accent.Primary), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
-// ---------- tab strip ----------
+// ---------- Quiet-M3E capsule segmented tab strip ----------
 
 type sgTab struct {
 	ID    string
 	Label string
-	Dot   bool   // a 6px green dot before the label (connected / active)
-	DotA  string // what the dot says to assistive tech ("Telegram 已连接")
-	A11y  string // the accessible label, when it must say more than Label
-	Tip   string // a tooltip
+	Dot   bool
+	DotA  string
+	A11y  string
+	Tip   string
 }
 
-// sgTabStrip is a segmented tab strip: a muted box sgTabsH tall, its tabs of
-// equal width (fill) or hugging their labels, the active one a card-white
-// tab with radius 6.
 func sgTabStrip(key string, tabs []sgTab, active string, fill bool, onPick func(id string)) ui.Element {
+	lk := curLook()
 	return ui.Row().Key(key).Role(ui.RoleTabList).Style(
 		style.Height(sgTabsH), style.Padding(sgTabsPad), style.Radius(sgTabsRadius), style.Gap(2),
-		style.Align(style.Center), style.Background(theme.SurfaceContainer),
+		style.Align(style.Center), style.Background(lk.Track),
 		style.When(fill, style.Width(style.Fill)), style.When(!fill, style.NoShrink(true)),
 	).Children(func() {
 		for _, t := range tabs {
 			t := t
 			on := t.ID == active
-			fg := theme.Ink2
+			fg, fw := theme.Ink2, style.Weight(500)
 			st := style.Of(
-				style.Height(sgTabsH-2*sgTabsPad), style.Padding(0, 10), style.Radius(sgTabRadius), style.Gap(6),
+				style.Height(sgTabsH-2*sgTabsPad), style.Padding(0, 13), style.Radius(sgTabRadius), style.Gap(6),
 				style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
 				style.When(fill, style.Grow(1), style.Basis(0), style.MinWidth(0)), style.When(!fill, style.NoShrink(true)),
 			)
 			if on {
-				fg = theme.Ink
-				st = style.Of(st, style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line))
+				fg, fw = lk.SelFg, style.Weight(600)
+				st = style.Of(st, style.Background(lk.SelBg))
 			} else {
-				st = style.Of(st, style.Hover(style.Background(theme.RowHover())))
+				st = style.Of(st, style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)))
 			}
 			a11y := t.Label
 			if t.A11y != "" {
@@ -410,7 +409,7 @@ func sgTabStrip(key string, tabs []sgTab, active string, fill bool, onPick func(
 				if t.Dot {
 					ui.Row().Key(key + "-" + t.ID + "-dot").Label(t.DotA).Style(style.NoShrink(true)).Children(func() { sgDot(theme.OkFg, 6) })
 				}
-				ui.Text(t.Label).Style(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
+				ui.Text(t.Label).Style(style.FontSize(lk.Type.Meta), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 			})
 			if t.Tip != "" {
 				tab.Tooltip(t.Tip)

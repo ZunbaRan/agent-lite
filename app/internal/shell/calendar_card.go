@@ -41,25 +41,17 @@ func (f *fragment) calendarView() {
 					f.visit("reminder:list")
 				})
 				ui.Box().Style(style.Grow(1))
-				adding := f.fields["add_ev"] == "1"
 				addLbl := s.tr("+ 日程", "+ Event")
-				if adding {
-					addLbl = s.tr("取消", "Cancel")
-				}
 				ui.Box().Key("cal-add-toggle").Style(
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(addLbl).Children(func() {
 					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
-					if adding {
-						f.fields["add_ev"] = ""
-					} else {
-						selDay := f.selectedCalDay(now)
-						f.fields["ev_date"] = selDay.Format("2006-01-02") + " 10:00"
-						s.setStr(f.inst+":cal-date", nil, f.fields["ev_date"])
-						f.fields["add_ev"] = "1"
-					}
+					selDay := f.selectedCalDay(now)
+					f.fields["ev_date"] = selDay.Format("2006-01-02") + " 10:00"
+					s.setStr(f.inst+":cal-date", nil, f.fields["ev_date"])
+					f.fields["add_ev"] = "1"
 					s.invalidate()
 				})
 			})
@@ -107,24 +99,16 @@ func (f *fragment) calendarGanttView() {
 					f.visit("reminder:list")
 				})
 				ui.Box().Style(style.Grow(1))
-				adding := f.fields["add_ev"] == "1"
 				addLbl := s.tr("+ 日程", "+ Event")
-				if adding {
-					addLbl = s.tr("取消", "Cancel")
-				}
 				ui.Box().Key("gantt-add-toggle").Style(
 					style.Padding(4, 10), style.Radius(999), style.Background(seed.Primary),
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Role(ui.RoleButton).Label(addLbl).Children(func() {
 					ui.Text(addLbl).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(seed.OnPrimary), style.SingleLine(true))
 				}).OnClick(func() {
-					if adding {
-						f.fields["add_ev"] = ""
-					} else {
-						f.fields["ev_date"] = now.Format("2006-01-02") + " 10:00"
-						s.setStr(f.inst+":cal-date", nil, f.fields["ev_date"])
-						f.fields["add_ev"] = "1"
-					}
+					f.fields["ev_date"] = now.Format("2006-01-02") + " 10:00"
+					s.setStr(f.inst+":cal-date", nil, f.fields["ev_date"])
+					f.fields["add_ev"] = "1"
 					s.invalidate()
 				})
 			})
@@ -459,19 +443,24 @@ func (f *fragment) calendarQuickAdd(seed theme.SeedPalette) {
 		s.invalidate()
 	}
 
-	ui.Column().Key("cal-add-form").Style(
-		style.Padding(10), style.Radius(14), style.Gap(6),
-		style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
+	// A dialog over the card: the calendar under it does not move.
+	closeAdd := func() {
+		f.fields["add_ev"] = ""
+		s.invalidate()
+	}
+	s.consoleModalDialog(f.inst+"-cal-add-form", s.tr("新日程", "New Event"), "", 380, closeAdd, func() {
 		s.bindInput(f.inst+":cal-title", &titleDraft, func(v string) { f.fields["ev_title"] = v }).
 			Placeholder(s.tr("日程名称，如 客户条款谈判 / 尽调里程碑…", "Event title…")).
-			OnSubmit(submit).Key("cal-in-title").Label(s.tr("日程名称", "Title")).Style(fieldStyle())
-		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			OnSubmit(submit).Key("cal-in-title").Label(s.tr("日程名称", "Title")).Style(style.Width(style.Fill), s.consoleInputStyle())
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
 			s.bindInput(f.inst+":cal-date", &dateDraft, func(v string) { f.fields["ev_date"] = v }).
-				Placeholder("2026-12-09 10:00").Key("cal-in-date").Label(s.tr("开始时间", "Start")).Style(fieldStyle(), style.Grow(1))
+				Placeholder("2026-12-09 10:00").Key("cal-in-date").Label(s.tr("开始时间", "Start")).Style(s.consoleInputStyle(), style.Grow(1), style.MinWidth(0))
 			s.bindInput(f.inst+":cal-dur", &durDraft, func(v string) { f.fields["ev_dur"] = v }).
-				Placeholder("1h / 3d").Key("cal-in-dur").Label(s.tr("时长", "Duration")).Style(fieldStyle(), style.Width(76))
-			btnEl(s.tr("保存", "Save"), btnPrimary, true).Key("cal-in-save").OnClick(submit)
+				Placeholder("1h / 3d").Key("cal-in-dur").Label(s.tr("时长", "Duration")).Style(s.consoleInputStyle(), style.Width(76))
+		})
+		modalFooter(func() {
+			s.consoleQuietBtn("cal-in-cancel", s.tr("取消", "Cancel"), closeAdd)
+			s.consolePrimaryBtn("cal-in-save", s.tr("保存", "Save"), submit)
 		})
 	})
 }

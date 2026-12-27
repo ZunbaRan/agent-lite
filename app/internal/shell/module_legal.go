@@ -1288,22 +1288,13 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
 			)
 			ui.Spacer()
-			dlOpen := st.dlFormCaseID == c.ID
-			btnLbl := s.tr("+ 添加期限", "+ Add Deadline")
-			if dlOpen {
-				btnLbl = s.tr("收起", "Close")
-			}
-			s.consoleTintedBtn("lp-dl-toggle-"+c.ID, btnLbl, func() {
-				if st.dlFormCaseID == c.ID {
-					st.dlFormCaseID = ""
-				} else {
-					st.dlFormCaseID = c.ID
-					if strings.TrimSpace(st.dlDraftDate) == "" {
-						s.setStr("legal:dl:date", &st.dlDraftDate, now.AddDate(0, 0, 7).Format("2006-01-02"))
-					}
-					if st.dlDraftKind == "" {
-						st.dlDraftKind = "开庭"
-					}
+			s.consoleTintedBtn("lp-dl-toggle-"+c.ID, s.tr("+ 添加期限", "+ Add Deadline"), func() {
+				st.dlFormCaseID = c.ID
+				if strings.TrimSpace(st.dlDraftDate) == "" {
+					s.setStr("legal:dl:date", &st.dlDraftDate, now.AddDate(0, 0, 7).Format("2006-01-02"))
+				}
+				if st.dlDraftKind == "" {
+					st.dlDraftKind = "开庭"
 				}
 				s.invalidate()
 			})
@@ -1330,8 +1321,12 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				s.viewsSetNotice(s.tr("已添加法定期限", "Deadline added"))
 				s.invalidate()
 			}
-			ui.Column().Key("lp-dl-form-"+c.ID).Style(style.Padding(6, 0), style.Gap(8)).Children(func() {
-				ui.Row().Style(style.Gap(8)).Children(func() {
+			closeDeadline := func() {
+				st.dlFormCaseID = ""
+				s.invalidate()
+			}
+			s.consoleModalDialog("lp-dl-form-"+c.ID, s.tr("添加开庭与法定期限", "Add a Hearing or Deadline"), c.Title, 480, closeDeadline, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 					s.bindInput("legal:dl:title", &st.dlDraftTitle, nil).
 						Placeholder(s.tr("期限名称（如：一审开庭 / 举证截止）", "Deadline title")).
 						OnSubmit(submitDeadline).Key("lp-dl-in-title").Style(style.Grow(2), s.consoleInputStyle())
@@ -1351,7 +1346,9 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 						st.dlDraftKind = legalDeadlineKinds[i]
 						s.invalidate()
 					})
-					ui.Spacer()
+				})
+				modalFooter(func() {
+					s.consoleQuietBtn("lp-dl-cancel-"+c.ID, s.tr("取消", "Cancel"), closeDeadline)
 					s.consolePrimaryBtn("lp-dl-save-"+c.ID, s.tr("保存期限", "Save Deadline"), submitDeadline)
 				})
 			})
@@ -1406,19 +1403,10 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
 			)
 			ui.Spacer()
-			evOpen := st.evFormCaseID == c.ID
-			btnLbl := s.tr("+ 添加证据", "+ Add Evidence")
-			if evOpen {
-				btnLbl = s.tr("收起", "Close")
-			}
-			s.consoleTintedBtn("lp-ev-toggle-"+c.ID, btnLbl, func() {
-				if st.evFormCaseID == c.ID {
-					st.evFormCaseID = ""
-				} else {
-					st.evFormCaseID = c.ID
-					if st.evDraftCat == "" {
-						st.evDraftCat = "合同"
-					}
+			s.consoleTintedBtn("lp-ev-toggle-"+c.ID, s.tr("+ 添加证据", "+ Add Evidence"), func() {
+				st.evFormCaseID = c.ID
+				if st.evDraftCat == "" {
+					st.evDraftCat = "合同"
 				}
 				s.invalidate()
 			})
@@ -1441,7 +1429,11 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 				s.viewsSetNotice(s.tr("已添加证据条目", "Evidence added"))
 				s.invalidate()
 			}
-			ui.Column().Key("lp-ev-form-"+c.ID).Style(style.Padding(6, 0), style.Gap(8)).Children(func() {
+			closeEvidence := func() {
+				st.evFormCaseID = ""
+				s.invalidate()
+			}
+			s.consoleModalDialog("lp-ev-form-"+c.ID, s.tr("添加证据条目", "Add an Evidence Item"), c.Title, 460, closeEvidence, func() {
 				s.bindInput("legal:ev:name", &st.evDraftName, nil).
 					Placeholder(s.tr("证据名称（如：《补充协议》原件、转账凭证）", "Evidence name")).
 					OnSubmit(submitEvidence).Key("lp-ev-in-name").Style(style.Width(style.Fill), s.consoleInputStyle())
@@ -1457,7 +1449,9 @@ func (s *Shell) renderLegalProjectPanel(p memory.ProjectMeta) {
 						st.evDraftCat = legalEvidenceCategories[i]
 						s.invalidate()
 					})
-					ui.Spacer()
+				})
+				modalFooter(func() {
+					s.consoleQuietBtn("lp-ev-cancel-"+c.ID, s.tr("取消", "Cancel"), closeEvidence)
 					s.consolePrimaryBtn("lp-ev-save-"+c.ID, s.tr("保存证据", "Save Evidence"), submitEvidence)
 				})
 			})
@@ -1559,96 +1553,94 @@ func (s *Shell) renderLegalHubPage() {
 		})
 		ui.Spacer()
 		s.consolePrimaryBtn("lh-new-case-btn", s.tr("+ 新建案件", "+ New Case"), func() {
-			st.newCaseOpen = !st.newCaseOpen
+			st.newCaseOpen = true
 			s.invalidate()
 		})
 	})
 
-	// Inline "+ 新建案件" Form
+	// "+ 新建案件" dialog: over the hub, the case cards do not move.
 	if st.newCaseOpen {
-		s.consoleCard("lh-new-case-form", func() {
-			ui.Row().Style(style.Align(style.Center)).Children(func() {
-				ui.Text(s.tr("快速立案 · 新建法律案件", "New Legal Case")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
-				ui.Spacer()
-				ui.Text(s.tr("自动同步创建「法律案件」项目空间", "Auto-links a Legal Case project space")).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
-			})
-			ui.Row().Style(style.Gap(10)).Children(func() {
-				s.bindInput("legal:new:title", &st.newCaseTitle, nil).
-					Placeholder(s.tr("案件名称（必填，如：XX 买卖合同纠纷案）", "Case title (required)")).
-					Key("lh-nc-title").Style(style.Grow(2), s.consoleInputStyle())
-				s.bindInput("legal:new:caseno", &st.newCaseNo, nil).
-					Placeholder(s.tr("案号（如：(2026)沪01民初...）", "Case No.")).
-					Key("lh-nc-caseno").Style(style.Grow(1), s.consoleInputStyle())
-			})
-			ui.Row().Style(style.Gap(10)).Children(func() {
-				s.bindInput("legal:new:client", &st.newCaseClient, nil).
-					Placeholder(s.tr("当事人 / 客户", "Client")).
-					Key("lh-nc-client").Style(style.Grow(1), s.consoleInputStyle())
-				s.bindInput("legal:new:court", &st.newCaseCourt, nil).
-					Placeholder(s.tr("管辖法院 / 仲裁委", "Court / Tribunal")).
-					Key("lh-nc-court").Style(style.Grow(1), s.consoleInputStyle())
-			})
-			s.bindInput("legal:new:summary", &st.newCaseSummary, nil).
-				Placeholder(s.tr("案情摘要、标的额或争议焦点（可选）", "Case summary (optional)")).
-				Key("lh-nc-summary").Style(style.Width(style.Fill), s.consoleInputStyle())
+		closeNewCase := func() {
+			st.newCaseOpen = false
+			s.invalidate()
+		}
+		s.consoleModalDialog("lh-new-case-form", s.tr("快速立案 · 新建法律案件", "New Legal Case"),
+			s.tr("自动同步创建「法律案件」项目空间", "Auto-links a Legal Case project space"), 520, closeNewCase, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					s.bindInput("legal:new:title", &st.newCaseTitle, nil).
+						Placeholder(s.tr("案件名称（必填，如：XX 买卖合同纠纷案）", "Case title (required)")).
+						Key("lh-nc-title").Style(style.Grow(2), s.consoleInputStyle())
+					s.bindInput("legal:new:caseno", &st.newCaseNo, nil).
+						Placeholder(s.tr("案号（如：(2026)沪01民初...）", "Case No.")).
+						Key("lh-nc-caseno").Style(style.Grow(1), s.consoleInputStyle())
+				})
+				ui.Row().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					s.bindInput("legal:new:client", &st.newCaseClient, nil).
+						Placeholder(s.tr("当事人 / 客户", "Client")).
+						Key("lh-nc-client").Style(style.Grow(1), s.consoleInputStyle())
+					s.bindInput("legal:new:court", &st.newCaseCourt, nil).
+						Placeholder(s.tr("管辖法院 / 仲裁委", "Court / Tribunal")).
+						Key("lh-nc-court").Style(style.Grow(1), s.consoleInputStyle())
+				})
+				s.bindInput("legal:new:summary", &st.newCaseSummary, nil).
+					Placeholder(s.tr("案情摘要、标的额或争议焦点（可选）", "Case summary (optional)")).
+					Key("lh-nc-summary").Style(style.Width(style.Fill), s.consoleInputStyle())
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-				ui.Text(s.tr("初始阶段：", "Initial stage:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-				for _, stage := range legalStages {
-					stage := stage
-					active := st.newCaseStage == stage
-					bg, fg := theme.Paper2, theme.Ink2
-					if active {
-						bg, fg = accent.Container, accent.OnContainer
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					ui.Text(s.tr("初始阶段：", "Initial stage:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+					for _, stage := range legalStages {
+						stage := stage
+						active := st.newCaseStage == stage
+						bg, fg := theme.Paper2, theme.Ink2
+						if active {
+							bg, fg = accent.Container, accent.OnContainer
+						}
+						ui.Box().Key("lh-ncs-"+stage).Style(
+							style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(stage).Children(func() {
+							ui.Text(stage).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+						}).OnClick(func() {
+							st.newCaseStage = stage
+							s.invalidate()
+						})
 					}
-					ui.Box().Key("lh-ncs-"+stage).Style(
-						style.Padding(4, 10), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(stage).Children(func() {
-						ui.Text(stage).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-					}).OnClick(func() {
-						st.newCaseStage = stage
+				})
+				modalFooter(func() {
+					s.consoleQuietBtn("lh-nc-cancel", s.tr("取消", "Cancel"), closeNewCase)
+					s.consolePrimaryBtn("lh-nc-submit", s.tr("创建案件", "Create Case"), func() {
+						title := strings.TrimSpace(s.strSig("legal:new:title", &st.newCaseTitle).Peek())
+						caseNo := strings.TrimSpace(s.strSig("legal:new:caseno", &st.newCaseNo).Peek())
+						client := strings.TrimSpace(s.strSig("legal:new:client", &st.newCaseClient).Peek())
+						court := strings.TrimSpace(s.strSig("legal:new:court", &st.newCaseCourt).Peek())
+						summary := strings.TrimSpace(s.strSig("legal:new:summary", &st.newCaseSummary).Peek())
+						if title == "" {
+							s.viewsSetNotice(s.tr("请输入案件名称", "Please enter a case title"))
+							return
+						}
+						_, err := s.handleLegalAction(context.Background(), "upsert_case", map[string]any{
+							"title":   title,
+							"case_no": caseNo,
+							"client":  client,
+							"court":   court,
+							"stage":   st.newCaseStage,
+							"summary": summary,
+						})
+						if err != nil {
+							s.viewsSetNotice(err.Error())
+							return
+						}
+						s.setStr("legal:new:title", &st.newCaseTitle, "")
+						s.setStr("legal:new:caseno", &st.newCaseNo, "")
+						s.setStr("legal:new:client", &st.newCaseClient, "")
+						s.setStr("legal:new:court", &st.newCaseCourt, "")
+						s.setStr("legal:new:summary", &st.newCaseSummary, "")
+						st.newCaseStage = "立案"
+						st.newCaseOpen = false
+						s.viewsSetNotice(s.tr("已创建法律案件并关联项目空间", "Legal case & linked project created"))
 						s.invalidate()
 					})
-				}
-				ui.Spacer()
-				s.consoleQuietBtn("lh-nc-cancel", s.tr("取消", "Cancel"), func() {
-					st.newCaseOpen = false
-					s.invalidate()
-				})
-				s.consolePrimaryBtn("lh-nc-submit", s.tr("创建案件", "Create Case"), func() {
-					title := strings.TrimSpace(s.strSig("legal:new:title", &st.newCaseTitle).Peek())
-					caseNo := strings.TrimSpace(s.strSig("legal:new:caseno", &st.newCaseNo).Peek())
-					client := strings.TrimSpace(s.strSig("legal:new:client", &st.newCaseClient).Peek())
-					court := strings.TrimSpace(s.strSig("legal:new:court", &st.newCaseCourt).Peek())
-					summary := strings.TrimSpace(s.strSig("legal:new:summary", &st.newCaseSummary).Peek())
-					if title == "" {
-						s.viewsSetNotice(s.tr("请输入案件名称", "Please enter a case title"))
-						return
-					}
-					_, err := s.handleLegalAction(context.Background(), "upsert_case", map[string]any{
-						"title":   title,
-						"case_no": caseNo,
-						"client":  client,
-						"court":   court,
-						"stage":   st.newCaseStage,
-						"summary": summary,
-					})
-					if err != nil {
-						s.viewsSetNotice(err.Error())
-						return
-					}
-					s.setStr("legal:new:title", &st.newCaseTitle, "")
-					s.setStr("legal:new:caseno", &st.newCaseNo, "")
-					s.setStr("legal:new:client", &st.newCaseClient, "")
-					s.setStr("legal:new:court", &st.newCaseCourt, "")
-					s.setStr("legal:new:summary", &st.newCaseSummary, "")
-					st.newCaseStage = "立案"
-					st.newCaseOpen = false
-					s.viewsSetNotice(s.tr("已创建法律案件并关联项目空间", "Legal case & linked project created"))
-					s.invalidate()
 				})
 			})
-		})
 	}
 
 	// 3. Upcoming Court Hearings & Statutory Deadlines Across All Cases

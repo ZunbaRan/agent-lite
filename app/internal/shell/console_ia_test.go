@@ -192,6 +192,13 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 	if !strings.Contains(strings.Join(ct.Texts(), " | "), "暴露策略") {
 		t.Fatalf("expected Add MCP form with exposure picker to stay visible (no teleport)")
 	}
+	// The form is a dialog over the page: it closes before the list under it
+	// takes a click.
+	ct.Key(0, ui.KeyEscape)
+	settle(ct)
+	if iaExt(e.s).mcpAddOpen {
+		t.Fatalf("Escape did not close the Add MCP dialog")
+	}
 	if err := ct.Click("postgres-ro Direct · 直连"); err != nil {
 		t.Fatalf("switch postgres-ro exposure to Direct: %v", err)
 	}

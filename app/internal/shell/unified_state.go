@@ -950,31 +950,67 @@ func (s *Shell) renderPanelModelPopover() {
 				s.invalidate()
 			})
 		})
-		ui.Row().Style(style.Gap(6)).Children(func() {
-			for _, m := range Models {
-				m := m
-				act := curModel == m
-				bg, fg, fw := theme.SurfaceLow, theme.Ink, style.Weight(500)
-				if act {
-					bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-				}
-				ui.Row().Key("p-mpop-m-"+m).Style(
-					style.Grow(1), style.Padding(6, 10), style.Radius(10), style.Gap(5), style.Align(style.Center),
-					style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-				).Role(ui.RoleButton).Label(m).Children(func() {
-					ui.Text(m).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+		if len(Models) <= 2 {
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				for _, m := range Models {
+					m := m
+					act := curModel == m
+					bg, fg, fw := theme.SurfaceLow, theme.Ink, style.Weight(500)
 					if act {
-						ui.Icon(lucide.Check()).Style(style.FontSize(12), style.TextColor(fg))
+						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
 					}
-				}).OnClick(func() {
-					_ = s.ApplyModelThinking(m, curThink)
+					ui.Row().Key("p-mpop-m-"+m).Style(
+						style.Grow(1), style.Padding(6, 10), style.Radius(10), style.Gap(5), style.Align(style.Center),
+						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(m).Children(func() {
+						ui.Text(m).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.Grow(1), style.SingleLine(true))
+						if act {
+							ui.Icon(lucide.Check()).Style(style.FontSize(12), style.TextColor(fg))
+						}
+					}).OnClick(func() {
+						_ = s.ApplyModelThinking(m, wbClampThinkingForModel(m, curThink))
+					})
+				}
+			})
+		} else {
+			groups := s.groupedCatalogModels(Models)
+			ui.ScrollView().Key("p-mdl-pop-scroll").Style(style.Width(style.Fill), style.MaxHeight(210)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+					for _, grp := range groups {
+						grp := grp
+						if len(groups) > 1 {
+							ui.Text(grp.title).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 2, 0, 2))
+						}
+						ui.Row().Style(style.Gap(5), style.Wrap(true)).Children(func() {
+							for _, m := range grp.models {
+								m := m
+								act := curModel == m
+								bg, fg, fw := theme.SurfaceLow, theme.Ink, style.Weight(500)
+								if act {
+									bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
+								}
+								_, disp := catalogModelDisplayMeta(m)
+								ui.Row().Key("p-mpop-m-"+m).Style(
+									style.Padding(5, 9), style.Radius(9), style.Gap(4), style.Align(style.Center),
+									style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(m).Tooltip(m).Children(func() {
+									ui.Text(disp).Style(style.FontSize(11), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+									if act {
+										ui.Icon(lucide.Check()).Style(style.FontSize(11), style.TextColor(fg))
+									}
+								}).OnClick(func() {
+									_ = s.ApplyModelThinking(m, wbClampThinkingForModel(m, curThink))
+								})
+							}
+						})
+					}
 				})
-			}
-		})
-		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			})
+		}
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
 			ui.Text(s.tr("思考深度", "Thinking")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 			ui.Spacer()
-			ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer)).Children(func() {
+			ui.Row().Style(style.Padding(2), style.Gap(2), style.Radius(999), style.Background(theme.SurfaceContainer), style.Wrap(true)).Children(func() {
 				for _, lv := range levels {
 					lv := lv
 					act := curThink == lv

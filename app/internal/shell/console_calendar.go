@@ -326,7 +326,7 @@ func (s *Shell) consoleCalendarView() {
 					if act {
 						bg, fg, fw = theme.Surface, theme.Ink, style.Weight(650)
 					}
-					ui.Row().Key("cal-top-" + id).Style(
+					ui.Row().Key("cal-top-"+id).Style(
 						style.Height(28), style.Padding(0, 11), style.Radius(7.5), style.Gap(5), style.Align(style.Center),
 						style.Background(bg), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -369,17 +369,7 @@ func (s *Shell) consoleCalendarView() {
 					})
 				}
 			default:
-				newLbl := s.tr("+ 新建日程", "+ New Event")
-				if ve.calAddOpen && cu.inspectorMode == "new" {
-					newLbl = s.tr("收起新建", "Close Form")
-				}
-				s.consolePrimaryBtn("cal-new-btn", newLbl, func() {
-					if ve.calAddOpen && cu.inspectorMode == "new" {
-						ve.calAddOpen = false
-						cu.inspectorMode = ""
-						s.invalidate()
-						return
-					}
+				s.consolePrimaryBtn("cal-new-btn", s.tr("+ 新建日程", "+ New Event"), func() {
 					s.openNewCalendarEventInspector(ve, cu, selDate, max(9, now.Add(time.Hour).Hour()), false)
 				})
 			}
@@ -433,11 +423,6 @@ func (s *Shell) consoleCalendarView() {
 				ui.Column().Key("cal-center-stage").Style(
 					style.Grow(1), style.MinWidth(0), style.Gap(12),
 				).Children(func() {
-					// Inline create/edit form card when creating new event (guarantees full width & test compatibility)
-					if ve.calAddOpen || cu.inspectorMode == "new" {
-						s.renderConsoleCalendarEventFormCard(ve, cu, now, false)
-					}
-
 					switch ve.calViewMode {
 					case "week":
 						ws := mondayOfLocalWeek(selDate)
@@ -457,8 +442,12 @@ func (s *Shell) consoleCalendarView() {
 					}
 				})
 
-				// Right Slide-In Event Detail / Edit Inspector
-				if cu.selectedEventID != "" && (cu.inspectorMode == "view" || cu.inspectorMode == "edit") {
+				// Right Inspector (左右开): a new event's form opens beside the
+				// calendar, where an event's details and its edit form open. The
+				// stage is never pushed down.
+				if ve.calAddOpen || cu.inspectorMode == "new" {
+					s.renderConsoleCalendarNewInspector(ve, cu, now)
+				} else if cu.selectedEventID != "" && (cu.inspectorMode == "view" || cu.inspectorMode == "edit") {
 					var selEv *apps.CalendarEvent
 					for i := range allEvents {
 						if allEvents[i].ID == cu.selectedEventID {
@@ -675,7 +664,7 @@ func (s *Shell) renderConsoleCalendarSidebar(
 							fw = style.Weight(700)
 						}
 
-						ui.Column().Key("cal-mini-d-" + dk).Style(
+						ui.Column().Key("cal-mini-d-"+dk).Style(
 							style.Grow(1), style.Height(28), style.Radius(14),
 							style.Align(style.Center), style.Justify(style.Center),
 							style.Background(bg), style.BorderWidth(borderW), style.BorderColor(borderC),
@@ -748,7 +737,7 @@ func (s *Shell) renderConsoleCalendarSidebar(
 				catID := catID
 				lbl, pal := s.calendarCategoryMeta(catID)
 				on := cu.catEnabled[catID] != false
-				ui.Row().Key("cal-catf-" + catID).Style(
+				ui.Row().Key("cal-catf-"+catID).Style(
 					style.Height(27), style.Padding(0, 6), style.Radius(7), style.Gap(8), style.Align(style.Center),
 					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -801,11 +790,11 @@ func (s *Shell) renderConsoleCalendarSidebar(
 				for _, td := range openTodos[:min(4, len(openTodos))] {
 					td := td
 					overdue := td.Overdue(now)
-					ui.Row().Key("cal-stodo-" + td.ID).Style(
+					ui.Row().Key("cal-stodo-"+td.ID).Style(
 						style.Padding(6, 8), style.Radius(8), style.Gap(7), style.Align(style.Center),
 						style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Line),
 					).Children(func() {
-						ui.Box().Key("cal-stodo-ck-" + td.ID).Style(
+						ui.Box().Key("cal-stodo-ck-"+td.ID).Style(
 							style.Width(16), style.Height(16), style.Radius(8),
 							style.BorderWidth(1.5), style.BorderColor(theme.Ink3),
 							style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -938,7 +927,7 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 				dk := d.Format("2006-01-02")
 				isT := dk == todayKey
 				isSel := dk == ve.calSelectedDay
-				ui.Row().Key("tg-hd-" + dk).Style(
+				ui.Row().Key("tg-hd-"+dk).Style(
 					style.Grow(1), style.MinWidth(0), style.Padding(8, 4),
 					style.Align(style.Center), style.Justify(style.Center), style.Gap(6),
 					style.BorderWidth(0, 0, 0, 1), style.BorderColor(theme.Line),
@@ -982,7 +971,7 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 			for _, d := range days {
 				d := d
 				dk := d.Format("2006-01-02")
-				ui.Column().Key("tg-ad-" + dk).Style(
+				ui.Column().Key("tg-ad-"+dk).Style(
 					style.Grow(1), style.MinWidth(0), style.Padding(3, 4), style.Gap(2),
 					style.BorderWidth(0, 0, 0, 1), style.BorderColor(theme.Line),
 					style.Cursor(style.CursorPointer),
@@ -991,7 +980,7 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 						ev := ev
 						if ev.AllDay && ev.StartAt.Format("2006-01-02") == dk {
 							_, pal := s.calendarCategoryMeta(ev.Category)
-							ui.Box().Key("tg-adev-" + ev.ID).Style(
+							ui.Box().Key("tg-adev-"+ev.ID).Style(
 								style.Width(style.Fill), style.Padding(2, 6), style.Radius(5),
 								style.Background(pal.Container), style.BorderWidth(0, 0, 0, 3), style.BorderColor(pal.Primary),
 								style.Cursor(style.CursorPointer),
@@ -1011,12 +1000,12 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 								if td.Done {
 									mark = "☑ "
 								}
-								ui.Box().Key("tg-adtd-" + td.ID).Style(
+								ui.Box().Key("tg-adtd-"+td.ID).Style(
 									style.Width(style.Fill), style.Padding(2, 6), style.Radius(5),
 									style.Background(tdPal.Container.Alpha(0.75)),
 									style.Cursor(style.CursorPointer),
 								).Role(ui.RoleButton).Label(td.Title).Children(func() {
-									ui.Text(mark + td.Title).Style(style.FontSize(10.5), style.FontWeight(550), style.TextColor(tdPal.OnContainer), style.SingleLine(true))
+									ui.Text(mark+td.Title).Style(style.FontSize(10.5), style.FontWeight(550), style.TextColor(tdPal.OnContainer), style.SingleLine(true))
 								}).OnClick(func() {
 									if s.data != nil && s.data.Todos != nil {
 										_, _, _ = s.data.Todos.SetDone([]string{td.ID}, !td.Done)
@@ -1088,7 +1077,7 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 					}
 					laidOut := layoutCalendarDayBlocks(dayTimed)
 
-					ui.Box().Key("tg-col-" + dk).Style(
+					ui.Box().Key("tg-col-"+dk).Style(
 						style.Grow(1), style.MinWidth(0), style.Height(24*hourH),
 						style.Background(colBg),
 						style.BorderWidth(0, 0, 0, 1), style.BorderColor(theme.Line),
@@ -1133,7 +1122,7 @@ func (s *Shell) renderConsoleCalendarTimeGrid(
 								cardSt = style.Of(cardSt, style.Shadow(theme.PopShadow))
 							}
 
-							ui.Row().Key("tg-ev-row-" + ev.ID).Style(
+							ui.Row().Key("tg-ev-row-"+ev.ID).Style(
 								style.Position(style.Absolute),
 								style.Top(topPx), style.Height(hPx),
 								style.Left(2), style.Right(2), style.Gap(2),
@@ -1261,7 +1250,7 @@ func (s *Shell) renderConsoleCalendarMonthStage(
 						numFg = theme.Ink3.Alpha(0.55)
 					}
 
-					ui.Column().Key("cal-cell-" + dk).Style(
+					ui.Column().Key("cal-cell-"+dk).Style(
 						style.Grow(1), style.MinWidth(0), style.Height(94),
 						style.Padding(6, 7), style.Radius(11), style.Gap(3),
 						style.Background(cellBg), style.BorderWidth(1), style.BorderColor(cellBorder),
@@ -1296,7 +1285,7 @@ func (s *Shell) renderConsoleCalendarMonthStage(
 							if !ev.AllDay {
 								chipTxt = ev.StartAt.Format("15:04") + " " + ev.Title
 							}
-							ui.Box().Key("mchip-" + ev.ID).Style(
+							ui.Box().Key("mchip-"+ev.ID).Style(
 								style.Width(style.Fill), style.Padding(2, 5), style.Radius(5),
 								style.Background(pal.Container), style.BorderWidth(0, 0, 0, 2.5), style.BorderColor(pal.Primary),
 							).Children(func() {
@@ -1379,7 +1368,7 @@ func (s *Shell) renderLanOfficeAgendaEventRow(ve *viewsExtState, cu *consoleCalU
 		borderC = pal.Primary
 	}
 
-	ui.Row().Key("cev-" + ev.ID).Style(
+	ui.Row().Key("cev-"+ev.ID).Style(
 		style.Width(style.Fill), style.Padding(10, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(borderC),
 		style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
@@ -1391,7 +1380,7 @@ func (s *Shell) renderLanOfficeAgendaEventRow(ve *viewsExtState, cu *consoleCalU
 			ckBg = theme.OkFg
 			ckBorder = theme.OkFg
 		}
-		ui.Box().Key("cev-ck-" + ev.ID).Style(
+		ui.Box().Key("cev-ck-"+ev.ID).Style(
 			style.Width(18), style.Height(18), style.Radius(9),
 			style.Background(ckBg), style.BorderWidth(1.5), style.BorderColor(ckBorder),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1470,7 +1459,7 @@ func (s *Shell) renderLanOfficeAgendaEventRow(ve *viewsExtState, cu *consoleCalU
 
 func (s *Shell) renderLanOfficeAgendaTodoRow(td apps.Todo, now time.Time) {
 	_, pal := s.calendarCategoryMeta("todo")
-	ui.Row().Key("ctd-" + td.ID).Style(
+	ui.Row().Key("ctd-"+td.ID).Style(
 		style.Width(style.Fill), style.Padding(9, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
 	).Children(func() {
@@ -1478,7 +1467,7 @@ func (s *Shell) renderLanOfficeAgendaTodoRow(td apps.Todo, now time.Time) {
 		if td.Done {
 			ckBg = theme.OkFg
 		}
-		ui.Box().Key("ctd-ck-" + td.ID).Style(
+		ui.Box().Key("ctd-ck-"+td.ID).Style(
 			style.Width(18), style.Height(18), style.Radius(9),
 			style.Background(ckBg), style.BorderWidth(1.5), style.BorderColor(pal.Primary),
 			style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1581,7 +1570,7 @@ func (s *Shell) renderConsoleCalendarGroupedAgenda(
 			if idx > 0 {
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 			}
-			ui.Row().Key("cal-ag-grp-" + k).Style(
+			ui.Row().Key("cal-ag-grp-"+k).Style(
 				style.Width(style.Fill), style.Padding(8, 0), style.Gap(14), style.Align(style.Start),
 			).Children(func() {
 				numCol := theme.Ink
@@ -1770,8 +1759,8 @@ func (s *Shell) renderConsoleCalendarEventFormCard(ve *viewsExtState, cu *consol
 				if act {
 					bg, fg, borderC = pal.Container, pal.OnContainer, pal.Primary
 				}
-				ui.Row().Key("cal-cat-" + catID).Style(
-					style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5), style.Align(style.Center),
+				ui.Row().Key("cal-cat-"+catID).Style(
+					style.Height(26), style.Padding(0, 10), style.Radius(mgBtnRadius), style.Gap(5), style.Align(style.Center),
 					style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
 					style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -1801,7 +1790,7 @@ func (s *Shell) renderConsoleCalendarEventFormCard(ve *viewsExtState, cu *consol
 					}
 					lbl := s.calendarRemindChipLabel(mins)
 					ui.Row().Key(fmt.Sprintf("cal-rem-%d", mins)).Style(
-						style.Height(26), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+						style.Height(26), style.Padding(0, 10), style.Radius(mgBtnRadius), style.Align(style.Center),
 						style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
 						style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(lbl).Children(func() {
@@ -1853,6 +1842,35 @@ func (s *Shell) renderConsoleCalendarEventFormCard(ve *viewsExtState, cu *consol
 		return
 	}
 	s.consoleCard("c-cal-form", bodyFn)
+}
+
+// renderConsoleCalendarNewInspector is the "+ 新建日程" form: the right-hand
+// inspector column in the Console, a dialog over a floating card (which has
+// no room for a column).
+func (s *Shell) renderConsoleCalendarNewInspector(ve *viewsExtState, cu *consoleCalUIState, now time.Time) {
+	closeNew := func() {
+		ve.calAddOpen = false
+		cu.inspectorMode = ""
+		s.invalidate()
+	}
+	if s.currentSurfaceHost() == HostFloatingCard {
+		s.consoleModalDialog("cal-new-dialog", s.tr("新日程", "New Event"), "", 460, closeNew, func() {
+			s.renderConsoleCalendarEventFormCard(ve, cu, now, true)
+		})
+		return
+	}
+	ui.Column().Key("cal-right-inspector").Style(
+		style.Width(316), style.NoShrink(true), style.Padding(14, 16), style.Radius(14), style.Gap(12),
+		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+	).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Box().Style(style.Width(9), style.Height(9), style.Radius(3), style.Background(s.consoleAccent().Primary))
+			ui.Text(s.tr("新日程", "New Event")).Style(style.FontSize(12), style.FontWeight(650), style.TextColor(theme.Ink2), style.Grow(1))
+			s.consoleGhostBtn("cal-new-close", "×", closeNew).Label(s.tr("关闭新建日程", "Close new event"))
+		})
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		s.renderConsoleCalendarEventFormCard(ve, cu, now, true)
+	})
 }
 
 func (s *Shell) renderConsoleCalendarInspector(
@@ -1969,7 +1987,7 @@ func (s *Shell) renderConsoleCalendarInspector(
 					if other.ID == ev.ID {
 						other = cf.EventA
 					}
-					ui.Column().Key("insp-cf-" + other.ID).Style(
+					ui.Column().Key("insp-cf-"+other.ID).Style(
 						style.Padding(4, 6), style.Radius(6), style.Cursor(style.CursorPointer),
 					).Role(ui.RoleButton).Label(other.Title).Children(func() {
 						ui.Text(other.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
@@ -2146,7 +2164,7 @@ func (s *Shell) renderConsoleCalendarTasksTab(cu *consoleCalUIState, allTodos []
 				if act {
 					bg, fg = accent.Container, accent.OnContainer
 				}
-				ui.Row().Key("cal-qt-pr-" + pr.id).Style(
+				ui.Row().Key("cal-qt-pr-"+pr.id).Style(
 					style.Height(28), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
 					style.Background(bg), style.BorderWidth(1), style.BorderColor(theme.Line),
 					style.Cursor(style.CursorPointer),
@@ -2476,28 +2494,29 @@ func (s *Shell) renderConsoleCalendarMeetingsTab(cu *consoleCalUIState, meetings
 		}
 	})
 
-	// Optional Audio File Path Input Bar
+	// Audio file path: a compact dialog over the page, the meetings do not move.
 	if cu.audioPathOpen {
-		s.consoleCard("cal-mtg-audio-path-card", func() {
-			ui.Text(s.tr("导入本地会议录音文件（.wav / .mp3 / .m4a / .webm / .ogg / .flac）", "Import Audio Recording File")).
-				Style(style.FontSize(13.5), style.FontWeight(650), style.TextColor(theme.Ink))
-			submitPath := func() {
-				p := strings.TrimSpace(s.strSig("console:mtg:path", &cu.audioPathDraft).Peek())
-				if p != "" {
-					s.importMeetingAudioPath(cu, p)
+		closeAudioPath := func() {
+			cu.audioPathOpen = false
+			s.invalidate()
+		}
+		s.consoleModalDialog("cal-mtg-audio-path-card", s.tr("导入本地会议录音文件", "Import Audio Recording File"),
+			s.tr("支持 .wav / .mp3 / .m4a / .webm / .ogg / .flac", "Supports .wav / .mp3 / .m4a / .webm / .ogg / .flac"),
+			460, closeAudioPath, func() {
+				submitPath := func() {
+					p := strings.TrimSpace(s.strSig("console:mtg:path", &cu.audioPathDraft).Peek())
+					if p != "" {
+						s.importMeetingAudioPath(cu, p)
+					}
 				}
-			}
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				s.bindInput("console:mtg:path", &cu.audioPathDraft, nil).
 					Placeholder("/path/to/meeting.m4a").
-					OnSubmit(submitPath).Key("cal-mtg-path-in").Style(style.Grow(1), s.consoleInputStyle())
-				s.consoleQuietBtn("cal-mtg-path-cancel", s.tr("取消", "Cancel"), func() {
-					cu.audioPathOpen = false
-					s.invalidate()
+					OnSubmit(submitPath).Key("cal-mtg-path-in").Style(style.Width(style.Fill), s.consoleInputStyle())
+				modalFooter(func() {
+					s.consoleQuietBtn("cal-mtg-path-cancel", s.tr("取消", "Cancel"), closeAudioPath)
+					s.consolePrimaryBtn("cal-mtg-path-go", s.tr("开始云端转写并生成纪要", "Transcribe & Summarize"), submitPath)
 				})
-				s.consolePrimaryBtn("cal-mtg-path-go", s.tr("开始云端转写并生成纪要", "Transcribe & Summarize"), submitPath)
 			})
-		})
 	}
 
 	pickOrOpenAudio := func() {
@@ -2518,7 +2537,7 @@ func (s *Shell) renderConsoleCalendarMeetingsTab(cu *consoleCalUIState, meetings
 			}()
 			return
 		}
-		cu.audioPathOpen = !cu.audioPathOpen
+		cu.audioPathOpen = true
 		s.invalidate()
 	}
 
@@ -2568,7 +2587,7 @@ func (s *Shell) renderConsoleCalendarMeetingsTab(cu *consoleCalUIState, meetings
 					if act {
 						bg, borderC = accent.Container.Alpha(0.45), accent.Primary
 					}
-					ui.Column().Key("cal-mtg-card-" + m.ID).Style(
+					ui.Column().Key("cal-mtg-card-"+m.ID).Style(
 						style.Width(style.Fill), style.Padding(9, 11), style.Radius(11), style.Gap(4),
 						style.Background(bg), style.BorderWidth(1), style.BorderColor(borderC),
 						style.Cursor(style.CursorPointer),
@@ -2641,7 +2660,7 @@ func (s *Shell) renderSelectedMeetingDetailPane(cu *consoleCalUIState, mtg apps.
 	armed := cu.armedMtgDelID == mtg.ID
 	isLiveThis := cu.isRecording() && cu.recMeetingID == mtg.ID
 
-	ui.Column().Key("cal-mtg-detail-" + mtg.ID).Style(
+	ui.Column().Key("cal-mtg-detail-"+mtg.ID).Style(
 		style.Grow(1), style.MinWidth(0), style.Gap(12),
 	).Children(func() {
 		// Top Meeting Header Card
@@ -2701,7 +2720,7 @@ func (s *Shell) renderSelectedMeetingDetailPane(cu *consoleCalUIState, mtg apps.
 			})
 
 			if mtg.ASRError != "" {
-				ui.Text("⚠ " + mtg.ASRError).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
+				ui.Text("⚠ "+mtg.ASRError).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 			}
 		})
 
@@ -2848,7 +2867,7 @@ func (s *Shell) renderSelectedMeetingDetailPane(cu *consoleCalUIState, mtg apps.
 						Style(style.FontSize(12), style.LineHeight(1.55), style.TextColor(theme.Ink3))
 				} else {
 					for _, turn := range mtg.QA {
-						ui.Column().Key("cal-mqa-" + turn.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+						ui.Column().Key("cal-mqa-"+turn.ID).Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 							ui.Box().Style(
 								style.Padding(7, 11), style.Radius(11),
 								style.Background(accent.Primary),

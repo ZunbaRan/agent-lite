@@ -166,13 +166,9 @@ func maskAPIKey(raw string) string {
 	return k[:3] + "…" + k[len(k)-4:]
 }
 
-// settingTitleStyle is a setting row's title: the Board's 14px semibold, or
-// inside Settings the Alma row title (12.5px / 500).
+// settingTitleStyle is a setting row's title in Quiet-M3E typography.
 func settingTitleStyle() style.Attr {
-	if inSettingsKit() {
-		return style.Of(style.FontSize(sgTextTitle), style.FontWeight(500), style.TextColor(theme.Ink))
-	}
-	return style.Of(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+	return style.Of(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 }
 
 // ==================== SHARED SETTING CARD CHROME ====================
@@ -255,43 +251,89 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				ui.Text(s.tr("全局默认模型会同步应用于轻卡概览、主对话与新会话；思考深度按模型能力自动对齐。", "Default model syncs across Overview, Chat, and new sessions; thinking levels align to the selected model.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			}
 
-			renderModelPills := func() {
-				opts := make([]string, len(Models))
-				activeIdx := 0
-				for i, m := range Models {
-					short := m
-					if host == HostFloatingCard {
-						if strings.Contains(m, "pro") {
-							short = "Pro"
-						} else if strings.Contains(m, "flash") {
-							short = "Flash"
+			if len(Models) <= 3 {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(s.tr("默认模型", "Default Model")).Style(settingTitleStyle())
+						ui.Text(curModel).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					})
+					opts := make([]string, len(Models))
+					activeIdx := 0
+					for i, m := range Models {
+						short := m
+						if host == HostFloatingCard {
+							if strings.Contains(m, "pro") {
+								short = "Pro"
+							} else if strings.Contains(m, "flash") {
+								short = "Flash"
+							}
+						}
+						opts[i] = short
+						if curModel == m {
+							activeIdx = i
 						}
 					}
-					opts[i] = short
-					if curModel == m {
-						activeIdx = i
+					s.consoleSegmentedLabeled("set-mdl-seg", opts, Models, activeIdx, func(i int) {
+						m := Models[i]
+						nextThink := wbClampThinkingForModel(m, curThink)
+						s.applyDefaultModelThinking(m, nextThink)
+						s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, nextThink))
+					})
+				})
+			} else {
+				accent := s.consoleAccent()
+				ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 0)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text(s.tr("默认模型", "Default Model")).Style(settingTitleStyle(), style.Grow(1))
+						ui.Text(curModel).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+					})
+					for _, grp := range s.groupedCatalogModels(Models) {
+						grp := grp
+						ui.Column().Key("set-mdl-grp-"+grp.providerID).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+							ui.Text(grp.title).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
+							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+								for _, m := range grp.models {
+									m := m
+									act := curModel == m
+									bg, fg, bc, fw := theme.SurfaceLowest, theme.Ink2, theme.Line, style.Weight(500)
+									if act {
+										bg, fg, bc, fw = accent.Container, accent.OnContainer, accent.Primary.Alpha(0.45), style.Weight(600)
+									}
+									_, disp := catalogModelDisplayMeta(m)
+									pillLbl := disp
+									if host != HostFloatingCard && strings.Contains(m, "/") {
+										shortID := m[strings.IndexByte(m, '/')+1:]
+										if !strings.EqualFold(disp, shortID) {
+											pillLbl = disp + " · " + shortID
+										}
+									}
+									rad := float32(999)
+									if inSettingsKit() {
+										rad = mgBtnRadius
+									}
+									ui.Row().Key("set-mdl-chip-"+m).Style(
+										style.Height(26), style.Padding(0, 10), style.Radius(rad), style.Align(style.Center),
+										style.Background(bg), style.BorderWidth(1), style.BorderColor(bc),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(m).Tooltip(m).Children(func() {
+										ui.Text(pillLbl).Style(style.FontSize(11.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+									}).OnClick(func() {
+										nextThink := wbClampThinkingForModel(m, curThink)
+										s.applyDefaultModelThinking(m, nextThink)
+										s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, nextThink))
+									})
+								}
+							})
+						})
 					}
-				}
-				s.consoleSegmentedLabeled("set-mdl-seg", opts, Models, activeIdx, func(i int) {
-					m := Models[i]
-					s.applyDefaultModelThinking(m, curThink)
-					s.consoleToast(s.tr("已切换默认模型：", "Model switched: ") + s.modelCapsuleLabel(m, curThink))
 				})
 			}
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("默认模型", "Default Model")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
-					ui.Text(curModel).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
-				})
-				renderModelPills()
-			})
-
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(4, 0)).Children(func() {
 				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-					ui.Text(s.tr("思考深度", "Thinking Depth")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink))
+					ui.Text(s.tr("思考深度", "Thinking Depth")).Style(settingTitleStyle())
 					if host == HostBoard {
 						ui.Text(s.tr("当前配置：", "Active: ")+s.modelCapsuleLabel(curModel, curThink)).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 					}
@@ -406,8 +448,8 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 				ui.Text(s.tr("自定义桌面客户端主题皮肤与默认打开形态。", "Choose theme skin and default launch mode.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 			}
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
-				ui.Text(s.tr("外观主题", "Theme")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(4, 0)).Children(func() {
+				ui.Text(s.tr("外观主题", "Theme")).Style(settingTitleStyle(), style.Grow(1), style.SingleLine(true))
 				skinIDs := []string{theme.SkinPaper, theme.SkinSoftDark, theme.SkinDark, theme.SkinGlass}
 				skinLabels := []string{s.tr("纸面", "Paper"), s.tr("柔暗", "Soft"), s.tr("深墨", "Dark"), s.tr("磨砂", "Glass")}
 				skinIdx := 0
@@ -424,8 +466,8 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(curLook().Divider))
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(2, 0)).Children(func() {
-				ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Padding(4, 0)).Children(func() {
+				ui.Text(s.tr("默认呼出形态", "Default Mode")).Style(settingTitleStyle(), style.Grow(1), style.SingleLine(true))
 				modeIDs := []string{ModeLite, ModePanel, ModeConsole}
 				modeLabels := []string{s.tr("轻浮窗", "Lite"), s.tr("对话卡", "Chat"), s.tr("看板", "Board")}
 				modeIdx := 0
@@ -991,19 +1033,12 @@ func settingsGridCardStyle(lk theme.Look, highlighted bool) style.Attr {
 	)
 }
 
-// settingsGridCardRadius is a grid card's corners: the Alma card radius
-// inside Settings, the Look's outer radius elsewhere.
+// settingsGridCardRadius returns the Look's outer tile radius.
 func settingsGridCardRadius(lk theme.Look) float32 {
-	if inSettingsKit() {
-		return sgRadius
-	}
 	return lk.ROuter
 }
 
 func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgOutline, true, onClick)
-	}
 	lk := curLook()
 	bdCol := theme.Outline
 	fg := theme.Ink2
@@ -1012,7 +1047,7 @@ func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Elemen
 		fg = lk.Identity.OnContainer
 	}
 	return ui.Row().Key(key).Style(
-		style.Height(28), style.Padding(0, 10), style.Radius(999), style.Align(style.Center),
+		style.Height(28), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
 		style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(bdCol),
 		style.Hover(style.Background(lk.RowHover)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -1022,12 +1057,9 @@ func (s *Shell) consoleCardQuietBtn(key, label string, onClick func()) ui.Elemen
 }
 
 func (s *Shell) consoleCardGhostBtn(key, label string, onClick func()) ui.Element {
-	if inSettingsKit() {
-		return mgBtn(key, label, mgGhost, true, onClick)
-	}
 	lk := curLook()
 	return ui.Row().Key(key).Style(
-		style.Height(26), style.Padding(0, 7), style.Radius(999), style.Align(style.Center),
+		style.Height(26), style.Padding(0, 8), style.Radius(999), style.Align(style.Center),
 		style.Background(style.Transparent), style.Hover(style.Background(lk.RowHover)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
@@ -1036,24 +1068,19 @@ func (s *Shell) consoleCardGhostBtn(key, label string, onClick func()) ui.Elemen
 }
 
 func (s *Shell) consoleCardMutedGhostBtn(key, label string, danger bool, onClick func()) ui.Element {
-	if inSettingsKit() {
-		v := mgGhost
-		if danger {
-			v = mgDanger
-		}
-		return mgBtn(key, label, v, true, onClick)
-	}
 	lk := curLook()
 	hoverBg := lk.RowHover
+	fg := theme.Ink2
 	if danger {
 		hoverBg = theme.ErrBg
+		fg = theme.TomatoD
 	}
 	return ui.Row().Key(key).Style(
-		style.Height(26), style.Padding(0, 7), style.Radius(999), style.Align(style.Center),
+		style.Height(26), style.Padding(0, 8), style.Radius(999), style.Align(style.Center),
 		style.Background(style.Transparent), style.Hover(style.Background(hoverBg)),
 		style.Cursor(style.CursorPointer), style.NoShrink(true),
 	).Role(ui.RoleButton).Label(label).Children(func() {
-		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+		ui.Text(label).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 	}).OnClick(onClick)
 }
 
@@ -1443,25 +1470,23 @@ func (s *Shell) renderOptionalRulesSettingSection(host SurfaceHost) {
 
 // renderCustomConnectorForm is the card "+ 自定义连接器" opens.
 func (s *Shell) renderCustomConnectorForm(ia *consoleIAState) {
-	lk := curLook()
-			ui.Column().Key("cset-custom-conn-form").Style(
-				style.Width(style.Fill), style.Padding(sgCardPadY, sgCardPadX), style.Radius(sgRadius), style.Gap(10),
-				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)),
-			).Children(func() {
-				ui.Text(s.tr("打包自定义连接器（凭证经保险库隔离，仅支持 API Key / OAuth 2.0 与 HTTPS 裸域名白名单）",
-					"Package Custom Connector (API Key / OAuth 2.0 + HTTPS domain allowlist only)")).
-					Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+	closeForm := func() {
+		ia.customConnOpen = false
+		ia.customConnErr = ""
+		s.invalidate()
+	}
+	s.consoleModalDialog("cset-custom-conn-form", s.tr("打包自定义连接器", "Package a Custom Connector"),
+		s.tr("凭证经保险库隔离，仅支持 API Key / OAuth 2.0 与 HTTPS 裸域名白名单。", "Credentials stay in the vault. API Key or OAuth 2.0, HTTPS domain allowlist only."),
+		480, closeForm, func() {
 				if ia.customConnErr != "" {
 					ui.Text(ia.customConnErr).Style(style.FontSize(11.5), style.TextColor(theme.TomatoD))
 				}
-				ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
-					s.bindInput("console:conn:cname", &ia.customConnName, nil).
-						Placeholder(s.tr("服务名称（如 Acme DMS）", "Service name")).
-						Key("cset-cc-name").Style(style.Width(190), s.consoleInputStyle())
-					s.bindInput("console:conn:chosts", &ia.customConnHosts, nil).
-						Placeholder(s.tr("HTTPS 域名白名单（如 api.acme.com）", "Allowed HTTPS host, e.g. api.acme.com")).
-						Key("cset-cc-hosts").Style(style.Grow(1), style.MinWidth(220), s.consoleInputStyle())
-				})
+				s.bindInput("console:conn:cname", &ia.customConnName, nil).
+					Placeholder(s.tr("服务名称（如 Acme DMS）", "Service name")).
+					Key("cset-cc-name").Style(style.Width(style.Fill), s.consoleInputStyle())
+				s.bindInput("console:conn:chosts", &ia.customConnHosts, nil).
+					Placeholder(s.tr("HTTPS 域名白名单（如 api.acme.com）", "Allowed HTTPS host, e.g. api.acme.com")).
+					Key("cset-cc-hosts").Style(style.Width(style.Fill), s.consoleInputStyle())
 				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 					ui.Text(s.tr("鉴权方案：", "Auth:")).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 					for _, opt := range []struct{ id, lbl string }{
@@ -1484,7 +1509,9 @@ func (s *Shell) renderCustomConnectorForm(ia *consoleIAState) {
 							s.invalidate()
 						})
 					}
-					ui.Spacer()
+				})
+				modalFooter(func() {
+					s.consoleQuietBtn("cset-cc-cancel", s.tr("取消", "Cancel"), closeForm)
 					s.consolePrimaryBtn("cset-cc-save", s.tr("注册连接器", "Register"), func() {
 						name := strings.TrimSpace(s.strSig("console:conn:cname", &ia.customConnName).Peek())
 						rawHosts := strings.TrimSpace(s.strSig("console:conn:chosts", &ia.customConnHosts).Peek())
@@ -1522,10 +1549,10 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 		style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(12),
 		style.Background(lk.Tile), style.BorderWidth(1.2), style.BorderColor(lk.Accent.Primary.Alpha(0.36)),
 	)
-	if inSettingsKit() { // part of the open connector row: no second frame
+	if inSettingsKit() { // part of the open connector row: tonal inset panel, no double border
 		panelSt = style.Of(
-			style.Width(style.Fill), style.Padding(sgCardPadY, sgCardPadX), style.Radius(8), style.Gap(sgStackY),
-			style.Background(theme.SurfaceLow),
+			style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.RInner), style.Gap(10),
+			style.Background(lk.TonalBg),
 		)
 	}
 	ui.Column().Key("conn-manifest-" + c.ID).Style(panelSt).Children(func() {
@@ -1750,9 +1777,10 @@ func (s *Shell) renderConnectorManifestPanel(c sysmgr.Connector, ia *consoleIASt
 	})
 }
 
+// renderInlineAddRuleForm is the rule dialog of a floating Settings card:
+// a dialog over the card, like the Console's (consoleSettingsRulesInlineTab).
 func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 	ve := viewsExt(s)
-	lk := curLook()
 	formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
 	if ve.addRuleTier == "optional" {
 		if ve.rulesEditOptSlug != "" {
@@ -1761,19 +1789,12 @@ func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 			formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
 		}
 	}
-	ui.Column().Key("set-rule-form-inline").Style(
-		style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.ROuter),
-		style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)), style.Gap(8),
-	).Children(func() {
-		ui.Row().Style(style.Align(style.Center)).Children(func() {
-			ui.Text(formTitle).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Spacer()
-			s.consoleQuietBtn("rule-cancel-in", s.tr("取消", "Cancel"), func() {
-				ve.addRuleOpen = false
-				ve.rulesEditOptSlug = ""
-				s.invalidate()
-			})
-		})
+	closeRuleForm := func() {
+		ve.addRuleOpen = false
+		ve.rulesEditOptSlug = ""
+		s.invalidate()
+	}
+	s.consoleModalDialog("set-rule-form-inline", formTitle, "", 500, closeRuleForm, func() {
 		if ve.addRuleTier == "optional" {
 			s.bindInput("console:rule:title", &ve.addRuleTitle, nil).
 				Placeholder(s.tr("规则名称（如：对外邮件口径规范）", "Rule title")).
@@ -1781,8 +1802,9 @@ func (s *Shell) renderInlineAddRuleForm(snap memory.RulesSnapshot) {
 		}
 		s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
 			Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
-			Key("rule-in-b-f").Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider), style.FontSize(12))
-		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			Key("rule-in-b-f").Style(modalAreaStyle())
+		modalFooter(func() {
+			s.consoleQuietBtn("rule-cancel-in", s.tr("取消", "Cancel"), closeRuleForm)
 			s.consolePrimaryBtn("rule-save-btn-f", s.tr("保存规则", "Save Rule"), func() {
 				content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
 				if content == "" || s.mem == nil {

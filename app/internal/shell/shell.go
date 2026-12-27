@@ -618,23 +618,27 @@ func (s *Shell) addSetupCards() {
 	}
 }
 
+func (s *Shell) markSetupDoneMain(key, pi bool) {
+	if key {
+		s.hasKey = true
+	}
+	if pi {
+		s.piOK, s.piErr = true, ""
+	}
+	var kept []*message
+	for _, m := range s.chat.msgs {
+		if (m.setup == "key" && s.hasKey) || (m.setup == "pi" && s.piOK) {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	s.chat.msgs = kept
+}
+
 // SetupDone records that the key or Pi is in place now.
 func (s *Shell) SetupDone(key, pi bool) {
 	s.onMain(func() {
-		if key {
-			s.hasKey = true
-		}
-		if pi {
-			s.piOK, s.piErr = true, ""
-		}
-		var kept []*message
-		for _, m := range s.chat.msgs {
-			if (m.setup == "key" && s.hasKey) || (m.setup == "pi" && s.piOK) {
-				continue
-			}
-			kept = append(kept, m)
-		}
-		s.chat.msgs = kept
+		s.markSetupDoneMain(key, pi)
 		if !s.needsSetup() {
 			s.notice("All set. Try a chip below, or type anything.", false)
 		}

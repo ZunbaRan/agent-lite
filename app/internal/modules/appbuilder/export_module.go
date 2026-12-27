@@ -20,6 +20,34 @@ type ExportModuleResult struct {
 	ArchivePath string `json:"archive_path,omitempty"`
 }
 
+func sanitizePromotedModuleID(raw, fallback string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			b.WriteByte(ch)
+			prevDash = false
+		} else if !prevDash && b.Len() > 0 {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	id := strings.Trim(b.String(), "-")
+	if len(id) > 48 {
+		id = strings.Trim(id[:48], "-")
+	}
+	if id == "" {
+		id = fallback
+	}
+	switch id {
+	case "artifacts-builder", "artifact-studio", "readex", "strict-office", "koi-pond", "pixel-stroll", "legal-practice":
+		id = "app-" + id
+	}
+	return id
+}
+
 // ExportBundleToModuleDir compiles a Builder SourceBundle into a self-contained,
 // zero-CDN Agent Lite `.almod` (`schema_version: 3`) directory (and optional `.almod` zip archive)
 // complete with `module.json`, `SKILL.md`, `web/index.html`, `web/bundle.js`,
@@ -34,7 +62,7 @@ func ExportBundleToModuleDir(bundle SourceBundle, distDir, outDir, archivePath s
 		return ExportModuleResult{}, fmt.Errorf("appbuilder: compile failed during module export:\n%s", comp.FormatErrors())
 	}
 
-	modID := NormalizeSlug(norm.AppID, "builder-app")
+	modID := sanitizePromotedModuleID(norm.AppID, "builder-app")
 	ver := "1.0.0"
 
 	if err := os.MkdirAll(filepath.Join(outDir, "web", "runtime"), 0o755); err != nil {
@@ -133,7 +161,22 @@ func ExportBundleToModuleDir(bundle SourceBundle, distDir, outDir, archivePath s
 		})
 	}
 
-	controls := norm.Controls
+	var controls []modules.ControlSpec
+	for i, c := range norm.Controls {
+		cid := sanitizePromotedModuleID(c.ID, fmt.Sprintf("ctrl-%d", i+1))
+		lbl := strings.TrimSpace(c.Label)
+		if lbl == "" {
+			lbl = norm.Title
+		}
+		act := strings.TrimSpace(c.Action)
+		if act != "" && act != "app_kv" && !strings.HasPrefix(act, "action://") {
+			act = ""
+		}
+		c.ID = cid
+		c.Label = lbl
+		c.Action = act
+		controls = append(controls, c)
+	}
 	if len(controls) == 0 {
 		// Provide a lightweight default detachable desktop KPI control bound to "summary_kpi" KV key
 		controls = []modules.ControlSpec{{

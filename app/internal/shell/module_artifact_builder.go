@@ -181,12 +181,13 @@ func (s *Shell) promoteBuilderAppToInstalledModule(_ context.Context, _ string, 
 			DailyTokenLimit:    dailyTokens,
 			ApprovedAt:         time.Now().UTC(),
 		}
-		if _, ierr := s.InstallModuleFromDir(outDir, grant); ierr == nil {
-			s.onMain(func() {
-				s.toast(s.tr("已固化并启用桌面模块：", "Promoted & enabled desktop module: ") + bundle.Title)
-				s.invalidate()
-			})
+		if _, ierr := s.InstallModuleFromDir(outDir, grant); ierr != nil {
+			return appbuilder.ExportModuleResult{}, fmt.Errorf("install promoted module %s: %w", res.ModuleID, ierr)
 		}
+		s.onMain(func() {
+			s.toast(s.tr("已固化并加入顶部模组列表：", "Promoted & added to Modules menu: ") + bundle.Title)
+			s.invalidate()
+		})
 	}
 	return res, nil
 }
@@ -639,12 +640,39 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 		selID = apps[0].ArtifactID
 	}
 
+	lk := curLook()
 	ui.Column().Key("ab-board-page").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
+		style.Padding(12, 16, 14, 16), style.Gap(10), style.Background(lk.Canvas),
 	).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true), style.NoShrink(true)).Children(func() {
+			ui.Text("Artifacts Builder").Style(
+				style.Font(theme.Display), style.FontSize(lk.Type.Title),
+				style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+			)
+			ui.Text("React 18 TSX · Three.js · Recharts · Reactive SQLite · .almod v3").Style(
+				style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true),
+			)
+			ui.Spacer()
+			s.consoleTintedBtn("ab-pg-pop", s.tr("弹出悬浮窗", "Pop out"), func() {
+				if _, err := s.TearOutSurface("module:" + artifactBuilderModuleID + "/" + artifactBuilderPageID); err != nil {
+					s.toast(s.tr("无法打开悬浮窗", "Could not open floating window"))
+				}
+			})
+			s.consoleQuietBtn("ab-pg-back", s.tr("← 返回模块", "← Modules"), func() {
+				s.openExtensionsTab("modules")
+			})
+		})
+
 		if selID != "" {
 			if activeRes, ok := srv.GetOpen(selID); ok {
-				s.renderBuilderSurface(s.console.win, "board.builder", activeRes, apps)
+				ui.Box().Style(
+					style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+					style.Radius(12), style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Overflow(style.Clip),
+				).Children(func() {
+					s.renderBuilderSurface(s.console.win, "board.builder", activeRes, apps)
+				})
 				return
 			}
 		}
@@ -652,7 +680,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 			ui.Text(s.tr("尚无已构建的交互微应用", "No Builder micro-apps yet")).Style(
 				style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
 			)
-			ui.Text(s.tr("在对话中让 Agent 调用 artifact_builder 构建 React 18 + Three.js / Recharts / SQLite 全栈微应用，完成后可直接在此运行、局域网共享或一键固化为桌面模块。",
+			ui.Text(s.tr("在对话中让 Agent 调用 artifact_builder 构建 React 18 + Three.js / Recharts / SQLite 全栈微应用，完成后可直接在此运行、局域网共享或一键固化进顶部模组列表。",
 				"Ask the Agent to build a full-stack React 18 + SQLite micro-app via artifact_builder.")).Style(
 				style.FontSize(12.5), style.TextColor(theme.Ink2),
 			)
@@ -683,6 +711,7 @@ func (s *Shell) artifactBuilderModuleWithShell() AgentLiteModule {
 				Title:      "Artifacts Builder",
 				Subtitle:   "React 18 TSX · Three.js · Recharts · Reactive SQLite · .almod v3",
 				Board:      true,
+				FullBleed:  true,
 				RenderPage: func(sh *Shell) { sh.renderArtifactBuilderBoardPage() },
 			},
 		},

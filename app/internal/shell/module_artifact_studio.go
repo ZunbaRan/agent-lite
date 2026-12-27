@@ -741,6 +741,7 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 				Title:      "Artifacts Studio",
 				Subtitle:   "Docs · Design · Design System · Slides · Sheets · Whiteboard · Verify",
 				Board:      true,
+				FullBleed:  true,
 				RenderPage: func(sh *Shell) { sh.renderArtifactStudioBoardPage() },
 			},
 		},
@@ -901,9 +902,22 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 
 	ui.Column().Key("studio-board-page").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
-		style.Padding(14, 16), style.Gap(12), style.Background(lk.Canvas),
+		style.Padding(12, 16, 14, 16), style.Gap(10), style.Background(lk.Canvas),
 	).Children(func() {
-		// Quick create bar for all 6 studio types
+		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true), style.NoShrink(true)).Children(func() {
+			ui.Text("Artifacts Studio").Style(
+				style.Font(theme.Display), style.FontSize(lk.Type.Title),
+				style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+			)
+			ui.Text("Docs · Design · Design System · Slides · Sheets · Canvas · Whiteboard · Verify").Style(
+				style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true),
+			)
+			ui.Spacer()
+			s.consoleQuietBtn("studio-pg-back", s.tr("← 返回模块", "← Modules"), func() {
+				s.openExtensionsTab("modules")
+			})
+		})
+		// Quick create bar for all studio types
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true), style.NoShrink(true)).Children(func() {
 			ui.Text(s.tr("新建工坊产物：", "New Studio Artifact:")).Style(
 				style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2),

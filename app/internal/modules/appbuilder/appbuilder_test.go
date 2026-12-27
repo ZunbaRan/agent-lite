@@ -531,6 +531,12 @@ func TestReactiveSQLiteOptimisticTransactionsOnSnapshotAndRevisionRollback(t *te
 	if err != nil {
 		t.Fatalf("promoted .almod v3 manifest invalid: %v", err)
 	}
+	if err := modules.ValidateManifest(parsedManifest, map[string]bool{BuiltinModuleID: true}); err != nil {
+		t.Fatalf("promoted .almod v3 manifest failed ValidateManifest: %v", err)
+	}
+	if gotID := sanitizePromotedModuleID("2026_Budget_Workbench", "app"); strings.Contains(gotID, "_") || gotID != "2026-budget-workbench" {
+		t.Fatalf("sanitizePromotedModuleID kept underscore: %q", gotID)
+	}
 	if parsedManifest.SchemaVersion != 3 || len(parsedManifest.Controls) == 0 {
 		t.Fatalf("expected schema_version=3 with detachable KPI control, got %+v", parsedManifest)
 	}

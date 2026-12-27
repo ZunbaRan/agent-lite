@@ -179,11 +179,118 @@ function ensureSSE() {
   };
 }
 
+function attachSnapshotProps(rows) {
+  if (Array.isArray(rows) && !Object.prototype.hasOwnProperty.call(rows, "docs")) {
+    Object.defineProperties(rows, {
+      docs: { value: rows, enumerable: false, configurable: true },
+      size: { value: rows.length, enumerable: false, configurable: true },
+      empty: { value: rows.length === 0, enumerable: false, configurable: true },
+    });
+  }
+  return rows;
+}
+
+function createCollectionRef(colName, baseState = {}) {
+  const state = {
+    where: Array.isArray(baseState.where) ? baseState.where.slice() : [],
+    filter: Object.assign({}, baseState.filter || {}),
+    orderBy: baseState.orderBy || "",
+    direction: baseState.direction || "",
+    limit: baseState.limit || 0,
+    offset: baseState.offset || 0,
+  };
+  const toQueryOpts = (extra = {}) => {
+    const out = {};
+    if (state.where.length) out.where = state.where.slice();
+    if (Object.keys(state.filter).length) out.filter = Object.assign({}, state.filter);
+    if (state.orderBy) out.orderBy = state.orderBy;
+    if (state.direction) out.direction = state.direction;
+    if (state.limit > 0) out.limit = state.limit;
+    if (state.offset > 0) out.offset = state.offset;
+    return Object.assign(out, extra || {});
+  };
+  return {
+    name: colName,
+    where(fieldOrClauses, op, value) {
+      const next = Array.isArray(state.where) ? state.where.slice() : [];
+      const nextFilter = Object.assign({}, state.filter);
+      if (Array.isArray(fieldOrClauses)) {
+        next.push(...fieldOrClauses);
+      } else if (fieldOrClauses && typeof fieldOrClauses === "object") {
+        Object.assign(nextFilter, fieldOrClauses);
+      } else if (typeof fieldOrClauses === "string") {
+        next.push({ field: fieldOrClauses, op: op || "==", value });
+      }
+      return createCollectionRef(colName, { ...state, where: next, filter: nextFilter });
+    },
+    filter(filterMap) {
+      return createCollectionRef(colName, { ...state, filter: Object.assign({}, state.filter, filterMap || {}) });
+    },
+    orderBy(field, direction = "") {
+      return createCollectionRef(colName, { ...state, orderBy: String(field || ""), direction: String(direction || "") });
+    },
+    limit(n) {
+      return createCollectionRef(colName, { ...state, limit: Number(n) || 0 });
+    },
+    offset(n) {
+      return createCollectionRef(colName, { ...state, offset: Number(n) || 0 });
+    },
+    query(extraOpts = {}) {
+      return db.query(colName, toQueryOpts(extraOpts));
+    },
+    list(extraOpts = {}) {
+      return db.query(colName, toQueryOpts(extraOpts));
+    },
+    get(idOrOpts) {
+      if (typeof idOrOpts === "string" && idOrOpts.trim() !== "") {
+        return db.get(colName, idOrOpts);
+      }
+      return db.query(colName, toQueryOpts(idOrOpts || {}));
+    },
+    add(data) {
+      return db.add(colName, data);
+    },
+    create(data) {
+      return db.add(colName, data);
+    },
+    set(id, data, opts = { merge: false }) {
+      return db.set(colName, id, data, opts);
+    },
+    update(id, patch) {
+      return db.update(colName, id, patch);
+    },
+    delete(id) {
+      return db.delete(colName, id);
+    },
+    del(id) {
+      return db.delete(colName, id);
+    },
+    doc(id) {
+      return {
+        id,
+        get: () => db.get(colName, id),
+        set: (data, opts = { merge: false }) => db.set(colName, id, data, opts),
+        update: (patch) => db.update(colName, id, patch),
+        delete: () => db.delete(colName, id),
+      };
+    },
+    onSnapshot(queryOrCb, maybeCb) {
+      if (typeof queryOrCb === "function") {
+        return db.onSnapshot(colName, toQueryOpts(), queryOrCb);
+      }
+      return db.onSnapshot(colName, toQueryOpts(queryOrCb || {}), maybeCb);
+    },
+  };
+}
+
 export const db = {
   FieldValue,
+  collection(name) {
+    return createCollectionRef(String(name || ""));
+  },
   async query(collection, queryOpts = {}) {
     const res = await apiFetch("/db/query", { method: "POST", json: { collection, ...queryOpts } });
-    return res.records || [];
+    return attachSnapshotProps(res.records || []);
   },
   async list(collection, queryOpts = {}) {
     return db.query(collection, queryOpts);
@@ -361,19 +468,23 @@ export const blobs = {
 };
 
 export const embed = {
-  render(containerOrSelector, spec = {}) {
+  render(containerOrSelector, specOrId = {}, maybeOpts = {}) {
     const el = typeof containerOrSelector === "string"
       ? document.querySelector(containerOrSelector)
       : containerOrSelector;
     if (!el) throw new Error("embed.render: target container not found");
+    const spec = typeof specOrId === "string"
+      ? Object.assign({}, maybeOpts, { artifactId: specOrId })
+      : Object.assign({}, specOrId);
     const artifactId = spec.artifactId || spec.id;
     if (!artifactId) throw new Error("embed.render: artifactId is required");
     const depth = Number(cfg.embedDepth || 0) + 1;
     if (depth > 2) throw new Error("embed.render: max nesting depth (2) exceeded");
 
+    const fmtDim = (v, fallback) => (typeof v === "number" ? v + "px" : (v || fallback));
     const frame = document.createElement("iframe");
-    frame.style.width = spec.width || "100%";
-    frame.style.height = spec.height || "360px";
+    frame.style.width = fmtDim(spec.width, "100%");
+    frame.style.height = fmtDim(spec.height, "360px");
     frame.style.border = "0";
     frame.style.borderRadius = "10px";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
@@ -412,12 +523,12 @@ export const embed = {
     return {
       frame,
       updateProps(nextProps) {
-        spec.props = nextProps;
+        spec.props = Object.assign({}, spec.props || {}, nextProps || {});
         if (frame.contentWindow) {
           frame.contentWindow.postMessage({
             __builder_embed_nonce: embedNonce,
             type: "embed:props",
-            props: nextProps || {},
+            props: spec.props,
           }, "*");
         }
       },

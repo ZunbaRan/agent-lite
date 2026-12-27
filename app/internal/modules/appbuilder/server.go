@@ -1297,7 +1297,9 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id":           blobID,
 			"name":         hdr.Filename,
+			"size":         len(data),
 			"size_bytes":   len(data),
+			"mime":         ct,
 			"content_type": ct,
 			"url":          fmt.Sprintf("/_api/apps/%s/blobs/%s?token=%s", urlTok, blobID, urlTok),
 		})

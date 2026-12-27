@@ -644,9 +644,19 @@ func (e *DataSpaceEngine) CopyToAppStorage(ctx context.Context, dstModuleID stri
 				continue
 			}
 			dstCol := dst.CollectionName(c)
+			flatRows := make([]map[string]any, 0, len(recs))
 			for _, r := range recs {
 				if _, uerr := tx.UpsertWithID(ctx, dstCol, r.ID, r.Data); uerr != nil {
 					return uerr
+				}
+				flatRows = append(flatRows, FlattenRecord(r))
+			}
+			// Also mirror flattened rows under KV "col:<c>" so promoted .almod v3
+			// WebViews using module-sdk-adapter.mjs (window.AgentLite.storage) read
+			// 100% of the migrated SQLite records immediately.
+			if rawCol, merr := json.Marshal(flatRows); merr == nil {
+				if serr := tx.KVSet(ctx, dst.KVTableName(), "col:"+c, rawCol); serr != nil {
+					return serr
 				}
 			}
 		}

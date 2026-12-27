@@ -18,6 +18,7 @@ import (
 	"agentlite/internal/artifact"
 	"agentlite/internal/modules"
 	"agentlite/internal/pbhost"
+	"agentlite/pkg/appkit"
 )
 
 func newTestBuilderServer(t *testing.T, onReq func(AgentRequestEvent)) (*Server, *artifact.Service) {
@@ -389,5 +390,41 @@ func TestReactiveSQLiteOptimisticTransactionsOnSnapshotAndRevisionRollback(t *te
 	}
 	if parsedManifest.SchemaVersion != 3 || len(parsedManifest.Controls) == 0 {
 		t.Fatalf("expected schema_version=3 with detachable KPI control, got %+v", parsedManifest)
+	}
+
+	// Verify promoted .almod v3 module migrated collection rows into BOTH pbhost collection table AND KV "col:budgets" for WebView adapter!
+	promotedStore := appkit.NewAppStorage(srv.pb, promOut["module_id"].(string))
+	var migratedColRows []map[string]any
+	foundKVCol, err := promotedStore.KVGetValue(ctx, "col:budgets", &migratedColRows)
+	if err != nil || !foundKVCol || len(migratedColRows) != 2 {
+		t.Fatalf("expected 2 migrated rows in promoted KV col:budgets, found=%v len=%d err=%v", foundKVCol, len(migratedColRows), err)
+	}
+}
+
+func TestOfflineRuntimeESMStaticImportsAndSDKCollectionAPI(t *testing.T) {
+	dist := ResolveBuilderDist()
+	for spec, file := range KnownOfflinePackages {
+		raw, ok := ReadRuntimeAsset(dist, file)
+		if !ok {
+			if dist == "" && (spec == "recharts" || spec == "three" || spec == "d3" || spec == "mermaid" || spec == "lucide-react" || spec == "lucide") {
+				continue
+			}
+			t.Fatalf("missing runtime asset for %s (%s)", spec, file)
+		}
+		src := string(raw)
+		if strings.Contains(src, "Dynamic require of") && !strings.Contains(src, "const __cjs_ext_map__=") {
+			t.Fatalf("runtime asset %s (%s) contains unbridged CommonJS dynamic require shim that will crash in browser ESM", spec, file)
+		}
+	}
+
+	sdkRaw, ok := ReadRuntimeAsset(dist, "builder-sdk.mjs")
+	if !ok {
+		t.Fatal("missing builder-sdk.mjs")
+	}
+	sdkStr := string(sdkRaw)
+	for _, needle := range []string{"collection(name)", "createCollectionRef(", "docs: { value: rows", "typeof specOrId === \"string\""} {
+		if !strings.Contains(sdkStr, needle) {
+			t.Fatalf("builder-sdk.mjs missing expected SDK capability %q", needle)
+		}
 	}
 }

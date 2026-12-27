@@ -95,9 +95,11 @@ cat > entries/react-dom.js <<'EOF'
 import ReactDOM from "react-dom";
 export const {
   createPortal,
+  createRoot,
   findDOMNode,
   flushSync,
   hydrate,
+  hydrateRoot,
   render,
   unmountComponentAtNode,
   unstable_batchedUpdates,
@@ -107,10 +109,10 @@ export default ReactDOM;
 EOF
 
 cat > entries/react-dom-client.js <<'EOF'
-import ReactDOMClient from "react-dom/client";
-export const createRoot = ReactDOMClient.createRoot;
-export const hydrateRoot = ReactDOMClient.hydrateRoot;
-export default ReactDOMClient;
+import ReactDOM from "react-dom";
+export const createRoot = ReactDOM.createRoot;
+export const hydrateRoot = ReactDOM.hydrateRoot;
+export default { createRoot: ReactDOM.createRoot, hydrateRoot: ReactDOM.hydrateRoot };
 EOF
 
 cat > entries/twind.js <<'EOF'
@@ -188,12 +190,26 @@ const manifest = {
   importmap: {},
 };
 
+function makeCjsExternalBanner(exactList) {
+  if (!exactList || exactList.length === 0) return undefined;
+  const imports = exactList
+    .map((spec, idx) => `import __cjs_ext_${idx}__ from ${JSON.stringify(spec)};`)
+    .join("");
+  const entries = exactList
+    .map((spec, idx) => `${JSON.stringify(spec)}:__cjs_ext_${idx}__`)
+    .join(",");
+  return {
+    js: `${imports}const __cjs_ext_map__={${entries}};const require=(id)=>{if(Object.prototype.hasOwnProperty.call(__cjs_ext_map__,id))return __cjs_ext_map__[id];throw new Error('Dynamic require of "'+id+'" is not supported');};`,
+  };
+}
+
 for (const t of targets) {
   const res = await esbuild.build({
     ...common,
     entryPoints: [t.entry],
     outfile: t.out,
     metafile: true,
+    banner: t.tier === "core" ? makeCjsExternalBanner(t.exactExternal) : undefined,
     plugins: [exactExternalsPlugin(t.exactExternal)],
   });
   const buf = fs.readFileSync(t.out);

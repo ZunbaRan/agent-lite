@@ -279,34 +279,108 @@ export const FieldValue = Object.freeze({
   deleteField: () => ({ $op: "deleteField" }),
 });
 
+function attachSnapshotProps(rows) {
+  if (Array.isArray(rows) && !Object.prototype.hasOwnProperty.call(rows, "docs")) {
+    Object.defineProperties(rows, {
+      docs: { value: rows, enumerable: false, configurable: true },
+      size: { value: rows.length, enumerable: false, configurable: true },
+      empty: { value: rows.length === 0, enumerable: false, configurable: true },
+    });
+  }
+  return rows;
+}
+
+function applyFieldOps(base, patch) {
+  const out = Object.assign({}, base || {});
+  const nowISO = new Date().toISOString();
+  for (const [k, v] of Object.entries(patch || {})) {
+    if (k === "id" || k === "_etag" || k === "_createdAt" || k === "_updatedAt") continue;
+    if (v && typeof v === "object" && !Array.isArray(v) && typeof v.$op === "string") {
+      if (v.$op === "increment") out[k] = Number(out[k] || 0) + Number(v.by || 0);
+      else if (v.$op === "serverTimestamp") out[k] = nowISO;
+      else if (v.$op === "deleteField") delete out[k];
+      else if (v.$op === "arrayUnion") {
+        const cur = Array.isArray(out[k]) ? out[k].slice() : [];
+        for (const item of (v.values || [])) {
+          if (!cur.some((x) => JSON.stringify(x) === JSON.stringify(item))) cur.push(item);
+        }
+        out[k] = cur;
+      } else if (v.$op === "arrayRemove") {
+        const rem = v.values || [];
+        out[k] = (Array.isArray(out[k]) ? out[k] : []).filter((x) => !rem.some((r) => JSON.stringify(r) === JSON.stringify(x)));
+      } else out[k] = v;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const colSubs = new Map();
+function notifyCol(col) {
+  const set = colSubs.get(col);
+  if (set) for (const fn of Array.from(set)) fn();
+}
+
 async function readCol(col) {
   const s = al().storage;
-  if (!s) return [];
+  if (!s) return attachSnapshotProps([]);
   const res = await s.get("col:" + col);
-  return Array.isArray(res) ? res : [];
+  return attachSnapshotProps(Array.isArray(res) ? res : []);
 }
 async function writeCol(col, rows) {
   const s = al().storage;
   if (s) await s.set("col:" + col, rows);
+  notifyCol(col);
 }
 
 export const db = {
   FieldValue,
+  collection(name) {
+    const col = String(name || "");
+    const ref = {
+      name: col,
+      where: () => ref,
+      filter: () => ref,
+      orderBy: () => ref,
+      limit: () => ref,
+      offset: () => ref,
+      query: () => db.query(col),
+      list: () => db.list(col),
+      get: (id) => (typeof id === "string" && id ? db.get(col, id) : db.query(col)),
+      add: (data) => db.add(col, data),
+      create: (data) => db.add(col, data),
+      set: (id, data, opts) => db.set(col, id, data, opts),
+      update: (id, patch) => db.update(col, id, patch),
+      delete: (id) => db.delete(col, id),
+      del: (id) => db.delete(col, id),
+      doc: (id) => ({
+        id,
+        get: () => db.get(col, id),
+        set: (data, opts) => db.set(col, id, data, opts),
+        update: (patch) => db.update(col, id, patch),
+        delete: () => db.delete(col, id),
+      }),
+      onSnapshot: (qOrCb, maybeCb) => db.onSnapshot(col, qOrCb, maybeCb),
+    };
+    return ref;
+  },
   async query(col) { return readCol(col); },
   async list(col) { return readCol(col); },
   async get(col, id) { const rows = await readCol(col); return rows.find((r) => r.id === id) || null; },
   async add(col, data) {
     const rows = await readCol(col);
-    const rec = Object.assign({}, data, { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) });
+    const rec = Object.assign(applyFieldOps(null, data), { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) });
     rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
   },
   async create(col, data) { return db.add(col, data); },
-  async set(col, id, data) {
+  async set(col, id, data, opts = { merge: false }) {
     const rows = await readCol(col);
     const idx = rows.findIndex((r) => r.id === id);
-    const rec = Object.assign({}, data, { id });
+    const base = opts && opts.merge && idx >= 0 ? rows[idx] : null;
+    const rec = Object.assign(applyFieldOps(base, data), { id });
     if (idx >= 0) rows[idx] = rec; else rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
@@ -314,7 +388,7 @@ export const db = {
   async update(col, id, patch) {
     const rows = await readCol(col);
     const idx = rows.findIndex((r) => r.id === id);
-    const rec = Object.assign({}, idx >= 0 ? rows[idx] : {}, patch, { id });
+    const rec = Object.assign(applyFieldOps(idx >= 0 ? rows[idx] : null, patch), { id });
     if (idx >= 0) rows[idx] = rec; else rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
@@ -324,10 +398,52 @@ export const db = {
     await writeCol(col, rows.filter((r) => r.id !== id));
     return true;
   },
+  writeBatch() {
+    const tasks = [];
+    return {
+      create(c, d) { tasks.push(() => db.add(c, d)); return this; },
+      set(c, id, d, o) { tasks.push(() => db.set(c, id, d, o)); return this; },
+      update(c, id, p) { tasks.push(() => db.update(c, id, p)); return this; },
+      delete(c, id) { tasks.push(() => db.delete(c, id)); return this; },
+      kvSet(k, v) { tasks.push(() => storage.set(k, v)); return this; },
+      kvDelete(k) { tasks.push(() => storage.del(k)); return this; },
+      async commit() {
+        const results = [];
+        for (const fn of tasks) results.push(await fn());
+        return { results };
+      },
+    };
+  },
+  async runTransaction(updateFn) {
+    const staged = [];
+    const tx = {
+      get: (c, id) => db.get(c, id),
+      kvGet: (k) => storage.get(k),
+      create(c, d) { staged.push(() => db.add(c, d)); return tx; },
+      set(c, id, d, o) { staged.push(() => db.set(c, id, d, o)); return tx; },
+      update(c, id, p) { staged.push(() => db.update(c, id, p)); return tx; },
+      delete(c, id) { staged.push(() => db.delete(c, id)); return tx; },
+      kvSet(k, v) { staged.push(() => storage.set(k, v)); return tx; },
+      kvDelete(k) { staged.push(() => storage.del(k)); return tx; },
+    };
+    const ret = await updateFn(tx);
+    for (const fn of staged) await fn();
+    return ret;
+  },
   onSnapshot(col, qOrCb, maybeCb) {
     const cb = typeof qOrCb === "function" ? qOrCb : maybeCb;
-    readCol(col).then((r) => cb && cb(r));
-    return () => {};
+    let active = true;
+    const refresh = () => {
+      if (!active) return;
+      readCol(col).then((r) => active && cb && cb(r));
+    };
+    refresh();
+    if (!colSubs.has(col)) colSubs.set(col, new Set());
+    colSubs.get(col).add(refresh);
+    return () => {
+      active = false;
+      colSubs.get(col)?.delete(refresh);
+    };
   },
 };
 
@@ -342,14 +458,19 @@ export const embed = { render() { throw new Error("embed.render is only availabl
 export const ui = {
   theme: () => ({ mode: document.documentElement.dataset.mode || "light" }),
   onThemeChange: (cb) => (al().onThemeChange ? al().onThemeChange(cb) : () => {}),
-  requestAgent: async (prompt) => (al().agent && al().agent.draft ? al().agent.draft({ prompt }) : null),
+  requestAgent: async (prompt) => (al().agent && al().agent.draft ? al().agent.draft(String(prompt || "")) : null),
   reportError: (e) => console.error(e),
   toast: (m) => (al().ui && al().ui.toast ? al().ui.toast(m) : null),
 };
 export const llm = {
   async complete(req) {
     if (!al().llm) throw new Error("LLM permission not enabled");
-    return al().llm.complete(req);
+    if (al().llm.complete) return al().llm.complete(req);
+    const msgs = [];
+    if (req && req.system) msgs.push({ role: "system", content: String(req.system) });
+    msgs.push({ role: "user", content: String((req && req.prompt) || "") });
+    const res = await al().llm.chat({ messages: msgs });
+    return { text: (res && (res.text || res.content)) || "" };
   },
 };
 const Builder = Object.freeze({ db, storage, blobs, embed, ui, llm, FieldValue });

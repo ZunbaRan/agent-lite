@@ -793,8 +793,8 @@ func compareDynamicValues(a, b any) int {
 	if b == nil {
 		return 1
 	}
-	if fa, okA := toFloat64(a); okA {
-		if fb, okB := toFloat64(b); okB {
+	if fa, okA := toStrictNumericFloat64(a); okA {
+		if fb, okB := toStrictNumericFloat64(b); okB {
 			return cmp.Compare(fa, fb)
 		}
 	}
@@ -810,6 +810,24 @@ func compareDynamicValues(a, b any) int {
 		}
 	}
 	return cmp.Compare(fmt.Sprint(a), fmt.Sprint(b))
+}
+
+func toStrictNumericFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }
 
 func toFloat64(v any) (float64, bool) {

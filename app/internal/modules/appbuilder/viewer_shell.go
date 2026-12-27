@@ -7,9 +7,26 @@ import (
 	"strings"
 )
 
+// AppFrameBootstrap carries runtime metadata injected into an app or embedded sub-artifact frame.
+type AppFrameBootstrap struct {
+	ArtifactID     string
+	DataSpaceID    string
+	EmbedDepth     int
+	EmbedAncestors []string
+	IsEmbed        bool
+	RootSession    string
+}
+
 // RenderAppFrameHTML generates the isolated inner iframe HTML document that runs
 // the compiled React 18 / Three.js / Recharts / D3 / Mermaid / Twind bundle offline.
 func RenderAppFrameHTML(title, token, apiBase, compiledJS, compiledCSS string, embedDepth int, dark bool) string {
+	return RenderAppFrameHTMLWithMeta(title, token, apiBase, compiledJS, compiledCSS, AppFrameBootstrap{
+		EmbedDepth: embedDepth,
+		IsEmbed:    embedDepth > 0,
+	}, dark)
+}
+
+func RenderAppFrameHTMLWithMeta(title, token, apiBase, compiledJS, compiledCSS string, meta AppFrameBootstrap, dark bool) string {
 	mode := "light"
 	bg := "#ffffff"
 	fg := "#1c1b18"
@@ -18,11 +35,20 @@ func RenderAppFrameHTML(title, token, apiBase, compiledJS, compiledCSS string, e
 		bg = "#161615"
 		fg = "#f2efe9"
 	}
+	anc := meta.EmbedAncestors
+	if anc == nil {
+		anc = []string{}
+	}
 	boot := map[string]any{
-		"token":      token,
-		"apiBase":    apiBase,
-		"embedDepth": embedDepth,
-		"theme":      map[string]any{"mode": mode},
+		"token":          token,
+		"apiBase":        apiBase,
+		"artifactId":     meta.ArtifactID,
+		"dataSpaceId":    meta.DataSpaceID,
+		"embedDepth":     meta.EmbedDepth,
+		"embedAncestors": anc,
+		"isEmbed":        meta.IsEmbed,
+		"rootSession":    meta.RootSession,
+		"theme":          map[string]any{"mode": mode},
 	}
 	bootJSON, _ := json.Marshal(boot)
 	importMap := BuildImportMapJSON("/_runtime")
@@ -88,19 +114,21 @@ func RenderAppFrameHTML(title, token, apiBase, compiledJS, compiledCSS string, e
 //   - Trace & Data Lineage (provenance sources + real-time query/tx/compile/blob timeline)
 //   - Comments & LAN Share (/s/<token> + @Agent session wakeup)
 //   - 1-Click Promote to .almod v3 Desktop Module
-func RenderViewerShellHTML(title, token, apiBase, frameURL string, isGuest bool, guestRole string, dark bool) string {
+func RenderViewerShellHTML(title, token, apiBase, frameURL string, isGuest bool, guestRole string, dark bool, nativeHostOpts ...bool) string {
 	mode := "light"
 	if dark {
 		mode = "dark"
 	}
+	nativeHost := len(nativeHostOpts) > 0 && nativeHostOpts[0]
 	shellBoot := map[string]any{
-		"title":     title,
-		"token":     token,
-		"apiBase":   apiBase,
-		"frameURL":  frameURL,
-		"isGuest":   isGuest,
-		"guestRole": guestRole,
-		"mode":      mode,
+		"title":      title,
+		"token":      token,
+		"apiBase":    apiBase,
+		"frameURL":   frameURL,
+		"isGuest":    isGuest,
+		"guestRole":  guestRole,
+		"mode":       mode,
+		"nativeHost": nativeHost,
 	}
 	bootJSON, _ := json.Marshal(shellBoot)
 
@@ -181,16 +209,14 @@ func RenderViewerShellHTML(title, token, apiBase, frameURL string, isGuest bool,
     <span class="brand-title" id="app-title"></span>
     <span class="badge" id="rev-badge">v1</span>
     <div class="tabs">
-      <button class="tab-btn active" data-tab="preview">预览</button>
-      <button class="tab-btn" data-tab="code">源码 & Diff</button>
-      <button class="tab-btn" data-tab="db">数据 DB</button>
-      <button class="tab-btn" data-tab="trace">溯源 Trace</button>
-      <button class="tab-btn" data-tab="comments">评论</button>
+      <button class="tab-btn active" data-tab="preview">运行</button>
+      <button class="tab-btn" data-tab="db">数据</button>
+      <button class="tab-btn" data-tab="code">版本 & 源码</button>
     </div>
     <div class="spacer"></div>
     <button class="btn" id="btn-reload" title="重新加载预览">↻ 刷新</button>
     <button class="btn" id="btn-share">局域网分享</button>
-    <button class="btn btn-primary" id="btn-promote">固化为桌面模块</button>
+    <button class="btn" id="btn-promote">固化为桌面模块</button>
   </div>
 
   <div class="err-banner" id="err-banner">
@@ -296,9 +322,17 @@ func RenderViewerShellHTML(title, token, apiBase, frameURL string, isGuest bool,
   const frame = document.getElementById("app-frame");
   frame.src = BOOT.frameURL;
 
-  if (BOOT.isGuest) {
+  if (BOOT.isGuest || BOOT.nativeHost) {
     document.getElementById("btn-promote").style.display = "none";
     document.getElementById("btn-share").style.display = "none";
+  }
+  if (BOOT.nativeHost) {
+    document.getElementById("app-title").style.display = "none";
+    document.getElementById("rev-badge").style.display = "none";
+  }
+  if (BOOT.isGuest && BOOT.guestRole === "viewer") {
+    const codeTab = document.querySelector('.tab-btn[data-tab="code"]');
+    if (codeTab) codeTab.style.display = "none";
   }
 
   function showToast(msg) {
@@ -519,6 +553,7 @@ func RenderViewerShellHTML(title, token, apiBase, frameURL string, isGuest bool,
     wrap.innerHTML = h;
     wrap.querySelectorAll("[data-del-id]").forEach((b) => {
       b.onclick = async () => {
+        if (!confirm("确认删除记录 " + b.dataset.delId + "？")) return;
         await api("/db/write", { method: "POST", json: { ops: [{ op: "delete", collection: activeCol, id: b.dataset.delId }] } });
         loadDBBrowser();
       };

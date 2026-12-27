@@ -24,8 +24,17 @@ func normalizeModuleSkillID(id string) string {
 	clean := strings.TrimSpace(id)
 	for _, pfx := range []string{"module:", "plugin:", "app:"} {
 		if strings.HasPrefix(clean, pfx) {
-			return strings.TrimSpace(strings.TrimPrefix(clean, pfx))
+			clean = strings.TrimSpace(strings.TrimPrefix(clean, pfx))
+			break
 		}
+	}
+	switch clean {
+	case "artifact-builder", "artifact_builder", "artifacts_builder":
+		return appbuilder.BuiltinModuleID
+	case "artifacts-studio", "artifact_studio", "artifacts_studio":
+		return oabridge.BuiltinModuleID
+	case "intelligent-ui", "intelligent_ui":
+		return "readex"
 	}
 	return clean
 }

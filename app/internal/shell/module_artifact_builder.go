@@ -390,6 +390,7 @@ func (s *Shell) builderWebViewFor(win *mygo.Window, slot string, res appbuilder.
 	if win == nil || !mygo.WebViewAvailable() {
 		return nil, fmt.Errorf("webview unavailable")
 	}
+	nativeURL := res.ViewURL + "?host=native"
 	key := builderWebViewKey{win: win, slot: slot, artifactID: res.ArtifactID}
 	st := s.builderState()
 	st.mu.Lock()
@@ -398,7 +399,7 @@ func (s *Shell) builderWebViewFor(win *mygo.Window, slot string, res appbuilder.
 		st.webviewRevIDs[key] = res.RevisionID
 		st.mu.Unlock()
 		if prevRev != "" && prevRev != res.RevisionID {
-			existing.Page().LoadURL(res.ViewURL)
+			existing.Page().LoadURL(nativeURL)
 		}
 		return existing, nil
 	}
@@ -406,7 +407,7 @@ func (s *Shell) builderWebViewFor(win *mygo.Window, slot string, res appbuilder.
 
 	bg := oabridge.StudioBackgroundForSkin(theme.Skin())
 	wv, err := win.NewWebView(mygo.WebViewOptions{
-		URL:               res.ViewURL,
+		URL:               nativeURL,
 		BackgroundColor:   bg,
 		ScrollToContainer: false,
 	})

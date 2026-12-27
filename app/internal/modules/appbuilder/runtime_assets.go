@@ -158,34 +158,120 @@ export const FieldValue = Object.freeze({
 
 let sharedSSE = null;
 let sseListeners = new Set();
+let sseReconnectHandlers = new Set();
 let lastSeq = 0;
+const rootSessionId = cfg.rootSession || (Math.random().toString(36).slice(2) + Date.now().toString(36));
+
+function broadcastSSEToChildFrames(payload) {
+  const frames = document.querySelectorAll("iframe");
+  for (const fr of frames) {
+    try {
+      if (fr.contentWindow) fr.contentWindow.postMessage(payload, "*");
+    } catch (_) {}
+  }
+}
+
+function dispatchIncomingSSEChange(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.seq && data.seq > lastSeq) lastSeq = data.seq;
+  if (cfg.dataSpaceId && data.data_space_id && data.data_space_id !== cfg.dataSpaceId) {
+    // Belongs to a sibling or child DataSpace: forward down without triggering unrelated local queries.
+    broadcastSSEToChildFrames({ __builder_sse_event: data });
+    return;
+  }
+  for (const fn of Array.from(sseListeners)) {
+    try { fn(data); } catch (_) {}
+  }
+  broadcastSSEToChildFrames({ __builder_sse_event: data });
+}
+
+function refreshAllSSEListeners() {
+  for (const fn of Array.from(sseReconnectHandlers)) {
+    try { fn(); } catch (_) {}
+  }
+  broadcastSSEToChildFrames({ __builder_sse_reconnect: true });
+}
+
+// Child embed frames NEVER open their own HTTP/1.1 EventSource (preventing the 6-connection-per-origin browser deadlock);
+// they receive multiplexed change events from the top-level frame over postMessage and forward down recursively.
+window.addEventListener("message", (ev) => {
+  const d = ev && ev.data;
+  if (!d || typeof d !== "object") return;
+  if (d.__builder_sse_event) {
+    dispatchIncomingSSEChange(d.__builder_sse_event);
+  } else if (d.__builder_sse_reconnect) {
+    refreshAllSSEListeners();
+  }
+});
+
+function closeSSE() {
+  if (sharedSSE) {
+    try { sharedSSE.close(); } catch (_) {}
+    sharedSSE = null;
+  }
+}
 
 function ensureSSE() {
+  if (cfg.isEmbed) return; // Multiplexed by top-level frame!
+  if (typeof document !== "undefined" && document.hidden) return;
   if (sharedSSE || !apiBase) return;
   const url = apiBase + "/db/stream?token=" + encodeURIComponent(appToken) + "&since=" + lastSeq;
   const es = new EventSource(url);
   sharedSSE = es;
+  let openedOnce = false;
+  es.onopen = () => {
+    if (openedOnce) {
+      refreshAllSSEListeners();
+    }
+    openedOnce = true;
+  };
   es.addEventListener("change", (ev) => {
     try {
       const data = JSON.parse(ev.data || "{}");
-      if (data.seq && data.seq > lastSeq) lastSeq = data.seq;
-      for (const fn of Array.from(sseListeners)) {
-        try { fn(data); } catch (_) {}
-      }
+      dispatchIncomingSSEChange(data);
     } catch (_) {}
   });
   es.onerror = () => {
-    // EventSource auto-reconnects natively; close only if explicitly torn down.
+    // EventSource auto-reconnects natively; onopen refreshes listeners so zero missed updates.
   };
 }
 
-function attachSnapshotProps(rows) {
-  if (Array.isArray(rows) && !Object.prototype.hasOwnProperty.call(rows, "docs")) {
-    Object.defineProperties(rows, {
-      docs: { value: rows, enumerable: false, configurable: true },
-      size: { value: rows.length, enumerable: false, configurable: true },
-      empty: { value: rows.length === 0, enumerable: false, configurable: true },
+if (typeof document !== "undefined" && !cfg.isEmbed) {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      closeSSE();
+    } else if (sseListeners.size > 0) {
+      ensureSSE();
+      refreshAllSSEListeners();
+    }
+  });
+}
+
+function attachDocHelpers(row) {
+  if (row && typeof row === "object" && !Array.isArray(row) && !Object.prototype.hasOwnProperty.call(row, "data")) {
+    const cloneData = () => {
+      const copy = {};
+      for (const k of Object.keys(row)) copy[k] = row[k];
+      return copy;
+    };
+    Object.defineProperties(row, {
+      data: { value: cloneData, enumerable: false, configurable: true },
+      exists: { value: true, enumerable: false, configurable: true },
     });
+  }
+  return row;
+}
+
+function attachSnapshotProps(rows) {
+  if (Array.isArray(rows)) {
+    for (let i = 0; i < rows.length; i++) attachDocHelpers(rows[i]);
+    if (!Object.prototype.hasOwnProperty.call(rows, "docs")) {
+      Object.defineProperties(rows, {
+        docs: { value: rows, enumerable: false, configurable: true },
+        size: { value: rows.length, enumerable: false, configurable: true },
+        empty: { value: rows.length === 0, enumerable: false, configurable: true },
+      });
+    }
   }
   return rows;
 }
@@ -297,14 +383,14 @@ export const db = {
   },
   async get(collection, id) {
     const res = await apiFetch("/db/get?collection=" + encodeURIComponent(collection) + "&id=" + encodeURIComponent(id));
-    return res.found ? res.record : null;
+    return res.found ? attachDocHelpers(res.record) : null;
   },
   async add(collection, data) {
     const res = await apiFetch("/db/write", {
       method: "POST",
       json: { ops: [{ op: "create", collection, data }] },
     });
-    return (res.results && res.results[0]) || null;
+    return attachDocHelpers((res.results && res.results[0]) || null);
   },
   async create(collection, data) {
     return db.add(collection, data);
@@ -314,14 +400,14 @@ export const db = {
       method: "POST",
       json: { ops: [{ op: opts && opts.merge ? "update" : "set", collection, id, data }] },
     });
-    return (res.results && res.results[0]) || null;
+    return attachDocHelpers((res.results && res.results[0]) || null);
   },
   async update(collection, id, patch) {
     const res = await apiFetch("/db/write", {
       method: "POST",
       json: { ops: [{ op: "update", collection, id, data: patch }] },
     });
-    return (res.results && res.results[0]) || null;
+    return attachDocHelpers((res.results && res.results[0]) || null);
   },
   async delete(collection, id) {
     await apiFetch("/db/write", {
@@ -398,6 +484,7 @@ export const db = {
     };
     refresh();
     ensureSSE();
+    sseReconnectHandlers.add(refresh);
     const listener = (ev) => {
       if (!ev || !ev.collections || ev.collections.includes(collection) || ev.collections.includes("*")) {
         refresh();
@@ -407,6 +494,7 @@ export const db = {
     return () => {
       active = false;
       sseListeners.delete(listener);
+      sseReconnectHandlers.delete(refresh);
     };
   },
 };
@@ -437,6 +525,7 @@ export const storage = {
     };
     refresh();
     ensureSSE();
+    sseReconnectHandlers.add(refresh);
     const listener = (ev) => {
       if (!ev || ev.kv_changed) refresh();
     };
@@ -444,6 +533,7 @@ export const storage = {
     return () => {
       active = false;
       sseListeners.delete(listener);
+      sseReconnectHandlers.delete(refresh);
     };
   },
 };
@@ -476,12 +566,30 @@ export const embed = {
     const spec = typeof specOrId === "string"
       ? Object.assign({}, maybeOpts, { artifactId: specOrId })
       : Object.assign({}, specOrId);
-    const artifactId = spec.artifactId || spec.id;
+    const artifactId = String(spec.artifactId || spec.id || "").trim();
     if (!artifactId) throw new Error("embed.render: artifactId is required");
-    const depth = Number(cfg.embedDepth || 0) + 1;
-    if (depth > 2) throw new Error("embed.render: max nesting depth (2) exceeded");
 
     const fmtDim = (v, fallback) => (typeof v === "number" ? v + "px" : (v || fallback));
+    const listeners = new Map();
+    const emitLocal = (eventName, payload) => {
+      const set = listeners.get(eventName);
+      if (set) for (const fn of set) { try { fn(payload); } catch (_) {} }
+    };
+
+    const renderFallbackCard = (reason, code = "EMBED_BLOCKED") => {
+      el.innerHTML = "";
+      const box = document.createElement("div");
+      box.style.cssText = "padding:12px 14px;border-radius:10px;border:1px dashed #d4cec3;background:#f8f6f2;color:#68635a;font-size:12px;line-height:1.5;";
+      box.textContent = "无法嵌入子组件 (" + artifactId + "): " + reason;
+      el.appendChild(box);
+      emitLocal("error", { code, message: reason, artifactId });
+    };
+
+    const ancestors = Array.isArray(cfg.embedAncestors) ? cfg.embedAncestors.slice() : [];
+    if (cfg.artifactId && !ancestors.includes(cfg.artifactId)) {
+      ancestors.push(cfg.artifactId);
+    }
+
     const frame = document.createElement("iframe");
     frame.style.width = fmtDim(spec.width, "100%");
     frame.style.height = fmtDim(spec.height, "360px");
@@ -489,42 +597,88 @@ export const embed = {
     frame.style.borderRadius = "10px";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
 
-    const listeners = new Map();
+    let status = "loading";
+    let destroyed = false;
     const embedNonce = Math.random().toString(36).slice(2);
-    const params = new URLSearchParams({
-      embed: "1",
-      depth: String(depth),
-      nonce: embedNonce,
-    });
-    if (spec.revisionId) params.set("rev", spec.revisionId);
-    frame.src = "/embed/" + encodeURIComponent(artifactId) + "?" + params.toString();
 
     const onMsg = (ev) => {
-      if (ev.source !== frame.contentWindow) return;
+      if (destroyed || !frame.contentWindow || ev.source !== frame.contentWindow) return;
       const d = ev.data;
-      if (!d || d.__builder_embed_nonce !== embedNonce) return;
+      if (!d || typeof d !== "object") return;
+      // Bubble nested runtime errors & toasts up to the top-level shell so deep children never fail silently.
+      if ((d.type === "builder:runtime_error" || d.type === "builder:toast") && window.parent && window.parent !== window) {
+        window.parent.postMessage(d, "*");
+        return;
+      }
+      if (d.__builder_embed_nonce !== embedNonce) return;
       if (d.type === "embed:ready") {
+        status = "live";
         frame.contentWindow.postMessage({
           __builder_embed_nonce: embedNonce,
           type: "embed:props",
           props: spec.props || {},
         }, "*");
+        emitLocal("ready", { artifactId });
       } else if (d.type === "embed:event" && d.event) {
-        const set = listeners.get(d.event);
-        if (set) for (const fn of set) fn(d.payload);
+        emitLocal(d.event, d.payload);
       } else if (d.type === "embed:resize" && d.height && !spec.height) {
         frame.style.height = Math.max(120, Math.min(2400, Number(d.height))) + "px";
       }
     };
     window.addEventListener("message", onMsg);
+
+    // Immediate client-side ancestor cycle fast-check (backed by authoritative server check).
+    if (ancestors.includes(artifactId)) {
+      status = "blocked";
+      window.removeEventListener("message", onMsg);
+      const chainStr = ancestors.concat([artifactId]).join(" -> ");
+      const reason = "检测到循环嵌套 (" + chainStr + ")";
+      renderFallbackCard(reason, "EMBED_CYCLE");
+      const blockedHandle = {
+        frame: null,
+        get status() { return status; },
+        ready: Promise.resolve({ ok: false, status, code: "EMBED_CYCLE", error: reason }),
+        updateProps() {},
+        on(eventName, handler) {
+          if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+          listeners.get(eventName).add(handler);
+          return () => listeners.get(eventName)?.delete(handler);
+        },
+        destroy() { destroyed = true; },
+      };
+      return blockedHandle;
+    }
+
     el.innerHTML = "";
     el.appendChild(frame);
 
+    const readyPromise = apiFetch("/embed", {
+      method: "POST",
+      json: {
+        artifact_id: artifactId,
+        revision_id: spec.revisionId || "",
+        editable: spec.editable !== false,
+        root_session: rootSessionId,
+      },
+    }).then((ticket) => {
+      if (destroyed) return { ok: false, status: "destroyed" };
+      const sep = ticket.frame_url.includes("?") ? "&" : "?";
+      frame.src = ticket.frame_url + sep + "nonce=" + encodeURIComponent(embedNonce);
+      return { ok: true, status: "live", depth: ticket.depth, role: ticket.role };
+    }).catch((err) => {
+      if (destroyed) return { ok: false, status: "destroyed" };
+      status = err && (err.code === "EMBED_CYCLE" || err.code === "EMBED_MAX_DEPTH" || err.code === "EMBED_BUDGET_EXCEEDED") ? "blocked" : "error";
+      renderFallbackCard((err && err.message) || "embed failed", (err && err.code) || "EMBED_ERROR");
+      return { ok: false, status, code: err && err.code, error: err && err.message };
+    });
+
     return {
       frame,
+      get status() { return status; },
+      ready: readyPromise,
       updateProps(nextProps) {
         spec.props = Object.assign({}, spec.props || {}, nextProps || {});
-        if (frame.contentWindow) {
+        if (!destroyed && frame.contentWindow) {
           frame.contentWindow.postMessage({
             __builder_embed_nonce: embedNonce,
             type: "embed:props",
@@ -538,6 +692,7 @@ export const embed = {
         return () => listeners.get(eventName)?.delete(handler);
       },
       destroy() {
+        destroyed = true;
         window.removeEventListener("message", onMsg);
         frame.remove();
       },
@@ -571,6 +726,7 @@ window.addEventListener("message", (ev) => {
     currentTheme = ev.data.theme || currentTheme;
     document.documentElement.dataset.mode = currentTheme.mode || "light";
     for (const fn of themeListeners) fn(currentTheme);
+    broadcastSSEToChildFrames({ type: "builder:theme", theme: currentTheme });
   }
 });
 

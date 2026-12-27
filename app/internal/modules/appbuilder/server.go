@@ -16,8 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,9 +29,11 @@ import (
 )
 
 const (
-	MaxAppBlobBytes   = 20 << 20 // 20 MiB per uploaded binary asset
-	restrictedShellCSP = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
-	restrictedFrameCSP = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
+	MaxAppBlobBytes       = 20 << 20 // 20 MiB per uploaded binary asset
+	MaxEmbedDepth         = 6        // supports multi-level loop-free DAG nesting up to 6 levels deep
+	MaxEmbedFramesPerRoot = 16       // bounds total embedded iframes per root page session
+	restrictedShellCSP    = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
+	restrictedFrameCSP    = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
 )
 
 var agentMentionRe = regexp.MustCompile(`(?i)@(?:agent\s*lite|agent|ai|助手)`)
@@ -121,6 +123,20 @@ type mountedApp struct {
 	proposals    []ScheduleProposal
 }
 
+type embedGrant struct {
+	token       string
+	rootSession string
+	app         *mountedApp
+	artifactID  string
+	dataSpaceID string
+	ancestors   []string // runtime ancestor path [rootID, ..., thisChildID]
+	role        string   // ceiling: minEmbedRole(parentRole, requestedRole)
+	revisionID  string
+	title       string
+	compiledJS  string
+	compiledCSS string
+}
+
 // Server hosts the pure-Go Artifacts Builder HTTP + SSE runtime, offline ESM
 // `/_runtime/*` pack, reactive SQLite API, Viewer Shell, `embed.render()`, and LAN `/s/<token>`.
 type Server struct {
@@ -135,15 +151,19 @@ type Server struct {
 	lanAddr  string
 	lanLn    net.Listener
 
-	mu          sync.Mutex
-	appsByID    map[string]*mountedApp
-	appsByToken map[string]*mountedApp
-	appsByShare map[string]*mountedApp
-	dataSpaces  map[string]*DataSpaceEngine
-	darkModeFn  func() bool
-	onAgentReq  func(AgentRequestEvent)
-	onPromote   PromoteFunc
-	closed      bool
+	mu                sync.Mutex
+	appsByID          map[string]*mountedApp
+	appsByToken       map[string]*mountedApp
+	appsByShare       map[string]*mountedApp
+	embedsByToken     map[string]*embedGrant
+	rootSessionCounts map[string]int
+	dataSpaces        map[string]*DataSpaceEngine
+	sseNextID         uint64
+	sseHubSubs        map[uint64]func(DBChangeEvent)
+	darkModeFn        func() bool
+	onAgentReq        func(AgentRequestEvent)
+	onPromote         PromoteFunc
+	closed            bool
 }
 
 type ServerConfig struct {
@@ -182,19 +202,22 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	s := &Server{
-		artSvc:      cfg.ArtifactService,
-		pb:          pb,
-		broker:      cfg.ModelBroker,
-		distDir:     dist,
-		dataDir:     dataDir,
-		loopAddr:    ln.Addr().String(),
-		appsByID:    map[string]*mountedApp{},
-		appsByToken: map[string]*mountedApp{},
-		appsByShare: map[string]*mountedApp{},
-		dataSpaces:  map[string]*DataSpaceEngine{},
-		darkModeFn:  cfg.DarkModeFunc,
-		onAgentReq:  cfg.OnAgentRequest,
-		onPromote:   cfg.OnPromote,
+		artSvc:            cfg.ArtifactService,
+		pb:                pb,
+		broker:            cfg.ModelBroker,
+		distDir:           dist,
+		dataDir:           dataDir,
+		loopAddr:          ln.Addr().String(),
+		appsByID:          map[string]*mountedApp{},
+		appsByToken:       map[string]*mountedApp{},
+		appsByShare:       map[string]*mountedApp{},
+		embedsByToken:     map[string]*embedGrant{},
+		rootSessionCounts: map[string]int{},
+		dataSpaces:        map[string]*DataSpaceEngine{},
+		sseHubSubs:        map[uint64]func(DBChangeEvent){},
+		darkModeFn:        cfg.DarkModeFunc,
+		onAgentReq:        cfg.OnAgentRequest,
+		onPromote:         cfg.OnPromote,
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
@@ -217,6 +240,9 @@ func (s *Server) Close() error {
 	clear(s.appsByID)
 	clear(s.appsByToken)
 	clear(s.appsByShare)
+	clear(s.embedsByToken)
+	clear(s.rootSessionCounts)
+	clear(s.sseHubSubs)
 	s.mu.Unlock()
 	if lanLn != nil {
 		_ = lanLn.Close()
@@ -245,13 +271,62 @@ func randomToken(bytesLen int) string {
 
 func (s *Server) dataSpace(dataSpaceID string) *DataSpaceEngine {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if eng, ok := s.dataSpaces[dataSpaceID]; ok {
+		s.mu.Unlock()
 		return eng
 	}
 	eng := NewDataSpaceEngine(s.pb, dataSpaceID)
 	s.dataSpaces[dataSpaceID] = eng
+	s.mu.Unlock()
+	eng.Subscribe(func(ev DBChangeEvent) {
+		s.broadcastAllSSE(ev)
+	})
 	return eng
+}
+
+func (s *Server) subscribeAllSSE(fn func(DBChangeEvent)) func() {
+	s.mu.Lock()
+	s.sseNextID++
+	id := s.sseNextID
+	s.sseHubSubs[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.sseHubSubs, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Server) broadcastAllSSE(ev DBChangeEvent) {
+	s.mu.Lock()
+	subs := make([]func(DBChangeEvent), 0, len(s.sseHubSubs))
+	for _, fn := range s.sseHubSubs {
+		subs = append(subs, fn)
+	}
+	s.mu.Unlock()
+	for _, fn := range subs {
+		fn(ev)
+	}
+}
+
+func (s *Server) ensureMounted(ctx context.Context, artifactID string) (*mountedApp, error) {
+	id := strings.TrimSpace(artifactID)
+	s.mu.Lock()
+	existing := s.appsByID[id]
+	s.mu.Unlock()
+	if existing != nil {
+		return existing, nil
+	}
+	if _, err := s.Open(ctx, id, ""); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	m := s.appsByID[id]
+	s.mu.Unlock()
+	if m == nil {
+		return nil, artifact.ErrNotFound
+	}
+	return m, nil
 }
 
 // DataSpace returns the isolated reactive SQLite engine for dataSpaceID.
@@ -456,15 +531,11 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 
 // EnableLANShare binds a LAN listener on 0.0.0.0:0 on demand and enables `/s/<shareToken>`.
 func (s *Server) EnableLANShare(artifactID string, enabled bool, role string, resetToken bool) (string, error) {
-	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+	m, err := s.ensureMounted(context.Background(), artifactID)
+	if err != nil {
 		return "", err
 	}
 	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	if m == nil {
-		s.mu.Unlock()
-		return "", artifact.ErrNotFound
-	}
 	if enabled && s.lanLn == nil && !s.closed {
 		ln, err := net.Listen("tcp4", "0.0.0.0:0")
 		if err != nil {
@@ -522,14 +593,9 @@ func (s *Server) lanShareURL(shareToken string) string {
 
 // TraceEvents returns recorded operation & data-lineage events for an artifact.
 func (s *Server) TraceEvents(artifactID string) ([]TraceEvent, []ProvenanceSource, error) {
-	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+	m, err := s.ensureMounted(context.Background(), artifactID)
+	if err != nil {
 		return nil, nil, err
-	}
-	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	s.mu.Unlock()
-	if m == nil {
-		return nil, nil, artifact.ErrNotFound
 	}
 	m.mu.Lock()
 	prov := append([]ProvenanceSource(nil), m.bundle.Provenance...)
@@ -561,14 +627,9 @@ type LANShareStatus struct {
 
 // GetLANShare returns the current LAN sharing status for artifactID.
 func (s *Server) GetLANShare(artifactID string) (LANShareStatus, error) {
-	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+	m, err := s.ensureMounted(context.Background(), artifactID)
+	if err != nil {
 		return LANShareStatus{}, err
-	}
-	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	s.mu.Unlock()
-	if m == nil {
-		return LANShareStatus{}, artifact.ErrNotFound
 	}
 	m.mu.Lock()
 	on := m.shareEnabled
@@ -675,14 +736,9 @@ func (s *Server) RestoreRevision(ctx context.Context, artifactID, targetRevision
 // migrates its SQLite DataSpace rows & KV entries into the promoted module's AppKit
 // namespace, and invokes the host OnPromote installer hook when wired.
 func (s *Server) PromoteToModule(ctx context.Context, artifactID string) (ExportModuleResult, error) {
-	if _, err := s.Open(ctx, artifactID, ""); err != nil {
+	m, err := s.ensureMounted(ctx, artifactID)
+	if err != nil {
 		return ExportModuleResult{}, err
-	}
-	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	s.mu.Unlock()
-	if m == nil {
-		return ExportModuleResult{}, artifact.ErrNotFound
 	}
 	m.mu.Lock()
 	bundle := m.bundle
@@ -690,7 +746,6 @@ func (s *Server) PromoteToModule(ctx context.Context, artifactID string) (Export
 	m.mu.Unlock()
 
 	var res ExportModuleResult
-	var err error
 	if s.onPromote != nil {
 		res, err = s.onPromote(ctx, artifactID, bundle)
 	} else {
@@ -709,14 +764,9 @@ func (s *Server) PromoteToModule(ctx context.Context, artifactID string) (Export
 
 // Comments returns all review comments posted on artifactID.
 func (s *Server) Comments(artifactID string) ([]AppComment, error) {
-	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+	m, err := s.ensureMounted(context.Background(), artifactID)
+	if err != nil {
 		return nil, err
-	}
-	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	s.mu.Unlock()
-	if m == nil {
-		return nil, artifact.ErrNotFound
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -725,14 +775,9 @@ func (s *Server) Comments(artifactID string) ([]AppComment, error) {
 
 // ReplyComment appends an Agent or host reply comment on artifactID without re-waking the Agent.
 func (s *Server) ReplyComment(artifactID, author, text string) (AppComment, error) {
-	if _, err := s.Open(context.Background(), artifactID, ""); err != nil {
+	m, err := s.ensureMounted(context.Background(), artifactID)
+	if err != nil {
 		return AppComment{}, err
-	}
-	s.mu.Lock()
-	m := s.appsByID[artifactID]
-	s.mu.Unlock()
-	if m == nil {
-		return AppComment{}, artifact.ErrNotFound
 	}
 	m.mu.Lock()
 	revID := m.revID
@@ -784,7 +829,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-cache")
+		if name == "builder-sdk.mjs" {
+			w.Header().Set("Cache-Control", "no-cache")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
 		_, _ = w.Write(raw)
 		return
 	}
@@ -812,7 +861,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if isGuest {
 			framePath = "/s/" + tok + "/frame"
 		}
-		_, _ = io.WriteString(w, RenderViewerShellHTML(title, tok, "/_api/apps/"+tok, framePath, isGuest, role, s.isDark()))
+		nativeHost := r.URL.Query().Get("host") == "native"
+		_, _ = io.WriteString(w, RenderViewerShellHTML(title, tok, "/_api/apps/"+tok, framePath, isGuest, role, s.isDark(), nativeHost))
 		return
 	}
 
@@ -847,32 +897,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Controlled Sub-Artifact Embedding (`/embed/<artifactID>?depth=1&rev=...`)
-	// Child receives its own isolated read-only/child-scoped token and does NOT inherit parent write privileges!
+	// 4. Server-Minted Multi-Level Loop-Free Sub-Artifact Frames (`/embed/<embedGrantToken>`)
 	if strings.HasPrefix(p, "/embed/") {
-		artID := strings.TrimPrefix(p, "/embed/")
-		depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
-		if depth <= 0 {
-			depth = 1
-		}
-		if depth > 2 {
-			http.Error(w, "max embed nesting depth (2) exceeded", http.StatusBadRequest)
-			return
-		}
-		rev := r.URL.Query().Get("rev")
-		if _, err := s.Open(r.Context(), artID, rev); err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
+		tok := strings.TrimPrefix(p, "/embed/")
 		s.mu.Lock()
-		childApp := s.appsByID[artID]
-		// Mint or reuse an isolated embed-scoped token bound ONLY to childApp's own DataSpace!
-		embedTok := "emb_" + childApp.shareToken
-		if _, ok := s.appsByToken[embedTok]; !ok {
-			s.appsByToken[embedTok] = childApp
-		}
+		eg := s.embedsByToken[tok]
 		s.mu.Unlock()
-		s.serveAppFrame(w, r, childApp, embedTok, depth)
+		if eg == nil || eg.app == nil {
+			http.Error(w, "unauthorized embed: server-minted embed ticket required via embed.render()", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", restrictedFrameCSP)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, RenderAppFrameHTMLWithMeta(eg.title, eg.token, "/_api/apps/"+eg.token, eg.compiledJS, eg.compiledCSS, AppFrameBootstrap{
+			ArtifactID:     eg.artifactID,
+			DataSpaceID:    eg.dataSpaceID,
+			EmbedDepth:     max(1, len(eg.ancestors)-1),
+			EmbedAncestors: eg.ancestors,
+			IsEmbed:        true,
+			RootSession:    eg.rootSession,
+		}, s.isDark()))
 		return
 	}
 
@@ -895,6 +939,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveAppFrame(w http.ResponseWriter, _ *http.Request, m *mountedApp, token string, embedDepth int) {
 	m.mu.Lock()
+	artID := m.artifactID
+	dsID := m.dataSpaceID
 	title := m.bundle.Title
 	js := m.compiled.JS
 	css := m.compiled.CSS
@@ -902,7 +948,13 @@ func (s *Server) serveAppFrame(w http.ResponseWriter, _ *http.Request, m *mounte
 
 	w.Header().Set("Content-Security-Policy", restrictedFrameCSP)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, RenderAppFrameHTML(title, token, "/_api/apps/"+token, js, css, embedDepth, s.isDark()))
+	_, _ = io.WriteString(w, RenderAppFrameHTMLWithMeta(title, token, "/_api/apps/"+token, js, css, AppFrameBootstrap{
+		ArtifactID:     artID,
+		DataSpaceID:    dsID,
+		EmbedDepth:     embedDepth,
+		EmbedAncestors: []string{artID},
+		IsEmbed:        embedDepth > 0,
+	}, s.isDark()))
 }
 
 func (s *Server) lookupAccess(tok string) (m *mountedApp, isGuest bool, role string) {
@@ -910,15 +962,15 @@ func (s *Server) lookupAccess(tok string) (m *mountedApp, isGuest bool, role str
 		return nil, false, ""
 	}
 	s.mu.Lock()
+	byEmbed := s.embedsByToken[tok]
 	byOwner := s.appsByToken[tok]
 	byShare := s.appsByShare[tok]
 	s.mu.Unlock()
 
+	if byEmbed != nil && byEmbed.app != nil {
+		return byEmbed.app, true, byEmbed.role
+	}
 	if byOwner != nil {
-		if strings.HasPrefix(tok, "emb_") {
-			// Embedded child apps run isolated in their own DataSpace with non-admin role (cannot restore/promote/share)
-			return byOwner, true, "editor"
-		}
 		return byOwner, false, "owner"
 	}
 	if byShare != nil {
@@ -1007,6 +1059,10 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		writeJSON(w, http.StatusOK, map[string]any{"revisions": list})
 
 	case actionPath == "/diff" && r.Method == http.MethodGet:
+		if isGuest && role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "FORBIDDEN", "viewer cannot inspect source diffs")
+			return
+		}
 		from := r.URL.Query().Get("from")
 		to := r.URL.Query().Get("to")
 		diff, err := s.DiffHumanReadable(m.artifactID, from, to)
@@ -1015,6 +1071,9 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"diff": diff})
+
+	case actionPath == "/embed" && r.Method == http.MethodPost:
+		s.handleMintEmbedTicket(w, r, urlTok, m, role)
 
 	case actionPath == "/restore" && r.Method == http.MethodPost:
 		if !isOwner {
@@ -1170,7 +1229,7 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		flusher.Flush()
 
 		ch := make(chan DBChangeEvent, 32)
-		unsub := ds.Subscribe(func(ev DBChangeEvent) {
+		unsub := s.subscribeAllSSE(func(ev DBChangeEvent) {
 			select {
 			case ch <- ev:
 			default:
@@ -1622,4 +1681,163 @@ func simpleUnifiedDiff(fromRev, toRev, a, b string) string {
 		}
 	}
 	return sb.String()
+}
+
+func embedRoleRank(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner":
+		return 3
+	case "editor":
+		return 2
+	case "commenter":
+		return 1
+	default:
+		return 0 // "viewer"
+	}
+}
+
+func minEmbedRole(parentRole string, editable bool) string {
+	want := "editor"
+	if !editable {
+		want = "viewer"
+	}
+	// Never grant owner admin powers (restore/promote/share) to an embedded frame,
+	// and never allow a viewer/commenter parent to escalate into editor on a child!
+	pRank := embedRoleRank(parentRole)
+	if pRank >= 2 && want == "editor" {
+		return "editor"
+	}
+	return "viewer"
+}
+
+func (s *Server) handleMintEmbedTicket(w http.ResponseWriter, r *http.Request, parentTok string, parentApp *mountedApp, parentRole string) {
+	var req struct {
+		ArtifactID  string `json:"artifact_id"`
+		RevisionID  string `json:"revision_id,omitempty"`
+		Editable    *bool  `json:"editable,omitempty"`
+		RootSession string `json:"root_session,omitempty"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+		return
+	}
+	targetID := strings.TrimSpace(req.ArtifactID)
+	if targetID == "" {
+		writeJSONErr(w, http.StatusBadRequest, "MISSING_ARTIFACT_ID", "artifact_id is required")
+		return
+	}
+
+	s.mu.Lock()
+	parentEmbed := s.embedsByToken[parentTok]
+	s.mu.Unlock()
+
+	var ancestors []string
+	rootSess := strings.TrimSpace(req.RootSession)
+	if parentEmbed != nil {
+		ancestors = slices.Clone(parentEmbed.ancestors)
+		if parentEmbed.rootSession != "" {
+			rootSess = parentEmbed.rootSession
+		}
+	} else {
+		ancestors = []string{parentApp.artifactID}
+		if rootSess == "" {
+			rootSess = parentTok
+		}
+	}
+	if rootSess == "" {
+		rootSess = parentTok
+	}
+
+	// 1. Authoritative Runtime Ancestor-Path Cycle Detection (allows diamond DAGs, blocks any A -> ... -> A loop).
+	if slices.Contains(ancestors, targetID) {
+		chain := strings.Join(append(slices.Clone(ancestors), targetID), " -> ")
+		writeJSONErr(w, http.StatusConflict, "EMBED_CYCLE", "circular artifact embed detected: "+chain)
+		return
+	}
+
+	// 2. Multi-level depth ceiling (len(ancestors) is the new child's 1-based depth).
+	depth := len(ancestors)
+	if depth > MaxEmbedDepth {
+		writeJSONErr(w, http.StatusBadRequest, "EMBED_MAX_DEPTH", fmt.Sprintf("max embed nesting depth (%d) exceeded", MaxEmbedDepth))
+		return
+	}
+
+	// 3. Per-root-session live frame budget (protects browser/WebView from unbounded fan-out).
+	budgetKey := parentApp.ownerToken + ":" + rootSess
+	s.mu.Lock()
+	if s.rootSessionCounts[budgetKey] >= MaxEmbedFramesPerRoot {
+		s.mu.Unlock()
+		writeJSONErr(w, http.StatusTooManyRequests, "EMBED_BUDGET_EXCEEDED", fmt.Sprintf("max embedded frames per page (%d) exceeded", MaxEmbedFramesPerRoot))
+		return
+	}
+	s.mu.Unlock()
+
+	// 4. Mount or inspect target child artifact without clobbering its head revision when pinning a past revision.
+	childApp, err := s.ensureMounted(r.Context(), targetID)
+	if err != nil {
+		writeJSONErr(w, http.StatusNotFound, "CHILD_NOT_FOUND", err.Error())
+		return
+	}
+
+	childApp.mu.Lock()
+	curRev := childApp.revID
+	title := childApp.bundle.Title
+	dsID := childApp.dataSpaceID
+	js := childApp.compiled.JS
+	css := childApp.compiled.CSS
+	childApp.mu.Unlock()
+
+	wantRev := strings.TrimSpace(req.RevisionID)
+	if wantRev != "" && wantRev != curRev {
+		bPin, _, berr := s.BundleForArtifact(targetID, wantRev)
+		if berr != nil {
+			writeJSONErr(w, http.StatusNotFound, "REVISION_NOT_FOUND", berr.Error())
+			return
+		}
+		compPin := CompileBundle(bPin, s.distDir)
+		if !compPin.OK {
+			writeJSONErr(w, http.StatusBadRequest, "COMPILE_ERR", compPin.FormatErrors())
+			return
+		}
+		title = bPin.Title
+		dsID = bPin.DataSpaceID
+		js = compPin.JS
+		css = compPin.CSS
+		curRev = wantRev
+	}
+
+	editable := true
+	if req.Editable != nil {
+		editable = *req.Editable
+	}
+	childRole := minEmbedRole(parentRole, editable)
+	childAncestors := append(slices.Clone(ancestors), targetID)
+	grantTok := "emb_" + randomToken(18)
+
+	grant := &embedGrant{
+		token:       grantTok,
+		rootSession: rootSess,
+		app:         childApp,
+		artifactID:  targetID,
+		dataSpaceID: dsID,
+		ancestors:   childAncestors,
+		role:        childRole,
+		revisionID:  curRev,
+		title:       title,
+		compiledJS:  js,
+		compiledCSS: css,
+	}
+
+	s.mu.Lock()
+	s.embedsByToken[grantTok] = grant
+	s.rootSessionCounts[budgetKey]++
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"embed_token": grantTok,
+		"frame_url":   "/embed/" + grantTok,
+		"depth":       depth,
+		"ancestors":   childAncestors,
+		"role":        childRole,
+	})
 }

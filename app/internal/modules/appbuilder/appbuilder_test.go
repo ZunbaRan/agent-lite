@@ -365,16 +365,143 @@ func TestReactiveSQLiteOptimisticTransactionsOnSnapshotAndRevisionRollback(t *te
 		t.Fatalf("guest @Agent comment must deliver as draft, got %q", ev.Deliver)
 	}
 
-	// 8. Controlled sub-Artifact embed.render() endpoint & max depth limit
-	embResp, err := client.Get(srv.Origin() + "/embed/" + openV1.ArtifactID + "?depth=1")
+	// 8. Server-minted multi-level loop-free sub-Artifact embed.render():
+	//    - Bare unauthenticated GET /embed/<artifactID> must be rejected (401)
+	//    - Direct self-cycle (A -> A) must be rejected (409 EMBED_CYCLE)
+	//    - 4-level non-cyclic DAG (A -> B -> C -> D) and diamond (B->D, C->D) must succeed
+	//    - Indirect multi-hop cycle (A -> B -> C -> A) must be rejected (409 EMBED_CYCLE)
+	//    - LAN commenter/viewer parent cannot escalate to editor on embedded child!
+	unauthEmb, err := client.Get(srv.Origin() + "/embed/" + openV1.ArtifactID)
+	if err != nil {
+		t.Fatalf("unauth embed probe: %v", err)
+	}
+	unauthEmb.Body.Close()
+	if unauthEmb.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated bare /embed/<id>, got %d", unauthEmb.StatusCode)
+	}
+
+	selfCycle := doAPI(http.MethodPost, "/embed", map[string]any{"artifact_id": openV1.ArtifactID}, http.StatusConflict)
+	if selfCycle["code"] != "EMBED_CYCLE" {
+		t.Fatalf("expected EMBED_CYCLE for A -> A, got %+v", selfCycle)
+	}
+
+	mkChild := func(title string) OpenAppResult {
+		res, _, cerr := srv.CreateOrUpdate(ctx, CreateOrUpdateInput{
+			Bundle: SourceBundle{
+				Title: title,
+				Entry: "App.tsx",
+				Files: map[string]string{"App.tsx": `import React from "react"; export default function App(){ return <div>` + title + `</div>; }`},
+			},
+		})
+		if cerr != nil {
+			t.Fatalf("create child %s: %v", title, cerr)
+		}
+		return res
+	}
+	appB := mkChild("Level1-B")
+	appC := mkChild("Level2-C")
+	appD := mkChild("Level3-D")
+
+	mintWithToken := func(pTok, targetID string, wantStatus int) map[string]any {
+		raw, _ := json.Marshal(map[string]any{"artifact_id": targetID, "root_session": "test-root-sess"})
+		req, _ := http.NewRequest(http.MethodPost, srv.Origin()+"/_api/apps/"+pTok+"/embed", bytes.NewReader(raw))
+		req.Header.Set("X-Builder-Token", pTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, derr := client.Do(req)
+		if derr != nil {
+			t.Fatalf("mint embed %s -> %s: %v", pTok, targetID, derr)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode != wantStatus {
+			t.Fatalf("mint %s -> %s: status=%d want=%d body=%+v", pTok, targetID, resp.StatusCode, wantStatus, out)
+		}
+		return out
+	}
+
+	// 4-level chain: A (openV1) -> B (depth 1) -> C (depth 2) -> D (depth 3)
+	tB := mintWithToken(tok, appB.ArtifactID, http.StatusOK)
+	embTokB := tB["embed_token"].(string)
+	embResp, err := client.Get(srv.Origin() + tB["frame_url"].(string))
 	if err != nil || embResp.StatusCode != http.StatusOK {
-		t.Fatalf("embed endpoint failed: %v", err)
+		t.Fatalf("GET minted /embed/<tok> failed: %v status=%v", err, embResp)
 	}
 	embResp.Body.Close()
-	deepResp, _ := client.Get(srv.Origin() + "/embed/" + openV1.ArtifactID + "?depth=3")
-	deepResp.Body.Close()
-	if deepResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected depth=3 rejection, got %d", deepResp.StatusCode)
+
+	tC := mintWithToken(embTokB, appC.ArtifactID, http.StatusOK)
+	embTokC := tC["embed_token"].(string)
+	if int(tC["depth"].(float64)) != 2 {
+		t.Fatalf("expected depth=2 on C, got %v", tC["depth"])
+	}
+
+	tD := mintWithToken(embTokC, appD.ArtifactID, http.StatusOK)
+	if int(tD["depth"].(float64)) != 3 {
+		t.Fatalf("expected depth=3 on D (multi-level >2 supported!), got %v", tD["depth"])
+	}
+
+	// Diamond DAG: B also embeds D directly -> allowed (no cycle!)
+	_ = mintWithToken(embTokB, appD.ArtifactID, http.StatusOK)
+
+	// Multi-hop cycle: C tries to embed A (A -> B -> C -> A) or B (A -> B -> C -> B) -> 409 EMBED_CYCLE!
+	cycCA := mintWithToken(embTokC, openV1.ArtifactID, http.StatusConflict)
+	if cycCA["code"] != "EMBED_CYCLE" {
+		t.Fatalf("expected EMBED_CYCLE on A->B->C->A, got %+v", cycCA)
+	}
+	cycCB := mintWithToken(embTokC, appB.ArtifactID, http.StatusConflict)
+	if cycCB["code"] != "EMBED_CYCLE" {
+		t.Fatalf("expected EMBED_CYCLE on A->B->C->B, got %+v", cycCB)
+	}
+
+	// Role ceiling: LAN guest commenter shareTok minting child B MUST be capped at "viewer" (cannot write child DB!)
+	guestEmbedB := mintWithToken(shareTok, appB.ArtifactID, http.StatusOK)
+	if guestEmbedB["role"] != "viewer" {
+		t.Fatalf("expected LAN commenter embed role capped at viewer, got %v", guestEmbedB["role"])
+	}
+	guestEmbTok := guestEmbedB["embed_token"].(string)
+	gwReq, _ := http.NewRequest(http.MethodPost, srv.Origin()+"/_api/apps/"+guestEmbTok+"/db/write", strings.NewReader(`{"ops":[]}`))
+	gwReq.Header.Set("X-Builder-Token", guestEmbTok)
+	gwReq.Header.Set("Content-Type", "application/json")
+	gwResp, _ := client.Do(gwReq)
+	gwResp.Body.Close()
+	if gwResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on LAN guest embedded child db/write, got %d", gwResp.StatusCode)
+	}
+
+	// Numeric-string query fidelity: "007" must NOT match "7" or "7.0"!
+	doAPI(http.MethodPost, "/db/write", map[string]any{
+		"ops": []map[string]any{
+			{"op": "create", "collection": "codes", "id": "c1", "data": map[string]any{"code": "007"}},
+			{"op": "create", "collection": "codes", "id": "c2", "data": map[string]any{"code": "7"}},
+		},
+	}, http.StatusOK)
+	codeQ := doAPI(http.MethodPost, "/db/query", map[string]any{
+		"collection": "codes",
+		"where":      []map[string]any{{"field": "code", "op": "==", "value": "007"}},
+	}, http.StatusOK)
+	if gotCodes := codeQ["records"].([]any); len(gotCodes) != 1 {
+		t.Fatalf("numeric string coercion bug: expected only '007' to match, got %+v", gotCodes)
+	}
+
+	// Getter recompile guard: GetLANShare / Comments / TraceEvents on mounted app must NOT trigger extra compiles!
+	evsBefore, _, _ := srv.TraceEvents(openV1.ArtifactID)
+	compCountBefore := 0
+	for _, ev := range evsBefore {
+		if ev.Kind == "compile" {
+			compCountBefore++
+		}
+	}
+	_, _ = srv.GetLANShare(openV1.ArtifactID)
+	_, _ = srv.Comments(openV1.ArtifactID)
+	evsAfter, _, _ := srv.TraceEvents(openV1.ArtifactID)
+	compCountAfter := 0
+	for _, ev := range evsAfter {
+		if ev.Kind == "compile" {
+			compCountAfter++
+		}
+	}
+	if compCountAfter != compCountBefore {
+		t.Fatalf("read-only getters triggered spurious esbuild recompiles: %d -> %d", compCountBefore, compCountAfter)
 	}
 
 	// 9. 1-Click Promotion to .almod v3 Dynamic Module -> verify modules.ParseManifest!

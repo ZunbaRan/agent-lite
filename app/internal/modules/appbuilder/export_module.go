@@ -279,15 +279,90 @@ export const FieldValue = Object.freeze({
   deleteField: () => ({ $op: "deleteField" }),
 });
 
-function attachSnapshotProps(rows) {
-  if (Array.isArray(rows) && !Object.prototype.hasOwnProperty.call(rows, "docs")) {
-    Object.defineProperties(rows, {
-      docs: { value: rows, enumerable: false, configurable: true },
-      size: { value: rows.length, enumerable: false, configurable: true },
-      empty: { value: rows.length === 0, enumerable: false, configurable: true },
+function attachDocHelpers(row) {
+  if (row && typeof row === "object" && !Array.isArray(row) && !Object.prototype.hasOwnProperty.call(row, "data")) {
+    const cloneData = () => {
+      const copy = {};
+      for (const k of Object.keys(row)) copy[k] = row[k];
+      return copy;
+    };
+    Object.defineProperties(row, {
+      data: { value: cloneData, enumerable: false, configurable: true },
+      exists: { value: true, enumerable: false, configurable: true },
     });
   }
+  return row;
+}
+
+function attachSnapshotProps(rows) {
+  if (Array.isArray(rows)) {
+    for (let i = 0; i < rows.length; i++) attachDocHelpers(rows[i]);
+    if (!Object.prototype.hasOwnProperty.call(rows, "docs")) {
+      Object.defineProperties(rows, {
+        docs: { value: rows, enumerable: false, configurable: true },
+        size: { value: rows.length, enumerable: false, configurable: true },
+        empty: { value: rows.length === 0, enumerable: false, configurable: true },
+      });
+    }
+  }
   return rows;
+}
+
+function getField(rec, path) {
+  if (!rec || !path) return undefined;
+  if (Object.prototype.hasOwnProperty.call(rec, path)) return rec[path];
+  return String(path).split(".").reduce((acc, k) => (acc && typeof acc === "object" ? acc[k] : undefined), rec);
+}
+
+function cmpVals(a, b) {
+  if (a === b) return 0;
+  if (a == null) return -1;
+  if (b == null) return 1;
+  if (typeof a === "number" && typeof b === "number") return a < b ? -1 : 1;
+  if (typeof a === "boolean" && typeof b === "boolean") return a ? 1 : -1;
+  return String(a).localeCompare(String(b));
+}
+
+function evalQueryRows(rows, opts = {}) {
+  let out = Array.isArray(rows) ? rows.slice() : [];
+  if (opts.filter && typeof opts.filter === "object") {
+    for (const [k, v] of Object.entries(opts.filter)) {
+      out = out.filter((r) => JSON.stringify(getField(r, k)) === JSON.stringify(v));
+    }
+  }
+  if (Array.isArray(opts.where)) {
+    for (const cl of opts.where) {
+      if (!cl || !cl.field) continue;
+      const op = cl.op || "==";
+      out = out.filter((r) => {
+        const fv = getField(r, cl.field);
+        switch (op) {
+          case "==": case "=": return JSON.stringify(fv) === JSON.stringify(cl.value);
+          case "!=": return JSON.stringify(fv) !== JSON.stringify(cl.value);
+          case "<": return fv != null && cmpVals(fv, cl.value) < 0;
+          case "<=": return fv != null && cmpVals(fv, cl.value) <= 0;
+          case ">": return fv != null && cmpVals(fv, cl.value) > 0;
+          case ">=": return fv != null && cmpVals(fv, cl.value) >= 0;
+          case "in": return Array.isArray(cl.value) && cl.value.some((x) => JSON.stringify(x) === JSON.stringify(fv));
+          case "not-in": return Array.isArray(cl.value) && !cl.value.some((x) => JSON.stringify(x) === JSON.stringify(fv));
+          case "array-contains": return Array.isArray(fv) && fv.some((x) => JSON.stringify(x) === JSON.stringify(cl.value));
+          default: return true;
+        }
+      });
+    }
+  }
+  if (opts.orderBy) {
+    let field = String(opts.orderBy);
+    let desc = String(opts.direction || "").toLowerCase() === "desc";
+    if (field.startsWith("-")) { desc = true; field = field.slice(1); }
+    out.sort((a, b) => {
+      const c = cmpVals(getField(a, field), getField(b, field));
+      return desc ? -c : c;
+    });
+  }
+  if (opts.offset > 0) out = out.slice(opts.offset);
+  if (opts.limit > 0) out = out.slice(0, opts.limit);
+  return attachSnapshotProps(out);
 }
 
 function applyFieldOps(base, patch) {
@@ -317,9 +392,20 @@ function applyFieldOps(base, patch) {
 }
 
 const colSubs = new Map();
+const bc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("agentlite_promoted_module_db") : null;
+if (bc) {
+  bc.onmessage = (ev) => {
+    const col = ev && ev.data && ev.data.col;
+    if (col) {
+      const set = colSubs.get(col);
+      if (set) for (const fn of Array.from(set)) fn();
+    }
+  };
+}
 function notifyCol(col) {
   const set = colSubs.get(col);
   if (set) for (const fn of Array.from(set)) fn();
+  if (bc) { try { bc.postMessage({ col }); } catch (_) {} }
 }
 
 async function readCol(col) {
@@ -334,43 +420,70 @@ async function writeCol(col, rows) {
   notifyCol(col);
 }
 
+function createPromotedCollectionRef(colName, baseState = {}) {
+  const state = {
+    where: Array.isArray(baseState.where) ? baseState.where.slice() : [],
+    filter: Object.assign({}, baseState.filter || {}),
+    orderBy: baseState.orderBy || "",
+    direction: baseState.direction || "",
+    limit: baseState.limit || 0,
+    offset: baseState.offset || 0,
+  };
+  const toQueryOpts = (extra = {}) => Object.assign({
+    where: state.where.slice(),
+    filter: Object.assign({}, state.filter),
+    orderBy: state.orderBy,
+    direction: state.direction,
+    limit: state.limit,
+    offset: state.offset,
+  }, extra || {});
+  return {
+    name: colName,
+    where(f, op, val) {
+      const next = state.where.slice();
+      const nextF = Object.assign({}, state.filter);
+      if (Array.isArray(f)) next.push(...f);
+      else if (f && typeof f === "object") Object.assign(nextF, f);
+      else if (typeof f === "string") next.push({ field: f, op: op || "==", value: val });
+      return createPromotedCollectionRef(colName, { ...state, where: next, filter: nextF });
+    },
+    filter(fm) { return createPromotedCollectionRef(colName, { ...state, filter: Object.assign({}, state.filter, fm || {}) }); },
+    orderBy(f, dir = "") { return createPromotedCollectionRef(colName, { ...state, orderBy: String(f || ""), direction: String(dir || "") }); },
+    limit(n) { return createPromotedCollectionRef(colName, { ...state, limit: Number(n) || 0 }); },
+    offset(n) { return createPromotedCollectionRef(colName, { ...state, offset: Number(n) || 0 }); },
+    query: (extra) => db.query(colName, toQueryOpts(extra)),
+    list: (extra) => db.query(colName, toQueryOpts(extra)),
+    get: (idOrOpts) => (typeof idOrOpts === "string" && idOrOpts ? db.get(colName, idOrOpts) : db.query(colName, toQueryOpts(idOrOpts))),
+    add: (data) => db.add(colName, data),
+    create: (data) => db.add(colName, data),
+    set: (id, data, opts) => db.set(colName, id, data, opts),
+    update: (id, patch) => db.update(colName, id, patch),
+    delete: (id) => db.delete(colName, id),
+    del: (id) => db.delete(colName, id),
+    doc: (id) => ({
+      id,
+      get: () => db.get(colName, id),
+      set: (data, opts) => db.set(colName, id, data, opts),
+      update: (patch) => db.update(colName, id, patch),
+      delete: () => db.delete(colName, id),
+    }),
+    onSnapshot: (qOrCb, maybeCb) => (typeof qOrCb === "function"
+      ? db.onSnapshot(colName, toQueryOpts(), qOrCb)
+      : db.onSnapshot(colName, toQueryOpts(qOrCb), maybeCb)),
+  };
+}
+
 export const db = {
   FieldValue,
   collection(name) {
-    const col = String(name || "");
-    const ref = {
-      name: col,
-      where: () => ref,
-      filter: () => ref,
-      orderBy: () => ref,
-      limit: () => ref,
-      offset: () => ref,
-      query: () => db.query(col),
-      list: () => db.list(col),
-      get: (id) => (typeof id === "string" && id ? db.get(col, id) : db.query(col)),
-      add: (data) => db.add(col, data),
-      create: (data) => db.add(col, data),
-      set: (id, data, opts) => db.set(col, id, data, opts),
-      update: (id, patch) => db.update(col, id, patch),
-      delete: (id) => db.delete(col, id),
-      del: (id) => db.delete(col, id),
-      doc: (id) => ({
-        id,
-        get: () => db.get(col, id),
-        set: (data, opts) => db.set(col, id, data, opts),
-        update: (patch) => db.update(col, id, patch),
-        delete: () => db.delete(col, id),
-      }),
-      onSnapshot: (qOrCb, maybeCb) => db.onSnapshot(col, qOrCb, maybeCb),
-    };
-    return ref;
+    return createPromotedCollectionRef(String(name || ""));
   },
-  async query(col) { return readCol(col); },
-  async list(col) { return readCol(col); },
-  async get(col, id) { const rows = await readCol(col); return rows.find((r) => r.id === id) || null; },
+  async query(col, opts = {}) { const rows = await readCol(col); return evalQueryRows(rows, opts); },
+  async list(col, opts = {}) { return db.query(col, opts); },
+  async get(col, id) { const rows = await readCol(col); const hit = rows.find((r) => r.id === id); return hit ? attachDocHelpers(hit) : null; },
   async add(col, data) {
     const rows = await readCol(col);
-    const rec = Object.assign(applyFieldOps(null, data), { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) });
+    const rec = attachDocHelpers(Object.assign(applyFieldOps(null, data), { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) }));
     rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
@@ -380,7 +493,7 @@ export const db = {
     const rows = await readCol(col);
     const idx = rows.findIndex((r) => r.id === id);
     const base = opts && opts.merge && idx >= 0 ? rows[idx] : null;
-    const rec = Object.assign(applyFieldOps(base, data), { id });
+    const rec = attachDocHelpers(Object.assign(applyFieldOps(base, data), { id }));
     if (idx >= 0) rows[idx] = rec; else rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
@@ -388,7 +501,7 @@ export const db = {
   async update(col, id, patch) {
     const rows = await readCol(col);
     const idx = rows.findIndex((r) => r.id === id);
-    const rec = Object.assign(applyFieldOps(idx >= 0 ? rows[idx] : null, patch), { id });
+    const rec = attachDocHelpers(Object.assign(applyFieldOps(idx >= 0 ? rows[idx] : null, patch), { id }));
     if (idx >= 0) rows[idx] = rec; else rows.unshift(rec);
     await writeCol(col, rows);
     return rec;
@@ -431,11 +544,12 @@ export const db = {
     return ret;
   },
   onSnapshot(col, qOrCb, maybeCb) {
+    const qOpts = typeof qOrCb === "function" ? {} : (qOrCb || {});
     const cb = typeof qOrCb === "function" ? qOrCb : maybeCb;
     let active = true;
     const refresh = () => {
       if (!active) return;
-      readCol(col).then((r) => active && cb && cb(r));
+      db.query(col, qOpts).then((r) => active && cb && cb(r));
     };
     refresh();
     if (!colSubs.has(col)) colSubs.set(col, new Set());

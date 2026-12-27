@@ -169,6 +169,8 @@ type Server struct {
 	dataSpaces        map[string]*DataSpaceEngine
 	sseNextID         uint64
 	sseHubSubs        map[uint64]func(DBChangeEvent)
+	reloadNextID      uint64
+	reloadSubs        map[uint64]func(AppReloadEvent)
 	darkModeFn        func() bool
 	onAgentReq        func(AgentRequestEvent)
 	onPromote         PromoteFunc
@@ -501,6 +503,7 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 	s.mu.Unlock()
 
 	m.mu.Lock()
+	prevRevID := m.revID
 	m.bundle = norm
 	m.compiled = comp
 	m.revID = revID
@@ -509,6 +512,25 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 	shareTok := m.shareToken
 	ownerTok := m.ownerToken
 	m.mu.Unlock()
+
+	// Refresh any live embed grants pointing at this child app and broadcast hot-reload to open Viewer Shells
+	if exists && prevRevID != "" && prevRevID != revID {
+		s.mu.Lock()
+		for _, eg := range s.embedsByToken {
+			if eg != nil && eg.artifactID == art.ID {
+				eg.revisionID = revID
+				eg.title = norm.Title
+				eg.compiledJS = comp.JS
+				eg.compiledCSS = comp.CSS
+			}
+		}
+		s.mu.Unlock()
+		s.broadcastReload(AppReloadEvent{
+			ArtifactID:     art.ID,
+			RevisionID:     revID,
+			RevisionNumber: revNum,
+		})
+	}
 
 	m.trace.Append(TraceEvent{
 		Kind:       "compile",
@@ -1435,6 +1457,15 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		})
 		defer unsub()
 
+		reloadCh := make(chan AppReloadEvent, 8)
+		unsubReload := s.subscribeReload(func(ev AppReloadEvent) {
+			select {
+			case reloadCh <- ev:
+			default:
+			}
+		})
+		defer unsubReload()
+
 		keepAlive := time.NewTicker(20 * time.Second)
 		defer keepAlive.Stop()
 		for {
@@ -1447,6 +1478,10 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 			case threads := <-ch:
 				raw, _ := json.Marshal(map[string]any{"threads": threads})
 				_, _ = fmt.Fprintf(w, "event: comments\ndata: %s\n\n", raw)
+				flusher.Flush()
+			case revEv := <-reloadCh:
+				raw, _ := json.Marshal(revEv)
+				_, _ = fmt.Fprintf(w, "event: reload\ndata: %s\n\n", raw)
 				flusher.Flush()
 			}
 		}
@@ -1502,26 +1537,24 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		sessID := m.sessionID
 		m.mu.Unlock()
 
-		// Wake bound Agent session when @Agent is mentioned (guests insert draft unless owner!)
+		// Wake bound Agent session when @Agent is mentioned (aligned with Artifacts Studio:
+		// human @Agent comments from both owner and LAN /s/<token> collaborators wake the session directly)
 		if mentions && s.onAgentReq != nil {
-			deliver := "send"
-			if isGuest {
-				deliver = "draft"
-			}
 			var imgs []string
 			if imgPath != "" {
 				imgs = []string{imgPath}
 			}
-			s.onAgentReq(AgentRequestEvent{
+			ev := AgentRequestEvent{
 				ArtifactID: m.artifactID,
 				RevisionID: revID,
 				SessionID:  sessID,
 				ThreadID:   thread.ID,
 				Author:     authorName,
 				Prompt:     formatBuilderWakePrompt(m, bundle, revID, dsID, thread, authorName, imgPath != ""),
-				Deliver:    deliver,
+				Deliver:    "send",
 				ImagePaths: imgs,
-			})
+			}
+			go s.onAgentReq(ev)
 		}
 		legacy := flattenThreadsToLegacyComments(m.artifactID, []CommentThread{thread})
 		var firstComment AppComment
@@ -1563,24 +1596,21 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		m.mu.Unlock()
 
 		if mentions && s.onAgentReq != nil {
-			deliver := "send"
-			if isGuest {
-				deliver = "draft"
-			}
 			var imgs []string
 			if imgPath != "" {
 				imgs = []string{imgPath}
 			}
-			s.onAgentReq(AgentRequestEvent{
+			ev := AgentRequestEvent{
 				ArtifactID: m.artifactID,
 				RevisionID: revID,
 				SessionID:  sessID,
 				ThreadID:   thread.ID,
 				Author:     authorName,
 				Prompt:     formatBuilderWakePrompt(m, bundle, revID, dsID, thread, authorName, imgPath != ""),
-				Deliver:    deliver,
+				Deliver:    "send",
 				ImagePaths: imgs,
-			})
+			}
+			go s.onAgentReq(ev)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"thread": thread})
 

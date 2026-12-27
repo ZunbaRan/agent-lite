@@ -358,11 +358,27 @@ func TestReactiveSQLiteOptimisticTransactionsOnSnapshotAndRevisionRollback(t *te
 	cReq.Header.Set("Content-Type", "application/json")
 	cResp, _ := client.Do(cReq)
 	cResp.Body.Close()
-	if cResp.StatusCode != http.StatusOK || woken.Load() != 1 {
-		t.Fatalf("expected @Agent comment wakeup, status=%d woken=%d", cResp.StatusCode, woken.Load())
+	if cResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for @Agent comment, got %d", cResp.StatusCode)
 	}
-	if ev := lastPrompt.Load().(AgentRequestEvent); ev.Deliver != "draft" {
-		t.Fatalf("guest @Agent comment must deliver as draft, got %q", ev.Deliver)
+	for i := 0; i < 40 && woken.Load() < 1; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if woken.Load() != 1 {
+		t.Fatalf("expected @Agent comment wakeup, woken=%d", woken.Load())
+	}
+	if ev := lastPrompt.Load().(AgentRequestEvent); ev.Deliver != "send" {
+		t.Fatalf("LAN @Agent comment must wake Agent directly (aligned with Artifacts Studio), got %q", ev.Deliver)
+	}
+
+	// Programmatic ui.requestAgent() (/agent/request) from a guest token must still cap Deliver at "draft"!
+	arReq, _ := http.NewRequest(http.MethodPost, srv.Origin()+"/_api/apps/"+shareTok+"/agent/request", strings.NewReader(`{"prompt":"silent trigger","deliver":"send"}`))
+	arReq.Header.Set("X-Builder-Token", shareTok)
+	arReq.Header.Set("Content-Type", "application/json")
+	arResp, _ := client.Do(arReq)
+	arResp.Body.Close()
+	if arResp.StatusCode != http.StatusOK || lastPrompt.Load().(AgentRequestEvent).Deliver != "draft" {
+		t.Fatalf("expected programmatic guest /agent/request to downgrade deliver to draft")
 	}
 
 	// 8. Server-minted multi-level loop-free sub-Artifact embed.render():

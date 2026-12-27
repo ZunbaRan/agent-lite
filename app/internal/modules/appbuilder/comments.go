@@ -511,13 +511,15 @@ func formatBuilderWakePrompt(m *mountedApp, bundle SourceBundle, revID, dsID str
 		}
 		sb.WriteByte('\n')
 	}
+	embTargetID := ""
 	if len(thread.Location) > 0 {
 		if embID, _ := thread.Location["embedArtifactId"].(string); strings.TrimSpace(embID) != "" {
+			embTargetID = strings.TrimSpace(embID)
 			embTitle, _ := thread.Location["embedTitle"].(string)
 			if embTitle != "" {
-				fmt.Fprintf(&sb, "- 所属嵌套子应用: %s (`artifact_id=%s`)\n", embTitle, embID)
+				fmt.Fprintf(&sb, "- 所属嵌套子应用: %s (`artifact_id=%s`)\n", embTitle, embTargetID)
 			} else {
-				fmt.Fprintf(&sb, "- 所属嵌套子应用: `artifact_id=%s`\n", embID)
+				fmt.Fprintf(&sb, "- 所属嵌套子应用: `artifact_id=%s`\n", embTargetID)
 			}
 		}
 		if sel, _ := thread.Location["selector"].(string); strings.TrimSpace(sel) != "" {
@@ -545,9 +547,77 @@ func formatBuilderWakePrompt(m *mountedApp, bundle SourceBundle, revID, dsID str
 		}
 		fmt.Fprintf(&sb, "  [%s]: %s\n", roleTag, msg.Text)
 	}
-	fmt.Fprintf(&sb, "\n处理指引: 若需修改微应用界面或逻辑，请调用 `artifact_builder` (`action: \"update\"`, `artifact_id: %q`) 更新源码（现有 SQLite DataSpace 数据会自动保留）；完成后请调用 `artifact_builder` (`action: \"comments_reply\"`, `artifact_id: %q`, `thread_id: %q`, `text: \"...\"`, `resolve: true`) 在该批注线程内回复处理结果。",
-		m.artifactID, m.artifactID, thread.ID)
+	if embTargetID != "" && embTargetID != m.artifactID {
+		fmt.Fprintf(&sb, "\n处理指引: 该批注锚定在嵌套子应用 (`artifact_id=%q`) 的组件上。若需修改该子应用界面或配色/逻辑，请对子应用调用 `artifact_builder` (`action: \"update\"`, `artifact_id: %q`) 更新源码（若需改父应用则更新 `%s`）；完成后请对父应用调用 `artifact_builder` (`action: \"comments_reply\"`, `artifact_id: %q`, `thread_id: %q`, `text: \"...\"`, `resolve: true`) 在原批注线程内回复处理结果。",
+			embTargetID, embTargetID, m.artifactID, m.artifactID, thread.ID)
+	} else {
+		fmt.Fprintf(&sb, "\n处理指引: 若需修改微应用界面或逻辑，请调用 `artifact_builder` (`action: \"update\"`, `artifact_id: %q`) 更新源码（现有 SQLite DataSpace 数据会自动保留）；完成后请调用 `artifact_builder` (`action: \"comments_reply\"`, `artifact_id: %q`, `thread_id: %q`, `text: \"...\"`, `resolve: true`) 在该批注线程内回复处理结果。",
+			m.artifactID, m.artifactID, thread.ID)
+	}
 	return sb.String()
+}
+
+// AppReloadEvent notifies connected Viewer Shells over SSE whenever an app (or nested child app) compiles a new revision.
+type AppReloadEvent struct {
+	ArtifactID     string `json:"artifact_id"`
+	RevisionID     string `json:"revision_id"`
+	RevisionNumber int    `json:"revision_number"`
+}
+
+func (s *Server) subscribeReload(fn func(AppReloadEvent)) func() {
+	s.mu.Lock()
+	if s.reloadSubs == nil {
+		s.reloadSubs = map[uint64]func(AppReloadEvent){}
+	}
+	s.reloadNextID++
+	id := s.reloadNextID
+	s.reloadSubs[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.reloadSubs, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *Server) broadcastReload(ev AppReloadEvent) {
+	s.mu.Lock()
+	subs := make([]func(AppReloadEvent), 0, len(s.reloadSubs))
+	for _, fn := range s.reloadSubs {
+		subs = append(subs, fn)
+	}
+	s.mu.Unlock()
+	for _, fn := range subs {
+		fn(ev)
+	}
+}
+
+func (s *Server) resolveMountedAppForThread(primary *mountedApp, threadID string) *mountedApp {
+	tid := strings.TrimSpace(threadID)
+	if tid == "" || primary == nil {
+		return primary
+	}
+	for _, t := range primary.commentStore.list(true) {
+		if t.ID == tid {
+			return primary
+		}
+	}
+	s.mu.Lock()
+	candidates := make([]*mountedApp, 0, len(s.appsByID))
+	for _, app := range s.appsByID {
+		if app != primary && app != nil && app.commentStore != nil {
+			candidates = append(candidates, app)
+		}
+	}
+	s.mu.Unlock()
+	for _, app := range candidates {
+		for _, t := range app.commentStore.list(true) {
+			if t.ID == tid {
+				return app
+			}
+		}
+	}
+	return primary
 }
 
 // CommentThreads returns anchored review threads for artifactID.
@@ -576,6 +646,7 @@ func (s *Server) ReplyCommentThread(artifactID, threadID, author, text string, r
 	if err != nil {
 		return CommentThread{}, err
 	}
+	m = s.resolveMountedAppForThread(m, threadID)
 	a := CommentAuthor{Kind: "agent", Name: firstNonEmpty(author, "Agent")}
 	if strings.TrimSpace(threadID) == "" && len(m.commentStore.list(true)) == 0 {
 		m.mu.Lock()
@@ -609,6 +680,7 @@ func (s *Server) SetCommentThreadResolved(artifactID, threadID string, resolved 
 	if err != nil {
 		return CommentThread{}, err
 	}
+	m = s.resolveMountedAppForThread(m, threadID)
 	th, err := m.commentStore.setResolved(threadID, resolved, CommentAuthor{
 		Kind: "agent",
 		Name: firstNonEmpty(author, "Agent"),

@@ -1094,7 +1094,7 @@ const viewerShellHTMLTemplate = `<!doctype html>
       }
       const mentions = /@(agent\s*lite|agent|ai|助手)/i.test(text);
       if (mentions) {
-        showToast(BOOT.isGuest ? "已提交批注并填入主办方输入框草稿" : "已提交锚定批注并唤醒 Agent");
+        showToast("已提交锚定批注并唤醒 Agent");
       } else {
         showToast("已添加锚定批注");
       }
@@ -1542,6 +1542,10 @@ const viewerShellHTMLTemplate = `<!doctype html>
           const payload = JSON.parse(ev.data || "{}");
           if (Array.isArray(payload.threads)) applyThreadsToRail(payload.threads);
         } catch (_) {}
+      });
+      es.addEventListener("reload", () => {
+        refreshMeta().catch(() => {});
+        try { frame.contentWindow.location.reload(); } catch (_) {}
       });
       commentES = es;
     } catch (_) {}

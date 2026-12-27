@@ -346,7 +346,7 @@ func (s *Shell) OnBuilderAppOpened(sessionID string, res appbuilder.OpenAppResul
 	s.onMain(func() {
 		for _, wv := range reloadWVs {
 			if !wv.IsDestroyed() {
-				wv.Page().LoadURL(res.ViewURL)
+				wv.Page().LoadURL(res.ViewURL + "?host=native")
 			}
 		}
 		if sid == "" || sid == s.activeSessID() {

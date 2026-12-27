@@ -25,21 +25,21 @@ func sprintf(format string, args ...any) string {
 // ---------- UI tools ----------
 
 type chipIn struct {
-	ID string `json:"id" jsonschema:"a capability ID from the list in your instructions"`
+	ID string `json:"id" jsonschema:"capability ID"`
 }
 type showChipsIn struct {
-	Chips []chipIn `json:"chips" jsonschema:"1 to 4 chips to show under your reply"`
+	Chips []chipIn `json:"chips" jsonschema:"1-4 chips"`
 }
 type openFragmentIn struct {
-	ID     string            `json:"id" jsonschema:"open capability ID (e.g. todo:list)"`
-	Params map[string]string `json:"params,omitempty" jsonschema:"optional params (filter, query, kind, key)"`
+	ID     string            `json:"id" jsonschema:"capability ID (e.g. todo:list)"`
+	Params map[string]string `json:"params,omitempty" jsonschema:"optional params"`
 }
 type updateFragmentIn struct {
-	Instance string            `json:"instance" jsonschema:"instance from open_fragment"`
+	Instance string            `json:"instance" jsonschema:"fragment instance"`
 	Params   map[string]string `json:"params" jsonschema:"params to update"`
 }
 type closeFragmentIn struct {
-	Instance string `json:"instance" jsonschema:"instance from open_fragment"`
+	Instance string `json:"instance" jsonschema:"fragment instance"`
 }
 
 // uiControlSchema is a compact raw JSON Schema giving the agent full visible
@@ -65,10 +65,10 @@ type uiControlIn struct {
 // showCardSchema is a minified, forgiving JSON Schema (~1.0KB vs 4.4KB reflected)
 // without additionalProperties:false so card.ParseFlexible can auto-heal weak-model
 // aliases and structural slips instead of wasting retry round-trips.
-var showCardSchema = json.RawMessage(`{"type":"object","required":["card"],"properties":{"card":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"tone":{"type":"string","description":"slate|moss|iris|terracotta|ochre|teal|rose"},"width":{"type":"integer","description":"optional px (480-620 for wide tables/charts)"},"pinnable":{"type":"boolean"},"blocks":{"type":"array","description":"1-4 blocks: markdown{text}|list{items:[{title,meta?}]}|kv{pairs:[[k,v]]}|kpi_grid{kpis:[{label,value,delta?,tone?:ok|warn|danger|neutral}]}|chart{chart:{kind:bar|line|area|donut,labels:[],series:[{name?,values:[]}],unit?}}|compare{compare:{headers:[],rows:[[]],highlight_col?}}|timeline{steps:[{time?,title,detail?,status?:done|active|pending}]}|tabs{tabs:[{label,text?,items?,pairs?}]}|checklist{checks:[{label,done?,meta?}]}|simulator{sim:{label,unit?,min,max,step?,default,output_label,output_unit?,formula?:linear|percent|compound,base?,factor?}}","items":{"type":"object"}},"actions":{"type":"array","description":"{id?,label,kind:copy|open|ask|fill|open_artifact,value?,target?,prompt?,artifact_ref?:{id,revision_id?,open_mode?}}","items":{"type":"object"}}}}}}`)
+var showCardSchema = json.RawMessage(`{"type":"object","required":["card"],"properties":{"card":{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"tone":{"type":"string","description":"slate|moss|iris|terracotta|ochre|teal|rose"},"width":{"type":"integer","description":"px (480-620 wide)"},"pinnable":{"type":"boolean"},"blocks":{"type":"array","description":"1-4 blocks: markdown{text}|list{items:[{title,meta?}]}|kv{pairs:[[k,v]]}|kpi_grid{kpis:[{label,value,delta?,tone?:ok|warn|danger|neutral}]}|chart{chart:{kind:bar|line|area|donut,labels:[],series:[{name?,values:[]}],unit?}}|compare{compare:{headers:[],rows:[[]],highlight_col?}}|timeline{steps:[{time?,title,detail?,status?:done|active|pending}]}|tabs{tabs:[{label,text?,items?,pairs?}]}|checklist{checks:[{label,done?,meta?}]}|simulator{sim:{label,unit?,min,max,step?,default,output_label,output_unit?,formula?:linear|percent|compound,base?,factor?}}","items":{"type":"object"}},"actions":{"type":"array","description":"{id?,label,kind:copy|open|ask|fill|open_artifact,value?,target?,prompt?,artifact_ref?:{id,revision_id?,open_mode?}}","items":{"type":"object"}}}}}}`)
 
 func (s *Server) addUITools() {
-	addUI(s, "show_chips", "Optional: attach 1-3 capability chips. Call BEFORE your final text reply (batch with tools), never after.",
+	addUI(s, "show_chips", "Attach 1-3 capability chips before final reply (never after).",
 		func(ctx context.Context, in showChipsIn) (*Result, any, error) {
 			ids := make([]string, 0, len(in.Chips))
 			seen := map[string]bool{}
@@ -103,7 +103,7 @@ func (s *Server) addUITools() {
 			return textResult("Chips attached. Write your concise reply now ONLY if you have not answered yet; if you already answered above, do NOT repeat yourself.", nil)
 		})
 
-	addUI(s, "open_fragment", "Open a desktop app card (e.g. todo:list, builtin:setting, builtin:workspace).",
+	addUI(s, "open_fragment", "Open an app card (e.g. todo:list, builtin:setting).",
 		func(ctx context.Context, in openFragmentIn) (*Result, any, error) {
 			c, ok := s.Reg.Get(in.ID)
 			if !ok || c.Kind != capability.Open {
@@ -119,7 +119,7 @@ func (s *Server) addUITools() {
 			return textResult(fmt.Sprintf("opened %s (instance %s): %s", in.ID, inst, sum), map[string]any{"instance": inst, "summary": sum})
 		})
 
-	addUI(s, "update_fragment", "Change the params of an open fragment, as its filter or search.",
+	addUI(s, "update_fragment", "Update params of an open fragment.",
 		func(ctx context.Context, in updateFragmentIn) (*Result, any, error) {
 			sum, err := s.UI.UpdateFragment(in.Instance, in.Params)
 			if err != nil {
@@ -204,7 +204,7 @@ func (s *Server) addUITools() {
 			}
 		})
 
-	addRaw(s, "show_card", "Show an Interactive UI v2 card (keep <= 6 blocks and <= 8KB JSON; split larger outputs into 2 cards). Call skill_read('agent-lite-design') for rich layouts.", showCardSchema,
+	addRaw(s, "show_card", "Show UI v2 card (<=6 blocks, <=8KB; split larger into 2). See skill_read('agent-lite-design').", showCardSchema,
 		func(ctx context.Context, raw json.RawMessage) (*Result, error) {
 			if len(raw) > 10*1024 {
 				res, _, _ := fail("show_card JSON is too large (%d bytes > 10KB limit); split this output into 2 smaller cards with <= 6 blocks each and retry", len(raw))
@@ -269,7 +269,7 @@ func (s *Server) addUITools() {
 			}
 		})
 
-	add(s, "clip_copy", "Put text on the user's clipboard (it also joins the clipboard history).",
+	add(s, "clip_copy", "Copy text to clipboard.",
 		func(ctx context.Context, in struct {
 			Text string `json:"text" jsonschema:"the text to copy"`
 		}) (*Result, any, error) {

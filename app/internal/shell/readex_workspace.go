@@ -816,12 +816,91 @@ func (s *Shell) renderReadexFloatingCardStack(ws readex.Workspace, tabs []readex
 	})
 }
 
+func (s *Shell) ensureReadexCardHydrated(card readex.FollowUpCard) *cachedChatState {
+	if s == nil || card.SessionID == "" {
+		return nil
+	}
+	if s.sess.cache == nil {
+		s.sess.cache = map[string]*cachedChatState{}
+	}
+	if cst := s.sess.cache[card.SessionID]; cst != nil {
+		return cst
+	}
+	cst := &cachedChatState{}
+	s.sess.cache[card.SessionID] = cst
+
+	rec := s.sessionByID(card.SessionID)
+	if rec == nil || strings.TrimSpace(rec.SessionFile) == "" {
+		return cst
+	}
+	sessID := card.SessionID
+	sessFile := rec.SessionFile
+	forkCutoffMs := rec.CreatedAt.UnixMilli() - 250
+
+	go func() {
+		b := s.backendForSession(sessID)
+		sc, ok := b.(agent.SessionController)
+		if !ok || sc == nil {
+			return
+		}
+		sm, err := sc.SwitchSession(sessFile)
+		if err != nil {
+			return
+		}
+		s.markSessionBackendBound(sessID, sessFile)
+		s.registerLiveReadexCardRuntime(sessID)
+
+		// Extract only the turns belonging to this Readex follow-up card (after forkCutoffMs),
+		// falling back to the final user..assistant exchange if timestamps are absent.
+		startIdx := -1
+		if forkCutoffMs > 0 {
+			for i, item := range sm {
+				if item.Role == "user" && item.Timestamp >= forkCutoffMs {
+					startIdx = i
+					break
+				}
+			}
+		}
+		if startIdx < 0 {
+			for i := len(sm) - 1; i >= 0; i-- {
+				if sm[i].Role == "user" {
+					startIdx = i
+					break
+				}
+			}
+		}
+		var tail []agent.SessionMessage
+		if startIdx >= 0 {
+			tail = sm[startIdx:]
+		}
+		s.onMainNoInv(func() {
+			cur := s.sess.cache[sessID]
+			if cur == nil || len(cur.msgs) > 0 {
+				return
+			}
+			for _, m := range s.sessionMessagesToMsgs(tail) {
+				m.id = s.nextMsgID()
+				m.done = true
+				cur.msgs = append(cur.msgs, m)
+			}
+			cur.scopeSent = len(cur.msgs) > 0
+			s.notifyReadexCardSessionEvent(sessID)
+		})
+	}()
+	return cst
+}
+
 func (s *Shell) renderReadexCardMessages(card readex.FollowUpCard) {
-	cst := s.sess.cache[card.SessionID]
+	cst := s.ensureReadexCardHydrated(card)
 	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(10)).Children(func() {
 		if cst == nil || len(cst.msgs) == 0 {
-			ui.Text(s.tr("正在准备上下文并推演回答…", "Preparing context & deriving answer…")).
-				Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			if cst != nil && cst.running {
+				ui.Text(s.tr("正在准备上下文并推演回答…", "Preparing context & deriving answer…")).
+					Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			} else {
+				ui.Text(s.tr("暂无追问记录，可在下方输入框继续提问。", "No messages yet; ask a follow-up below.")).
+					Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			}
 			return
 		}
 		baseOpts := s.imStreamMarkdownOpts()

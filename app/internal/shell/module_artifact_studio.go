@@ -9,13 +9,16 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact/formats"
@@ -43,14 +46,20 @@ type studioWebViewKey struct {
 }
 
 type studioShellState struct {
-	mu           sync.Mutex
-	srv          *oabridge.Server
-	lastSkin     string
-	selectedRoot map[string]string // sessionID -> selected artifact root
-	preferStudio map[string]bool   // sessionID -> prefer studio over traditional file preview
-	webviews     map[studioWebViewKey]*mygo.WebView
-	onWinClose   map[*mygo.Window]func()
-	boardRoot    string // selected artifact root on the dedicated Board page
+	mu                 sync.Mutex
+	srv                *oabridge.Server
+	lastSkin           string
+	selectedRoot       map[string]string // sessionID -> selected artifact root
+	rootSessions       map[string]string // cleanRoot -> originating sessionID
+	provLoaded         bool
+	preferStudio       map[string]bool // sessionID -> prefer studio over traditional file preview
+	webviews           map[studioWebViewKey]*mygo.WebView
+	onWinClose         map[*mygo.Window]func()
+	boardRoot          string // selected artifact root on the dedicated Board page
+	boardDetailOpen    bool
+	boardGalleryForced bool
+	galleryQuery       string
+	galleryTypeFilter  string
 }
 
 var (
@@ -65,6 +74,7 @@ func (s *Shell) studioState() *studioShellState {
 	if st == nil {
 		st = &studioShellState{
 			selectedRoot: map[string]string{},
+			rootSessions: map[string]string{},
 			preferStudio: map[string]bool{},
 			webviews:     map[studioWebViewKey]*mygo.WebView{},
 			onWinClose:   map[*mygo.Window]func(){},
@@ -215,15 +225,217 @@ func (s *Shell) closeArtifactStudio() {
 	}
 }
 
+func (s *Shell) studioProvenancePath() string {
+	base := strings.TrimSpace(s.modulesDataRoot())
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, artifactStudioModuleID, "provenance.json")
+}
+
+func (s *Shell) ensureStudioProvenanceLoaded(st *studioShellState) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	if st.provLoaded {
+		st.mu.Unlock()
+		return
+	}
+	st.provLoaded = true
+	p := s.studioProvenancePath()
+	st.mu.Unlock()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return
+	}
+	st.mu.Lock()
+	for k, v := range m {
+		if st.rootSessions[k] == "" && v != "" {
+			st.rootSessions[k] = v
+		}
+	}
+	st.mu.Unlock()
+}
+
+func (s *Shell) recordStudioRootSession(root, sessionID string) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(root))
+	sid := strings.TrimSpace(sessionID)
+	if s == nil || cleanRoot == "" || cleanRoot == "." || sid == "" {
+		return
+	}
+	st := s.studioState()
+	s.ensureStudioProvenanceLoaded(st)
+	st.mu.Lock()
+	if st.rootSessions[cleanRoot] == sid {
+		st.mu.Unlock()
+		return
+	}
+	st.rootSessions[cleanRoot] = sid
+	snap := make(map[string]string, len(st.rootSessions))
+	for k, v := range st.rootSessions {
+		snap[k] = v
+	}
+	st.mu.Unlock()
+
+	if p := s.studioProvenancePath(); p != "" {
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		if raw, err := json.MarshalIndent(snap, "", "  "); err == nil {
+			_ = os.WriteFile(p, append(raw, '\n'), 0o600)
+		}
+	}
+}
+
+type studioGalleryItem struct {
+	Root      string
+	Type      string
+	Title     string
+	SessionID string
+	UpdatedAt time.Time
+}
+
+func (s *Shell) resolveStudioOriginSession(cleanRoot, explicitSID string) string {
+	if strings.TrimSpace(explicitSID) != "" {
+		return strings.TrimSpace(explicitSID)
+	}
+	st := s.studioState()
+	s.ensureStudioProvenanceLoaded(st)
+	st.mu.Lock()
+	if sid := st.rootSessions[cleanRoot]; sid != "" {
+		st.mu.Unlock()
+		return sid
+	}
+	for sid, sel := range st.selectedRoot {
+		if filepath.Clean(sel) == cleanRoot && sid != "" {
+			st.mu.Unlock()
+			return sid
+		}
+	}
+	st.mu.Unlock()
+
+	for i := range s.sess.records {
+		rec := &s.sess.records[i]
+		for _, wd := range []string{s.explicitBoundWorkDir(rec), strings.TrimSpace(rec.WorkDir)} {
+			if wd == "" {
+				continue
+			}
+			cwd := filepath.Clean(wd)
+			if cleanRoot == cwd || strings.HasPrefix(cleanRoot, cwd+string(filepath.Separator)) {
+				return rec.ID
+			}
+		}
+		if s.mem != nil {
+			if sd, err := s.mem.SessionDir(rec.ID); err == nil && sd != "" {
+				csd := filepath.Clean(sd)
+				if cleanRoot == csd || strings.HasPrefix(cleanRoot, csd+string(filepath.Separator)) {
+					return rec.ID
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Shell) allStudioGalleryItems(srv *oabridge.Server) []studioGalleryItem {
+	seen := map[string]int{}
+	var items []studioGalleryItem
+	add := func(root, typ, title, sid string) {
+		clean := filepath.Clean(strings.TrimSpace(root))
+		if clean == "" || clean == "." {
+			return
+		}
+		if typ == "" {
+			typ = oabridge.DetectType(clean)
+		}
+		if typ == "" {
+			return
+		}
+		if title == "" {
+			title = oabridge.ReadIndexTitle(clean, typ)
+		}
+		resolvedSID := s.resolveStudioOriginSession(clean, sid)
+		var modTime time.Time
+		if fi, err := os.Stat(clean); err == nil {
+			modTime = fi.ModTime()
+		}
+		if idx, ok := seen[clean]; ok {
+			if items[idx].SessionID == "" && resolvedSID != "" {
+				items[idx].SessionID = resolvedSID
+			}
+			if title != "" {
+				items[idx].Title = title
+			}
+			return
+		}
+		seen[clean] = len(items)
+		items = append(items, studioGalleryItem{
+			Root:      clean,
+			Type:      typ,
+			Title:     title,
+			SessionID: resolvedSID,
+			UpdatedAt: modTime,
+		})
+	}
+
+	if srv != nil {
+		for _, o := range srv.ListOpen() {
+			add(o.Root, o.Type, o.Title, o.SessionID)
+		}
+	}
+	for _, w := range s.workspaceStudioArtifacts() {
+		add(w.Root, w.Type, w.Title, s.activeSessID())
+	}
+	for i := range s.sess.records {
+		rec := &s.sess.records[i]
+		for _, wd := range []string{s.explicitBoundWorkDir(rec), strings.TrimSpace(rec.WorkDir)} {
+			if wd == "" {
+				continue
+			}
+			for _, w := range oabridge.ScanWorkspaceArtifacts(wd) {
+				add(w.Root, w.Type, w.Title, rec.ID)
+			}
+		}
+		if s.mem != nil {
+			if sd, err := s.mem.SessionDir(rec.ID); err == nil && sd != "" {
+				for _, w := range oabridge.ScanWorkspaceArtifacts(sd) {
+					add(w.Root, w.Type, w.Title, rec.ID)
+				}
+			}
+		}
+	}
+	if defWD := s.defaultPTYWorkDir(); defWD != "" {
+		for _, w := range oabridge.ScanWorkspaceArtifacts(defWD) {
+			add(w.Root, w.Type, w.Title, "")
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
+			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		}
+		return items[i].Root < items[j].Root
+	})
+	return items
+}
+
 // OnStudioArtifactOpened is called when `artifact_studio` creates or opens an artifact
 // inside a session so Workboard's right split pane focuses it immediately.
 func (s *Shell) OnStudioArtifactOpened(sessionID string, res oabridge.OpenResult) {
 	if !s.isArtifactStudioEnabled() || strings.TrimSpace(res.Root) == "" {
 		return
 	}
+	sid := strings.TrimSpace(sessionID)
+	if sid != "" {
+		s.recordStudioRootSession(res.Root, sid)
+	}
 	st := s.studioState()
 	st.mu.Lock()
-	sid := strings.TrimSpace(sessionID)
 	if sid != "" {
 		st.selectedRoot[sid] = res.Root
 		st.preferStudio[sid] = true
@@ -536,6 +748,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 	lk := curLook()
 	srv := s.ArtifactStudioServer()
 	lanInfo, _ := srv.GetLANShare(res.Root)
+	isBoard := slot == "board.page"
 
 	ui.Column().Key("studio-surface-"+slot+"-"+res.ID).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
@@ -548,15 +761,33 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 			style.Background(theme.SurfaceLowest),
 			style.BorderWidth(0, 0, 1, 0), style.BorderColor(theme.Line),
 		).Children(func() {
+			if isBoard {
+				backLbl := fmt.Sprintf(s.tr("← 作品列表 (%d)", "← Studio List (%d)"), len(all))
+				ui.Box().Key("studio-back-gallery-"+res.ID).Role(ui.RoleButton).Label(backLbl).Style(
+					style.Padding(4, 9), style.Radius(8), style.Background(theme.SurfaceContainer),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(backLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
+				}).OnClick(func() {
+					st := s.studioState()
+					st.mu.Lock()
+					st.boardDetailOpen = false
+					st.boardGalleryForced = true
+					st.mu.Unlock()
+					s.invalidate()
+				})
+			}
+
 			s.consolePill(oabridge.StudioTypeTitle(res.Type), lk.Identity.Container, lk.Identity.OnContainer)
 
-			if len(all) <= 1 {
+			if isBoard || len(all) <= 1 {
 				ui.Text(res.Title).Style(
-					style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink),
+					style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink),
 					style.SingleLine(true), style.MinWidth(0),
 				)
 			} else {
-				// Multi-artifact switcher pills in stable directory order
+				// Multi-artifact switcher pills in stable directory order (Workbench session split-pane only)
 				for _, item := range all {
 					item := item
 					active := item.Root == res.Root
@@ -574,6 +805,33 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 						s.wbSelectStudioArtifact(item.Root)
 					})
 				}
+			}
+
+			if isBoard {
+				originSID := s.resolveStudioOriginSession(filepath.Clean(res.Root), res.SessionID)
+				sessTitle, hasSess := s.sessionProvenanceInfo(originSID)
+				provLabel := s.tr("💬 新对话迭代 ↗", "💬 Iterate in Chat ↗")
+				if hasSess {
+					provLabel = fmt.Sprintf(s.tr("💬 来源：%s ↗", "💬 From: %s ↗"), shortenStudioPillTitle(sessTitle, 16))
+				}
+				ui.Box().Key("studio-prov-"+res.ID).Role(ui.RoleButton).Label(provLabel).Style(
+					style.Padding(3, 8), style.Radius(999), style.Background(theme.SurfaceLow),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(provLabel).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
+					hint := ""
+					if !hasSess {
+						hint = fmt.Sprintf("请使用 artifact_studio 继续编辑「%s」（root=%s）：", res.Title, res.Root)
+					} else {
+						s.OnStudioArtifactOpened(originSID, res)
+					}
+					s.jumpToOriginSessionOrCreate(originSID, "工坊 · "+res.Title, hint, func(newSID string) {
+						s.recordStudioRootSession(res.Root, newSID)
+						s.OnStudioArtifactOpened(newSID, res)
+					})
+				})
 			}
 
 			ui.Spacer()
@@ -886,19 +1144,24 @@ func (s *Shell) handleArtifactStudioModuleAction(action string, payload map[stri
 
 func (s *Shell) renderArtifactStudioBoardPage() {
 	lk := curLook()
+	accent := s.consoleAccent()
 	srv := s.ArtifactStudioServer()
-	openList := srv.ListOpen()
-	wsList := s.workspaceStudioArtifacts()
+	galleryItems := s.allStudioGalleryItems(srv)
 
 	st := s.studioState()
 	st.mu.Lock()
 	selRoot := st.boardRoot
+	detailOpen := st.boardDetailOpen
+	galleryForced := st.boardGalleryForced
+	typeFilter := st.galleryTypeFilter
 	st.mu.Unlock()
-	if selRoot == "" && len(openList) > 0 {
-		selRoot = openList[0].Root
-	} else if selRoot == "" && len(wsList) > 0 {
-		selRoot = wsList[0].Root
+	if typeFilter == "" {
+		typeFilter = "all"
 	}
+	if selRoot == "" && len(galleryItems) > 0 {
+		selRoot = galleryItems[0].Root
+	}
+	showDetail := len(galleryItems) > 0 && !galleryForced && (detailOpen || len(galleryItems) == 1)
 
 	ui.Column().Key("studio-board-page").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
@@ -909,6 +1172,7 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 				style.Font(theme.Display), style.FontSize(lk.Type.Title),
 				style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
 			)
+			s.consolePill(fmt.Sprintf(s.tr("%d 个作品", "%d projects"), len(galleryItems)), theme.SurfaceContainer, theme.Ink2)
 			ui.Text("Docs · Design · Design System · Slides · Sheets · Canvas · Whiteboard · Verify").Style(
 				style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true),
 			)
@@ -917,9 +1181,10 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 				s.openExtensionsTab("modules")
 			})
 		})
+
 		// Quick create bar for all studio types
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true), style.NoShrink(true)).Children(func() {
-			ui.Text(s.tr("新建工坊产物：", "New Studio Artifact:")).Style(
+			ui.Text(s.tr("新建作品：", "New:")).Style(
 				style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2),
 			)
 			types := []struct {
@@ -942,52 +1207,190 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 					if base == "" && s.mem != nil {
 						base = filepath.Join(s.mem.Root(), "workspace")
 					}
-					folder := filepath.Join(base, fmt.Sprintf("%s-%d", t.slug, len(openList)+1))
+					folder := filepath.Join(base, fmt.Sprintf("%s-%d", t.slug, time.Now().Unix()%100000))
+					curSID := s.activeSessID()
 					res, err := srv.Open(oabridge.OpenRequest{
 						Root:      folder,
 						Type:      t.slug,
 						Title:     oabridge.StudioTypeTitle(t.slug),
-						SessionID: s.activeSessID(),
+						SessionID: curSID,
 						Create:    true,
 					})
 					if err != nil {
 						s.toast(err.Error())
 						return
 					}
+					s.recordStudioRootSession(res.Root, curSID)
 					st.mu.Lock()
 					st.boardRoot = res.Root
+					st.boardDetailOpen = true
+					st.boardGalleryForced = false
 					st.mu.Unlock()
 					s.invalidate()
 				})
 			}
 		})
 
-		if selRoot != "" {
-			if res, err := srv.Open(oabridge.OpenRequest{Root: selRoot, SessionID: s.activeSessID()}); err == nil {
-				var all []oabridge.DetectedArtifact
-				seen := map[string]bool{}
-				for _, o := range openList {
-					seen[o.Root] = true
-					all = append(all, oabridge.DetectedArtifact{Root: o.Root, Type: o.Type, Title: o.Title})
-				}
-				for _, w := range wsList {
-					if !seen[w.Root] {
-						seen[w.Root] = true
-						all = append(all, w)
-					}
+		if showDetail && selRoot != "" {
+			// Pass SessionID: "" when viewing from Board so we preserve the artifact's original creating SessionID!
+			if res, err := srv.Open(oabridge.OpenRequest{Root: selRoot}); err == nil {
+				allDetected := make([]oabridge.DetectedArtifact, 0, len(galleryItems))
+				for _, g := range galleryItems {
+					allDetected = append(allDetected, oabridge.DetectedArtifact{Root: g.Root, Type: g.Type, Title: g.Title})
 				}
 				ui.Box().Style(
 					style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 					style.Radius(12), style.BorderWidth(1), style.BorderColor(theme.Line),
 					style.Overflow(style.Clip),
 				).Children(func() {
-					s.renderStudioSurface(s.console.win, "board.page", res, all)
+					s.renderStudioSurface(s.console.win, "board.page", res, allDetected)
 				})
 				return
 			}
 		}
 
-		emptyState(s.tr("点击上方按钮，或在对话中让 Agent 创建 Docs / Design / Slides / Sheets / Whiteboard / Verify 产物。", "Click a button above or ask the Agent to create a Docs, Design, Slides, Sheets, Whiteboard, or Verify artifact."))
+		if len(galleryItems) == 0 {
+			emptyState(s.tr("点击上方按钮，或在对话中让 Agent 创建 Docs / Design / Slides / Sheets / Canvas / Whiteboard / Verify 产物。", "Click a button above or ask the Agent to create a Docs, Design, Slides, Sheets, Canvas, Whiteboard, or Verify artifact."))
+			return
+		}
+
+		// Search & Type Filter Bar
+		ui.Row().Key("studio-gallery-filter-bar").Style(
+			style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.NoShrink(true),
+		).Children(func() {
+			s.bindInput("studio:gallery:q", &st.galleryQuery, func(string) { s.invalidate() }).
+				Placeholder(s.tr("搜索作品标题、目录或来源会话…", "Search Studio projects or origin session…")).
+				Key("studio-gallery-search").Style(style.Width(270), s.consoleInputStyle())
+
+			sgTabStrip("studio-gallery-type", []sgTab{
+				{ID: "all", Label: s.tr("全部", "All")},
+				{ID: oabridge.TypeDocs, Label: "Docs"},
+				{ID: oabridge.TypeDesign, Label: "Design"},
+				{ID: oabridge.TypeSheets, Label: "Sheets"},
+				{ID: oabridge.TypeSlides, Label: "Slides"},
+				{ID: oabridge.TypeCanvas, Label: "Canvas"},
+				{ID: oabridge.TypeWhiteboard, Label: "Whiteboard"},
+			}, typeFilter, false, func(next string) {
+				st.mu.Lock()
+				st.galleryTypeFilter = next
+				st.mu.Unlock()
+				s.invalidate()
+			})
+		})
+
+		q := strings.ToLower(strings.TrimSpace(s.strSig("studio:gallery:q", &st.galleryQuery).Peek()))
+		var filtered []studioGalleryItem
+		for _, item := range galleryItems {
+			if typeFilter != "all" && item.Type != typeFilter {
+				continue
+			}
+			sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
+			if q != "" &&
+				!strings.Contains(strings.ToLower(item.Title), q) &&
+				!strings.Contains(strings.ToLower(item.Root), q) &&
+				!strings.Contains(strings.ToLower(sessTitle), q) {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+
+		ui.ScrollView().Key("studio-gallery-scroll").TrackScroll(s.consoleScrollState("studio:gallery")).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 2, 16, 2)).Children(func() {
+				if len(filtered) == 0 {
+					ui.Text(s.tr("没有匹配的工坊作品。", "No matching Studio projects.")).Style(
+						style.FontSize(12.5), style.TextColor(theme.Ink3), style.Padding(18, 4),
+					)
+					return
+				}
+				for _, item := range filtered {
+					item := item
+					sessTitle, hasSess := s.sessionProvenanceInfo(item.SessionID)
+					lanInfo, _ := srv.GetLANShare(item.Root)
+					cardKey := filepath.Base(item.Root) + "-" + item.Type
+
+					openThis := func() {
+						st.mu.Lock()
+						st.boardRoot = item.Root
+						st.boardDetailOpen = true
+						st.boardGalleryForced = false
+						st.mu.Unlock()
+						s.invalidate()
+					}
+
+					ui.Row().Key("studio-card-"+item.Root).Style(
+						style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(12),
+						style.Align(style.Center), style.Wrap(true),
+						style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
+					).Children(func() {
+						ui.Box().Style(
+							style.Width(36), style.Height(36), style.Radius(10),
+							style.Background(accent.Container), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.Blocks()).Style(style.FontSize(16), style.TextColor(accent.OnContainer))
+						})
+
+						ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+								s.consolePill(oabridge.StudioTypeTitle(item.Type), lk.Identity.Container, lk.Identity.OnContainer)
+								ui.Text(item.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+								if lanInfo.Enabled {
+									s.consolePill(s.tr("内网评审中", "LAN Shared"), theme.OkBg, theme.OkFg)
+								}
+							})
+
+							ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+								if hasSess {
+									ui.Box().Key("studio-card-sess-"+cardKey).Role(ui.RoleButton).Style(
+										style.Padding(2, 7), style.Radius(999), style.Background(theme.SurfaceLow),
+										style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+									).Children(func() {
+										ui.Text(fmt.Sprintf(s.tr("💬 来源会话：%s ↗", "💬 Session: %s ↗"), sessTitle)).Style(
+											style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2),
+										)
+									}).OnClick(func() {
+										if res, oerr := srv.Open(oabridge.OpenRequest{Root: item.Root}); oerr == nil {
+											s.OnStudioArtifactOpened(item.SessionID, res)
+										}
+										s.jumpToOriginSessionOrCreate(item.SessionID, item.Title, "", nil)
+									})
+								} else {
+									ui.Text(s.tr("来源：工作区本地产物", "Origin: Workspace project")).Style(
+										style.FontSize(11.5), style.TextColor(theme.Ink3),
+									)
+								}
+								if ts := formatArtifactShortTime(item.UpdatedAt); ts != "" {
+									ui.Text(s.tr("更新于 ", "Updated ") + ts).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+								}
+								ui.Text(filepath.Base(item.Root)).Style(
+									style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
+								)
+							})
+						})
+
+						ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+							s.consolePrimaryBtn("studio-card-open-"+cardKey, s.tr("打开编辑", "Open"), openThis)
+							s.consoleQuietBtn("studio-card-chat-"+cardKey, s.tr("去对话迭代", "Iterate in Chat"), func() {
+								hint := ""
+								if !hasSess {
+									hint = fmt.Sprintf("请使用 artifact_studio 继续编辑「%s」（root=%s）：", item.Title, item.Root)
+								} else if res, oerr := srv.Open(oabridge.OpenRequest{Root: item.Root}); oerr == nil {
+									s.OnStudioArtifactOpened(item.SessionID, res)
+								}
+								s.jumpToOriginSessionOrCreate(item.SessionID, "工坊 · "+item.Title, hint, func(newSID string) {
+									s.recordStudioRootSession(item.Root, newSID)
+									if res, oerr := srv.Open(oabridge.OpenRequest{Root: item.Root, SessionID: newSID}); oerr == nil {
+										s.OnStudioArtifactOpened(newSID, res)
+									}
+								})
+							})
+						})
+					})
+				}
+			})
+		})
 	})
 }
 

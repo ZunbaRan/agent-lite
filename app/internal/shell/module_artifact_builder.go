@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
@@ -43,15 +44,19 @@ type builderWebViewKey struct {
 }
 
 type builderShellState struct {
-	mu             sync.Mutex
-	srv            *appbuilder.Server
-	ownArtSvc      *artifact.Service
-	selectedID     map[string]string // sessionID -> artifactID
-	preferBuilder  map[string]bool   // sessionID -> prefer builder over traditional file preview
-	webviews       map[builderWebViewKey]*mygo.WebView
-	webviewRevIDs  map[builderWebViewKey]string
-	onWinClose     map[*mygo.Window]func()
-	boardAppID     string
+	mu                 sync.Mutex
+	srv                *appbuilder.Server
+	ownArtSvc          *artifact.Service
+	selectedID         map[string]string // sessionID -> artifactID
+	preferBuilder      map[string]bool   // sessionID -> prefer builder over traditional file preview
+	webviews           map[builderWebViewKey]*mygo.WebView
+	webviewRevIDs      map[builderWebViewKey]string
+	onWinClose         map[*mygo.Window]func()
+	boardAppID         string
+	boardDetailOpen    bool
+	boardGalleryForced bool
+	galleryQuery       string
+	galleryFilter      string // "all" | "primary" | "embedded"
 }
 
 var (
@@ -370,6 +375,71 @@ func (s *Shell) SetBuilderPreference(sessionID string, prefer bool) {
 	st.mu.Unlock()
 }
 
+// sessionProvenanceInfo resolves a human-readable conversation title for an artifact's originating SessionID.
+func (s *Shell) sessionProvenanceInfo(sessionID string) (title string, exists bool) {
+	if s == nil {
+		return "", false
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return "", false
+	}
+	if rec := s.sessionByID(sid); rec != nil {
+		t := strings.TrimSpace(rec.Title)
+		if t == "" {
+			if rec.ID == mainSessionID {
+				t = s.tr("主工作区", "Main Workspace")
+			} else {
+				t = rec.ID
+			}
+		}
+		return t, true
+	}
+	return "", false
+}
+
+// jumpToOriginSessionOrCreate switches Board/Chat view directly to sessionID if it still exists,
+// or creates a dedicated new chat session titled fallbackTitle and invokes onCreated(newSessionID).
+func (s *Shell) jumpToOriginSessionOrCreate(sessionID, fallbackTitle, draftHint string, onCreated func(newSessID string)) {
+	if s == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid != "" && s.sessionByID(sid) != nil {
+		s.switchSession(sid)
+		s.console.open = true
+		s.consoleSwitchView(cViewChat)
+		if strings.TrimSpace(draftHint) != "" && strings.TrimSpace(s.strSig("chat:input", &s.chat.input).Peek()) == "" {
+			s.setChatInput(draftHint)
+		}
+		s.invalidate()
+		return
+	}
+	s.startSideChat(fallbackTitle, "")
+	newSID := s.activeSessID()
+	if onCreated != nil && newSID != "" {
+		onCreated(newSID)
+	}
+	s.console.open = true
+	s.consoleSwitchView(cViewChat)
+	if strings.TrimSpace(draftHint) != "" {
+		s.setChatInput(draftHint)
+	}
+	s.invalidate()
+}
+
+func formatArtifactShortTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	loc := t.Local()
+	now := time.Now().Local()
+	if loc.Year() == now.Year() && loc.YearDay() == now.YearDay() {
+		return "今天 " + loc.Format("15:04")
+	}
+	return loc.Format("01-02 15:04")
+}
+
 func (s *Shell) activeBuilderAppForWorkbench() (appbuilder.OpenAppResult, []appbuilder.OpenAppResult, bool) {
 	if !s.isArtifactBuilderEnabled() {
 		s.destroyAllBuilderWebViews()
@@ -396,7 +466,17 @@ func (s *Shell) activeBuilderAppForWorkbench() (appbuilder.OpenAppResult, []appb
 		}
 		res = opened
 	}
-	return res, srv.ListOpen(), true
+	// Scope Workbench right split-pane strictly to micro-apps from this conversation (no cross-session pill leakage)
+	var sessApps []appbuilder.OpenAppResult
+	for _, item := range srv.ListOpen() {
+		if (item.SessionID == sid && !item.IsEmbeddedChild) || item.ArtifactID == res.ArtifactID {
+			sessApps = append(sessApps, item)
+		}
+	}
+	if len(sessApps) == 0 {
+		sessApps = []appbuilder.OpenAppResult{res}
+	}
+	return res, sessApps, true
 }
 
 func (s *Shell) builderWebViewFor(win *mygo.Window, slot string, res appbuilder.OpenAppResult) (*mygo.WebView, error) {
@@ -478,6 +558,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 	if srv != nil {
 		lanInfo, _ = srv.GetLANShare(res.ArtifactID)
 	}
+	isBoard := slot == "board.builder"
 
 	ui.Column().Key("builder-surface-"+slot+"-"+res.ArtifactID).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
@@ -489,11 +570,29 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 			style.Background(theme.SurfaceLowest),
 			style.BorderWidth(0, 0, 1, 0), style.BorderColor(theme.Line),
 		).Children(func() {
+			if isBoard {
+				backLbl := fmt.Sprintf(s.tr("← 应用列表 (%d)", "← Apps (%d)"), len(all))
+				ui.Box().Key("ab-back-gallery-"+res.ArtifactID).Role(ui.RoleButton).Label(backLbl).Style(
+					style.Padding(4, 9), style.Radius(8), style.Background(theme.SurfaceContainer),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(backLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
+				}).OnClick(func() {
+					st := s.builderState()
+					st.mu.Lock()
+					st.boardDetailOpen = false
+					st.boardGalleryForced = true
+					st.mu.Unlock()
+					s.invalidate()
+				})
+			}
+
 			s.consolePill(fmt.Sprintf("微应用 v%d", res.RevisionNumber), lk.Identity.Container, lk.Identity.OnContainer)
 
-			if len(all) <= 1 {
+			if isBoard || len(all) <= 1 {
 				ui.Text(res.Title).Style(
-					style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink),
+					style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink),
 					style.SingleLine(true), style.MinWidth(0),
 				)
 			} else {
@@ -514,6 +613,29 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 						s.OnBuilderAppOpened(s.activeSessID(), item)
 					})
 				}
+			}
+
+			if isBoard {
+				sessTitle, hasSess := s.sessionProvenanceInfo(res.SessionID)
+				provLabel := s.tr("💬 新对话迭代 ↗", "💬 Iterate in Chat ↗")
+				if hasSess {
+					provLabel = fmt.Sprintf(s.tr("💬 来源：%s ↗", "💬 From: %s ↗"), shortenStudioPillTitle(sessTitle, 16))
+				}
+				ui.Box().Key("ab-prov-"+res.ArtifactID).Role(ui.RoleButton).Label(provLabel).Style(
+					style.Padding(3, 8), style.Radius(999), style.Background(theme.SurfaceLow),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(provLabel).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
+					hint := ""
+					if !hasSess {
+						hint = fmt.Sprintf("请继续迭代微应用「%s」（artifact_id=%s）：", res.Title, res.ArtifactID)
+					}
+					s.jumpToOriginSessionOrCreate(res.SessionID, "迭代 · "+res.Title, hint, func(newSID string) {
+						s.OnBuilderAppOpened(newSID, res)
+					})
+				})
 			}
 
 			ui.Spacer()
@@ -635,12 +757,20 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 	st := s.builderState()
 	st.mu.Lock()
 	selID := st.boardAppID
+	detailOpen := st.boardDetailOpen
+	galleryForced := st.boardGalleryForced
+	filterMode := st.galleryFilter
 	st.mu.Unlock()
+	if filterMode == "" {
+		filterMode = "all"
+	}
 	if selID == "" && len(apps) > 0 {
 		selID = apps[0].ArtifactID
 	}
+	showDetail := len(apps) > 0 && !galleryForced && (detailOpen || len(apps) == 1)
 
 	lk := curLook()
+	accent := s.consoleAccent()
 	ui.Column().Key("ab-board-page").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
 		style.Padding(12, 16, 14, 16), style.Gap(10), style.Background(lk.Canvas),
@@ -650,6 +780,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 				style.Font(theme.Display), style.FontSize(lk.Type.Title),
 				style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
 			)
+			s.consolePill(fmt.Sprintf(s.tr("%d 个微应用", "%d apps"), len(apps)), theme.SurfaceContainer, theme.Ink2)
 			ui.Text("React 18 TSX · Three.js · Recharts · Reactive SQLite · .almod v3").Style(
 				style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true),
 			)
@@ -664,7 +795,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 			})
 		})
 
-		if selID != "" {
+		if showDetail && selID != "" {
 			if activeRes, ok := srv.GetOpen(selID); ok {
 				ui.Box().Style(
 					style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
@@ -676,14 +807,179 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 				return
 			}
 		}
-		ui.Column().Style(style.Padding(32), style.Gap(10)).Children(func() {
-			ui.Text(s.tr("尚无已构建的交互微应用", "No Builder micro-apps yet")).Style(
-				style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
-			)
-			ui.Text(s.tr("在对话中让 Agent 调用 artifact_builder 构建 React 18 + Three.js / Recharts / SQLite 全栈微应用，完成后可直接在此运行、局域网共享或一键固化进顶部模组列表。",
-				"Ask the Agent to build a full-stack React 18 + SQLite micro-app via artifact_builder.")).Style(
-				style.FontSize(12.5), style.TextColor(theme.Ink2),
-			)
+
+		if len(apps) == 0 {
+			ui.Column().Style(style.Padding(32), style.Gap(10)).Children(func() {
+				ui.Text(s.tr("尚无已构建的交互微应用", "No Builder micro-apps yet")).Style(
+					style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
+				)
+				ui.Text(s.tr("在对话中让 Agent 调用 artifact_builder 构建 React 18 + Three.js / Recharts / SQLite 全栈微应用，完成后可直接在此管理、局域网共享或一键固化进顶部模组列表。",
+					"Ask the Agent to build a full-stack React 18 + SQLite micro-app via artifact_builder.")).Style(
+					style.FontSize(12.5), style.TextColor(theme.Ink2),
+				)
+			})
+			return
+		}
+
+		// Search & Filter Bar
+		ui.Row().Key("ab-gallery-filter-bar").Style(
+			style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.NoShrink(true),
+		).Children(func() {
+			s.bindInput("ab:gallery:q", &st.galleryQuery, func(string) { s.invalidate() }).
+				Placeholder(s.tr("搜索微应用名称、App ID 或来源会话…", "Search micro-apps or origin session…")).
+				Key("ab-gallery-search").Style(style.Width(280), s.consoleInputStyle())
+
+			sgTabStrip("ab-gallery-filter", []sgTab{
+				{ID: "all", Label: s.tr("全部", "All")},
+				{ID: "primary", Label: s.tr("独立主应用", "Primary Apps")},
+				{ID: "embedded", Label: s.tr("嵌套子微件", "Sub-Widgets")},
+			}, filterMode, false, func(next string) {
+				st.mu.Lock()
+				st.galleryFilter = next
+				st.mu.Unlock()
+				s.invalidate()
+			})
+		})
+
+		q := strings.ToLower(strings.TrimSpace(s.strSig("ab:gallery:q", &st.galleryQuery).Peek()))
+		var filtered []appbuilder.OpenAppResult
+		for _, item := range apps {
+			if filterMode == "primary" && item.IsEmbeddedChild {
+				continue
+			}
+			if filterMode == "embedded" && !item.IsEmbeddedChild {
+				continue
+			}
+			sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
+			if q != "" &&
+				!strings.Contains(strings.ToLower(item.Title), q) &&
+				!strings.Contains(strings.ToLower(item.AppID), q) &&
+				!strings.Contains(strings.ToLower(sessTitle), q) {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+
+		ui.ScrollView().Key("ab-gallery-scroll").TrackScroll(s.consoleScrollState("ab:gallery")).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 2, 16, 2)).Children(func() {
+				if len(filtered) == 0 {
+					ui.Text(s.tr("没有匹配的微应用。", "No matching micro-apps.")).Style(
+						style.FontSize(12.5), style.TextColor(theme.Ink3), style.Padding(18, 4),
+					)
+					return
+				}
+				for _, item := range filtered {
+					item := item
+					sessTitle, hasSess := s.sessionProvenanceInfo(item.SessionID)
+					lanSt, _ := srv.GetLANShare(item.ArtifactID)
+					openThis := func() {
+						st.mu.Lock()
+						st.boardAppID = item.ArtifactID
+						st.boardDetailOpen = true
+						st.boardGalleryForced = false
+						st.mu.Unlock()
+						s.invalidate()
+					}
+
+					ui.Row().Key("ab-card-"+item.ArtifactID).Style(
+						style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(12),
+						style.Align(style.Center), style.Wrap(true),
+						style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
+					).Children(func() {
+						ui.Box().Style(
+							style.Width(36), style.Height(36), style.Radius(10),
+							style.Background(accent.Container), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.Layers()).Style(style.FontSize(16), style.TextColor(accent.OnContainer))
+						})
+
+						ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+								ui.Text(item.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+								s.consolePill(fmt.Sprintf("v%d", item.RevisionNumber), lk.Identity.Container, lk.Identity.OnContainer)
+								if item.IsEmbeddedChild {
+									s.consolePill(s.tr("嵌套子微件", "Embedded Widget"), theme.SurfaceContainer, theme.Ink2)
+								}
+								if lanSt.Enabled {
+									s.consolePill(s.tr("内网协同中", "LAN Shared"), theme.OkBg, theme.OkFg)
+								}
+							})
+
+							ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+								if hasSess {
+									ui.Box().Key("ab-card-sess-"+item.ArtifactID).Role(ui.RoleButton).Style(
+										style.Padding(2, 7), style.Radius(999), style.Background(theme.SurfaceLow),
+										style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+									).Children(func() {
+										ui.Text(fmt.Sprintf(s.tr("💬 来源会话：%s ↗", "💬 Session: %s ↗"), sessTitle)).Style(
+											style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2),
+										)
+									}).OnClick(func() {
+										s.OnBuilderAppOpened(item.SessionID, item)
+										s.jumpToOriginSessionOrCreate(item.SessionID, item.Title, "", nil)
+									})
+								} else {
+									ui.Text(s.tr("来源：独立微应用（未绑定会话）", "Origin: Standalone micro-app")).Style(
+										style.FontSize(11.5), style.TextColor(theme.Ink3),
+									)
+								}
+								if ts := formatArtifactShortTime(item.UpdatedAt); ts != "" {
+									ui.Text(s.tr("更新于 ", "Updated ") + ts).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+								}
+								ui.Text("DataSpace: "+shortenStudioPillTitle(item.DataSpaceID, 22)).Style(
+									style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3),
+								)
+							})
+						})
+
+						ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+							s.consolePrimaryBtn("ab-card-open-"+item.ArtifactID, s.tr("打开运行", "Open"), openThis)
+							s.consoleQuietBtn("ab-card-chat-"+item.ArtifactID, s.tr("去对话迭代", "Iterate in Chat"), func() {
+								hint := ""
+								if !hasSess {
+									hint = fmt.Sprintf("请继续迭代微应用「%s」（artifact_id=%s）：", item.Title, item.ArtifactID)
+								} else {
+									s.OnBuilderAppOpened(item.SessionID, item)
+								}
+								s.jumpToOriginSessionOrCreate(item.SessionID, "迭代 · "+item.Title, hint, func(newSID string) {
+									s.OnBuilderAppOpened(newSID, item)
+								})
+							})
+							s.consoleQuietBtn("ab-card-prom-"+item.ArtifactID, s.tr("固化为模块", "Promote"), func() {
+								if exported, err := srv.PromoteToModule(context.Background(), item.ArtifactID); err != nil {
+									s.toast(err.Error())
+								} else {
+									s.toast(s.tr("已固化并加入顶部模组列表：", "Promoted to Modules menu: ") + exported.ModuleID)
+								}
+							})
+							s.consoleQuietBtn("ab-card-del-"+item.ArtifactID, s.tr("删除", "Delete"), func() {
+								for k, wv := range st.webviews {
+									if k.artifactID == item.ArtifactID {
+										delete(st.webviews, k)
+										delete(st.webviewRevIDs, k)
+										if wv != nil && !wv.IsDestroyed() {
+											wv.Destroy()
+										}
+									}
+								}
+								if err := srv.DeleteArtifact(item.ArtifactID); err != nil {
+									s.toast(err.Error())
+									return
+								}
+								if st.boardAppID == item.ArtifactID {
+									st.boardAppID = ""
+									st.boardDetailOpen = false
+								}
+								s.toast(s.tr("已删除微应用：", "Deleted micro-app: ") + item.Title)
+								s.invalidate()
+							})
+						})
+					})
+				}
+			})
 		})
 	})
 }

@@ -94,24 +94,30 @@ type CreateOrUpdateInput struct {
 
 // OpenAppResult describes a live mounted micro-application ready for WebView or browser viewing.
 type OpenAppResult struct {
-	ArtifactID     string            `json:"artifact_id"`
-	RevisionID     string            `json:"revision_id"`
-	RevisionNumber int               `json:"revision_number"`
-	AppID          string            `json:"app_id"`
-	DataSpaceID    string            `json:"data_space_id"`
-	Title          string            `json:"title"`
-	Entry          string            `json:"entry"`
-	Imports        []string          `json:"imports,omitempty"`
-	ViewURL        string            `json:"view_url"`
-	FrameURL       string            `json:"frame_url"`
-	LANURL         string            `json:"lan_url,omitempty"`
-	CompileMs      float64           `json:"compile_ms"`
-	Warnings       []CompileDiagnostic `json:"warnings,omitempty"`
+	ArtifactID      string              `json:"artifact_id"`
+	RevisionID      string              `json:"revision_id"`
+	RevisionNumber  int                 `json:"revision_number"`
+	SessionID       string              `json:"session_id,omitempty"`
+	ProjectID       string              `json:"project_id,omitempty"`
+	UpdatedAt       time.Time           `json:"updated_at,omitempty"`
+	IsEmbeddedChild bool                `json:"is_embedded_child,omitempty"`
+	AppID           string              `json:"app_id"`
+	DataSpaceID     string              `json:"data_space_id"`
+	Title           string              `json:"title"`
+	Entry           string              `json:"entry"`
+	Imports         []string            `json:"imports,omitempty"`
+	ViewURL         string              `json:"view_url"`
+	FrameURL        string              `json:"frame_url"`
+	LANURL          string              `json:"lan_url,omitempty"`
+	CompileMs       float64             `json:"compile_ms"`
+	Warnings        []CompileDiagnostic `json:"warnings,omitempty"`
 }
 
 type mountedApp struct {
 	artifactID   string
 	sessionID    string
+	projectID    string
+	updatedAt    time.Time
 	ownerToken   string
 	shareToken   string
 	shareEnabled bool
@@ -482,6 +488,8 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		m = &mountedApp{
 			artifactID:   art.ID,
 			sessionID:    art.SessionID,
+			projectID:    art.ProjectID,
+			updatedAt:    art.UpdatedAt,
 			ownerToken:   randomToken(20),
 			shareToken:   randomToken(16),
 			shareRole:    "editor",
@@ -498,6 +506,12 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		m.dataSpaceID = norm.DataSpaceID
 		if art.SessionID != "" {
 			m.sessionID = art.SessionID
+		}
+		if art.ProjectID != "" {
+			m.projectID = art.ProjectID
+		}
+		if !art.UpdatedAt.IsZero() {
+			m.updatedAt = art.UpdatedAt
 		}
 	}
 	s.mu.Unlock()
@@ -550,6 +564,9 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		ArtifactID:     art.ID,
 		RevisionID:     revID,
 		RevisionNumber: revNum,
+		SessionID:      art.SessionID,
+		ProjectID:      art.ProjectID,
+		UpdatedAt:      art.UpdatedAt,
 		AppID:          norm.AppID,
 		DataSpaceID:    norm.DataSpaceID,
 		Title:          norm.Title,
@@ -692,6 +709,9 @@ func (s *Server) snapshotOpenResult(m *mountedApp) OpenAppResult {
 		ArtifactID:     m.artifactID,
 		RevisionID:     m.revID,
 		RevisionNumber: m.revNum,
+		SessionID:      m.sessionID,
+		ProjectID:      m.projectID,
+		UpdatedAt:      m.updatedAt,
 		AppID:          m.bundle.AppID,
 		DataSpaceID:    m.dataSpaceID,
 		Title:          m.bundle.Title,
@@ -716,7 +736,8 @@ func (s *Server) GetOpen(artifactID string) (OpenAppResult, bool) {
 	return s.snapshotOpenResult(m), true
 }
 
-// ListOpen returns all currently mounted micro-apps sorted by title and artifact ID.
+// ListOpen returns all currently mounted micro-apps with top-level apps first (newest UpdatedAt first),
+// marking sub-artifacts referenced via embed.render() by another mounted app with IsEmbeddedChild=true.
 func (s *Server) ListOpen() []OpenAppResult {
 	s.mu.Lock()
 	apps := make([]*mountedApp, 0, len(s.appsByID))
@@ -724,17 +745,76 @@ func (s *Server) ListOpen() []OpenAppResult {
 		apps = append(apps, m)
 	}
 	s.mu.Unlock()
-	out := make([]OpenAppResult, 0, len(apps))
+
+	type appWithSrc struct {
+		res OpenAppResult
+		src string
+	}
+	items := make([]appWithSrc, 0, len(apps))
 	for _, m := range apps {
-		out = append(out, s.snapshotOpenResult(m))
+		m.mu.Lock()
+		var sb strings.Builder
+		for _, code := range m.bundle.Files {
+			if strings.Contains(code, "embed") {
+				sb.WriteString(code)
+				sb.WriteByte('\n')
+			}
+		}
+		m.mu.Unlock()
+		items = append(items, appWithSrc{res: s.snapshotOpenResult(m), src: sb.String()})
+	}
+	embeddedSet := map[string]bool{}
+	for i := range items {
+		id := items[i].res.ArtifactID
+		if id == "" {
+			continue
+		}
+		for j := range items {
+			if i != j && strings.Contains(items[j].src, id) {
+				embeddedSet[id] = true
+				break
+			}
+		}
+	}
+	out := make([]OpenAppResult, 0, len(items))
+	for _, it := range items {
+		it.res.IsEmbeddedChild = embeddedSet[it.res.ArtifactID]
+		out = append(out, it.res)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsEmbeddedChild != out[j].IsEmbeddedChild {
+			return !out[i].IsEmbeddedChild
+		}
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		}
 		if out[i].Title != out[j].Title {
 			return out[i].Title < out[j].Title
 		}
 		return out[i].ArtifactID < out[j].ArtifactID
 	})
 	return out
+}
+
+// DeleteArtifact unmounts and permanently deletes a Builder micro-app artifact.
+func (s *Server) DeleteArtifact(artifactID string) error {
+	id := strings.TrimSpace(artifactID)
+	if id == "" {
+		return artifact.ErrNotFound
+	}
+	s.mu.Lock()
+	if m := s.appsByID[id]; m != nil {
+		delete(s.appsByID, id)
+		delete(s.appsByToken, m.ownerToken)
+		delete(s.appsByShare, m.shareToken)
+	}
+	for tok, eg := range s.embedsByToken {
+		if eg != nil && eg.artifactID == id {
+			delete(s.embedsByToken, tok)
+		}
+	}
+	s.mu.Unlock()
+	return s.artSvc.Delete(id)
 }
 
 // ListArtifacts queries persisted Builder micro-app artifacts (`kind == "app"`).

@@ -39,8 +39,11 @@ func (s *Shell) readexModuleWithShell() AgentLiteModule {
 		SkillMarkdown: readexBuiltinSkillMarkdown,
 		Actions: []ModuleActionSpec{
 			{Name: "list", Description: "列出所有 Intelligent UI 精读工作空间", ReadOnly: true},
+			{Name: "get", Description: "读取指定 Intelligent UI 精读空间的正文与全部 <Lab> 实验台源码", ReadOnly: true, ParamsHint: `{"workspace_id":"..."}`},
 			{Name: "open", Description: "在主面板打开指定的 Intelligent UI 精读空间", ParamsHint: `{"workspace_id":"..."}`},
 			{Name: "create", Description: "创建带精读正文与交互实验台的 Intelligent UI 空间并打开", ParamsHint: `{"title":"...","doc_markdown":"...","lab_title":"...","lab_source":"<Lab>...</Lab>"}`},
+			{Name: "update", Description: "原地更新已有 Intelligent UI 精读空间的标题、精读正文或 <Lab> 交互实验台（实时热刷新界面）", ParamsHint: `{"workspace_id":"...","title":"...","doc_markdown":"...","lab_id":"...","lab_title":"...","lab_source":"<Lab>...</Lab>"}`},
+			{Name: "delete", Description: "删除指定的 Intelligent UI 精读空间", ParamsHint: `{"workspace_id":"..."}`},
 		},
 		Pages: []ModulePageSpec{
 			{
@@ -86,6 +89,22 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 			Data:    map[string]any{"workspaces": list},
 		}, nil
 
+	case "get", "read":
+		wsID := strArg("workspace_id")
+		if wsID == "" {
+			wsID = s.readexState().activeWorkspaceID
+		}
+		ws, err := svc.GetWorkspace(wsID)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		labs, _ := svc.ListLabTabs(ws.ID)
+		return ModuleActionResult{
+			OK:      true,
+			Message: ws.Title,
+			Data:    map[string]any{"workspace": ws, "labs": labs},
+		}, nil
+
 	case "open":
 		wsID := strArg("workspace_id")
 		if wsID != "" {
@@ -94,9 +113,12 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 			}
 		}
 		s.onMain(func() {
+			st := s.readexState()
 			if wsID != "" {
-				s.readexState().activeWorkspaceID = wsID
-				s.readexState().bumpWorkspaceRev()
+				st.activeWorkspaceID = wsID
+				st.boardDetailOpen = true
+				st.boardGalleryForced = false
+				st.bumpWorkspaceRev()
 			}
 			s.openModuleBoardPage(readexModuleID, readexPageID)
 		})
@@ -138,10 +160,111 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 		s.onMain(func() {
 			st := s.readexState()
 			st.activeWorkspaceID = ws.ID
+			st.boardDetailOpen = true
+			st.boardGalleryForced = false
 			st.bumpWorkspaceRev()
 			s.openModuleBoardPage(readexModuleID, readexPageID)
 		})
 		return ModuleActionResult{OK: true, Message: ws.ID, Data: map[string]any{"workspace": ws}}, nil
+
+	case "update":
+		wsID := strArg("workspace_id")
+		if wsID == "" {
+			wsID = s.readexState().activeWorkspaceID
+		}
+		ws, err := svc.GetWorkspace(wsID)
+		if err != nil {
+			return ModuleActionResult{}, err
+		}
+		nextTitle := strArg("title")
+		if nextTitle != "" && nextTitle != ws.Title {
+			ws, _ = svc.UpdateWorkspaceTitle(ws.ID, nextTitle)
+		}
+		nextDocTitle := strArg("doc_title")
+		if nextDocTitle == "" {
+			if nextTitle != "" {
+				nextDocTitle = nextTitle
+			} else {
+				nextDocTitle = ws.DocTitle
+			}
+		}
+		if docRaw, hasDoc := payload["doc_markdown"].(string); hasDoc && strings.TrimSpace(docRaw) != "" {
+			ws, err = svc.UpdateWorkspaceDoc(ws.ID, nextDocTitle, docRaw, ws.DocArtifactID, ws.DocRevisionID)
+			if err != nil {
+				return ModuleActionResult{}, err
+			}
+		}
+		if ws.BaseSessionID == "" && s.activeSessID() != "" {
+			ws, _ = svc.SetWorkspaceBaseSession(ws.ID, s.activeSessID(), "")
+		}
+		labSrc := strArg("lab_source")
+		if labSrc != "" {
+			labID := strArg("lab_id")
+			addNewLab, _ := payload["add_lab"].(bool)
+			existingTabs, _ := svc.ListLabTabs(ws.ID)
+			if labID == "" && !addNewLab {
+				if ws.ActiveLabID != "" {
+					labID = ws.ActiveLabID
+				} else if len(existingTabs) > 0 {
+					labID = existingTabs[0].ID
+				}
+			}
+			labTitle := strArg("lab_title")
+			ord := len(existingTabs) + 1
+			liveVals := "{}"
+			for _, et := range existingTabs {
+				if et.ID == labID {
+					ord = et.Order
+					liveVals = et.LiveValuesJSON
+					if labTitle == "" {
+						labTitle = et.Title
+					}
+					break
+				}
+			}
+			if labTitle == "" {
+				labTitle = ws.Title
+			}
+			tb, lerr := svc.UpsertLabTab(readex.LabTab{
+				ID:             labID,
+				WorkspaceID:    ws.ID,
+				Title:          labTitle,
+				Source:         labSrc,
+				LiveValuesJSON: liveVals,
+				Order:          ord,
+			})
+			if lerr != nil {
+				return ModuleActionResult{}, lerr
+			}
+			ws, _ = svc.SetWorkspaceLayout(ws.ID, ws.LayoutMode, tb.ID)
+		}
+		labs, _ := svc.ListLabTabs(ws.ID)
+		s.onMain(func() {
+			st := s.readexState()
+			st.bumpWorkspaceRev()
+			s.invalidate()
+		})
+		return ModuleActionResult{
+			OK:      true,
+			Message: "updated readex workspace " + ws.Title,
+			Data:    map[string]any{"workspace": ws, "labs": labs},
+		}, nil
+
+	case "delete":
+		wsID := strArg("workspace_id")
+		if err := svc.DeleteWorkspace(wsID); err != nil {
+			return ModuleActionResult{}, err
+		}
+		s.onMain(func() {
+			st := s.readexState()
+			if st.activeWorkspaceID == wsID {
+				st.activeWorkspaceID = ""
+				st.boardDetailOpen = false
+			}
+			st.bumpWorkspaceRev()
+			s.invalidate()
+		})
+		return ModuleActionResult{OK: true, Message: "deleted readex workspace"}, nil
 
 	default:
 		return ModuleActionResult{}, fmt.Errorf("unknown readex action %q", action)
@@ -327,4 +450,8 @@ description: 120Hz 原生流式交互图解（Intelligent UI ` + "```readex" + `
   3. ` + "`<Scene3D title=\"...\" azimuth=\"34\" elevation=\"24\"><Mesh3D u=\"0,2*pi\" v=\"0,pi/2\" x=\"cos(u)*sin(v)\" y=\"sin(u)*sin(v)\" z=\"cos(v)\" wireframe=\"true\"/><Curve3D .../><Point3D .../><Arrow3D .../></Scene3D>`" + `
 
 当用户调整过滑块参数后继续提问时，系统会自动在消息前附带 ` + "`[view_state]...[/view_state]`" + ` 快照，请直接读取用户最新参数值作答，无需让用户重复输入参数。
+
+## 3. 双栏精读空间创建与原地迭代（` + "`module:readex`" + `）
+- 创建新精读空间：调用 ` + "`tool_search(\"module_control\")`" + ` 后执行 ` + "`module_control(action:\"call\", module_id:\"readex\", module_action:\"create\", params:{\"title\":\"...\",\"doc_markdown\":\"...\",\"lab_title\":\"...\",\"lab_source\":\"<Lab>...</Lab>\"})`" + `。
+- 迭代更新已有精读空间：先按需用 ` + "`module_action:\"get\"`" + ` 读取现有 ` + "`workspace_id`" + ` 的正文与 ` + "`labs`" + `，再调用 ` + "`module_control(action:\"call\", module_id:\"readex\", module_action:\"update\", params:{\"workspace_id\":\"...\",\"title\":\"...\",\"doc_markdown\":\"...\",\"lab_id\":\"...\",\"lab_title\":\"...\",\"lab_source\":\"<Lab>...</Lab>\"})`" + `（若想新增第二个实验标签页而非覆盖当前页，设 ` + "`\"add_lab\":true`" + `），界面会实时热刷新。
 `

@@ -324,3 +324,77 @@ func TestNormalizeDigitLeadingInlineMathPreservesCurrencyAndCode(t *testing.T) {
 	}
 }
 
+func TestReadexGalleryProvenanceAndInPlaceUpdateAction(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+	defer e.s.closeReadex()
+
+	ct.Resize(1280, 720)
+	e.s.openModuleBoardPage(readexModuleID, readexPageID)
+	settle(ct)
+
+	// 1. Single seeded showcase workspace clearly identifies itself as a Built-in Sample ("内置示例") and renders "← 精读列表 (1)" + "✦ 迭代本篇"
+	ws1, _, ok := e.s.ensureActiveReadexWorkspace()
+	if !ok {
+		t.Fatal("expected seeded showcase workspace")
+	}
+	texts1 := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"← 精读列表 (1)", "内置示例", "✦ 迭代本篇"} {
+		if !strings.Contains(texts1, want) {
+			t.Fatalf("expected %q in Readex toolbar, got: %s", want, texts1)
+		}
+	}
+
+	// 2. Create a second Readex workspace bound to active session via module action -> verify Gallery renders both with provenance!
+	resCreate, err := e.s.handleReadexModuleAction(t.Context(), "create", map[string]any{
+		"title":        "全反射与临界角推导",
+		"doc_markdown": "# 全反射临界角\n\n当 $\\sin\\theta_c = 1/n$ 时发生全反射。",
+		"lab_title":    "临界角仿真",
+		"lab_source":   `<Lab title="临界角仿真"><Slider name="n" label="折射率" min="1.1" max="2.5" step="0.05" value="1.5" /><Value label="sin(θ_c)" value="1/n" digits="3" /></Lab>`,
+	})
+	if err != nil || !resCreate.OK {
+		t.Fatalf("readex create failed: err=%v res=%+v", err, resCreate)
+	}
+	ws2 := resCreate.Data["workspace"].(readex.Workspace)
+	settle(ct)
+
+	// Navigate back to Gallery list (as when clicking "← 精读列表 (2)") -> verify both cards and provenance appear
+	st := e.s.readexState()
+	st.boardDetailOpen = false
+	st.boardGalleryForced = true
+	st.bumpWorkspaceRev()
+	settle(ct)
+	galTexts := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"2 篇精读", "全反射与临界角推导", "菲涅尔流形", "来源会话", "内置示例"} {
+		if !strings.Contains(galTexts, want) {
+			t.Fatalf("expected %q in Readex Gallery view, got: %s", want, galTexts)
+		}
+	}
+
+	// 3. Agent updates ws2 in-place via action="update" -> verify title, Markdown, and Lab hot-refresh!
+	st.activeWorkspaceID = ws2.ID
+	st.boardDetailOpen = true
+	st.boardGalleryForced = false
+	st.bumpWorkspaceRev()
+	settle(ct)
+
+	_, err = e.s.handleReadexModuleAction(t.Context(), "update", map[string]any{
+		"workspace_id": ws2.ID,
+		"title":        "全反射与光纤数值孔径推导 v2",
+		"doc_markdown": "# 光纤数值孔径 NA\n\n数值孔径满足 $\\mathrm{NA} = \\sqrt{n_1^2 - n_2^2}$。",
+		"lab_title":    "数值孔径实验台",
+		"lab_source":   `<Lab title="数值孔径实验台"><Slider name="n1" label="纤芯折射率" min="1.4" max="1.8" step="0.01" value="1.50" /><Value label="n1²" value="n1*n1" digits="2" /></Lab>`,
+	})
+	if err != nil {
+		t.Fatalf("readex update failed: %v", err)
+	}
+	settle(ct)
+	updatedTexts := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"全反射与光纤数值孔径推导 v2", "数值孔径实验台", "2.25"} {
+		if !strings.Contains(updatedTexts, want) {
+			t.Fatalf("expected in-place updated Readex workspace to show %q, got: %s", want, updatedTexts)
+		}
+	}
+	_ = ws1
+}
+
+

@@ -196,6 +196,25 @@ func (s *Service) ListWorkspaces(projectID ...string) ([]Workspace, error) {
 	)
 }
 
+// UpdateWorkspaceTitle updates a Workspace's primary display title.
+func (s *Service) UpdateWorkspaceTitle(id, title string) (Workspace, error) {
+	title = strings.TrimSpace(title)
+	if id == "" || title == "" {
+		return Workspace{}, ErrInvalid
+	}
+	var out Workspace
+	err := s.store.write(func(tx *sql.Tx) error {
+		t := now()
+		res, e := tx.Exec("UPDATE workspaces SET title=?, updated=? WHERE id=?", title, t.UnixNano(), id)
+		if e = affected(res, e); e != nil {
+			return e
+		}
+		out, e = getWorkspace(tx, id)
+		return e
+	})
+	return out, err
+}
+
 // UpdateWorkspaceDoc updates a Workspace's inline Markdown or linked Artifact document.
 func (s *Service) UpdateWorkspaceDoc(id, docTitle, docMarkdown, docArtifactID, docRevisionID string) (Workspace, error) {
 	if id == "" {

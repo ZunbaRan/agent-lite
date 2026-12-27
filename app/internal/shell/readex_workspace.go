@@ -70,9 +70,19 @@ func (s *Shell) renderReadexBoardPage() {
 			_ = st.wsRevSig.Get()
 			ws, tabs, ok := s.ensureActiveReadexWorkspace()
 			allWorkspaces, _ := s.ReadexService().ListWorkspaces()
+			showDetail := ok && !st.boardGalleryForced && (st.boardDetailOpen || len(allWorkspaces) == 1)
+
+			if !showDetail {
+				s.renderReadexGalleryPage(allWorkspaces)
+				s.renderReadexModals(ws)
+				return
+			}
 
 			// Top Readex Workspace Chrome Bar
-			s.renderReadexTopToolbar(ws, allWorkspaces, ok)
+			s.renderReadexTopToolbar(ws, tabs, allWorkspaces, ok)
+			if st.iterateBarOpen {
+				s.renderReadexIterateComposerBar(ws, tabs)
+			}
 			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(lk.Divider), style.NoShrink(true))
 
 			if !ok {
@@ -130,7 +140,7 @@ func (s *Shell) renderReadexBoardPage() {
 	})
 }
 
-func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspace, hasWS bool) {
+func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, tabs []readex.LabTab, all []readex.Workspace, hasWS bool) {
 	st := s.readexState()
 	svc := s.ReadexService()
 	accent := s.consoleAccent()
@@ -139,40 +149,68 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 		style.Width(style.Fill), style.MinHeight(46), style.Padding(6, 16), style.Gap(8),
 		style.Align(style.Center), style.Wrap(true), style.Background(theme.SurfaceLowest), style.NoShrink(true),
 	).Children(func() {
+		backLbl := fmt.Sprintf(s.tr("← 精读列表 (%d)", "← Library (%d)"), len(all))
+		ui.Box().Key("rx-back-gallery").Role(ui.RoleButton).Label(backLbl).Style(
+			style.Padding(4, 9), style.Radius(8), style.Background(theme.SurfaceContainer),
+			style.Hover(style.Background(theme.SurfaceHigh)),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Children(func() {
+			ui.Text(backLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
+		}).OnClick(func() {
+			st.boardDetailOpen = false
+			st.boardGalleryForced = true
+			st.iterateBarOpen = false
+			st.bumpWorkspaceRev()
+		})
+
 		ui.Box().Style(
-			style.Width(26), style.Height(26), style.Radius(8),
+			style.Width(24), style.Height(24), style.Radius(7),
 			style.Background(accent.Container), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 		).Children(func() {
-			ui.Icon(lucide.BookOpen()).Style(style.FontSize(13.5), style.TextColor(accent.OnContainer))
+			ui.Icon(lucide.BookOpen()).Style(style.FontSize(13), style.TextColor(accent.OnContainer))
 		})
-		ui.Text("Intelligent UI").Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(700), style.TextColor(theme.Ink), style.NoShrink(true))
+		ui.Text("Intelligent UI").Style(style.Font(theme.Display), style.FontSize(13.5), style.FontWeight(700), style.TextColor(theme.Ink2), style.NoShrink(true))
 
-		// Workspace switcher pills when multiple Readex spaces exist
-		if len(all) > 0 {
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(160), style.Wrap(true)).Children(func() {
-				limit := min(4, len(all))
-				for i := 0; i < limit; i++ {
-					item := all[i]
-					on := hasWS && item.ID == ws.ID
-					bg, fg, fw := theme.SurfaceLow, theme.Ink2, style.Weight(500)
-					if on {
-						bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
-					}
-					ui.Row().Key("rx-ws-pill-"+item.ID).Style(
-						style.Height(28), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
-						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-						style.NoShrink(true),
-					).Role(ui.RoleButton).Label(item.Title).Children(func() {
-						ui.Text(truncateRunes(item.Title, 22, "…")).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
-					}).OnClick(func() {
-						st.activeWorkspaceID = item.ID
-						st.bumpWorkspaceRev()
-					})
+		if hasWS {
+			ui.Text("·").Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+			ui.Text(truncateRunes(ws.Title, 26, "…")).Style(
+				style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+			)
+
+			sessTitle, hasSess := s.sessionProvenanceInfo(ws.BaseSessionID)
+			if hasSess {
+				running := s.isSessionRunning(ws.BaseSessionID)
+				provBg, provFg := theme.SurfaceLow, theme.Ink2
+				provText := fmt.Sprintf(s.tr("💬 来源：%s ↗", "💬 Session: %s ↗"), truncateRunes(sessTitle, 16, "…"))
+				if running {
+					provBg, provFg = theme.RunBg, theme.RunFg
+					provText = fmt.Sprintf(s.tr("✦ 正在迭代（%s）↗", "✦ Iterating (%s) ↗"), truncateRunes(sessTitle, 14, "…"))
 				}
-			})
-		} else {
-			ui.Spacer()
+				ui.Box().Key("rx-prov-pill-"+ws.ID).Role(ui.RoleButton).Label(provText).Style(
+					style.Padding(3, 9), style.Radius(999), style.Background(provBg),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(provText).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(provFg), style.SingleLine(true))
+				}).OnClick(func() {
+					s.jumpToOriginSessionOrCreate(ws.BaseSessionID, ws.Title, "", nil)
+				})
+			} else {
+				sampleText := s.tr("✦ 内置示例（点「迭代本篇」可绑定会话改写）", "✦ Built-in Sample")
+				ui.Box().Key("rx-sample-pill-"+ws.ID).Role(ui.RoleButton).Label(sampleText).Style(
+					style.Padding(3, 9), style.Radius(999), style.Background(theme.SurfaceLow),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+				).Children(func() {
+					ui.Text(sampleText).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+				}).OnClick(func() {
+					st.iterateBarOpen = true
+					st.bumpWorkspaceRev()
+				})
+			}
 		}
+
+		ui.Spacer()
 
 		if hasWS && svc != nil {
 			cards, _ := svc.ListCards(ws.ID)
@@ -180,7 +218,22 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 				s.consolePill(fmt.Sprintf(s.tr("%d 张追问卡", "%d cards"), len(cards)), theme.SurfaceContainer, theme.Ink2)
 			}
 
-			s.consoleQuietBtn("rx-new-float-card", s.tr("+ 新建悬浮卡", "+ Floating Card"), func() {
+			iterBg, iterFg := accent.Container, accent.OnContainer
+			if st.iterateBarOpen {
+				iterBg, iterFg = theme.RunBg, theme.RunFg
+			}
+			iterLbl := s.tr("✦ 迭代本篇", "✦ Iterate")
+			ui.Box().Key("rx-toggle-iterate").Role(ui.RoleButton).Label(iterLbl).Style(
+				style.Height(28), style.Padding(0, 11), style.Radius(8), style.Align(style.Center),
+				style.Background(iterBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Children(func() {
+				ui.Text(iterLbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(iterFg))
+			}).OnClick(func() {
+				st.iterateBarOpen = !st.iterateBarOpen
+				st.bumpWorkspaceRev()
+			})
+
+			s.consoleQuietBtn("rx-new-float-card", s.tr("+ 悬浮追问卡", "+ Follow-Up Card"), func() {
 				q := strings.TrimSpace(s.strSig("rx:right:ask", &st.rightAskDraft).Peek())
 				if q == "" {
 					q = s.tr("请帮我梳理本章推导的核心脉络与直觉几何图像", "Walk me through the core intuition and geometric picture of this derivation")
@@ -207,6 +260,321 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 		s.consolePrimaryBtn("rx-new-ws-btn", s.tr("+ 新建精读", "+ New Readex"), func() {
 			st.newWsOpen = true
 			st.bumpWorkspaceRev()
+		})
+	})
+}
+
+func (s *Shell) dispatchReadexWorkspaceIteration(ws readex.Workspace, tabs []readex.LabTab, instruction string, switchToChat bool) {
+	instruction = strings.TrimSpace(instruction)
+	if s == nil || instruction == "" {
+		return
+	}
+	svc := s.ReadexService()
+	st := s.readexState()
+
+	var activeTab *readex.LabTab
+	for i := range tabs {
+		if tabs[i].ID == ws.ActiveLabID {
+			activeTab = &tabs[i]
+			break
+		}
+	}
+	if activeTab == nil && len(tabs) > 0 {
+		activeTab = &tabs[0]
+	}
+
+	var labSummary string
+	if activeTab != nil {
+		inst := st.reg.Sync("readex-ws-"+ws.ID, "labtab-"+activeTab.ID, activeTab.ID, uilab.Compile(activeTab.Source, false))
+		valsJSON := encodeLabValuesJSON(inst.ValuesCopy())
+		labSummary = fmt.Sprintf("当前激活实验台: lab_id=%q, title=%q, 当前参数快照: %s", activeTab.ID, activeTab.Title, valsJSON)
+	}
+
+	targetSID := strings.TrimSpace(ws.BaseSessionID)
+	if targetSID == "" || s.sessionByID(targetSID) == nil {
+		s.startSideChat(s.tr("精读 · ", "Readex · ")+truncateRunes(ws.Title, 18, "…"), "")
+		targetSID = s.activeSessID()
+		if svc != nil && targetSID != "" {
+			ws, _ = svc.SetWorkspaceBaseSession(ws.ID, targetSID, "")
+		}
+	} else if s.activeSessID() != targetSID {
+		s.switchSession(targetSID)
+	}
+
+	prompt := fmt.Sprintf("[Intelligent UI 精读空间迭代请求 · workspace_id=%s · 标题=%q]\n", ws.ID, ws.Title)
+	if labSummary != "" {
+		prompt += labSummary + "\n"
+	}
+	prompt += fmt.Sprintf("用户迭代要求：%s\n\n请先调用 `tool_search(\"module_control\")`，先按需用 `module_control(action:\"call\", module_id:\"readex\", module_action:\"get\", params:{\"workspace_id\":%q})` 读取当前正文与 `<Lab>` 源码，再通过 `module_control(action:\"call\", module_id:\"readex\", module_action:\"update\", params:{\"workspace_id\":%q, ...})` 原地更新精读正文和/或左侧 `<Lab>` 交互图解（保留有效的 `$...$` / `$$...$$` 公式与 120Hz `<Lab>` 语法）。",
+		instruction, ws.ID, ws.ID)
+
+	st.iterateBarOpen = false
+	s.setStr("rx:iterate:in", &st.iterateDraft, "")
+	if switchToChat {
+		s.console.open = true
+		s.consoleSwitchView(cViewChat)
+	}
+	s.toast(s.tr("已发送精读迭代指令，完成后当前页面将自动热刷新", "Dispatched iteration; workspace will hot-refresh when done"))
+	s.dispatchAttachmentsWithContext(prompt, "readex-iterate", false, nil, nil, false, "")
+	st.bumpWorkspaceRev()
+	s.invalidate()
+}
+
+func (s *Shell) renderReadexIterateComposerBar(ws readex.Workspace, tabs []readex.LabTab) {
+	st := s.readexState()
+	lk := curLook()
+	submitHere := func() {
+		txt := strings.TrimSpace(s.strSig("rx:iterate:in", &st.iterateDraft).Peek())
+		if txt == "" {
+			s.toast(s.tr("请输入要修改或扩展的内容", "Enter your iteration request"))
+			return
+		}
+		s.dispatchReadexWorkspaceIteration(ws, tabs, txt, false)
+	}
+
+	ui.Column().Key("rx-iterate-bar-"+ws.ID).Style(
+		style.Width(style.Fill), style.Padding(8, 16), style.Gap(6),
+		style.Background(theme.SurfaceLow),
+		style.BorderWidth(1, 0, 0, 0), style.BorderColor(lk.Divider), style.NoShrink(true),
+	).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.Text(s.tr("✦ 原地迭代整篇精读与左侧交互实验台", "✦ Iterate full document & left interactive Lab")).Style(
+				style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink),
+			)
+			ui.Text(s.tr("（自动附带当前滑块状态；若仅局部答疑可直接点击右侧段落或公式弹追问卡）", "(Includes current slider values; click any paragraph/equation on the right for local Q&A cards)")).Style(
+				style.FontSize(11.5), style.TextColor(theme.Ink3),
+			)
+			ui.Spacer()
+			chips := []struct{ label, prompt string }{
+				{s.tr("扩展左侧滑块与图形", "Expand Lab sliders & plots"), "请丰富左侧交互实验台的可调参数滑块、预设组与图形直观对比，并在右侧同步补充参数含义说明"},
+				{s.tr("深化公式推导与几何直觉", "Deepen derivation & intuition"), "请把右侧正文的公式推导拆解得更直观，补充每一步的几何/物理直觉解释"},
+				{s.tr("结合当前滑块参数补充案例", "Add case study at current sliders"), "请结合我当前调好的左侧实验台参数值，在正文末尾新增一节具体数值分析与边界讨论"},
+			}
+			for i, ch := range chips {
+				ch := ch
+				ui.Box().Key(fmt.Sprintf("rx-iter-chip-%d", i)).Role(ui.RoleButton).Style(
+					style.Padding(2, 8), style.Radius(999), style.Background(theme.SurfaceLowest),
+					style.BorderWidth(1), style.BorderColor(theme.Line),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Text(ch.label).Style(style.FontSize(11), style.TextColor(theme.Ink2))
+				}).OnClick(func() {
+					s.setStr("rx:iterate:in", &st.iterateDraft, ch.prompt)
+					st.bumpWorkspaceRev()
+				})
+			}
+		})
+
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			s.bindInput("rx:iterate:in", &st.iterateDraft, nil).
+				Placeholder(s.tr("例如：把折射率上限扩到 3.0，并新增全反射临界角的推导与第二张曲线实验台…", "e.g., Extend refractive index slider to 3.0 and add a section on total internal reflection...")).
+				OnSubmit(submitHere).
+				Key("rx-iterate-input").Style(style.Grow(1), style.MinWidth(200), s.consoleInputStyle())
+			s.consolePrimaryBtn("rx-iterate-send", s.tr("原地迭代", "Update Here"), submitHere)
+			s.consoleQuietBtn("rx-iterate-chat", s.tr("去对话中迭代 ↗", "Open in Chat ↗"), func() {
+				txt := strings.TrimSpace(s.strSig("rx:iterate:in", &st.iterateDraft).Peek())
+				if txt != "" {
+					s.dispatchReadexWorkspaceIteration(ws, tabs, txt, true)
+					return
+				}
+				sessTitle, hasSess := s.sessionProvenanceInfo(ws.BaseSessionID)
+				_ = sessTitle
+				hint := ""
+				if !hasSess {
+					hint = fmt.Sprintf("请对 Intelligent UI 精读空间「%s」（workspace_id=%s）进行修改升级：", ws.Title, ws.ID)
+				}
+				s.jumpToOriginSessionOrCreate(ws.BaseSessionID, "精读 · "+truncateRunes(ws.Title, 18, "…"), hint, func(newSID string) {
+					if svc := s.ReadexService(); svc != nil {
+						_, _ = svc.SetWorkspaceBaseSession(ws.ID, newSID, "")
+					}
+				})
+			})
+			s.consoleQuietBtn("rx-iterate-close", s.tr("收起", "Close"), func() {
+				st.iterateBarOpen = false
+				st.bumpWorkspaceRev()
+			})
+		})
+	})
+}
+
+func (s *Shell) renderReadexGalleryPage(all []readex.Workspace) {
+	st := s.readexState()
+	svc := s.ReadexService()
+	lk := curLook()
+	accent := s.consoleAccent()
+	filterMode := st.galleryFilter
+	if filterMode == "" {
+		filterMode = "all"
+	}
+
+	ui.Column().Key("rx-gallery-page").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
+		style.Padding(12, 16, 14, 16), style.Gap(10), style.Background(lk.Canvas),
+	).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true), style.NoShrink(true)).Children(func() {
+			ui.Text("Intelligent UI").Style(
+				style.Font(theme.Display), style.FontSize(lk.Type.Title),
+				style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
+			)
+			s.consolePill(fmt.Sprintf(s.tr("%d 篇精读", "%d spaces"), len(all)), theme.SurfaceContainer, theme.Ink2)
+			ui.Text("Readex · 120Hz 参数仿真 · 2D/3D 流形 · 原生数学公式 · 悬浮追问卡栈").Style(
+				style.FontSize(12), style.TextColor(theme.Ink3), style.SingleLine(true),
+			)
+			ui.Spacer()
+			s.consolePrimaryBtn("rx-gal-new-btn", s.tr("+ 新建精读", "+ New Readex"), func() {
+				st.newWsOpen = true
+				st.bumpWorkspaceRev()
+			})
+			s.consoleQuietBtn("rx-gal-back-mod", s.tr("← 返回模块", "← Modules"), func() {
+				s.openExtensionsTab("modules")
+			})
+		})
+
+		if len(all) == 0 {
+			ui.Column().Style(style.Padding(32), style.Gap(10)).Children(func() {
+				ui.Text(s.tr("暂无精读空间", "No Readex workspace yet")).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink))
+				ui.Text(s.tr("点击右上角「+ 新建精读」，或在任意聊天中的 ```readex 交互图解卡片上点击「在 Intelligent UI 展开」。",
+					"Click + New Readex above, or expand any inline ```readex lab from a chat thread.")).
+					Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
+			})
+			return
+		}
+
+		ui.Row().Key("rx-gallery-filter-bar").Style(
+			style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true), style.NoShrink(true),
+		).Children(func() {
+			s.bindInput("rx:gallery:q", &st.galleryQuery, func(string) { st.bumpWorkspaceRev() }).
+				Placeholder(s.tr("搜索精读主题、正文关键词或来源会话…", "Search Readex spaces or origin session…")).
+				Key("rx-gallery-search").Style(style.Width(280), s.consoleInputStyle())
+
+			sgTabStrip("rx-gallery-filter", []sgTab{
+				{ID: "all", Label: s.tr("全部", "All")},
+				{ID: "session", Label: s.tr("对话生成", "From Chats")},
+				{ID: "sample", Label: s.tr("内置示例 / 独立", "Samples / Standalone")},
+			}, filterMode, false, func(next string) {
+				st.galleryFilter = next
+				st.bumpWorkspaceRev()
+			})
+		})
+
+		q := strings.ToLower(strings.TrimSpace(s.strSig("rx:gallery:q", &st.galleryQuery).Peek()))
+		var filtered []readex.Workspace
+		for _, item := range all {
+			sessTitle, hasSess := s.sessionProvenanceInfo(item.BaseSessionID)
+			if filterMode == "session" && !hasSess {
+				continue
+			}
+			if filterMode == "sample" && hasSess {
+				continue
+			}
+			if q != "" &&
+				!strings.Contains(strings.ToLower(item.Title), q) &&
+				!strings.Contains(strings.ToLower(item.DocMarkdown), q) &&
+				!strings.Contains(strings.ToLower(sessTitle), q) {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+
+		ui.ScrollView().Key("rx-gallery-scroll").TrackScroll(s.consoleScrollState("rx:gallery")).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 2, 16, 2)).Children(func() {
+				if len(filtered) == 0 {
+					ui.Text(s.tr("没有匹配的精读空间。", "No matching Readex workspaces.")).Style(
+						style.FontSize(12.5), style.TextColor(theme.Ink3), style.Padding(18, 4),
+					)
+					return
+				}
+				for _, item := range filtered {
+					item := item
+					sessTitle, hasSess := s.sessionProvenanceInfo(item.BaseSessionID)
+					var labCount, cardCount int
+					if svc != nil {
+						if l, err := svc.ListLabTabs(item.ID); err == nil {
+							labCount = len(l)
+						}
+						if c, err := svc.ListCards(item.ID); err == nil {
+							cardCount = len(c)
+						}
+					}
+					openThis := func() {
+						st.activeWorkspaceID = item.ID
+						st.boardDetailOpen = true
+						st.boardGalleryForced = false
+						st.iterateBarOpen = false
+						st.bumpWorkspaceRev()
+					}
+
+					ui.Row().Key("rx-card-"+item.ID).Style(
+						style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(12),
+						style.Align(style.Center), style.Wrap(true),
+						style.Background(theme.SurfaceLowest),
+						style.BorderWidth(1), style.BorderColor(theme.Line),
+					).Children(func() {
+						ui.Box().Style(
+							style.Width(36), style.Height(36), style.Radius(10),
+							style.Background(accent.Container), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+						).Children(func() {
+							ui.Icon(lucide.BookOpen()).Style(style.FontSize(16), style.TextColor(accent.OnContainer))
+						})
+
+						ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(4)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+								ui.Text(item.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
+								s.consolePill(fmt.Sprintf(s.tr("%d 个实验台", "%d labs"), labCount), lk.Identity.Container, lk.Identity.OnContainer)
+								if cardCount > 0 {
+									s.consolePill(fmt.Sprintf(s.tr("%d 张追问卡", "%d cards"), cardCount), theme.SurfaceContainer, theme.Ink2)
+								}
+							})
+
+							ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+								if hasSess {
+									ui.Box().Key("rx-card-sess-"+item.ID).Role(ui.RoleButton).Style(
+										style.Padding(2, 7), style.Radius(999), style.Background(theme.SurfaceLow),
+										style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+									).Children(func() {
+										ui.Text(fmt.Sprintf(s.tr("💬 来源会话：%s ↗", "💬 Session: %s ↗"), sessTitle)).Style(
+											style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2),
+										)
+									}).OnClick(func() {
+										s.jumpToOriginSessionOrCreate(item.BaseSessionID, item.Title, "", nil)
+									})
+								} else {
+									ui.Text(s.tr("来源：✦ 内置示例（打开后点「迭代本篇」即可绑定会话改写）", "Origin: ✦ Built-in Sample")).Style(
+										style.FontSize(11.5), style.TextColor(theme.Ink3),
+									)
+								}
+								if ts := formatArtifactShortTime(item.UpdatedAt); ts != "" {
+									ui.Text(s.tr("更新于 ", "Updated ") + ts).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+								}
+							})
+						})
+
+						ui.Row().Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+							s.consolePrimaryBtn("rx-card-open-"+item.ID, s.tr("打开精读", "Open"), openThis)
+							s.consoleQuietBtn("rx-card-iter-"+item.ID, s.tr("✦ 迭代改写", "✦ Iterate"), func() {
+								st.activeWorkspaceID = item.ID
+								st.boardDetailOpen = true
+								st.boardGalleryForced = false
+								st.iterateBarOpen = true
+								st.bumpWorkspaceRev()
+							})
+							if len(all) > 1 && svc != nil {
+								s.consoleQuietBtn("rx-card-del-"+item.ID, s.tr("删除", "Delete"), func() {
+									_ = svc.DeleteWorkspace(item.ID)
+									if st.activeWorkspaceID == item.ID {
+										st.activeWorkspaceID = ""
+										st.boardDetailOpen = false
+									}
+									s.toast(s.tr("已删除精读空间：", "Deleted Readex workspace: ") + item.Title)
+									st.bumpWorkspaceRev()
+								})
+							}
+						})
+					})
+				}
+			})
 		})
 	})
 }
@@ -1029,6 +1397,8 @@ func (s *Shell) renderReadexModals(ws readex.Workspace) {
 						s.setStr("rx:newws:doc", &st.newWsDoc, "")
 						st.newWsOpen = false
 						st.activeWorkspaceID = created.ID
+						st.boardDetailOpen = true
+						st.boardGalleryForced = false
 						st.bumpWorkspaceRev()
 					})
 				})

@@ -38,10 +38,16 @@ type readexShellState struct {
 	wsRevSig      *ui.Signal[uint64]
 
 	// Active Readex workspace UI state (main thread).
-	activeWorkspaceID string
-	seededShowcase    bool
-	labAskDraft       string
-	rightAskDraft     string
+	activeWorkspaceID  string
+	boardDetailOpen    bool
+	boardGalleryForced bool
+	galleryQuery       string
+	galleryFilter      string // "all" | "session" | "sample"
+	iterateBarOpen     bool
+	iterateDraft       string
+	seededShowcase     bool
+	labAskDraft        string
+	rightAskDraft      string
 	cardDrafts        map[string]string // cardID -> follow-up input text
 	highlightedQuote  string
 
@@ -570,6 +576,8 @@ func (s *Shell) openInlineLabInReadex(sessID, msgKey string, inst *uilab.LabInst
 
 	st := s.readexState()
 	st.activeWorkspaceID = ws.ID
+	st.boardDetailOpen = true
+	st.boardGalleryForced = false
 	st.bumpWorkspaceRev()
 	s.openModuleBoardPage(readexModuleID, readexPageID)
 }

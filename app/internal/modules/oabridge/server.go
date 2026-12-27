@@ -162,13 +162,14 @@ type OpenRequest struct {
 
 // OpenResult is returned when an artifact is opened or created.
 type OpenResult struct {
-	ID      string       `json:"id"`
-	Type    string       `json:"type"`
-	Title   string       `json:"title"`
-	Root    string       `json:"root"`
-	Token   string       `json:"token"`
-	ViewURL string       `json:"view_url"`
-	LAN     LANShareInfo `json:"lan"`
+	ID        string       `json:"id"`
+	Type      string       `json:"type"`
+	Title     string       `json:"title"`
+	Root      string       `json:"root"`
+	SessionID string       `json:"session_id,omitempty"`
+	Token     string       `json:"token"`
+	ViewURL   string       `json:"view_url"`
+	LAN       LANShareInfo `json:"lan"`
 }
 
 // Server hosts all 6 studio editors over loopback (`127.0.0.1:0`) and an
@@ -722,13 +723,14 @@ func (s *Server) openResultLocked(art *OpenArtifact) OpenResult {
 		viewURL += "&al_skin=" + url.QueryEscape(s.hostSkin)
 	}
 	return OpenResult{
-		ID:      art.ID,
-		Type:    art.Type,
-		Title:   art.Title,
-		Root:    art.Root,
-		Token:   art.Token,
-		ViewURL: viewURL,
-		LAN:     s.lanInfoLocked(art),
+		ID:        art.ID,
+		Type:      art.Type,
+		Title:     art.Title,
+		Root:      art.Root,
+		SessionID: art.SessionID,
+		Token:     art.Token,
+		ViewURL:   viewURL,
+		LAN:       s.lanInfoLocked(art),
 	}
 }
 

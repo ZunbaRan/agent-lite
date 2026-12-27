@@ -78,8 +78,8 @@ func (s *Shell) renderReadexBoardPage() {
 			if !ok {
 				ui.Column().Style(style.Padding(40), style.Gap(10)).Children(func() {
 					ui.Text(s.tr("暂无精读空间", "No Readex workspace yet")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Text(s.tr("点击右上角「+ 新建精读」，或在对话中的任意交互图解卡片上点击「在 Readex 精读展开」。",
-						"Click + New Readex above, or open any inline interactive lab in Readex.")).
+					ui.Text(s.tr("点击右上角「+ 新建精读」，或在对话中的任意交互图解卡片上点击「在 Intelligent UI 展开」。",
+						"Click + New Space above, or open any inline interactive lab in Intelligent UI.")).
 						Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
 				})
 				return
@@ -145,7 +145,7 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 		).Children(func() {
 			ui.Icon(lucide.BookOpen()).Style(style.FontSize(13.5), style.TextColor(accent.OnContainer))
 		})
-		ui.Text("Readex").Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(700), style.TextColor(theme.Ink), style.NoShrink(true))
+		ui.Text("Intelligent UI").Style(style.Font(theme.Display), style.FontSize(14.5), style.FontWeight(700), style.TextColor(theme.Ink), style.NoShrink(true))
 
 		// Workspace switcher pills when multiple Readex spaces exist
 		if len(all) > 0 {
@@ -992,7 +992,7 @@ func (s *Shell) renderReadexModals(ws readex.Workspace) {
 			st.newWsOpen = false
 			st.bumpWorkspaceRev()
 		}
-		s.consoleModalDialog("rx-new-ws-modal", s.tr("新建 Readex 精读空间", "New Readex Workspace"),
+		s.consoleModalDialog("rx-new-ws-modal", s.tr("新建 Intelligent UI 精读空间", "New Intelligent UI Workspace"),
 			s.tr("粘贴论文章节、公式推导或技术笔记 Markdown，进入双栏仿真与悬浮追问。", "Paste a Markdown chapter, mathematical proof, or technical note for split-pane simulation & floating follow-ups."),
 			540, closeNewWs, func() {
 				modalFieldLabel(s.tr("精读主题", "Title"))

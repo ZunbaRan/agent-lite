@@ -508,7 +508,7 @@ func (s *Shell) promoteReadexLabToBuilder(inst *uilab.LabInstance, rawSrc string
 	)
 	s.consoleSwitchView(cViewChat)
 	s.setConsoleDraft(prompt)
-	s.consoleToast(s.tr("已生成「升级为微应用」指令，按回车即可交由应用工坊构建", "Prepared Artifacts Builder upgrade prompt in composer"))
+	s.consoleToast(s.tr("已生成「升级为微应用」指令，按回车即可交由 Artifacts Builder 构建", "Prepared Artifacts Builder upgrade prompt in composer"))
 	s.invalidate()
 }
 

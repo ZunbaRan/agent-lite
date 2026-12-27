@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	builtinArtifactStudioCatalogLine   = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share interactive Docs, Design (.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
-	builtinArtifactsBuilderCatalogLine = "- module:artifacts-builder (应用工坊): Build 100% offline pure-Go React 18 TSX + Three.js + Recharts + D3 + Mermaid + Twind + reactive SQLite micro-applications and promote them to .almod v3 desktop modules via artifact_builder.\n"
+	builtinArtifactStudioCatalogLine   = "- module:artifact-studio (Artifacts Studio): Create, revise, validate, review, and share interactive Docs, Design (.html), Design System (tokens.json), Slides, Sheets, Whiteboard, and Verify artifacts via artifact_studio.\n"
+	builtinArtifactsBuilderCatalogLine = "- module:artifacts-builder (Artifacts Builder): Build 100% offline pure-Go React 18 TSX + Three.js + Recharts + D3 + Mermaid + Twind + reactive SQLite micro-applications and promote them to .almod v3 desktop modules via artifact_builder.\n"
 )
 
 func normalizeModuleSkillID(id string) string {

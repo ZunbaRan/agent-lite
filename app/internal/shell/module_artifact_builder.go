@@ -603,7 +603,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 func (s *Shell) renderArtifactBuilderBoardPage() {
 	srv := s.ArtifactBuilderServer()
 	if srv == nil {
-		s.consolePage("c-mod-artifacts-builder-off", "应用工坊",
+		s.consolePage("c-mod-artifacts-builder-off", "Artifacts Builder",
 			s.tr("模块当前未启用。", "Module is currently disabled."), nil, func() {})
 		return
 	}
@@ -650,7 +650,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 func (s *Shell) artifactBuilderModuleWithShell() AgentLiteModule {
 	return AgentLiteModule{
 		ID:            artifactBuilderModuleID,
-		Name:          "应用工坊",
+		Name:          "Artifacts Builder",
 		Version:       appbuilder.BuiltinModuleVersion,
 		Author:        "Agent Lite Official",
 		Seed:          "#2D6CDF",
@@ -667,7 +667,7 @@ func (s *Shell) artifactBuilderModuleWithShell() AgentLiteModule {
 		Pages: []ModulePageSpec{
 			{
 				ID:         artifactBuilderPageID,
-				Title:      "应用工坊",
+				Title:      "Artifacts Builder",
 				Subtitle:   "React 18 TSX · Three.js · Recharts · Reactive SQLite · .almod v3",
 				Board:      true,
 				RenderPage: func(sh *Shell) { sh.renderArtifactBuilderBoardPage() },

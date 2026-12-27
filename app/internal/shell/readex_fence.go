@@ -226,7 +226,7 @@ func (s *Shell) renderReadexLabSurface(spec readexLabMountSpec) {
 					})
 
 					if !spec.InWorkspace {
-						s.consoleQuietBtn("rxlab-open-ws", s.tr("📖 在 Readex 精读展开", "📖 Open in Readex"), func() {
+						s.consoleQuietBtn("rxlab-open-ws", s.tr("📖 在 Intelligent UI 展开", "📖 Open in Intelligent UI"), func() {
 							readexSafeCall(func() {
 								s.openInlineLabInReadex(spec.SessionID, spec.MsgKey, inst, raw)
 							})

@@ -1106,9 +1106,9 @@ func buildSystemPromptLayout(profile, agentDir, pluginsDir, settingPath string, 
 			}
 		}
 	} else if sh == nil {
-		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+		skillsIdx += "\n- module:artifact-studio (Artifacts Studio): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 	} else if _, _, ok := sh.ReadModuleSkill(oabridge.BuiltinModuleID); ok {
-		skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+		skillsIdx += "\n- module:artifact-studio (Artifacts Studio): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 	}
 	memSnap := ""
 	if memStore != nil {

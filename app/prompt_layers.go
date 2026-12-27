@@ -29,7 +29,7 @@ import (
 // The system prompt is L1 + "\n\n" + L2 and never changes during a session;
 // L3 and L4 are appended to the transcript by pigo's prefix-freeze extension.
 
-const artifactStudioCatalogLine = "- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+const artifactStudioCatalogLine = "- module:artifact-studio (Artifacts Studio): Create, revise, validate, review, and share Design (.dc.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 
 // buildCanonicalSystemPrompt renders L1 for profile ("bot" or "workbench").
 // It reads nothing a member can change: {{skills}} is the built-in skill

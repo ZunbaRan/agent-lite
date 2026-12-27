@@ -29,24 +29,24 @@ func (s *Shell) openModuleBoardPage(moduleID, pageID string) {
 func (s *Shell) readexModuleWithShell() AgentLiteModule {
 	return AgentLiteModule{
 		ID:            readexModuleID,
-		Name:          "Readex 精读实验室",
+		Name:          "Intelligent UI",
 		Version:       "1.0.0",
 		Author:        "Agent Lite Official",
 		Seed:          "#2D6CDF",
-		Description:   "120Hz 纯 Go 原生交互图解（Intelligent UI）与双栏沉浸精读空间：支持对话流式内联 ```readex 参数滑块、2D 几何光路/连杆矢量画布（<Diagram>）、可拖拽旋转的 3D 参数曲面流形（<Scene3D>）、函数曲线（<Plot>）、[view_state] 参数快照自动回环、原生数学公式排版（$...$ / $$...$$）以及零滚动打断的可折叠堆叠悬浮 AI 追问卡栈。",
+		Description:   "120Hz 纯 Go 原生交互图解（Intelligent UI）与 Readex 双栏沉浸精读空间：支持对话流式内联 ```readex 参数滑块、2D 几何光路/连杆矢量画布（<Diagram>）、可拖拽旋转的 3D 参数曲面流形（<Scene3D>）、函数曲线（<Plot>）、[view_state] 参数快照自动回环、原生数学公式排版（$...$ / $$...$$）以及零滚动打断的可折叠堆叠悬浮 AI 追问卡栈。",
 		Enabled:       true,
 		SkillName:     readexModuleID,
 		SkillMarkdown: readexBuiltinSkillMarkdown,
 		Actions: []ModuleActionSpec{
-			{Name: "list", Description: "列出所有 Readex 精读工作空间", ReadOnly: true},
-			{Name: "open", Description: "在主面板打开指定的 Readex 精读空间", ParamsHint: `{"workspace_id":"..."}`},
-			{Name: "create", Description: "创建带精读正文与交互实验台的 Readex 空间并打开", ParamsHint: `{"title":"...","doc_markdown":"...","lab_title":"...","lab_source":"<Lab>...</Lab>"}`},
+			{Name: "list", Description: "列出所有 Intelligent UI 精读工作空间", ReadOnly: true},
+			{Name: "open", Description: "在主面板打开指定的 Intelligent UI 精读空间", ParamsHint: `{"workspace_id":"..."}`},
+			{Name: "create", Description: "创建带精读正文与交互实验台的 Intelligent UI 空间并打开", ParamsHint: `{"title":"...","doc_markdown":"...","lab_title":"...","lab_source":"<Lab>...</Lab>"}`},
 		},
 		Pages: []ModulePageSpec{
 			{
 				ID:             readexPageID,
-				Title:          "Readex 精读",
-				Subtitle:       "120Hz 参数仿真 · 2D/3D 流形 · 原生数学公式 · 悬浮追问卡栈",
+				Title:          "Intelligent UI",
+				Subtitle:       "Readex · 120Hz 参数仿真 · 2D/3D 流形 · 原生数学公式 · 悬浮追问卡栈",
 				Board:          true,
 				FullBleed:      true,
 				SurfaceEnabled: true,

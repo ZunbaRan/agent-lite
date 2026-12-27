@@ -717,7 +717,7 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 	}
 	return AgentLiteModule{
 		ID:            artifactStudioModuleID,
-		Name:          "设计与办公工坊",
+		Name:          "Artifacts Studio",
 		Version:       oabridge.BuiltinModuleVersion,
 		Author:        "Agent Lite Official",
 		Seed:          "#C96442",
@@ -726,7 +726,7 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 		SkillName:     artifactStudioModuleID,
 		SkillMarkdown: skillMD,
 		Actions: []ModuleActionSpec{
-			{Name: "list", Description: "列出当前已打开与工作区内的所有设计与办公工坊产物", ReadOnly: true},
+			{Name: "list", Description: "列出当前已打开与工作区内的所有 Artifacts Studio 产物", ReadOnly: true},
 			{Name: "create", Description: "新建一套工坊产物（type: docs|design|design-system|slides|sheets|whiteboard|verify）", ParamsHint: `{"type":"docs","title":"Q4 产品规划方案"}`},
 			{Name: "doc_read", Description: "读取协作云文档页签正文、目录大纲、字数统计与修订建议状态", ParamsHint: `{"root":"..."}`, ReadOnly: true},
 			{Name: "doc_write", Description: "新建或更新协作云文档页签 Markdown 正文", ParamsHint: `{"root":"...","tab_id":"main","tab_title":"正文","content":"# 标题\n"}`},
@@ -738,7 +738,7 @@ func (s *Shell) artifactStudioModuleWithShell() AgentLiteModule {
 		Pages: []ModulePageSpec{
 			{
 				ID:         artifactStudioPageID,
-				Title:      "设计与办公工坊",
+				Title:      "Artifacts Studio",
 				Subtitle:   "Docs · Design · Design System · Slides · Sheets · Whiteboard · Verify",
 				Board:      true,
 				RenderPage: func(sh *Shell) { sh.renderArtifactStudioBoardPage() },

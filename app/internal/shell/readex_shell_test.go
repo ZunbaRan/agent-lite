@@ -208,7 +208,7 @@ func TestReadexDualPaneWorkspaceAndFloatingCardsZeroScrollShift(t *testing.T) {
 		t.Fatalf("expected seeded Readex showcase workspace with LabTab")
 	}
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Readex 精读", "菲涅尔流形、生态瓶折射与 AgX 色管推导", "双栏", "14.15%"} {
+	for _, want := range []string{"Intelligent UI", "菲涅尔流形、生态瓶折射与 AgX 色管推导", "双栏", "14.15%"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected Readex workspace UI to render %q, got: %s", want, joined)
 		}

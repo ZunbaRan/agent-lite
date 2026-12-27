@@ -18,7 +18,7 @@ import (
 
 // ArtifactBuilderDisabledFallbackMessage is returned when `artifact_builder` is called
 // while the `artifacts-builder` built-in module is explicitly disabled by the user.
-const ArtifactBuilderDisabledFallbackMessage = "artifacts-builder 应用工坊模块当前已停用；请在「模块 Modules」中启用「应用工坊」，或改用内置 artifact_manage / artifact_studio。"
+const ArtifactBuilderDisabledFallbackMessage = "artifacts-builder (Artifacts Builder) 模块当前已停用；请在「设置 → 开发者」中启用「Artifacts Builder」，或改用内置 artifact_manage / artifact_studio。"
 
 // ArtifactBuilderEnableChecker is optionally implemented by ModuleController (Shell)
 // to report whether the `artifacts-builder` module is currently enabled.

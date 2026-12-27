@@ -2857,7 +2857,7 @@ func (h *Headless) buildHeadlessSystemPrompt(sessID, kind string) string {
 			skillsIdx = h.skSt.CatalogSection(disabled)
 		}
 		if studioEnabled {
-			skillsIdx += "\n- module:artifact-studio (设计与办公工坊): Create, revise, validate, review, and share Docs, Design (.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
+			skillsIdx += "\n- module:artifact-studio (Artifacts Studio): Create, revise, validate, review, and share Docs, Design (.html), Design System, Slides, Sheets, Whiteboard, and Verify studio artifacts via artifact_studio.\n"
 		}
 		out := strings.Replace(raw, "{{skills}}", skillsIdx, 1)
 		out = strings.Replace(out, "{{memory}}", memSnap, 1)

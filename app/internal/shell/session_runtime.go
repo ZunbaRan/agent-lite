@@ -433,6 +433,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 		var last *message
+		createdNew := false
 		if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleAgent && !st.msgs[n-1].done {
 			last = st.msgs[n-1]
 		} else {
@@ -442,9 +443,16 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			st.msgs = pruneCachedProvisionalMsgs(st.msgs)
 			last = &message{id: s.nextMsgID(), role: roleAgent, createdAt: time.Now()}
 			st.msgs = append(st.msgs, last)
+			createdNew = true
 		}
 		last.appendTextDelta(e.Text)
 		st.tool = ""
+		if s.isReadexCardSession(sessionID) {
+			s.syncReadexCardStreamMsg(last)
+			if createdNew {
+				s.notifyReadexCardSessionEvent(sessionID)
+			}
+		}
 	case agent.ToolStart:
 		st.running = true
 		for i := len(st.msgs) - 1; i >= 0; i-- {
@@ -564,7 +572,11 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				lastAgent.model = effModel
 			}
 			if e.EntryID != "" {
+				s.rekeyReadexMessageLabs(sessionID, lastAgent.id, e.EntryID)
 				lastAgent.entryID = e.EntryID
+			}
+			if s.isReadexCardSession(sessionID) {
+				s.syncReadexCardStreamMsg(lastAgent)
 			}
 			if hc, ok := s.backendForSession(sessionID).(agent.HookController); ok && hc != nil {
 				if hooks := hc.LastTurnHooks(); len(hooks) > 0 {
@@ -637,7 +649,8 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		isVisibleSideTask := false
 		for i := range s.sess.records {
 			if s.sess.records[i].ID == sessionID {
-				if s.sess.records[i].RelationKind == "side_task" && s.console.sideTaskPaneOpen && s.console.activeSideTaskID == sessionID {
+				isReadexCard := s.sess.records[i].RelationKind == "side_task" && s.sess.records[i].SideSurface == "readex"
+				if (s.sess.records[i].RelationKind == "side_task" && s.console.sideTaskPaneOpen && s.console.activeSideTaskID == sessionID) || isReadexCard {
 					isVisibleSideTask = true
 				} else {
 					s.sess.records[i].Unread = true
@@ -657,6 +670,13 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				s.toast(fmt.Sprintf(s.tr("后台会话「%s」已回复，可在工作区切换查看", "Session %q finished in background"), title))
 			}
 		}
+	}
+	if s.isReadexCardSession(sessionID) {
+		switch e.Kind {
+		case agent.Error, agent.TurnDone:
+			s.notifyReadexCardSessionEvent(sessionID)
+		}
+		return
 	}
 	switch e.Kind {
 	case agent.StatusChg, agent.Error, agent.TurnDone:

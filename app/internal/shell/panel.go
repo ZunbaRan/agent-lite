@@ -1518,6 +1518,7 @@ func (s *Shell) markdownOpts() *markdown.Options {
 		CodeBlockBorder:     theme.CodeBlockEdge,
 		CodeBlockRadius:     10,
 	}
+	s.configureMarkdownMath(&s.ps.md)
 	return &s.ps.md
 }
 

@@ -146,9 +146,18 @@ func (s *Shell) selectionCommentActions(a *SelectionAnchor) {
 			s.dismissSelectionComment(true)
 		})
 		if a.AllowSideQuestion {
-			action("selection-side", s.tr("侧边提问", "Side Question"), lucide.PanelRightOpen(), func() {
+			sideLbl := a.SideQuestionLabel
+			if sideLbl == "" {
+				sideLbl = s.tr("侧边提问", "Side Question")
+			}
+			action("selection-side", sideLbl, lucide.PanelRightOpen(), func() {
+				anchorCopy := *a
 				s.dismissSelectionComment(true)
-				if _, err := s.StartSideTaskFromEntry(s.activeSessID(), truncateRunes(a.SelectedText, 32, "…"), a.SourceEntryID); err != nil {
+				if anchorCopy.OnSideQuestion != nil {
+					anchorCopy.OnSideQuestion(anchorCopy)
+					return
+				}
+				if _, err := s.StartSideTaskFromEntry(s.activeSessID(), truncateRunes(anchorCopy.SelectedText, 32, "…"), anchorCopy.SourceEntryID); err != nil {
 					s.consoleToast(err.Error())
 					return
 				}
@@ -232,6 +241,7 @@ func (s *Shell) commentCount(n int) string {
 }
 
 func (s *Shell) renderComposerCommentPill() {
+	s.renderReadexViewStateComposerPill()
 	st := s.commentStore()
 	ui.Show(func() bool { return len(st.items.Get()) > 0 }, func() {
 		var cancel func()

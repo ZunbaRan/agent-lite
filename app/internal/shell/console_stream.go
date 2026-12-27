@@ -908,6 +908,7 @@ func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.
 	if opts == nil {
 		opts = s.imStreamMarkdownOpts()
 	}
+	opts = s.markdownOptsForMessage(s.activeSessID(), m, opts)
 	if m.done {
 		marked := s.highlightedAgentText(m)
 		markdown.View(marked, s.highlightedMarkdownOpts(m, marked, opts))
@@ -1697,7 +1698,7 @@ func (s *Shell) wbRenderAgentBody(m *message) (*msgStreamSigs, ui.Reader[bool]) 
 }
 
 func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStreamSigs, ui.Reader[bool]) {
-	staticOpts := s.wbMarkdownOpts()
+	staticOpts := s.markdownOptsForMessage(s.activeSessID(), m, s.wbMarkdownOpts())
 	st := streamExt(s)
 
 	// Historical / already-finished messages render directly with static markdown.View.
@@ -1716,7 +1717,7 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 		st.msgSigs[m.id] = sigs
 	}
 
-	opts := s.wbMarkdownOpts()
+	opts := s.markdownOptsForMessage(s.activeSessID(), m, s.wbMarkdownOpts())
 	if enableFade && !s.reduceMotion() {
 		opts.Reveal = almaStreamReveal()
 	} else {

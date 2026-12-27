@@ -174,7 +174,7 @@ var internalBlocks = []string{
 	"context", "session_context", "auto_recall", "member_profile", "project_update", "devices", "device_report",
 	"background_tasks", "active_events_l0", "active_rules", "connected_connectors", "user_annotations",
 	"workbench_context", "appshot_context", "attached_files", "contextual_greeting_context",
-	"proactive_hook", "snapshot_seed",
+	"proactive_hook", "snapshot_seed", "view_state",
 }
 
 var (

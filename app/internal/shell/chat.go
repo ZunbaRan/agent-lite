@@ -661,7 +661,8 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		}
 	}
 	hasComments := consumeDraft && s.hasComposerComments()
-	if text == "" && len(imgs) == 0 && len(files) == 0 && !hasComments && wbPrefix == "" {
+	hasViewState := consumeDraft && s.hasDirtySessionViewState(s.activeSessID())
+	if text == "" && len(imgs) == 0 && len(files) == 0 && !hasComments && !hasViewState && wbPrefix == "" {
 		return
 	}
 	if text == "" {
@@ -674,6 +675,8 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 			text = s.tr("请结合这张图片帮我分析处理。", "Please analyze the attached image.")
 		case len(files) > 0:
 			text = s.tr("请查看我附带的本地文件。", "Please inspect the attached local file(s).")
+		case hasViewState:
+			text = s.tr("请结合我刚调整的实验参数继续分析。", "Please analyze based on the updated lab parameters.")
 		case wbPrefix != "":
 			text = s.tr("请结合当前工作台选中的上下文帮我分析处理。", "Please inspect the attached workbench context.")
 		}
@@ -689,6 +692,9 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	wireText, fullDisplayText := text, text
 	cleanQueryText := text
 	if consumeDraft {
+		if vs := s.consumeSessionViewStatePrefix(s.activeSessID()); vs != "" {
+			wbPrefix = vs + wbPrefix
+		}
 		fullDisplayText = s.consumeSideTaskAnnotationsPrefix() + text
 		comments = s.composerComments()
 		if len(comments) > 0 {
@@ -1082,6 +1088,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if last := s.lastCompletedAgentMsg(turnID); last != nil {
 			turnReply = last.text
 			if e.EntryID != "" {
+				s.rekeyReadexMessageLabs(turnSessID, last.id, e.EntryID)
 				last.entryID = e.EntryID
 			}
 			if hc, ok := s.backendForSession(s.sess.activeID).(agent.HookController); ok && hc != nil {

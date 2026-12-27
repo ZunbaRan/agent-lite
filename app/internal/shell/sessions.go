@@ -66,6 +66,11 @@ type SessionRecord struct {
 	PromptLayout  string `json:"prompt_layout,omitempty"`
 	PrefixRev     string `json:"prefix_rev,omitempty"`
 	ForkedFrom    string `json:"forked_from,omitempty"` // snapshot or thread this one was forked from
+
+	// Child fork KV-Cache & Readex card routing metadata (all omitempty).
+	RuntimeProfile    string `json:"runtime_profile,omitempty"`     // "" (use Kind) | "main" | "workbench" | "bot" | "side"
+	SideSurface       string `json:"side_surface,omitempty"`        // "" (BTW drawer) | "readex" (Readex floating follow-up card)
+	ReadexWorkspaceID string `json:"readex_workspace_id,omitempty"` // owning Readex workspace ID when SideSurface == "readex"
 }
 
 // IsMainBot reports whether r is the amphibious Main Agent ("main" / Chief).
@@ -725,6 +730,109 @@ func (s *Shell) SessionKind(sessionID string) string {
 		return "bot"
 	}
 	return "side"
+}
+
+// SessionRuntimeProfile returns the MCP toolset & system-prompt profile that
+// sessionID's backend must mount. Child side_task sessions inherit their
+// parent's RuntimeProfile so Turn-1 requests share a byte-identical prefix
+// (system prompt + static tool definitions) for LLM KV-Cache hits.
+func (s *Shell) SessionRuntimeProfile(sessionID string) string {
+	sessID := normalizeSessID(sessionID)
+	if sessID == mainSessionID {
+		return "main"
+	}
+	var prof string
+	s.runOnUI(func() {
+		if rec := s.sessionByID(sessID); rec != nil {
+			prof = strings.ToLower(strings.TrimSpace(rec.RuntimeProfile))
+			if prof == "" {
+				prof = strings.ToLower(strings.TrimSpace(rec.Kind))
+			}
+		}
+	})
+	if prof != "" {
+		return prof
+	}
+	return s.SessionKind(sessID)
+}
+
+var (
+	frozenPromptMu   sync.RWMutex
+	frozenPromptBySh = map[*Shell]map[string]string{}
+)
+
+// SetSessionFrozenSystemPrompt records the exact system prompt string built for
+// sessionID so forked child sessions (BTW side tasks and Readex follow-up
+// cards) reuse the exact byte-for-byte system prompt even if USER.md or skills
+// changed later.
+func (s *Shell) SetSessionFrozenSystemPrompt(sessionID, prompt string) {
+	if s == nil || strings.TrimSpace(prompt) == "" {
+		return
+	}
+	sessID := normalizeSessID(sessionID)
+	frozenPromptMu.Lock()
+	defer frozenPromptMu.Unlock()
+	m := frozenPromptBySh[s]
+	if m == nil {
+		m = map[string]string{}
+		frozenPromptBySh[s] = m
+	}
+	m[sessID] = prompt
+}
+
+// SessionFrozenSystemPrompt returns the recorded system prompt for sessionID,
+// or "" if none has been recorded yet.
+func (s *Shell) SessionFrozenSystemPrompt(sessionID string) string {
+	if s == nil {
+		return ""
+	}
+	sessID := normalizeSessID(sessionID)
+	frozenPromptMu.RLock()
+	defer frozenPromptMu.RUnlock()
+	if m := frozenPromptBySh[s]; m != nil {
+		return m[sessID]
+	}
+	return ""
+}
+
+// ClearSessionFrozenSystemPrompt deletes any cached frozen system prompt for
+// sessionID when the session is cleaned up.
+func (s *Shell) ClearSessionFrozenSystemPrompt(sessionID string) {
+	if s == nil {
+		return
+	}
+	sessID := normalizeSessID(sessionID)
+	frozenPromptMu.Lock()
+	defer frozenPromptMu.Unlock()
+	if m := frozenPromptBySh[s]; m != nil {
+		delete(m, sessID)
+	}
+}
+
+// CheckChildSessionToolPolicy blocks parent-only orchestration tools at call
+// time for 1-level child side_task sessions (which mount their parent's static
+// tool schema list to preserve KV-Cache prefix identity).
+func (s *Shell) CheckChildSessionToolPolicy(sessionID, toolName string) (bool, string) {
+	if s == nil {
+		return false, ""
+	}
+	base := normalizedToolName(toolName)
+	switch base {
+	case "chat_session", "create_chat_session", "send_message_to_chat_session", "bot_admin":
+	default:
+		return false, ""
+	}
+	sessID := normalizeSessID(sessionID)
+	var rel string
+	s.runOnUI(func() {
+		if r := s.sessionByID(sessID); r != nil {
+			rel = r.RelationKind
+		}
+	})
+	if rel == "side_task" {
+		return true, fmt.Sprintf("Child side-task / Readex follow-up cards cannot call orchestration tool %q; answer the focused question directly.", base)
+	}
+	return false, ""
 }
 
 func sessionSigs(rec *SessionRecord) (mountSig, wtSig string) {

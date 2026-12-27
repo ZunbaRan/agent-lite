@@ -440,6 +440,7 @@ func start() error {
 				}
 				sessModel, sessThinking := model, thinking
 				sessKind := "side"
+				runtimeProfile := "side"
 				if sh != nil {
 					if d := sh.ActiveWorkDirForSession(sessID); d != "" {
 						sessCwd = d
@@ -448,35 +449,46 @@ func start() error {
 					if k := sh.SessionKind(sessID); k != "" {
 						sessKind = k
 					}
+					if rp := sh.SessionRuntimeProfile(sessID); rp != "" {
+						runtimeProfile = rp
+					} else {
+						runtimeProfile = sessKind
+					}
 				}
 				promptProfile := "bot"
-				if sessKind == "workbench" {
+				if runtimeProfile == "workbench" {
 					promptProfile = "workbench"
 				}
-				coreSrv, studio, worker := mcp.SessionServersForKind(sessID, sessKind, sessCwd)
+				coreSrv, studio, worker := mcp.SessionServersForKind(sessID, runtimeProfile, sessCwd)
 				// Freeze an immutable per-session SystemPrompt in memory so concurrent
-				// sessions never race on the shared agentDir/SYSTEM.md disk file.
+				// sessions never race on the shared agentDir/SYSTEM.md disk file, and
+				// forked child sessions reuse their parent's exact byte prefix.
 				var sessSysPrompt string
+				if sh != nil {
+					sessSysPrompt = sh.SessionFrozenSystemPrompt(sessID)
+				}
 				// A session anchored to a project (layout p2 / p2v) gets canonical
 				// L1 + frozen L2 as its system prompt; the member profile and project
 				// updates reach the model through the transcript. Every other
 				// session keeps the v1 prompt below, byte for byte.
 				var layers projectPromptLayers
-				if sh != nil && sessKind != "bot" {
+				if sh != nil && runtimeProfile != "bot" {
 					if anchor := sh.SessionAnchor(sessID); anchor.Anchored() {
 						built, lerr := buildProjectPromptLayers(anchor, promptProfile, agentDir, pluginsDir, settingPath, dir, memStore, reg, sh, sh.ProjectRegistry())
 						if lerr != nil {
 							log.Printf("session %s: project prompt layout %s unavailable (%v); using the v1 prompt", sessID, anchor.Layout, lerr)
 						} else {
 							layers = built
-							sessSysPrompt = built.SystemPrompt
-							if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
-								sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+							if sessSysPrompt == "" {
+								sessSysPrompt = built.SystemPrompt
+								if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
+									sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
+								}
 							}
 						}
 					}
 				}
-				if sh != nil && sessKind == "bot" {
+				if sessSysPrompt == "" && sh != nil && runtimeProfile == "bot" {
 					if botPrompt, ok := sh.BuildBotSystemPromptForSession(sessID); ok && strings.TrimSpace(botPrompt) != "" {
 						sessSysPrompt = botPrompt + "\n\n" + buildSpecialistBotExecutionTail(memStore)
 					}
@@ -488,6 +500,9 @@ func start() error {
 							sessSysPrompt = botPrompt + "\n\n" + sessSysPrompt
 						}
 					}
+				}
+				if sh != nil && sessSysPrompt != "" {
+					sh.SetSessionFrozenSystemPrompt(sessID, sessSysPrompt)
 				}
 				sessEnv := map[string]string{}
 				if sh != nil {
@@ -512,7 +527,7 @@ func start() error {
 					LiteServer:            coreSrv,
 					StudioServer:          studio,
 					EnableBackgroundTasks: true,
-					EnableHashlineEdit:    sessKind == "workbench",
+					EnableHashlineEdit:    runtimeProfile == "workbench",
 					BGArtifactDir:         sBGDir,
 					MaxBGConcurrency:      2,
 					WorkerServer:          worker,
@@ -889,6 +904,9 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 		if block, reason := sh.CheckModuleTamperGuard(toolName, input); block {
 			return true, reason
 		}
+		if block, reason := sh.CheckChildSessionToolPolicy(sessionID, toolName); block {
+			return true, reason
+		}
 		if block, reason := sh.CheckDelegationPolicyForSession(sessionID, toolName, input); block {
 			return true, reason
 		}
@@ -1121,6 +1139,9 @@ func writeSystemPrompt(agentDir, pluginsDir, settingPath string, dir *store.Dir,
 		return err
 	}
 	prompt := buildSystemPrompt("bot", agentDir, pluginsDir, settingPath, dir, memStore, reg, sh)
+	if sh != nil {
+		sh.SetSessionFrozenSystemPrompt("main", prompt)
+	}
 	return store.WriteAtomic(filepath.Join(agentDir, "SYSTEM.md"), []byte(prompt))
 }
 

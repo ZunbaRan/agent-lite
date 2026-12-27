@@ -48,6 +48,10 @@ type SelectionAnchor struct {
 	ImmediateInput bool
 	// AllowSideQuestion enables the "侧边提问" action (true for chat/workbench transcript selections).
 	AllowSideQuestion bool
+	// SideQuestionLabel optionally overrides the default "侧边提问" label (e.g. "悬浮追问" in Readex).
+	SideQuestionLabel string
+	// OnSideQuestion optionally overrides the default BTW drawer spawn (e.g. spawning a Readex floating card).
+	OnSideQuestion func(a SelectionAnchor)
 	// SourceEntryID is the optional Pi session entry ID for Side Question forking.
 	SourceEntryID string
 	// OnCommitted is an optional callback invoked when the user confirms the comment (e.g. to persist

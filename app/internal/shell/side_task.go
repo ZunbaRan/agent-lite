@@ -26,8 +26,8 @@ import (
 // another Side Task (strict 1-level parent-child depth limit).
 var ErrSideTaskDepthLimit = errors.New("side task depth limit reached: cannot spawn a side task from another side task")
 
-// sideTasksForParent returns all child Side Task sessions belonging to parentID,
-// sorted newest-first.
+// sideTasksForParent returns all BTW-drawer child Side Task sessions belonging
+// to parentID (excluding Readex floating follow-up cards), sorted newest-first.
 func (s *Shell) sideTasksForParent(parentID string) []SessionRecord {
 	if parentID == "" {
 		parentID = s.sess.activeID
@@ -37,7 +37,7 @@ func (s *Shell) sideTasksForParent(parentID string) []SessionRecord {
 	}
 	var out []SessionRecord
 	for _, r := range s.sess.records {
-		if r.RelationKind == "side_task" && r.ParentID == parentID {
+		if r.RelationKind == "side_task" && r.SideSurface == "" && r.ParentID == parentID {
 			out = append(out, r)
 		}
 	}
@@ -53,6 +53,14 @@ func (s *Shell) sideTasksForParent(parentID string) []SessionRecord {
 	return out
 }
 
+type childForkSpec struct {
+	ParentID          string
+	FromEntryID       string
+	Title             string
+	Surface           string // "" = BTW split drawer, "readex" = Readex floating follow-up card
+	ReadexWorkspaceID string
+}
+
 // StartSideTask creates a 1-level-deep child Side Task forked from parentID's
 // current leaf history (preserving byte-identical JSONL prefix for KV-Cache hits),
 // spawns its own concurrent backend runtime, and opens the right-hand Side Task
@@ -64,8 +72,31 @@ func (s *Shell) StartSideTask(parentID, title string) (*SessionRecord, error) {
 // StartSideTaskFromEntry creates a 1-level-deep child Side Task forked from
 // fromEntryID (or the parent's current leaf when fromEntryID == "").
 func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*SessionRecord, error) {
+	res, err := s.forkChildSession(childForkSpec{
+		ParentID:    parentID,
+		FromEntryID: fromEntryID,
+		Title:       title,
+		Surface:     "",
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.console.sideTaskPaneOpen = true
+	s.console.activeSideTaskID = res.ID
+	s.console.rightDrawerOpen = true
+	s.console.rightDrawerTab = "btw"
+	s.saveSessions()
+	s.invalidate()
+	return res, nil
+}
+
+// forkChildSession creates and binds a 1-level-deep child session inheriting
+// the parent's exact RuntimeProfile, frozen SystemPrompt, and JSONL transcript
+// prefix up to FromEntryID without mutating drawer UI state.
+func (s *Shell) forkChildSession(spec childForkSpec) (*SessionRecord, error) {
 	s.ensureConsoleState()
-	if strings.TrimSpace(parentID) == "" {
+	parentID := strings.TrimSpace(spec.ParentID)
+	if parentID == "" {
 		parentID = s.sess.activeID
 		if parentID == "" {
 			parentID = mainSessionID
@@ -83,18 +114,22 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 	if s.data != nil {
 		now = s.data.Now()
 	}
-	title = strings.TrimSpace(title)
+	title := strings.TrimSpace(spec.Title)
 	if title == "" {
 		n := len(s.sideTasksForParent(parentID)) + 1
 		title = fmt.Sprintf(s.tr("侧边任务 %d", "Side Task %d"), n)
 	}
 
-	childID := fmt.Sprintf("stask-%d", now.UnixNano())
+	prefix := "stask"
+	if spec.Surface == "readex" {
+		prefix = "rxcard"
+	}
+	childID := fmt.Sprintf("%s-%d", prefix, now.UnixNano())
 	for n := 1; s.sessionByID(childID) != nil; n++ {
-		childID = fmt.Sprintf("stask-%d-%d", now.UnixNano(), n)
+		childID = fmt.Sprintf("%s-%d-%d", prefix, now.UnixNano(), n)
 	}
 
-	fromEntryID = strings.TrimSpace(fromEntryID)
+	fromEntryID := strings.TrimSpace(spec.FromEntryID)
 	// Non-destructively fork parent's JSONL at fromEntryID (or current leaf) so
 	// the child inherits byte-identical history (KV-Cache prefix sharing) without
 	// mutating the parent runtime.
@@ -110,9 +145,29 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 		}
 	}
 
+	parentProfile := strings.TrimSpace(parent.RuntimeProfile)
+	if parentProfile == "" {
+		if parent.ID == mainSessionID || parent.Kind == "main" {
+			parentProfile = "main"
+		} else if strings.TrimSpace(parent.Kind) != "" {
+			parentProfile = strings.ToLower(strings.TrimSpace(parent.Kind))
+		} else {
+			parentProfile = "side"
+		}
+	}
+	if frozen := s.SessionFrozenSystemPrompt(parentID); frozen != "" {
+		s.SetSessionFrozenSystemPrompt(childID, frozen)
+	}
+
+	childBotID := ""
+	if parentProfile == "bot" {
+		childBotID = parent.BotID
+	}
+
 	child := SessionRecord{
 		ID:                childID,
 		Kind:              "side",
+		BotID:             childBotID,
 		Title:             title,
 		Project:           parent.Project,
 		MountedProjects:   slices.Clone(normalizedMounts(parent)),
@@ -128,10 +183,13 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 		CreatedAt:         now,
 		UpdatedAt:         now,
 		// The child continues the parent's transcript, so it keeps the parent's
-		// frozen prompt layout (and, for a vault, its guarantees).
-		AnchorProject: parent.AnchorProject,
-		PromptLayout:  parent.PromptLayout,
-		PrefixRev:     parent.PrefixRev,
+		// frozen prompt layout and runtime profile for Turn-1 KV-Cache reuse.
+		AnchorProject:     parent.AnchorProject,
+		PromptLayout:      parent.PromptLayout,
+		PrefixRev:         parent.PrefixRev,
+		RuntimeProfile:    parentProfile,
+		SideSurface:       spec.Surface,
+		ReadexWorkspaceID: spec.ReadexWorkspaceID,
 	}
 	if s.mem != nil {
 		_, _ = s.mem.SessionDir(childID)
@@ -151,7 +209,9 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 			done:      true,
 			createdAt: now,
 		})
-		s.consoleToast(msg)
+		if spec.Surface == "" {
+			s.consoleToast(msg)
+		}
 	}
 
 	// Spawn dedicated concurrent backend and bind it to the forked JSONL snapshot.
@@ -176,13 +236,7 @@ func (s *Shell) StartSideTaskFromEntry(parentID, title, fromEntryID string) (*Se
 			_ = childBackend.SetModel(effModel, effThinking)
 		}
 	}
-
-	s.console.sideTaskPaneOpen = true
-	s.console.activeSideTaskID = childID
-	s.console.rightDrawerOpen = true
-	s.console.rightDrawerTab = "btw"
 	s.saveSessions()
-	s.invalidate()
 
 	res := child
 	return &res, nil
@@ -468,6 +522,9 @@ func (s *Shell) PromoteSideTaskToSession(sideID string) {
 
 	rec.ParentID = ""
 	rec.RelationKind = ""
+	rec.RuntimeProfile = ""
+	rec.SideSurface = ""
+	rec.ReadexWorkspaceID = ""
 	rec.Kind = "workbench"
 	if s.data != nil {
 		rec.UpdatedAt = s.data.Now()
@@ -499,6 +556,7 @@ func (s *Shell) CleanupSideTask(sideID string) {
 	rec := s.sess.records[idx]
 	parentID := rec.ParentID
 	s.closeSessionRuntime(sideID)
+	s.ClearSessionFrozenSystemPrompt(sideID)
 	s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
 	delete(s.sess.cache, sideID)
 	if rec.SessionFile != "" {
@@ -1007,7 +1065,7 @@ func (s *Shell) consoleSideTaskBody() {
 									style.Width(style.Fill), style.Padding(10, 12), style.Radius(14), style.Gap(8),
 									style.Background(theme.SurfaceLowest),
 								).Children(func() {
-									markdown.View(m.text, s.imMarkdownOpts())
+									markdown.View(m.text, s.markdownOptsForMessage(activeID, m, s.imMarkdownOpts()))
 									if m.done && strings.TrimSpace(m.text) != "" {
 										ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 											ui.Box().Key(fmt.Sprintf("c-st-quote-%d", i)).Style(

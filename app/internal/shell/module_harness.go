@@ -80,6 +80,7 @@ type ModulePageSpec struct {
 	Entry          string         `json:"entry,omitempty"`    // relative web entry (e.g. web/index.html) for dynamic WebView modules
 	Endpoint       string         `json:"endpoint,omitempty"` // optional backend HTTP path for manifest-backed pages
 	Board          bool           `json:"board,omitempty"`
+	FullBleed      bool           `json:"full_bleed,omitempty"`
 	SurfaceEnabled bool           `json:"surface_enabled,omitempty"`
 	SurfaceWidth   int            `json:"surface_width,omitempty"`
 	SurfaceHeight  int            `json:"surface_height,omitempty"`
@@ -551,6 +552,9 @@ func (r *moduleRegistryState) SetEnabled(id string, enabled bool) {
 		}
 		if id == artifactBuilderModuleID {
 			owner.closeArtifactBuilder()
+		}
+		if id == readexModuleID {
+			owner.closeReadex()
 		}
 	}
 }
@@ -1483,6 +1487,10 @@ func (s *Shell) consoleModulePageView() {
 
 	if page.RenderPage == nil && strings.TrimSpace(page.Entry) != "" {
 		s.renderConsoleModuleWebPage(mod, page)
+		return
+	}
+	if page.FullBleed && page.RenderPage != nil {
+		page.RenderPage(s)
 		return
 	}
 

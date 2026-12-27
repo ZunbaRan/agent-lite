@@ -555,3 +555,158 @@ func TestOfflineRuntimeESMStaticImportsAndSDKCollectionAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestStudioAlignedAnchoredCommentsAndRedPenWakeup(t *testing.T) {
+	ctx := context.Background()
+	var wakeEvents []AgentRequestEvent
+	var wakeCh = make(chan AgentRequestEvent, 8)
+	srv, _ := newTestBuilderServer(t, func(ev AgentRequestEvent) {
+		wakeEvents = append(wakeEvents, ev)
+		wakeCh <- ev
+	})
+
+	appRes, _, err := srv.CreateOrUpdate(ctx, CreateOrUpdateInput{
+		SessionID: "sess-anchored",
+		Bundle: SourceBundle{
+			AppID: "anchored-review-demo",
+			Title: "营收预测仪表盘",
+			Files: map[string]string{
+				"App.tsx": `import React from "react"; export default function App() { return <button id="export-csv">导出报表</button>; }`,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateOrUpdate: %v", err)
+	}
+	ownerTok := strings.TrimPrefix(appRes.ViewURL, srv.Origin()+"/app/")
+	apiBase := srv.Origin() + "/_api/apps/" + ownerTok
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Shared Studio lo-comments assets & viewer shell markup must be served cleanly
+	for _, path := range []string{"/_lan/lo-comments.js", "/_lan/lo-comments.css", "/app/" + ownerTok} {
+		resp, gerr := client.Get(srv.Origin() + path)
+		if gerr != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: err=%v status=%v", path, gerr, resp)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if path == "/app/"+ownerTok && !strings.Contains(string(body), "data-rmode=\"inspect\"") {
+			t.Fatalf("viewer shell missing Studio-aligned inspect mode switcher")
+		}
+	}
+
+	doJSON := func(method, path string, payload any) map[string]any {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequest(method, apiBase+path, body)
+		req.Header.Set("X-Builder-Token", ownerTok)
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, rerr := client.Do(req)
+		if rerr != nil {
+			t.Fatalf("%s %s: %v", method, path, rerr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s %s status=%d body=%s", method, path, resp.StatusCode, string(raw))
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+
+	// 2. Create anchored red-pen + nested element comment with @Agent -> extracts PNG & attaches ImagePaths + DOM selector
+	const tinyPNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+	created := doJSON(http.MethodPost, "/comments/create", map[string]any{
+		"author": "林总监",
+		"input": map[string]any{
+			"anchor": "子应用:KPI微件 · button#export-csv",
+			"label":  "子应用 · button#export-csv",
+			"detail": "导出报表",
+			"location": map[string]any{
+				"selector":        "#export-csv",
+				"embedArtifactId": "art_child_kpi",
+				"embedTitle":      "KPI微件",
+				"rect":            map[string]any{"x": 120, "y": 48, "w": 96, "h": 34},
+				"htmlSnippet":     `<button id="export-csv">导出报表</button>`,
+			},
+			"text": "@Agent 请把这个导出按钮改成主色并支持导出 XLSX",
+			"annotation": map[string]any{
+				"version": 1,
+				"picture": map[string]any{
+					"png":    tinyPNG,
+					"width":  240,
+					"height": 140,
+				},
+			},
+		},
+	})
+	thMap := created["thread"].(map[string]any)
+	tid := thMap["id"].(string)
+	msgs := thMap["messages"].([]any)
+	mid := msgs[0].(map[string]any)["id"].(string)
+
+	var wake1 AgentRequestEvent
+	select {
+	case wake1 = <-wakeCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for anchored @Agent wake event")
+	}
+	if wake1.Deliver != "send" || wake1.ThreadID != tid || len(wake1.ImagePaths) != 1 {
+		t.Fatalf("unexpected wake1 event: %+v", wake1)
+	}
+	for _, want := range []string{"#export-csv", "art_child_kpi", "导出报表", "comments_reply", tid} {
+		if !strings.Contains(wake1.Prompt, want) {
+			t.Fatalf("wake1.Prompt missing %q:\n%s", want, wake1.Prompt)
+		}
+	}
+
+	// Verify GET /_api/comments/asset serves the extracted marked.png cleanly using ?token=
+	assetURL := apiBase + "/_api/comments/asset?thread=" + tid + "&message=" + mid + "&file=marked.png&token=" + ownerTok
+	aResp, err := client.Get(assetURL)
+	if err != nil || aResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET comment asset failed: err=%v status=%v", err, aResp)
+	}
+	aBytes, _ := io.ReadAll(aResp.Body)
+	aResp.Body.Close()
+	if len(aBytes) < 20 || aResp.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("unexpected PNG asset: len=%d ct=%s", len(aBytes), aResp.Header.Get("Content-Type"))
+	}
+
+	// 3. Agent replies & resolves thread via ReplyCommentThread -> status becomes resolved & agent.status == replied
+	resTrue := true
+	repliedTh, err := srv.ReplyCommentThread(appRes.ArtifactID, tid, "Agent", "已将按钮改为品牌主色并新增 XLSX 导出。", &resTrue)
+	if err != nil {
+		t.Fatalf("ReplyCommentThread: %v", err)
+	}
+	if repliedTh.Status != "resolved" || len(repliedTh.Messages) != 2 || repliedTh.Agent == nil || repliedTh.Agent.Status != "replied" {
+		t.Fatalf("unexpected replied thread state: %+v", repliedTh)
+	}
+
+	// 4. Follow-up human reply mentioning @Agent reopens resolved thread and carries full conversation history
+	_ = doJSON(http.MethodPost, "/comments/reply", map[string]any{
+		"threadId": tid,
+		"author":   "林总监",
+		"text":     "@Agent 再加一个快捷键 Cmd+E",
+	})
+	var wake2 AgentRequestEvent
+	select {
+	case wake2 = <-wakeCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for follow-up thread reply wake event")
+	}
+	if !strings.Contains(wake2.Prompt, "已将按钮改为品牌主色") || !strings.Contains(wake2.Prompt, "Cmd+E") {
+		t.Fatalf("wake2.Prompt missing full thread history:\n%s", wake2.Prompt)
+	}
+	openThreads, err := srv.CommentThreads(appRes.ArtifactID, false)
+	if err != nil || len(openThreads) != 1 || openThreads[0].Status != "open" {
+		t.Fatalf("expected follow-up @Agent reply to reopen thread, got %+v err=%v", openThreads, err)
+	}
+}
+

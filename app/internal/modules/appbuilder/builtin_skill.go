@@ -97,6 +97,15 @@ export default function App() {
 1. **迭代不丢数据**：修改已有微应用 UI 时，务必传 ` + "`action: \"update\"`" + ` 与原 ` + "`artifact_id`" + `。系统保持 ` + "`data_space_id`" + ` 不变，代码升级或「版本 & 源码」页回滚均保留用户已录入的 SQLite 数据。
 2. **预置初始数据**：若微应用基于用户的 Excel / Word / CSV 数据构建，可在 ` + "`create`" + ` 后调用 ` + "`action: \"db_write\"`" + ` 批量写入种子记录，用户可在「数据」页签直接查看、增删或导出 JSON。
 3. **编译自愈**：若 ` + "`create`" + ` / ` + "`update`" + ` 返回 TSX 编译诊断（精确到 ` + "`file:line:column`" + `），按报错行修复后重新调用即可。
+
+---
+
+## 5. 响应就地点选元素、红笔圈画与 ` + "`@Agent`" + ` 批注线程
+
+1. 本机用户或局域网同事（` + "`/s/<token>`" + `）可通过顶栏「◎ 点选」点击微应用或嵌套子应用中的任意 DOM 组件，或通过「✎ 圈画」框选区域并在 ` + "`lo-comments`" + ` 侧栏 ` + "`@Agent`" + ` 提问/提改稿要求。
+2. 收到锚定批注唤醒后，结合提示中的 ` + "`thread_id`" + `、` + "`DOM 选择器`" + `、组件片段及任何附带的红笔标注截图定位问题：
+   - 若涉及嵌套子应用（提示中标有 ` + "`所属嵌套子应用: artifact_id=...`" + `），请对该子应用的 ` + "`artifact_id`" + ` 执行 ` + "`update`" + `；否则对当前父微应用执行 ` + "`update`" + `。
+   - 完成后调用 ` + "`artifact_builder`" + ` 的 ` + "`action: \"comments_reply\"`" + `（传入 ` + "`artifact_id`" + `、` + "`thread_id`" + `、` + "`text`" + `，代码修改完成后设 ` + "`resolve: true`" + `，纯解答疑问设 ` + "`resolve: false`" + `）在原批注线程内回写结果。
 `
 
 // BuiltinSkillMarkdown returns the embedded SKILL.md guidance for Artifacts Builder.

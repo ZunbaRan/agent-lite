@@ -41,12 +41,14 @@ var agentMentionRe = regexp.MustCompile(`(?i)@(?:agent\s*lite|agent|ai|助手)`)
 // AgentRequestEvent is delivered to the host whenever a user clicks "Send to Agent"
 // on a runtime error, leaves an @Agent comment, or triggers ui.requestAgent().
 type AgentRequestEvent struct {
-	ArtifactID string `json:"artifact_id"`
-	RevisionID string `json:"revision_id"`
-	SessionID  string `json:"session_id,omitempty"`
-	Author     string `json:"author,omitempty"`
-	Prompt     string `json:"prompt"`
-	Deliver    string `json:"deliver"` // "draft" | "send"
+	ArtifactID string   `json:"artifact_id"`
+	RevisionID string   `json:"revision_id"`
+	SessionID  string   `json:"session_id,omitempty"`
+	ThreadID   string   `json:"thread_id,omitempty"`
+	Author     string   `json:"author,omitempty"`
+	Prompt     string   `json:"prompt"`
+	Deliver    string   `json:"deliver"` // "draft" | "send"
+	ImagePaths []string `json:"image_paths,omitempty"`
 }
 
 // ScheduleProposal captures a declarative periodic job requested by a micro-app
@@ -63,9 +65,14 @@ type ScheduleProposal struct {
 // AppComment is a lightweight review comment stored on a Builder micro-app.
 type AppComment struct {
 	ID         string `json:"id"`
+	ThreadID   string `json:"thread_id,omitempty"`
+	Anchor     string `json:"anchor,omitempty"`
+	Label      string `json:"label,omitempty"`
+	Status     string `json:"status,omitempty"`
 	ArtifactID string `json:"artifact_id"`
 	RevisionID string `json:"revision_id"`
 	Author     string `json:"author"`
+	AuthorKind string `json:"author_kind,omitempty"`
 	Text       string `json:"text"`
 	CreatedAt  string `json:"created_at"`
 }
@@ -112,15 +119,18 @@ type mountedApp struct {
 	shareRole    string // "viewer" | "commenter" | "editor"
 	readOnly     bool   // true for untrusted child embed tokens
 	dataSpaceID  string
-	blobDir      string
-	trace        *TraceLog
-	mu           sync.Mutex
-	bundle       SourceBundle
-	compiled     CompileResult
-	revID        string
-	revNum       int
-	comments     []AppComment
-	proposals    []ScheduleProposal
+	blobDir          string
+	trace            *TraceLog
+	commentStore     *builderCommentStore
+	commentSubMu     sync.Mutex
+	nextCommentSubID int
+	commentSubs      map[int]func([]CommentThread)
+	mu               sync.Mutex
+	bundle           SourceBundle
+	compiled         CompileResult
+	revID            string
+	revNum           int
+	proposals        []ScheduleProposal
 }
 
 type embedGrant struct {
@@ -467,14 +477,15 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		blobDir := filepath.Join(s.dataDir, "blobs", NormalizeSlug(norm.DataSpaceID, art.ID))
 		_ = os.MkdirAll(blobDir, 0o700)
 		m = &mountedApp{
-			artifactID:  art.ID,
-			sessionID:   art.SessionID,
-			ownerToken:  randomToken(24),
-			shareToken:  randomToken(18),
-			shareRole:   "commenter",
-			dataSpaceID: norm.DataSpaceID,
-			blobDir:     blobDir,
-			trace:       NewTraceLog(),
+			artifactID:   art.ID,
+			sessionID:    art.SessionID,
+			ownerToken:   randomToken(24),
+			shareToken:   randomToken(18),
+			shareRole:    "commenter",
+			dataSpaceID:  norm.DataSpaceID,
+			blobDir:      blobDir,
+			trace:        NewTraceLog(),
+			commentStore: newBuilderCommentStore(s.dataDir, art.ID),
 		}
 		s.appsByID[art.ID] = m
 		s.appsByToken[m.ownerToken] = m
@@ -762,38 +773,6 @@ func (s *Server) PromoteToModule(ctx context.Context, artifactID string) (Export
 	return res, nil
 }
 
-// Comments returns all review comments posted on artifactID.
-func (s *Server) Comments(artifactID string) ([]AppComment, error) {
-	m, err := s.ensureMounted(context.Background(), artifactID)
-	if err != nil {
-		return nil, err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]AppComment(nil), m.comments...), nil
-}
-
-// ReplyComment appends an Agent or host reply comment on artifactID without re-waking the Agent.
-func (s *Server) ReplyComment(artifactID, author, text string) (AppComment, error) {
-	m, err := s.ensureMounted(context.Background(), artifactID)
-	if err != nil {
-		return AppComment{}, err
-	}
-	m.mu.Lock()
-	revID := m.revID
-	c := AppComment{
-		ID:         randomToken(8),
-		ArtifactID: m.artifactID,
-		RevisionID: revID,
-		Author:     firstNonEmpty(author, "Agent Lite"),
-		Text:       strings.TrimSpace(text),
-		CreatedAt:  time.Now().Local().Format("01-02 15:04:05"),
-	}
-	m.comments = append(m.comments, c)
-	m.mu.Unlock()
-	return c, nil
-}
-
 // DiffHumanReadable computes a clean file-by-file unified diff across two app revisions.
 func (s *Server) DiffHumanReadable(artifactID, fromRevID, toRevID string) (string, error) {
 	bFrom, _, err := s.BundleForArtifact(artifactID, fromRevID)
@@ -820,7 +799,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	p := r.URL.Path
 
-	// 1. Offline ESM Runtime Modules (`/_runtime/*.mjs`)
+	// 1. Offline ESM Runtime Modules (`/_runtime/*.mjs`) & Shared Studio Comment Rail (`/_lan/*`)
+	if strings.HasPrefix(p, "/_lan/") {
+		if lanhub.ServeSharedAsset(w, r, strings.TrimPrefix(p, "/")) {
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if p == "/api/v1/agent/status" && r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"agent_name": "Agent"})
+		return
+	}
 	if strings.HasPrefix(p, "/_runtime/") {
 		name := strings.TrimPrefix(p, "/_runtime/")
 		raw, ok := ReadRuntimeAsset(s.distDir, name)
@@ -1416,54 +1406,243 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
-	case actionPath == "/comments" && r.Method == http.MethodGet:
-		m.mu.Lock()
-		list := append([]AppComment(nil), m.comments...)
-		m.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"comments": list})
+	case (actionPath == "/comments" || actionPath == "/_api/comments") && r.Method == http.MethodGet:
+		threads := m.commentStore.list(true)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"threads":  threads,
+			"comments": flattenThreadsToLegacyComments(m.artifactID, threads),
+		})
 
-	case actionPath == "/comments" && r.Method == http.MethodPost:
+	case actionPath == "/comments/stream" && r.Method == http.MethodGet:
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeJSONErr(w, http.StatusInternalServerError, "NO_SSE", "streaming unsupported")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		_, _ = io.WriteString(w, ": connected\n\n")
+		flusher.Flush()
+
+		ch := make(chan []CommentThread, 16)
+		unsub := m.subscribeComments(func(threads []CommentThread) {
+			select {
+			case ch <- threads:
+			default:
+			}
+		})
+		defer unsub()
+
+		keepAlive := time.NewTicker(20 * time.Second)
+		defer keepAlive.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-keepAlive.C:
+				_, _ = io.WriteString(w, ": ping\n\n")
+				flusher.Flush()
+			case threads := <-ch:
+				raw, _ := json.Marshal(map[string]any{"threads": threads})
+				_, _ = fmt.Fprintf(w, "event: comments\ndata: %s\n\n", raw)
+				flusher.Flush()
+			}
+		}
+
+	case (actionPath == "/comments" || actionPath == "/comments/create" || actionPath == "/_api/comments/create") && r.Method == http.MethodPost:
 		if role == "viewer" {
 			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot post comments")
 			return
 		}
 		var req struct {
-			Author string `json:"author"`
-			Text   string `json:"text"`
+			Author     string              `json:"author"`
+			Text       string              `json:"text"`
+			Anchor     string              `json:"anchor"`
+			Label      string              `json:"label"`
+			Detail     string              `json:"detail"`
+			Location   map[string]any      `json:"location"`
+			Annotation map[string]any      `json:"annotation"`
+			Input      *CommentCreateInput `json:"input"`
 		}
-		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_COMMENT", "invalid comment payload")
+			return
+		}
+		in := CommentCreateInput{
+			Anchor:     req.Anchor,
+			Label:      req.Label,
+			Detail:     req.Detail,
+			Location:   req.Location,
+			Text:       req.Text,
+			Annotation: req.Annotation,
+		}
+		if req.Input != nil {
+			in = *req.Input
+		}
+		if strings.TrimSpace(in.Text) == "" {
 			writeJSONErr(w, http.StatusBadRequest, "BAD_COMMENT", "comment text is required")
 			return
 		}
-		c := AppComment{
-			ID:         randomToken(8),
-			ArtifactID: m.artifactID,
-			RevisionID: revID,
-			Author:     firstNonEmpty(req.Author, "成员"),
-			Text:       strings.TrimSpace(req.Text),
-			CreatedAt:  time.Now().Local().Format("01-02 15:04:05"),
+		defaultAuthor := "本机主办"
+		if isGuest {
+			defaultAuthor = "局域网成员"
 		}
+		authorName := firstNonEmpty(req.Author, defaultAuthor)
+		mentions := agentMentionRe.MatchString(in.Text)
+		thread, imgPath, err := m.commentStore.create(revID, in, CommentAuthor{Kind: "person", Name: authorName}, mentions)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_COMMENT", err.Error())
+			return
+		}
+		m.broadcastComments()
+
 		m.mu.Lock()
-		m.comments = append(m.comments, c)
 		sessID := m.sessionID
 		m.mu.Unlock()
 
 		// Wake bound Agent session when @Agent is mentioned (guests insert draft unless owner!)
-		if agentMentionRe.MatchString(c.Text) && s.onAgentReq != nil {
+		if mentions && s.onAgentReq != nil {
 			deliver := "send"
 			if isGuest {
 				deliver = "draft"
+			}
+			var imgs []string
+			if imgPath != "" {
+				imgs = []string{imgPath}
 			}
 			s.onAgentReq(AgentRequestEvent{
 				ArtifactID: m.artifactID,
 				RevisionID: revID,
 				SessionID:  sessID,
-				Author:     c.Author,
-				Prompt:     fmt.Sprintf("[Artifacts Builder 批注 @%s · %s (artifact_id=%s, data_space_id=%s)]\n%s", c.Author, bundle.Title, m.artifactID, dsID, c.Text),
+				ThreadID:   thread.ID,
+				Author:     authorName,
+				Prompt:     formatBuilderWakePrompt(m, bundle, revID, dsID, thread, authorName, imgPath != ""),
 				Deliver:    deliver,
+				ImagePaths: imgs,
 			})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"comment": c})
+		legacy := flattenThreadsToLegacyComments(m.artifactID, []CommentThread{thread})
+		var firstComment AppComment
+		if len(legacy) > 0 {
+			firstComment = legacy[0]
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"thread": thread, "comment": firstComment})
+
+	case (actionPath == "/comments/reply" || actionPath == "/_api/comments/reply") && r.Method == http.MethodPost:
+		if role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot reply to comments")
+			return
+		}
+		var req struct {
+			ThreadID string           `json:"threadId"`
+			Author   string           `json:"author"`
+			Text     string           `json:"text"`
+			ReplyTo  *CommentReplyRef `json:"replyTo"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_COMMENT", "reply text is required")
+			return
+		}
+		defaultAuthor := "本机主办"
+		if isGuest {
+			defaultAuthor = "局域网成员"
+		}
+		authorName := firstNonEmpty(req.Author, defaultAuthor)
+		mentions := agentMentionRe.MatchString(req.Text)
+		thread, imgPath, err := m.commentStore.reply(req.ThreadID, req.Text, CommentAuthor{Kind: "person", Name: authorName}, req.ReplyTo, nil, mentions)
+		if err != nil {
+			writeJSONErr(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+			return
+		}
+		m.broadcastComments()
+
+		m.mu.Lock()
+		sessID := m.sessionID
+		m.mu.Unlock()
+
+		if mentions && s.onAgentReq != nil {
+			deliver := "send"
+			if isGuest {
+				deliver = "draft"
+			}
+			var imgs []string
+			if imgPath != "" {
+				imgs = []string{imgPath}
+			}
+			s.onAgentReq(AgentRequestEvent{
+				ArtifactID: m.artifactID,
+				RevisionID: revID,
+				SessionID:  sessID,
+				ThreadID:   thread.ID,
+				Author:     authorName,
+				Prompt:     formatBuilderWakePrompt(m, bundle, revID, dsID, thread, authorName, imgPath != ""),
+				Deliver:    deliver,
+				ImagePaths: imgs,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"thread": thread})
+
+	case (actionPath == "/comments/resolve" || actionPath == "/_api/comments/resolve") && r.Method == http.MethodPost:
+		if role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot resolve comments")
+			return
+		}
+		var req struct {
+			ThreadID string `json:"threadId"`
+			Resolved bool   `json:"resolved"`
+			Author   string `json:"author"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		defaultAuthor := "本机主办"
+		if isGuest {
+			defaultAuthor = "局域网成员"
+		}
+		thread, err := m.commentStore.setResolved(req.ThreadID, req.Resolved, CommentAuthor{
+			Kind: "person",
+			Name: firstNonEmpty(req.Author, defaultAuthor),
+		})
+		if err != nil {
+			writeJSONErr(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+			return
+		}
+		m.broadcastComments()
+		writeJSON(w, http.StatusOK, map[string]any{"thread": thread})
+
+	case (actionPath == "/comments/remove" || actionPath == "/_api/comments/remove") && r.Method == http.MethodPost:
+		if role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot remove comments")
+			return
+		}
+		var req struct {
+			ThreadID  string `json:"threadId"`
+			MessageID string `json:"messageId"`
+		}
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+			return
+		}
+		threads, err := m.commentStore.remove(req.ThreadID, req.MessageID)
+		if err != nil {
+			writeJSONErr(w, http.StatusBadRequest, "REMOVE_ERR", err.Error())
+			return
+		}
+		m.broadcastComments()
+		writeJSON(w, http.StatusOK, map[string]any{"threads": threads})
+
+	case (actionPath == "/comments/asset" || actionPath == "/_api/comments/asset") && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		raw, mt, err := m.commentStore.readAsset(q.Get("thread"), q.Get("message"), q.Get("file"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", mt)
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		_, _ = w.Write(raw)
 
 	case actionPath == "/agent/request" && r.Method == http.MethodPost:
 		var req struct {

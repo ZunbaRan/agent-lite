@@ -133,7 +133,7 @@ func (s *Server) resolveArtifactBuilderServer() (*appbuilder.Server, error) {
 }
 
 type artifactBuilderInput struct {
-	Action             string                      `json:"action" jsonschema:"Operation: create | update | open | read | list | versions | diff | restore | db_read | db_write | db_inspect | trace | comments_read | comments_reply | share_lan | promote_module."`
+	Action             string                      `json:"action" jsonschema:"Operation: create | update | open | read | list | versions | diff | restore | db_read | db_write | db_inspect | trace | comments_read | comments_reply | comments_resolve | share_lan | promote_module."`
 	ArtifactID         string                      `json:"artifact_id,omitempty" jsonschema:"Target Builder micro-app artifact_id (required for update; optional for open/read/db_* where latest session app is auto-selected if omitted)."`
 	RevisionID         string                      `json:"revision_id,omitempty" jsonschema:"Target revision_id for open, read, or restore."`
 	ExpectedRevisionID string                      `json:"expected_revision_id,omitempty" jsonschema:"Optional optimistic head revision guard for update."`
@@ -165,7 +165,10 @@ type artifactBuilderInput struct {
 
 	// Comments & LAN sharing
 	Query      string `json:"query,omitempty" jsonschema:"Search filter for action=list."`
+	ThreadID   string `json:"thread_id,omitempty" jsonschema:"Target anchored comment thread ID for action=comments_reply or comments_resolve (optional on comments_reply; defaults to latest open thread)."`
 	Text       string `json:"text,omitempty" jsonschema:"Reply text for action=comments_reply."`
+	Resolve    *bool  `json:"resolve,omitempty" jsonschema:"Mark thread resolved (true) or reopened (false) on comments_reply / comments_resolve."`
+	All        *bool  `json:"all,omitempty" jsonschema:"Include resolved threads in action=comments_read (defaults to true)."`
 	Enabled    *bool  `json:"enabled,omitempty" jsonschema:"Enable (true, default) or disable (false) intranet LAN sharing for action=share_lan."`
 	Role       string `json:"role,omitempty" jsonschema:"LAN guest role for share_lan: commenter (default) | editor | viewer."`
 	ResetToken bool   `json:"reset_token,omitempty" jsonschema:"Rotate LAN share token on share_lan."`
@@ -592,11 +595,20 @@ func (s *Server) addArtifactBuilderTools() {
 				if rerr != nil {
 					return fail("micro-app not found: %v", rerr)
 				}
-				cmts, cerr := srv.Comments(artID)
-				if cerr != nil {
-					return fail("%v", cerr)
+				incAll := true
+				if in.All != nil {
+					incAll = *in.All
 				}
-				return respond(map[string]any{"artifact_id": artID, "comments": cmts})
+				threads, terr := srv.CommentThreads(artID, incAll)
+				if terr != nil {
+					return fail("%v", terr)
+				}
+				cmts, _ := srv.Comments(artID)
+				return respond(map[string]any{
+					"artifact_id": artID,
+					"threads":     threads,
+					"comments":    cmts,
+				})
 
 			case "comments_reply":
 				if strings.TrimSpace(in.Text) == "" {
@@ -606,11 +618,45 @@ func (s *Server) addArtifactBuilderTools() {
 				if rerr != nil {
 					return fail("micro-app not found: %v", rerr)
 				}
-				cmt, cerr := srv.ReplyComment(artID, "Agent Lite", in.Text)
+				th, cerr := srv.ReplyCommentThread(artID, in.ThreadID, "Agent", in.Text, in.Resolve)
 				if cerr != nil {
 					return fail("%v", cerr)
 				}
-				return respond(map[string]any{"artifact_id": artID, "comment": cmt})
+				var lastMsg appbuilder.CommentMessage
+				if len(th.Messages) > 0 {
+					lastMsg = th.Messages[len(th.Messages)-1]
+				}
+				return respond(map[string]any{
+					"artifact_id": artID,
+					"thread":      th,
+					"comment": map[string]any{
+						"id":        lastMsg.ID,
+						"thread_id": th.ID,
+						"author":    lastMsg.Author.Name,
+						"text":      lastMsg.Text,
+					},
+				})
+
+			case "comments_resolve":
+				if strings.TrimSpace(in.ThreadID) == "" {
+					return fail("thread_id is required for action=comments_resolve")
+				}
+				artID, rerr := s.resolveTargetBuilderArtifactID(srv, inv.SessionID, in.ArtifactID)
+				if rerr != nil {
+					return fail("micro-app not found: %v", rerr)
+				}
+				resolved := true
+				if in.Resolve != nil {
+					resolved = *in.Resolve
+				}
+				th, cerr := srv.SetCommentThreadResolved(artID, in.ThreadID, resolved, "Agent")
+				if cerr != nil {
+					return fail("%v", cerr)
+				}
+				return respond(map[string]any{
+					"artifact_id": artID,
+					"thread":      th,
+				})
 
 			case "share_lan":
 				artID, rerr := s.resolveTargetBuilderArtifactID(srv, inv.SessionID, in.ArtifactID)

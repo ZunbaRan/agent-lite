@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/modules"
@@ -193,6 +195,16 @@ func (s *Shell) handleBuilderAgentRequest(ev appbuilder.AgentRequestEvent) {
 	if s == nil || s.quitting {
 		return
 	}
+	var imgs []agent.ImageAttachment
+	for i, imgPath := range ev.ImagePaths {
+		if raw, err := os.ReadFile(imgPath); err == nil && len(raw) > 0 {
+			imgs = append(imgs, agent.ImageAttachment{
+				Data:     base64.StdEncoding.EncodeToString(raw),
+				MimeType: "image/png",
+				Label:    fmt.Sprintf("builder-annotation-%d.png", i+1),
+			})
+		}
+	}
 	s.onMain(func() {
 		targetSess := strings.TrimSpace(ev.SessionID)
 		if targetSess != "" && targetSess != s.activeSessID() {
@@ -207,7 +219,7 @@ func (s *Shell) handleBuilderAgentRequest(ev appbuilder.AgentRequestEvent) {
 			return
 		}
 		s.toast(s.tr("收到微应用协作回执", "Received micro-app feedback"))
-		s.dispatchUserMessageWithImages(ev.Prompt, "artifact-builder", false, nil)
+		s.dispatchUserMessageWithImages(ev.Prompt, "artifact-builder", false, imgs)
 	})
 }
 

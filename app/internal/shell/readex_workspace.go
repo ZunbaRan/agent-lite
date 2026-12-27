@@ -110,13 +110,14 @@ func (s *Shell) renderReadexBoardPage() {
 				default:
 					// Dual-pane collaborative split (Pi Readex / ReadOS layout)
 					ui.Column().Key("rx-left-split").Style(
-						style.Width(style.Percent(47)), style.MinWidth(340), style.Height(style.Fill), style.MinHeight(0),
-						style.BorderWidth(0, 1, 0, 0), style.BorderColor(lk.Divider),
+						style.Width(style.Percent(47)), style.MinWidth(0), style.Height(style.Fill), style.MinHeight(0),
+						style.Overflow(style.Clip), style.BorderWidth(0, 1, 0, 0), style.BorderColor(lk.Divider),
 					).Children(func() {
 						s.renderReadexLeftLabPane(ws, tabs)
 					})
 					ui.Column().Key("rx-right-split").Style(
-						style.Grow(1), style.MinWidth(360), style.Height(style.Fill), style.MinHeight(0),
+						style.Grow(1), style.MinWidth(0), style.Height(style.Fill), style.MinHeight(0),
+						style.Overflow(style.Clip),
 					).Children(func() {
 						s.renderReadexRightReadingPane(ws, tabs)
 					})
@@ -135,8 +136,8 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 	accent := s.consoleAccent()
 
 	ui.Row().Key("rx-topbar").Style(
-		style.Width(style.Fill), style.MinHeight(46), style.Padding(6, 16), style.Gap(10),
-		style.Align(style.Center), style.Background(theme.SurfaceLowest), style.NoShrink(true),
+		style.Width(style.Fill), style.MinHeight(46), style.Padding(6, 16), style.Gap(8),
+		style.Align(style.Center), style.Wrap(true), style.Background(theme.SurfaceLowest), style.NoShrink(true),
 	).Children(func() {
 		ui.Box().Style(
 			style.Width(26), style.Height(26), style.Radius(8),
@@ -148,7 +149,7 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 
 		// Workspace switcher pills when multiple Readex spaces exist
 		if len(all) > 0 {
-			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
+			ui.Row().Style(style.Gap(4), style.Align(style.Center), style.Grow(1), style.MinWidth(160), style.Wrap(true)).Children(func() {
 				limit := min(4, len(all))
 				for i := 0; i < limit; i++ {
 					item := all[i]
@@ -160,8 +161,9 @@ func (s *Shell) renderReadexTopToolbar(ws readex.Workspace, all []readex.Workspa
 					ui.Row().Key("rx-ws-pill-"+item.ID).Style(
 						style.Height(28), style.Padding(0, 11), style.Radius(999), style.Align(style.Center),
 						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+						style.NoShrink(true),
 					).Role(ui.RoleButton).Label(item.Title).Children(func() {
-						ui.Text(truncateRunes(item.Title, 20, "…")).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
+						ui.Text(truncateRunes(item.Title, 22, "…")).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true))
 					}).OnClick(func() {
 						st.activeWorkspaceID = item.ID
 						st.bumpWorkspaceRev()
@@ -434,7 +436,7 @@ func (s *Shell) renderReadexRightReadingPane(ws readex.Workspace, tabs []readex.
 				if strings.TrimSpace(docText) == "" {
 					docText = "# " + docTitle
 				}
-				markdown.View(docText, docOpts)
+				markdown.View(normalizeDigitLeadingInlineMath(docText), docOpts)
 			})
 		})
 
@@ -852,7 +854,7 @@ func (s *Shell) renderReadexCardMessages(card readex.FollowUpCard) {
 			mOpts := s.markdownOptsForMessage(card.SessionID, m, baseOpts)
 			ui.Column().Key(fmt.Sprintf("rxc-a-%d", m.id)).Style(style.Width(style.Fill)).Children(func() {
 				if m.done {
-					markdown.View(m.text, mOpts)
+					markdown.View(normalizeDigitLeadingInlineMath(m.text), mOpts)
 				} else {
 					sigs := streamExt(s).ensureMsgSigs(m)
 					markdown.Stream(sigs.text, sigs.done, mOpts)

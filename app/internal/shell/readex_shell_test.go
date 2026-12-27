@@ -300,3 +300,27 @@ func TestReadexDualPaneWorkspaceAndFloatingCardsZeroScrollShift(t *testing.T) {
 		t.Fatalf("expected snapshot restore to reset theta=80, got %+v", restoredTheta)
 	}
 }
+
+func TestNormalizeDigitLeadingInlineMathPreservesCurrencyAndCode(t *testing.T) {
+	in := strings.Join([]string{
+		"空气进入玻璃，由 $1\\cdot\\sin\\theta_i=n\\sin\\theta_t$，反射 $39.1\\%$；行列式恒为 $1$。",
+		"Prices range from $100 to $200 per seat, or $100/$200 tier, and `$1\\cdot x$` stays code.",
+		"```python",
+		"x = \"$1\\cdot y$\"",
+		"```",
+	}, "\n")
+	got := normalizeDigitLeadingInlineMath(in)
+	for _, want := range []string{
+		`\(1\cdot\sin\theta_i=n\sin\theta_t\)`,
+		`\(39.1\%\)`,
+		`\(1\)`,
+		`Prices range from $100 to $200 per seat, or $100/$200 tier`,
+		"`$1\\cdot x$`",
+		`x = "$1\cdot y$"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in normalized output, got:\n%s", want, got)
+		}
+	}
+}
+

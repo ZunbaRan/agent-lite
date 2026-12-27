@@ -28,7 +28,22 @@ func (b *Box) Draw(p *ui.Painter, x, baselineY float32, color style.Color) {
 		case opText:
 			drawTextOp(p, x, baselineY, op, c)
 		case opLine:
-			p.Line(x+op.x0, baselineY+op.y0, x+op.x1, baselineY+op.y1, op.strokeW, c)
+			dx := op.x1 - op.x0
+			dy := op.y1 - op.y0
+			if dx < 0 {
+				dx = -dx
+			}
+			if dy < 0 {
+				dy = -dy
+			}
+			if dx > 0.05 && dy > 0.05 {
+				p.StrokePolyline([][2]float32{
+					{x + op.x0, baselineY + op.y0},
+					{x + op.x1, baselineY + op.y1},
+				}, op.strokeW, c)
+			} else {
+				p.Line(x+op.x0, baselineY+op.y0, x+op.x1, baselineY+op.y1, op.strokeW, c)
+			}
 		case opPolyline:
 			if len(op.pts) >= 2 {
 				pts := make([][2]float32, len(op.pts))
@@ -214,9 +229,15 @@ func drawDelimiterOp(p *ui.Painter, x, topY, botY, w, strokeW float32, delim str
 			{x + padX, botY},
 		}, strokeW, c)
 	case "/":
-		p.Line(x+w-padX, topY, x+padX, botY, strokeW, c)
+		p.StrokePolyline([][2]float32{
+			{x + w - padX, topY},
+			{x + padX, botY},
+		}, strokeW, c)
 	case `\`:
-		p.Line(x+padX, topY, x+w-padX, botY, strokeW, c)
+		p.StrokePolyline([][2]float32{
+			{x + padX, topY},
+			{x + w - padX, botY},
+		}, strokeW, c)
 	default:
 		drawTextOp(p, x, midY+0.25*w, drawOp{
 			kind:     opText,

@@ -649,14 +649,15 @@ func (s *Shell) highlightedAgentText(m *message) string {
 	if !m.done || m.provisional || m.text == "" {
 		return m.text
 	}
+	base := normalizeDigitLeadingInlineMath(m.text)
 	if m.id != s.latestCompletedAgentMsgID() {
-		return m.text
+		return base
 	}
-	quote := s.activeHighlightQuote(m.text)
+	quote := s.activeHighlightQuote(base)
 	if quote == "" {
-		return m.text
+		return base
 	}
-	return applyHighlightMark(m.text, quote)
+	return applyHighlightMark(base, quote)
 }
 
 // applyHighlightMark wraps the first verbatim occurrence of quote inside prose

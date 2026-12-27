@@ -284,7 +284,7 @@ func drawReadexDiagram2DPainter(s *Shell, p *ui.Painter, r ui.Rect, dg uilab.Eva
 				if pr.Dashed {
 					drawDashedPolyline2D(p, [][2]float32{{x1, y1}, {x2, y2}}, sw, col)
 				} else {
-					p.Line(x1, y1, x2, y2, sw, col)
+					p.StrokePolyline([][2]float32{{x1, y1}, {x2, y2}}, sw, col)
 				}
 
 			case uilab.DiagramArrow:
@@ -293,8 +293,15 @@ func drawReadexDiagram2DPainter(s *Shell, p *ui.Painter, r ui.Rect, dg uilab.Eva
 				drawVectorArrow2D(p, x1, y1, x2, y2, sw+0.3, col, pr.Dashed)
 				if pr.Text != "" {
 					if lay := p.ShapeText(pr.Text, lblSt, 150); lay != nil {
-						mx := x1*0.35 + x2*0.65 + 6
-						my := y1*0.35 + y2*0.65 - 14
+						mx := x1*0.5 + x2*0.5
+						if x2 > x1 && x1 < inner.X+inner.W*0.5 && x2 <= inner.X+inner.W*0.52 {
+							mx -= lay.Width * 0.75
+						} else {
+							mx += 6
+						}
+						my := y1*0.5 + y2*0.5 - 15
+						mx = max(inner.X+2, min(mx, inner.X+inner.W-lay.Width-4))
+						my = max(inner.Y+2, min(my, inner.Y+inner.H-lay.Height-2))
 						p.Text(lay, mx, my, col)
 					}
 				}
@@ -701,7 +708,7 @@ func drawVectorArrow2D(p *ui.Painter, x1, y1, x2, y2, width float32, col style.C
 	if dashed {
 		drawDashedPolyline2D(p, [][2]float32{{x1, y1}, {x2, y2}}, width, col)
 	} else {
-		p.Line(x1, y1, x2, y2, width, col)
+		p.StrokePolyline([][2]float32{{x1, y1}, {x2, y2}}, width, col)
 	}
 	dx := float64(x2 - x1)
 	dy := float64(y2 - y1)
@@ -727,26 +734,36 @@ func drawVectorArrow2D(p *ui.Painter, x1, y1, x2, y2, width float32, col style.C
 }
 
 func drawDashedPolyline2D(p *ui.Painter, pts [][2]float32, width float32, col style.Color) {
-	const dashLen = 5.5
-	const gapLen = 4.0
+	const dashLen = 6.0
+	const gapLen = 4.5
+	const cycle = dashLen + gapLen
+	phase := 0.0
 	for i := 0; i < len(pts)-1; i++ {
 		x0, y0 := float64(pts[i][0]), float64(pts[i][1])
 		x1, y1 := float64(pts[i+1][0]), float64(pts[i+1][1])
 		dx, dy := x1-x0, y1-y0
 		segLen := math.Hypot(dx, dy)
-		if segLen < 0.5 {
+		if segLen < 1e-4 {
 			continue
 		}
 		ux, uy := dx/segLen, dy/segLen
 		pos := 0.0
 		for pos < segLen {
-			end := math.Min(segLen, pos+dashLen)
-			p.Line(
-				float32(x0+ux*pos), float32(y0+uy*pos),
-				float32(x0+ux*end), float32(y0+uy*end),
-				width, col,
-			)
-			pos += dashLen + gapLen
+			inCycle := math.Mod(phase, cycle)
+			remSeg := segLen - pos
+			if inCycle < dashLen {
+				step := math.Min(remSeg, dashLen-inCycle)
+				p.StrokePolyline([][2]float32{
+					{float32(x0 + ux*pos), float32(y0 + uy*pos)},
+					{float32(x0 + ux*(pos+step)), float32(y0 + uy*(pos+step))},
+				}, width, col)
+				pos += step
+				phase += step
+			} else {
+				step := math.Min(remSeg, cycle-inCycle)
+				pos += step
+				phase += step
+			}
 		}
 	}
 }

@@ -185,9 +185,27 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 	}
 
 	if sid, ok := ParseSurfaceFragmentID(f.id); ok {
+		surfMaxW := maxW
+		surfMaxH := maxH
+		wideWorkspace := false
 		if spec, found := f.lookupOwnSurface(); found {
+			if spec.DefaultW > surfMaxW {
+				wideWorkspace = true
+				if work.Width > 0 {
+					surfMaxW = max(surfMaxW, work.Width-80)
+				} else {
+					surfMaxW = spec.DefaultW
+				}
+			}
+			if spec.DefaultH > surfMaxH {
+				if work.Height > 0 {
+					surfMaxH = max(surfMaxH, work.Height-80)
+				} else {
+					surfMaxH = spec.DefaultH
+				}
+			}
 			if spec.DefaultW > 0 {
-				w = clamp(spec.DefaultW, 320, maxW)
+				w = clamp(spec.DefaultW, 320, surfMaxW)
 			}
 			if spec.DefaultH > 0 {
 				h = spec.DefaultH
@@ -197,10 +215,10 @@ func (s *Shell) naturalCardSize(f *fragment, work rect) (int, int) {
 		if strings.HasPrefix(sid, "setting:") && isCompactSettingSurface(strings.TrimPrefix(sid, "setting:")) {
 			minH = 180
 		}
-		if f.measuredH > 0 {
-			h = clamp(f.measuredH, minH, maxH)
+		if f.measuredH > 0 && !wideWorkspace {
+			h = clamp(f.measuredH, minH, surfMaxH)
 		} else {
-			h = clamp(h, minH, maxH)
+			h = clamp(h, minH, surfMaxH)
 		}
 		return w, h
 	}

@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,8 @@ import (
 	"agentlite/internal/control"
 	"agentlite/internal/exec"
 	"agentlite/internal/lanhub"
+	"agentlite/internal/memory"
+	"agentlite/internal/passport"
 	"agentlite/internal/project"
 	"agentlite/internal/sandboxrun"
 	"agentlite/internal/thread"
@@ -60,6 +64,14 @@ type Options struct {
 	// (tests). Otherwise a project's editors could reach the services that
 	// only listen on the server's own loopback address.
 	AutomationLoopback bool
+	// LANOnly makes this a LAN host: it shares Team Projects (files, rooms,
+	// the claim board, the memory log) and nothing else. The tenants of
+	// /v1, synced threads, cloud environments, the server shell and project
+	// automations are off: no agent runs on this machine for a guest.
+	LANOnly bool
+	// AllowedProjects, when not empty, are the only Team Projects (by ID)
+	// this server shows and serves. Server.SetAllowedProjects changes it.
+	AllowedProjects []string
 	// Logf receives one line per notable event. nil logs through applog.
 	Logf func(format string, args ...any)
 }
@@ -79,6 +91,11 @@ type Server struct {
 	sandbox *sandboxrun.Manager
 	autoMu  sync.Mutex // guards every project's automations.json
 
+	// The certificate of the listener (tls.go); nil when it could not be made.
+	tlsCert    *tls.Certificate
+	tlsFP      string
+	challenges *challenger
+
 	clockMu sync.RWMutex
 	clock   func() time.Time
 
@@ -88,6 +105,9 @@ type Server struct {
 	redeemFails      map[string][]time.Time
 	bootstrapCode    string
 	bootstrapExpires time.Time
+	allowed          map[string]bool // nil = every project
+	localPersonID    string          // SetLocalIdentity
+	localDevicePub   string
 
 	// lifeMu guards the listener lifecycle.
 	lifeMu    sync.Mutex
@@ -114,6 +134,13 @@ func New(opts Options) (*Server, error) {
 	if strings.TrimSpace(opts.Listen) == "" {
 		opts.Listen = control.DefaultServerListen
 	}
+	if opts.LANOnly {
+		opts.ServerShell = false
+	}
+	challenges, err := newChallenger()
+	if err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Join(abs, "users"), 0o700); err != nil {
 		return nil, fmt.Errorf("serve: create data directory: %w", err)
 	}
@@ -134,7 +161,10 @@ func New(opts Options) (*Server, error) {
 		seen:        map[string]time.Time{},
 		redeemFails: map[string][]time.Time{},
 		stopCh:      make(chan struct{}),
+		challenges:  challenges,
 	}
+	s.allowed = projectSet(opts.AllowedProjects)
+	s.loadTLS()
 	s.tenants = newTenantSet(s)
 	s.hub = newWSHub()
 	s.rooms = newRoomSet()
@@ -208,6 +238,10 @@ func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.opts.Listen)
 	if err != nil {
 		return fmt.Errorf("serve: listen %s: %w", s.opts.Listen, err)
+	}
+	if cert, ok := s.tlsCertificate(); ok {
+		// One port for http:// and https:// (tls.go).
+		ln = passport.WrapTLSListener(ln, cert)
 	}
 	s.ln = ln
 	s.startedAt = s.now()
@@ -448,17 +482,20 @@ func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
 	s.lifeMu.Unlock()
 
 	st := control.HostServerStatusResponse{
-		Supported:     true,
-		Running:       running,
-		Listen:        s.opts.Listen,
-		Addr:          s.Addr(),
-		DataDir:       s.dataDir,
-		Name:          s.meta.Name,
-		ServerID:      s.meta.ServerID,
-		ServerShell:   s.opts.ServerShell && s.sandbox.Active(),
-		SandboxDriver: s.sandbox.DriverName(),
-		SandboxActive: s.sandbox.Active(),
-		IdleUnload:    s.idleUnload().String(),
+		Supported:       true,
+		Running:         running,
+		Listen:          s.opts.Listen,
+		Addr:            s.Addr(),
+		DataDir:         s.dataDir,
+		Name:            s.meta.Name,
+		ServerID:        s.meta.ServerID,
+		ServerShell:     s.opts.ServerShell && s.sandbox.Active(),
+		SandboxDriver:   s.sandbox.DriverName(),
+		SandboxActive:   s.sandbox.Active(),
+		IdleUnload:      s.idleUnload().String(),
+		LANOnly:         s.opts.LANOnly,
+		AllowedProjects: s.AllowedProjects(),
+		TLSFingerprint:  s.tlsFP,
 	}
 	if s.opts.IdleUnload < 0 {
 		st.IdleUnload = "never"
@@ -466,6 +503,7 @@ func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
 	if running {
 		st.LocalURL = s.LocalURL()
 		st.LANURLs = s.LANURLs()
+		st.SecureLANURLs = s.SecureLANURLs()
 		st.TailscaleURLs = s.TailscaleURLs()
 		st.StartedAt = started.UTC().Format(time.RFC3339)
 	}
@@ -487,11 +525,87 @@ func (s *Server) Info() control.ServerInfo {
 		Name:           s.meta.Name,
 		Version:        control.AppVersion,
 		LANURLs:        s.LANURLs(),
+		SecureLANURLs:  s.SecureLANURLs(),
 		TailscaleURLs:  s.TailscaleURLs(),
+		TLSFingerprint: s.tlsFP,
+		LANOnly:        s.opts.LANOnly,
 		SandboxDriver:  s.sandbox.DriverName(),
 		SandboxActive:  s.sandbox.Active(),
 		NeedsBootstrap: s.BootstrapCode() != "",
 	}
+}
+
+// ---------- LAN host limits ----------
+
+// errLANOnly answers the routes a LAN host does not have. It is a 404, as
+// for any route a server does not know, so a client that tries the newer
+// route first and falls back needs no special case.
+func errLANOnly(what string) *control.APIError {
+	return control.ErrNotFound(what + " are not available on a LAN host: it shares projects and runs no agents")
+}
+
+func projectSet(ids []string) map[string]bool {
+	var set map[string]bool
+	for _, id := range ids {
+		if id = memory.SanitizeSlug(id); id != "" {
+			if set == nil {
+				set = map[string]bool{}
+			}
+			set[id] = true
+		}
+	}
+	return set
+}
+
+// SetAllowedProjects replaces the Team Projects this server shows and
+// serves. An empty list lifts the limit.
+func (s *Server) SetAllowedProjects(ids []string) {
+	set := projectSet(ids)
+	s.mu.Lock()
+	s.allowed = set
+	s.mu.Unlock()
+}
+
+// AllowedProjects returns the IDs the server is limited to, sorted, or nil
+// when it serves every project.
+func (s *Server) AllowedProjects() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.allowed) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.allowed))
+	for id := range s.allowed {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// projectsLimited reports whether the server is limited to some projects.
+func (s *Server) projectsLimited() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.allowed) > 0
+}
+
+// projectAllowed reports whether the server serves the project id.
+func (s *Server) projectAllowed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.allowed) == 0 || s.allowed[memory.SanitizeSlug(id)]
+}
+
+// allowCreatedProject adds a project an admin just published to a limited
+// server's list: the host shares what it publishes. The list lives in
+// memory; whoever starts the server keeps it (Options.AllowedProjects).
+func (s *Server) allowCreatedProject(id string) {
+	id = memory.SanitizeSlug(id)
+	s.mu.Lock()
+	if len(s.allowed) > 0 && id != "" {
+		s.allowed[id] = true
+	}
+	s.mu.Unlock()
 }
 
 // ---------- HTTP ----------
@@ -507,6 +621,14 @@ func (s *Server) Handler() http.Handler {
 			}
 		}()
 		path := r.URL.Path
+		if s.opts.LANOnly {
+			if what := lanOnlyOff(path); what != "" {
+				// The same answer with and without a token: nothing is
+				// behind these routes here.
+				writeError(w, errLANOnly(what))
+				return
+			}
+		}
 		switch {
 		case strings.HasPrefix(path, "/v1/"):
 			s.handleV1(w, r)
@@ -533,6 +655,19 @@ func (s *Server) Handler() http.Handler {
 			s.serveWeb(w, r)
 		}
 	})
+}
+
+// lanOnlyOff names what a LAN host does not serve at path, or "".
+func lanOnlyOff(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/v1/"):
+		return "personal workspaces (/v1)"
+	case path == "/v2/threads" || strings.HasPrefix(path, "/v2/threads/"):
+		return "synced threads"
+	case path == "/v2/envs" || strings.HasPrefix(path, "/v2/envs/"):
+		return "cloud environments"
+	}
+	return ""
 }
 
 func writeOK(w http.ResponseWriter, data any) {
@@ -611,7 +746,9 @@ func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
 		if m != http.MethodGet {
 			return nil, methodNotAllowed(m)
 		}
-		return s.Info(), nil
+		info := s.Info()
+		info.ChallengeNonce = s.ChallengeNonce()
+		return info, nil
 
 	case "/v2/auth/redeem":
 		if m != http.MethodPost {
@@ -625,7 +762,16 @@ func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
 		if err := decodeBody(r, &req, false); err != nil {
 			return nil, err
 		}
-		res, err := s.Redeem(req)
+		// A device that is signed in here says so with its token: redeeming
+		// then adds its account to the invite's project. A token that is
+		// not valid counts for nothing; the code decides.
+		var caller *redeemCaller
+		if token := bearerToken(r); token != "" {
+			if id, aerr := s.authenticate(r); aerr == nil {
+				caller = &redeemCaller{id: id, token: token}
+			}
+		}
+		res, err := s.redeem(req, caller, r.TLS != nil)
 		if err != nil {
 			var ae *control.APIError
 			if errors.As(err, &ae) && (ae.Code == control.CodeNotFound || ae.Code == control.CodeGone) {

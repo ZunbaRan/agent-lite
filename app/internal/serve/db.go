@@ -124,9 +124,28 @@ func openDB(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("apply schema to %s: %w", path, err)
 	}
-	if err := addColumn(db, "users", "password_hash", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate %s: %w", path, err)
+	// Columns that older files lack, then the indexes on them: schema.sql
+	// runs before the columns exist in such a file, so it cannot hold them.
+	for _, m := range []struct{ table, column, decl string }{
+		{"users", "password_hash", "TEXT NOT NULL DEFAULT ''"},
+		{"users", "person_id", "TEXT NOT NULL DEFAULT ''"},
+		{"devices", "pubkey", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumn(db, m.table, m.column, m.decl); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate %s: %w", path, err)
+		}
+	}
+	for _, stmt := range []string{
+		// One account per person. SQLite cannot add a UNIQUE column, and
+		// most rows hold '', so this is a partial index.
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_person ON users(person_id) WHERE person_id <> ''`,
+		`CREATE INDEX IF NOT EXISTS idx_devices_uid ON devices(uid)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate %s: %w", path, err)
+		}
 	}
 	return db, nil
 }

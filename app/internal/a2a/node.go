@@ -7,10 +7,15 @@
 //   - POST /a2a/send     : send an A2A message to a peer by ID, name, or ip:port
 //     (loopback callers only)
 //   - GET  /a2a/peers    : inspect discovered / verified LAN peers
+//   - POST /a2a/pair     : prove, without showing it, that both sides hold the
+//     same pairing token (pairing.go)
+//   - POST /a2a/knock    : ask to be let in, signed with a passport (knock.go)
 //
 // /a2a/receive, /a2a/send and /a2a/peers require the shared pairing token and
-// fail closed when none is configured. The listener sits behind originguard,
-// which refuses DNS-rebinding Host headers and browser cross-origin requests.
+// fail closed when none is configured. The token is never sent on discovery
+// (/a2a/identity), and goes out with a message only after the receiver proved
+// that it already holds it. The listener sits behind originguard, which
+// refuses DNS-rebinding Host headers and browser cross-origin requests.
 //
 // Peer discovery combines a UDP LAN broadcast beacon (port 19821) with a fast
 // bounded HTTP /a2a/identity sweep of the local /24 subnet (plus manual ip:port
@@ -161,6 +166,12 @@ type Node struct {
 	messages  []Message
 	onReceive func(Message)
 	onChange  func()
+
+	// verified holds the peers that proved they hold the pairing token.
+	verified    map[string]verifiedPeer
+	knocks      map[string]*Knock
+	knockNonces map[string]time.Time
+	limiter     rateWindow
 }
 
 // NewNode creates an initially stopped LAN A2A node.
@@ -202,6 +213,7 @@ func NewNodeWithConfig(cfg NodeConfig) *Node {
 func (n *Node) SetPairingToken(token string) {
 	n.mu.Lock()
 	n.pairingToken = strings.TrimSpace(token)
+	n.verified = nil // proofs were made with the previous token
 	cb := n.onChange
 	n.mu.Unlock()
 	if cb != nil {
@@ -294,6 +306,9 @@ func (n *Node) Start(port int) error {
 	mux.HandleFunc("/a2a/receive", n.handleReceive)
 	mux.HandleFunc("/a2a/send", n.handleSend)
 	mux.HandleFunc("/a2a/peers", n.handlePeers)
+	mux.HandleFunc("/a2a/pair", n.handlePair)
+	mux.HandleFunc("/a2a/knock", n.handleKnock)
+	mux.HandleFunc("/a2a/knock/", n.handleKnockStatus)
 
 	srv := &http.Server{
 		// The guard refuses DNS-rebinding Hosts and browser cross-origin
@@ -451,7 +466,8 @@ func (n *Node) RemovePeer(addr string) {
 }
 
 // ProbePeer calls GET http://<addr>/a2a/identity to verify a peer's online
-// status, name, agent ID, and round-trip latency.
+// status, name, agent ID, and round-trip latency. The request carries no
+// pairing token: whoever answers there has proved nothing yet.
 func (n *Node) ProbePeer(ctx context.Context, rawAddr string, manual bool) (Peer, error) {
 	addr := normalizePeerAddr(rawAddr, n.currentPort())
 	if addr == "" {
@@ -462,7 +478,6 @@ func (n *Node) ProbePeer(ctx context.Context, rawAddr string, manual bool) (Peer
 	if err != nil {
 		return Peer{}, err
 	}
-	n.attachPairingHeader(req)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -615,6 +630,11 @@ func (n *Node) SendWithHop(ctx context.Context, target, subject, body, kind, thr
 	if err != nil {
 		return Message{}, ReceiveAck{}, err
 	}
+	// The message and the pairing token go only to a node that proved it
+	// holds the token already.
+	if err := n.verifyPeerPairing(ctx, peer.Addr); err != nil {
+		return Message{}, ReceiveAck{}, fmt.Errorf("send to %s (%s): %w", peer.AgentName, peer.Addr, err)
+	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+peer.Addr+"/a2a/receive", bytes.NewReader(payload))
 	if err != nil {
@@ -629,6 +649,9 @@ func (n *Node) SendWithHop(ctx context.Context, target, subject, body, kind, thr
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			n.forgetVerified(peer.Addr)
+		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return Message{}, ReceiveAck{}, fmt.Errorf("peer %s rejected message (HTTP %d): %s", peer.Addr, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
@@ -939,7 +962,6 @@ func (n *Node) scanLocalSubnets(ctx context.Context, port int) {
 			if err != nil {
 				return
 			}
-			n.attachPairingHeader(req)
 			start := time.Now()
 			resp, err := client.Do(req)
 			if err != nil {

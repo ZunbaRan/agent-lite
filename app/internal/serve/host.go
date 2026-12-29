@@ -17,6 +17,9 @@ type Host struct {
 
 	mu  sync.Mutex
 	srv *Server
+	// The passport of this machine (SetLocalIdentity), for HostJoinLocal.
+	personID  string
+	devicePub string
 }
 
 var _ control.TeamHost = (*Host)(nil)
@@ -67,6 +70,11 @@ func (h *Host) HostStart(req control.HostServerStartRequest) (control.HostServer
 			opts.IdleUnload = parsed
 		}
 	}
+	opts.LANOnly = req.LANOnly
+	opts.AllowedProjects = append([]string(nil), req.AllowedProjects...)
+	if opts.LANOnly {
+		opts.ServerShell = false // New does the same
+	}
 	if opts.DataDir == "" {
 		return control.HostServerStatusResponse{}, control.ErrInvalidArg("data_dir is required")
 	}
@@ -78,7 +86,12 @@ func (h *Host) HostStart(req control.HostServerStartRequest) (control.HostServer
 	defer h.mu.Unlock()
 	if h.srv != nil {
 		cur := h.srv.opts
-		if cur.Listen == opts.Listen && cur.DataDir == opts.DataDir && cur.ServerShell == opts.ServerShell {
+		if cur.Listen == opts.Listen && cur.DataDir == opts.DataDir && cur.ServerShell == opts.ServerShell && cur.LANOnly == opts.LANOnly {
+			// The projects it shares can change while it runs. A request
+			// that names none leaves them as they are.
+			if len(req.AllowedProjects) > 0 {
+				h.srv.SetAllowedProjects(req.AllowedProjects)
+			}
 			return h.srv.StatusSnapshot(), nil
 		}
 		return control.HostServerStatusResponse{}, control.ErrBusy("a team server is already running here; stop it before changing its settings")
@@ -91,7 +104,35 @@ func (h *Host) HostStart(req control.HostServerStartRequest) (control.HostServer
 		_ = srv.Stop()
 		return control.HostServerStatusResponse{}, control.ErrInternal(err.Error())
 	}
+	srv.SetLocalIdentity(h.personID, h.devicePub)
 	h.srv = srv
+	return srv.StatusSnapshot(), nil
+}
+
+// SetLocalIdentity gives the host the passport of this machine: its PersonID
+// and its device key (base64). HostJoinLocal then finds the admin account by
+// person, not only by device or handle, and records the key. Call it before
+// HostJoinLocal; it also reaches a server that is running already.
+func (h *Host) SetLocalIdentity(personID, devicePubKey string) {
+	h.mu.Lock()
+	h.personID, h.devicePub = strings.TrimSpace(personID), strings.TrimSpace(devicePubKey)
+	srv := h.srv
+	h.mu.Unlock()
+	if srv != nil {
+		srv.SetLocalIdentity(personID, devicePubKey)
+	}
+}
+
+// HostAllowProjects replaces the Team Projects the running server shares
+// (Server.SetAllowedProjects). An empty list lifts the limit.
+func (h *Host) HostAllowProjects(ids []string) (control.HostServerStatusResponse, error) {
+	h.mu.Lock()
+	srv := h.srv
+	h.mu.Unlock()
+	if srv == nil {
+		return control.HostServerStatusResponse{}, control.ErrInvalidArg("no team server is running here")
+	}
+	srv.SetAllowedProjects(ids)
 	return srv.StatusSnapshot(), nil
 }
 

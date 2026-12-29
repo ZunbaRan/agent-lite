@@ -1203,7 +1203,12 @@ type ServerRedeemRequest struct {
 	AppVersion  string `json:"app_version,omitempty"`
 	// Password, when set, becomes the account's password, so that its other
 	// devices can sign in with ServerLoginRequest.
-	Password string `json:"password,omitempty"`
+	Password       string `json:"password,omitempty"`
+	PersonID       string `json:"person_id,omitempty"`
+	DevicePubKey   string `json:"device_pubkey,omitempty"`
+	DeviceCert     string `json:"device_cert,omitempty"`
+	ChallengeNonce string `json:"challenge_nonce,omitempty"`
+	ChallengeSig   string `json:"challenge_sig,omitempty"`
 }
 
 // ServerLoginRequest is the body of POST /v2/auth/login. The answer is a
@@ -1244,14 +1249,16 @@ type ServerUserCreateResponse struct {
 
 // ServerRedeemResponse carries the device token. The token is shown once.
 type ServerRedeemResponse struct {
-	UID         string `json:"uid"`
-	Handle      string `json:"handle"`
-	DisplayName string `json:"display_name"`
-	Role        string `json:"role"`
-	DeviceID    string `json:"device_id"`
-	Token       string `json:"token"`
-	ServerID    string `json:"server_id"`
-	ServerName  string `json:"server_name"`
+	UID            string `json:"uid"`
+	PersonID       string `json:"person_id,omitempty"`
+	Handle         string `json:"handle"`
+	DisplayName    string `json:"display_name"`
+	Role           string `json:"role"`
+	DeviceID       string `json:"device_id"`
+	Token          string `json:"token"`
+	ServerID       string `json:"server_id"`
+	ServerName     string `json:"server_name"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 // ServerWhoAmI is the response of GET /v2/auth/whoami.
@@ -1314,19 +1321,22 @@ type ServerInviteRequest struct {
 // ServerInvite describes an invite. Code is set only in the response that
 // creates it: the server keeps a hash.
 type ServerInvite struct {
-	ID          string    `json:"id"`
-	Code        string    `json:"code,omitempty"`
-	Kind        string    `json:"kind"` // "bootstrap" | "user" | "device"
-	Role        string    `json:"role"`
-	UID         string    `json:"uid,omitempty"`
-	ProjectID   string    `json:"project_id,omitempty"`
-	ProjectRole string    `json:"project_role,omitempty"`
-	CreatedBy   string    `json:"created_by,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
-	MaxUses     int       `json:"max_uses"`
-	Uses        int       `json:"uses"`
-	JoinCommand string    `json:"join_command,omitempty"`
+	ID             string    `json:"id"`
+	Code           string    `json:"code,omitempty"`
+	Kind           string    `json:"kind"` // "bootstrap" | "user" | "device"
+	Role           string    `json:"role"`
+	UID            string    `json:"uid,omitempty"`
+	ProjectID      string    `json:"project_id,omitempty"`
+	ProjectRole    string    `json:"project_role,omitempty"`
+	CreatedBy      string    `json:"created_by,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	MaxUses        int       `json:"max_uses"`
+	Uses           int       `json:"uses"`
+	JoinCommand    string    `json:"join_command,omitempty"`
+	InviteURL      string    `json:"invite_url,omitempty"`
+	CollabWebURL   string    `json:"collab_web_url,omitempty"`
+	TLSFingerprint string    `json:"tls_fingerprint,omitempty"`
 }
 
 // EndpointProbeResult describes the reachability of one configured server URL
@@ -1346,7 +1356,11 @@ type ServerInfo struct {
 	Name           string   `json:"name"`
 	Version        string   `json:"version"`
 	LANURLs        []string `json:"lan_urls,omitempty"`
+	SecureLANURLs  []string `json:"secure_lan_urls,omitempty"`
 	TailscaleURLs  []string `json:"tailscale_urls,omitempty"`
+	TLSFingerprint string   `json:"tls_fingerprint,omitempty"`
+	ChallengeNonce string   `json:"challenge_nonce,omitempty"`
+	LANOnly        bool     `json:"lan_only,omitempty"`
 	SandboxDriver  string   `json:"sandbox_driver,omitempty"`
 	SandboxActive  bool     `json:"sandbox_active,omitempty"`
 	NeedsBootstrap bool     `json:"needs_bootstrap"` // no admin has joined yet
@@ -1377,13 +1391,15 @@ type ServerStatusResponse struct {
 // redeems an invite, and Password becomes the new account's password. Without
 // one it signs in to an existing account with Handle and Password.
 type ServerJoinRequest struct {
-	URL           string   `json:"url"`
-	AlternateURLs []string `json:"alternate_urls,omitempty"`
-	Code          string   `json:"code,omitempty"`
-	Password      string   `json:"password,omitempty"`
-	DisplayName   string   `json:"display_name,omitempty"`
-	Handle        string   `json:"handle,omitempty"`
-	DeviceName    string   `json:"device_name,omitempty"`
+	URL            string   `json:"url"`
+	AlternateURLs  []string `json:"alternate_urls,omitempty"`
+	TLSFingerprint string   `json:"tls_fingerprint,omitempty"`
+	AsPeer         bool     `json:"as_peer,omitempty"`
+	Code           string   `json:"code,omitempty"`
+	Password       string   `json:"password,omitempty"`
+	DisplayName    string   `json:"display_name,omitempty"`
+	Handle         string   `json:"handle,omitempty"`
+	DeviceName     string   `json:"device_name,omitempty"`
 }
 
 // ServerLeaveRequest is the optional body of POST /v1/server/leave.
@@ -1394,11 +1410,13 @@ type ServerLeaveRequest struct {
 // HostServerStartRequest is the optional body of POST /v1/server/host/start.
 // Empty fields fall back on the stored host preferences.
 type HostServerStartRequest struct {
-	Listen      string `json:"listen,omitempty"`
-	DataDir     string `json:"data_dir,omitempty"`
-	Name        string `json:"name,omitempty"`
-	ServerShell *bool  `json:"server_shell,omitempty"`
-	IdleUnload  string `json:"idle_unload,omitempty"` // Go duration
+	Listen          string   `json:"listen,omitempty"`
+	DataDir         string   `json:"data_dir,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	ServerShell     *bool    `json:"server_shell,omitempty"`
+	LANOnly         bool     `json:"lan_only,omitempty"`
+	AllowedProjects []string `json:"allowed_projects,omitempty"`
+	IdleUnload      string   `json:"idle_unload,omitempty"` // Go duration
 	// JoinAsAdmin also connects this device to the server it hosts, as its
 	// admin, with no bootstrap code typed.
 	JoinAsAdmin bool   `json:"join_as_admin,omitempty"`
@@ -1408,15 +1426,19 @@ type HostServerStartRequest struct {
 
 // HostServerStatusResponse describes the team server this app hosts, if any.
 type HostServerStatusResponse struct {
-	Supported     bool     `json:"supported"` // false when this process cannot host a server
-	Running       bool     `json:"running"`
-	Enabled       bool     `json:"enabled"` // stored preference: host at startup
-	Listen        string   `json:"listen,omitempty"`
-	Addr          string   `json:"addr,omitempty"`
-	DataDir       string   `json:"data_dir,omitempty"`
-	Name          string   `json:"name,omitempty"`
-	ServerID      string   `json:"server_id,omitempty"`
-	ServerShell   bool     `json:"server_shell"`
+	Supported       bool     `json:"supported"` // false when this process cannot host a server
+	Running         bool     `json:"running"`
+	Enabled         bool     `json:"enabled"` // stored preference: host at startup
+	Listen          string   `json:"listen,omitempty"`
+	Addr            string   `json:"addr,omitempty"`
+	DataDir         string   `json:"data_dir,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	ServerID        string   `json:"server_id,omitempty"`
+	ServerShell     bool     `json:"server_shell"`
+	LANOnly         bool     `json:"lan_only,omitempty"`
+	AllowedProjects []string `json:"allowed_projects,omitempty"`
+	TLSFingerprint  string   `json:"tls_fingerprint,omitempty"`
+	SecureLANURLs   []string `json:"secure_lan_urls,omitempty"`
 	IdleUnload    string   `json:"idle_unload,omitempty"`
 	LocalURL      string   `json:"local_url,omitempty"`
 	LANURLs       []string `json:"lan_urls,omitempty"`

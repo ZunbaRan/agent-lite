@@ -99,12 +99,16 @@ func (t *Team) Disconnect(deleteReplicas bool) {
 	}
 	ids := t.Replicas()
 	t.mu.Lock()
+	conn := t.conn
 	t.cli = nil
 	t.conn = ServerConn{}
 	t.mu.Unlock()
 	t.mem.SetProjectOverlay(nil)
 	if deleteReplicas {
 		for _, id := range ids {
+			if otherServer(t.origin(id), conn) {
+				continue // leaving one server does not delete another's projects
+			}
 			_, _ = t.dropReplica(id, nil, false)
 		}
 	}
@@ -302,6 +306,23 @@ func writeJSON(p string, v any) error {
 		return err
 	}
 	return writeFileAtomic(p, b)
+}
+
+// otherServer reports whether a replica with origin o belongs to a team
+// server other than conn's. A replica made before origins recorded the
+// server, and a connection that does not know its server's ID, match
+// anything: only two different IDs are a mismatch.
+func otherServer(o memory.ProjectOrigin, conn ServerConn) bool {
+	return o.ServerID != "" && conn.ServerID != "" && o.ServerID != conn.ServerID
+}
+
+// ForeignReplica reports whether the Team Project id is a replica of another
+// team server than the one this Team is connected to. Syncing leaves such a
+// replica alone: the connected server answering "not found" for it says
+// nothing about the server it came from.
+func (t *Team) ForeignReplica(id string) bool {
+	slug := t.mem.ResolveProjectAlias(id)
+	return t.isReplica(slug) && otherServer(t.origin(slug), t.Conn())
 }
 
 func (t *Team) origin(slug string) memory.ProjectOrigin {
@@ -580,6 +601,13 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 		return err
 	}
 	o := t.origin(slug)
+	if otherServer(o, t.Conn()) {
+		// Another server's project. This server would answer 404 or 403,
+		// which below means "no longer a member" and deletes the replica;
+		// and a pull that got through would rewrite the origin to this
+		// server. Neither may happen: leave it as it is.
+		return nil
+	}
 	st := t.loadState(slug)
 	since := o.Seq
 	if len(st.Files) == 0 {
@@ -733,6 +761,9 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 	c, err := t.client()
 	if err != nil {
 		return err
+	}
+	if otherServer(t.origin(slug), t.Conn()) {
+		return nil // never push one server's files to another
 	}
 	dir := t.dir(slug)
 	st := t.loadState(slug)
@@ -945,6 +976,9 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 	c, err := t.client()
 	if err != nil {
 		return err
+	}
+	if otherServer(t.origin(slug), t.Conn()) {
+		return nil // the outbox waits for its own server
 	}
 	for len(box) > 0 {
 		item := box[0]

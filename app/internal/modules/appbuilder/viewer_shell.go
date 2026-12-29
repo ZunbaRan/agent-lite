@@ -11,6 +11,8 @@ import (
 type AppFrameBootstrap struct {
 	ArtifactID     string
 	DataSpaceID    string
+	ProjectID      string
+	Role           string
 	EmbedDepth     int
 	EmbedAncestors []string
 	IsEmbed        bool
@@ -39,11 +41,17 @@ func RenderAppFrameHTMLWithMeta(title, token, apiBase, compiledJS, compiledCSS s
 	if anc == nil {
 		anc = []string{}
 	}
+	role := strings.TrimSpace(meta.Role)
+	if role == "" {
+		role = "owner"
+	}
 	boot := map[string]any{
 		"token":          token,
 		"apiBase":        apiBase,
 		"artifactId":     meta.ArtifactID,
 		"dataSpaceId":    meta.DataSpaceID,
+		"projectId":      meta.ProjectID,
+		"role":           role,
 		"embedDepth":     meta.EmbedDepth,
 		"embedAncestors": anc,
 		"isEmbed":        meta.IsEmbed,
@@ -446,9 +454,11 @@ const viewerShellHTMLTemplate = `<!doctype html>
   frame.src = BOOT.frameURL;
 
   const isReadOnlyViewer = Boolean(BOOT.isGuest && BOOT.guestRole === "viewer");
+  const isCommenterOnly = Boolean(BOOT.isGuest && BOOT.guestRole === "commenter");
   const canWriteDB = !BOOT.isGuest || BOOT.guestRole === "editor";
   function canComment() { return !isReadOnlyViewer; }
 
+  document.documentElement.dataset.role = BOOT.guestRole || "owner";
   if (BOOT.isGuest || BOOT.nativeHost) {
     $("btn-promote").style.display = "none";
     $("share-group").style.display = "none";
@@ -459,6 +469,9 @@ const viewerShellHTMLTemplate = `<!doctype html>
     rb.textContent = BOOT.guestRole === "editor"
       ? "协同试用"
       : (BOOT.guestRole === "viewer" ? "只读浏览" : "仅批注 · 数据只读");
+    // Pi Roam role-tailored UI: guests do not get raw source-restore developer tabs.
+    const codeTab = document.querySelector('.tab-btn[data-tab="code"]');
+    if (codeTab) codeTab.style.display = "none";
   }
   if (!canWriteDB) {
     $("btn-db-add").style.display = "none";
@@ -467,10 +480,17 @@ const viewerShellHTMLTemplate = `<!doctype html>
     $("app-title").style.display = "none";
     $("rev-badge").style.display = "none";
   }
+  if (isReadOnlyViewer || isCommenterOnly) {
+    // Pure consumer App Shell for viewers & commenters: hide raw SQLite & dev status chrome.
+    const tabsEl = document.querySelector(".tabs");
+    if (tabsEl) tabsEl.style.display = "none";
+    const statusBar = document.querySelector(".statusbar");
+    if (statusBar) statusBar.style.display = "none";
+    $("rev-badge").style.display = "none";
+  }
   if (isReadOnlyViewer) {
-    const codeTab = document.querySelector('.tab-btn[data-tab="code"]');
-    if (codeTab) codeTab.style.display = "none";
     $("review-mode-group").style.display = "none";
+    $("btn-toggle-comments").style.display = "none";
   }
 
   function showToast(msg) {

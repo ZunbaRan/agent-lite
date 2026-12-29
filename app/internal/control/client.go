@@ -18,6 +18,7 @@ import (
 
 	"agentlite/internal/apps"
 	"agentlite/internal/lanhub"
+	"agentlite/internal/passport"
 )
 
 // Client speaks /v1/* HTTP/JSON over either a live Unix domain socket OR an
@@ -38,13 +39,23 @@ type Client struct {
 // (redeeming an invite). The server answers /v1/* from the token owner's
 // tenant, so the same Client methods work as against the desktop app.
 func NewHTTPClientWithToken(baseURL, token string) (*Client, error) {
-	return NewHTTPClientWithDialTimeout(baseURL, token, 3500*time.Millisecond)
+	return NewPinnedHTTPClientWithDialTimeout(baseURL, token, "", 3500*time.Millisecond)
+}
+
+func NewPinnedHTTPClient(baseURL, token, tlsFingerprint string) (*Client, error) {
+	return NewPinnedHTTPClientWithDialTimeout(baseURL, token, tlsFingerprint, 3500*time.Millisecond)
 }
 
 // NewHTTPClientWithDialTimeout creates an HTTP team server client with an
 // explicit TCP dial timeout and automatic proxy bypass for loopback, RFC1918
 // LAN, .local, and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net).
 func NewHTTPClientWithDialTimeout(baseURL, token string, dialTimeout time.Duration) (*Client, error) {
+	return NewPinnedHTTPClientWithDialTimeout(baseURL, token, "", dialTimeout)
+}
+
+// NewPinnedHTTPClientWithDialTimeout creates an HTTP/HTTPS team server client,
+// pinning expected SHA-256 server certificate fingerprint when tlsFingerprint is set.
+func NewPinnedHTTPClientWithDialTimeout(baseURL, token, tlsFingerprint string, dialTimeout time.Duration) (*Client, error) {
 	base, err := NormalizeServerURL(baseURL)
 	if err != nil {
 		return nil, err
@@ -63,6 +74,9 @@ func NewHTTPClientWithDialTimeout(baseURL, token string, dialTimeout time.Durati
 		ResponseHeaderTimeout: 5 * time.Minute,
 		MaxIdleConns:          4,
 		IdleConnTimeout:       60 * time.Second,
+	}
+	if strings.TrimSpace(tlsFingerprint) != "" && strings.HasPrefix(base, "https://") {
+		tr.TLSClientConfig = passport.PinnedTLSConfig(tlsFingerprint)
 	}
 	return &Client{
 		transport: TransportServer,
@@ -119,6 +133,12 @@ func IsDirectOverlayOrLANURL(rawURL string) bool {
 // ProbeServerEndpoint performs a fast unauthenticated GET /v2/info check
 // (never sending any bearer token!) and verifies expectedServerID when non-empty.
 func ProbeServerEndpoint(ctx context.Context, rawURL, expectedServerID string, timeout time.Duration) (EndpointProbeResult, ServerInfo) {
+	return ProbeServerEndpointPinned(ctx, rawURL, expectedServerID, "", timeout)
+}
+
+// ProbeServerEndpointPinned performs an unauthenticated GET /v2/info check,
+// optionally verifying a pinned TLS certificate fingerprint on https:// endpoints.
+func ProbeServerEndpointPinned(ctx context.Context, rawURL, expectedServerID, tlsFingerprint string, timeout time.Duration) (EndpointProbeResult, ServerInfo) {
 	norm, err := NormalizeServerURL(rawURL)
 	if err != nil {
 		return EndpointProbeResult{URL: strings.TrimSpace(rawURL), Error: err.Error()}, ServerInfo{}
@@ -132,7 +152,7 @@ func ProbeServerEndpoint(ctx context.Context, rawURL, expectedServerID string, t
 	}
 	pCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cli, err := NewHTTPClientWithDialTimeout(norm, "", timeout)
+	cli, err := NewPinnedHTTPClientWithDialTimeout(norm, "", tlsFingerprint, timeout)
 	if err != nil {
 		res.Error = err.Error()
 		return res, ServerInfo{}

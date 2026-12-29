@@ -345,6 +345,7 @@ func (v *readexPane) renderTopBar(total int) {
 			st.addLabOpen = true
 			st.bumpWorkspaceRev()
 		})
+		v.renderCollabTopBarControls()
 		s.renderTearOutBtn("module:"+readexModuleID+"/"+readexPageID, "rx-tear-out")
 	})
 }
@@ -2775,4 +2776,6 @@ func (s *Shell) renderReadexModals(ws readex.Workspace, sc spatialScope) {
 				})
 			})
 	}
+
+	s.renderReadexCollabModal(ws)
 }

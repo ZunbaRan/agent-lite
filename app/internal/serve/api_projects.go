@@ -105,6 +105,113 @@ func readLimited(r *http.Request, limit int64) ([]byte, error) {
 	return b, nil
 }
 
+// mayPublish reports whether id may create or import a project. On a server
+// limited to some projects only an admin may: what an admin publishes joins
+// the list, and anything else would be a project nobody could open.
+func (s *Server) mayPublish(id identity) bool {
+	return id.admin() || !s.projectsLimited()
+}
+
+func errPublishLimited() *control.APIError {
+	return control.ErrForbidden("this host shares only the projects its owner chose; ask them to publish yours")
+}
+
+// handleWorkLog serves the claim board and the memory log of a Team Project
+// to its members, straight from project.Shared:
+//
+//	GET  /v2/projects/{id}/claims                  the board
+//	PUT  /v2/projects/{id}/claims                  create or change an item
+//	POST /v2/projects/{id}/claims                  claim an item (a held one answers 200 with conflict set)
+//	POST /v2/projects/{id}/claims/{item}/release   end a claim
+//	GET  /v2/projects/{id}/memory?after=<seq>      the entries and the compaction
+//	POST /v2/projects/{id}/memory                  append an entry
+//	POST /v2/projects/{id}/memory/compact          replace entries with a summary
+//
+// The bodies and answers are those of the same routes under /v1/projects,
+// which go through a personal workspace on the server; these need none, so a
+// LAN host has them too.
+func (s *Server) handleWorkLog(w http.ResponseWriter, r *http.Request, a project.Actor, pid, sub string, tail []string) {
+	reply := func(data any, err error) {
+		if err != nil {
+			writeProjectError(w, err)
+			return
+		}
+		writeOK(w, data)
+	}
+	m := r.Method
+	route := sub
+	switch {
+	case len(tail) == 0:
+	case sub == "claims" && len(tail) == 2 && tail[1] == "release":
+		route = "release"
+	case sub == "memory" && len(tail) == 1 && tail[0] == "compact":
+		route = "compact"
+	default:
+		writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+		return
+	}
+	switch {
+	case route == "claims" && m == http.MethodGet:
+		items, err := s.shared.ListWorkItems(a, pid)
+		if items == nil {
+			items = []project.WorkItem{}
+		}
+		reply(project.WorkItemsResponse{Items: items}, err)
+	case route == "claims" && m == http.MethodPut:
+		var req project.WorkItemInput
+		if err := decodeBody(r, &req, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		reply(s.shared.UpsertWorkItem(a, pid, req))
+	case route == "claims" && m == http.MethodPost:
+		var req project.WorkClaimRequest
+		if err := decodeBody(r, &req, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		reply(s.shared.ClaimOrCreateWorkItem(a, pid, req.WorkItemInput, req.ThreadID, req.Lease()))
+	case route == "release" && m == http.MethodPost:
+		var req project.WorkReleaseRequest
+		if err := decodeBody(r, &req, true); err != nil {
+			writeError(w, err)
+			return
+		}
+		reply(s.shared.ReleaseWorkItem(a, pid, tail[0], req.ThreadID, req.NextStatus))
+	case route == "memory" && m == http.MethodGet:
+		var after uint64
+		if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+			n, err := strconv.ParseUint(raw, 10, 63)
+			if err != nil {
+				writeError(w, control.ErrInvalidArg("after must be a sequence number"))
+				return
+			}
+			after = n
+		}
+		entries, compaction, err := s.shared.ListMemoryEntries(a, pid, after)
+		if entries == nil {
+			entries = []project.MemoryEntry{}
+		}
+		reply(project.MemoryLogResponse{Entries: entries, Compaction: compaction}, err)
+	case route == "memory" && m == http.MethodPost:
+		var req project.MemoryEntryInput
+		if err := decodeBody(r, &req, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		reply(s.shared.AppendMemoryEntry(a, pid, req))
+	case route == "compact" && m == http.MethodPost:
+		var req project.MemoryCompactRequest
+		if err := decodeBody(r, &req, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		reply(map[string]bool{"compacted": true}, s.shared.CompactMemoryThrough(a, pid, req.ThroughSeq, req.Summary))
+	default:
+		writeError(w, methodNotAllowed(m))
+	}
+}
+
 // handleProjects serves /v2/projects and everything below it. It writes its
 // own answers because file reads are raw bytes, not envelopes.
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
@@ -146,14 +253,31 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
 			list, err := s.shared.List(a, r.URL.Query().Get("archived") == "1")
+			if err == nil && s.projectsLimited() {
+				kept := list[:0:0]
+				for _, info := range list {
+					if s.projectAllowed(info.ID) {
+						kept = append(kept, info)
+					}
+				}
+				list = kept
+			}
 			reply(map[string]any{"projects": list}, err)
 		case http.MethodPost:
+			if !s.mayPublish(id) {
+				writeError(w, errPublishLimited())
+				return
+			}
 			var in project.CreateInput
 			if err := decodeBody(r, &in, false); err != nil {
 				writeError(w, err)
 				return
 			}
-			reply(s.shared.Create(a, in))
+			info, err := s.shared.Create(a, in)
+			if err == nil {
+				s.allowCreatedProject(info.ID)
+			}
+			reply(info, err)
 		default:
 			bad()
 		}
@@ -163,11 +287,25 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 			bad()
 			return
 		}
-		reply(s.importProject(a, r))
+		if !s.mayPublish(id) {
+			writeError(w, errPublishLimited())
+			return
+		}
+		info, err := s.importProject(a, r)
+		if err == nil {
+			s.allowCreatedProject(info.ID)
+		}
+		reply(info, err)
 		return
 	}
 
 	pid := segs[0]
+	if !s.projectAllowed(pid) {
+		// As for a project that does not exist: a limited host does not say
+		// what else it holds.
+		writeError(w, control.ErrNotFound("project not found: "+pid))
+		return
+	}
 	sub := ""
 	if len(segs) > 1 {
 		sub = segs[1]
@@ -355,7 +493,14 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "automations":
+		if s.opts.LANOnly {
+			writeError(w, errLANOnly("project automations"))
+			return
+		}
 		s.handleAutomations(w, r, a, pid, tail)
+
+	case "claims", "memory":
+		s.handleWorkLog(w, r, a, pid, sub, tail)
 
 	case "prefix":
 		if r.Method != http.MethodGet {

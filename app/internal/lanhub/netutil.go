@@ -231,9 +231,18 @@ func PrimaryLANIPv4() string {
 }
 
 func configureLowLatencyConn(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-		_ = tc.SetKeepAlive(true)
+	// A TLS connection, or one a listener read ahead on, wraps the socket.
+	for i := 0; i < 4 && c != nil; i++ {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetNoDelay(true)
+			_ = tc.SetKeepAlive(true)
+			return
+		}
+		inner, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return
+		}
+		c = inner.NetConn()
 	}
 }
 

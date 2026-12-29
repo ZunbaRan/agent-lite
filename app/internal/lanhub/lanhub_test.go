@@ -248,6 +248,16 @@ func TestHubRealtimeGameTicksCursorsAndAgentTrajectories(t *testing.T) {
 		t.Fatalf("DialWS(browser-2): %v", err)
 	}
 	defer ws2.Close()
+	if rawHello, herr := ws2.ReadMessage(); herr != nil {
+		t.Fatalf("ws2.ReadMessage(hello): %v", herr)
+	} else {
+		var hm struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(rawHello, &hm) != nil || hm.Type != "hello" {
+			t.Fatalf("expected initial hello frame, got %s", string(rawHello))
+		}
+	}
 
 	// Emit an AI Agent collaborative action trajectory from the host!
 	rm.EmitAgentActivity(AgentTrajectoryEvent{

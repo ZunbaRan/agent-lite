@@ -31,7 +31,7 @@ description: Artifacts Builder 全栈微应用模块（React 18 TSX + Three.js +
 - ` + "`three`" + `：Three.js 3D 场景可视化（` + "`import * as THREE from \"three\"`" + `）
 - ` + "`d3`" + `：D3 比例尺、力导向图与数据可视化（` + "`import * as d3 from \"d3\"`" + `）
 - ` + "`mermaid`" + `：流程图、时序图与架构图渲染
-- ` + "`@builder/sdk`" + `：宿主原语（` + "`db, FieldValue, storage, blobs, embed, ui, llm`" + `）
+- ` + "`@builder/sdk`" + `：宿主原语（` + "`db, FieldValue, storage, blobs, embed, ui, llm, project`" + `）
 
 ---
 
@@ -89,6 +89,7 @@ export default function App() {
   - 子级通信：` + "`embed.onProps((props) => ...)`" + `、` + "`embed.emit(\"select\", payload)`" + `
   - 服务端按运行时祖先路径自动拦截任何直接或跨层回环（如 ` + "`A -> B -> A`" + `），超限或成环时自动降级为占位提示卡，不中断父界面渲染
 - **唤醒 Agent 协作**：` + "`await ui.requestAgent(\"请按月份补充同比折线图\", { deliver: \"draft\" })`" + `
+- **项目自举编排桥（` + "`project`" + ` / ` + "`window.agentLiteProject`" + `）**：微应用挂载在某个 Project 下时，可直接按当前访问者角色（` + "`project.role()`" + ` / ` + "`project.canWrite()`" + `）实时读取与协同编排宿主项目数据：` + "`await project.context()`" + `、` + "`await project.listTodos()`" + `、` + "`await project.addTodo(title)`" + `、` + "`await project.toggleTodo(id)`" + `、` + "`await project.listWorkItems()`" + `、` + "`await project.claimWorkItem(id, touches)`" + `、` + "`await project.listArtifacts()`" + `，并通过 ` + "`project.onChange((ev) => ...)`" + ` 订阅多人实时变更。
 
 ---
 

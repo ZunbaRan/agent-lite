@@ -185,45 +185,148 @@ func todoFromProject(td project.Todo) apps.Todo {
 	}
 }
 
+// shellLocalProjectHooks wires local project structured stores (Todos, Biz, Me)
+// uniformly for both ProjectRegistry() and teamProjectHooks().
+func (s *Shell) shellLocalProjectHooks() project.LocalHooks {
+	localTodosPath := func(projectID string) string {
+		if s == nil || s.mem == nil {
+			return ""
+		}
+		slug := memory.SanitizeSlug(projectID)
+		if slug == "" {
+			return ""
+		}
+		return filepath.Join(s.mem.Root(), "projects", slug, "_meta", "todos.json")
+	}
+	return project.LocalHooks{
+		Me: s.shellLocalMember,
+		BizScope: func(projectID string) string {
+			if s == nil || s.dir == nil {
+				return ""
+			}
+			_, scopes, _, _ := s.bizLoadMetaMaps()
+			return scopes[projectID]
+		},
+		Biz: func(projectID string) (project.BizData, error) {
+			st := bizExt(s)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			s.bizLoadLocked(st)
+			data := st.disk.Projects[bizNormalizeSlug(projectID)]
+			if data == nil {
+				return nil, nil
+			}
+			return json.Marshal(data)
+		},
+		Todos: func(projectID string) ([]project.Todo, error) {
+			if s != nil && s.data != nil && s.data.Todos != nil {
+				var out []project.Todo
+				for _, td := range s.data.Todos.List(apps.FilterAll) {
+					if td.ProjectID == projectID {
+						out = append(out, todoToProject(td))
+					}
+				}
+				return out, nil
+			}
+			p := localTodosPath(projectID)
+			if p == "" {
+				return []project.Todo{}, nil
+			}
+			raw, err := os.ReadFile(p)
+			if errors.Is(err, os.ErrNotExist) {
+				return []project.Todo{}, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return project.ParseTodos(raw)
+		},
+		ApplyTodoOp: func(projectID string, op project.TodoOp) (project.Todo, error) {
+			if s != nil && s.data != nil && s.data.Todos != nil {
+				switch op.Op {
+				case project.TodoAdd:
+					if op.Todo == nil || strings.TrimSpace(op.Todo.Title) == "" {
+						return project.Todo{}, project.ErrInvalid
+					}
+					added, _, err := s.data.Todos.Add(apps.NewTodo{Title: strings.TrimSpace(op.Todo.Title)})
+					if err != nil || len(added) == 0 {
+						return project.Todo{}, err
+					}
+					td := added[0]
+					prog := op.Todo.Progress
+					td, _ = s.data.Todos.SetScheduleMeta(td.ID, op.Todo.StartAt, op.Todo.Due, projectID, op.Todo.Priority, &prog)
+					if op.Todo.Done {
+						doneList, _, _ := s.data.Todos.SetDone([]string{td.ID}, true)
+						if len(doneList) > 0 {
+							td = doneList[0]
+						}
+					}
+					return todoToProject(td), nil
+				case project.TodoDone, project.TodoReopen:
+					updated, _, err := s.data.Todos.SetDone([]string{op.ID}, op.Op == project.TodoDone)
+					if err != nil {
+						return project.Todo{}, err
+					}
+					if len(updated) == 0 {
+						return project.Todo{}, project.ErrNotFound
+					}
+					return todoToProject(updated[0]), nil
+				case project.TodoUpdate:
+					if op.Todo == nil {
+						return project.Todo{}, project.ErrInvalid
+					}
+					if title := strings.TrimSpace(op.Todo.Title); title != "" {
+						_, _, _ = s.data.Todos.Update([]string{op.ID}, apps.Update{Title: &title})
+					}
+					prog := op.Todo.Progress
+					td, err := s.data.Todos.SetScheduleMeta(op.ID, op.Todo.StartAt, op.Todo.Due, projectID, op.Todo.Priority, &prog)
+					if err != nil {
+						return project.Todo{}, err
+					}
+					return todoToProject(td), nil
+				case project.TodoDelete:
+					_, _, err := s.data.Todos.Delete([]string{op.ID})
+					return project.Todo{ID: op.ID}, err
+				}
+			}
+			p := localTodosPath(projectID)
+			if p == "" {
+				return project.Todo{}, project.ErrLocalOnly
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return project.Todo{}, err
+			}
+			cur, err := project.ParseTodos(raw)
+			if err != nil {
+				return project.Todo{}, err
+			}
+			by := "@" + strings.TrimPrefix(s.shellLocalMember().Handle, "@")
+			next, touched, err := project.ApplyTodoOpTo(cur, op, projectID, by, time.Now())
+			if err != nil {
+				return project.Todo{}, err
+			}
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				return project.Todo{}, err
+			}
+			enc, err := json.MarshalIndent(next, "", "  ")
+			if err != nil {
+				return project.Todo{}, err
+			}
+			if err := os.WriteFile(p, enc, 0o600); err != nil {
+				return project.Todo{}, err
+			}
+			return touched, nil
+		},
+	}
+}
+
 // teamProjectHooks is what the Shell gives its project.Team. The hooks run on
 // the syncer's goroutines, some while it holds its lock: none of them may
 // wait for the UI thread. UI state is changed through onMain, which queues.
 func (s *Shell) teamProjectHooks() project.TeamHooks {
 	return project.TeamHooks{
-		LocalHooks: project.LocalHooks{
-			Me: localMember,
-			BizScope: func(projectID string) string {
-				if s.dir == nil {
-					return ""
-				}
-				_, scopes, _, _ := s.bizLoadMetaMaps()
-				return scopes[projectID]
-			},
-			// What a publish takes along: the project's business slot data
-			// and the personal todos tagged with it.
-			Biz: func(projectID string) (project.BizData, error) {
-				st := bizExt(s)
-				st.mu.Lock()
-				defer st.mu.Unlock()
-				s.bizLoadLocked(st)
-				data := st.disk.Projects[bizNormalizeSlug(projectID)]
-				if data == nil {
-					return nil, nil
-				}
-				return json.Marshal(data)
-			},
-			Todos: func(projectID string) ([]project.Todo, error) {
-				var out []project.Todo
-				if s.data != nil && s.data.Todos != nil {
-					for _, td := range s.data.Todos.List(apps.FilterAll) {
-						if td.ProjectID == projectID {
-							out = append(out, todoToProject(td))
-						}
-					}
-				}
-				return out, nil
-			},
-		},
+		LocalHooks: s.shellLocalProjectHooks(),
 		Mounted: func(projectID string) bool {
 			st := teamProj(s)
 			st.mu.Lock()

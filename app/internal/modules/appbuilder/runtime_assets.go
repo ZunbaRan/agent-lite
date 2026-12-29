@@ -767,10 +767,80 @@ export const llm = {
   },
 };
 
-const Builder = Object.freeze({ db, storage, blobs, embed, ui, llm, FieldValue });
+const projectListeners = new Set();
+let projectSSE = null;
+function ensureProjectSSE() {
+  if (projectSSE || !apiBase || !appToken || typeof EventSource === "undefined") return;
+  projectSSE = new EventSource(apiBase + "/project/stream?token=" + encodeURIComponent(appToken));
+  projectSSE.addEventListener("project_change", (ev) => {
+    let data = {};
+    try { data = JSON.parse(ev.data || "{}"); } catch (_) {}
+    for (const fn of projectListeners) {
+      try { fn(data); } catch (_) {}
+    }
+  });
+}
+
+export const project = {
+  role: () => cfg.role || "owner",
+  canWrite: () => (cfg.role || "owner") === "owner" || cfg.role === "editor",
+  projectId: () => cfg.projectId || "",
+  async context() {
+    return apiFetch("/project/context");
+  },
+  async listTodos() {
+    const res = await apiFetch("/project/todos");
+    return res.todos || [];
+  },
+  async addTodo(item) {
+    const payload = typeof item === "string" ? { title: item } : Object.assign({}, item || {});
+    const res = await apiFetch("/project/todos", { method: "POST", json: { op: "add", item: payload } });
+    return res.todos || [];
+  },
+  async toggleTodo(id) {
+    const res = await apiFetch("/project/todos", { method: "POST", json: { op: "toggle", item: { id: String(id || "") } } });
+    return res.todos || [];
+  },
+  async updateTodo(item) {
+    const res = await apiFetch("/project/todos", { method: "POST", json: { op: "update", item: Object.assign({}, item || {}) } });
+    return res.todos || [];
+  },
+  async deleteTodo(id) {
+    const res = await apiFetch("/project/todos", { method: "POST", json: { op: "delete", item: { id: String(id || "") } } });
+    return res.todos || [];
+  },
+  async listWorkItems() {
+    const res = await apiFetch("/project/work-items");
+    return res.work_items || [];
+  },
+  async createWorkItem(item) {
+    const res = await apiFetch("/project/work-items", { method: "POST", json: { op: "create", item: Object.assign({}, item || {}) } });
+    return res.work_items || [];
+  },
+  async claimWorkItem(id, touches = []) {
+    const res = await apiFetch("/project/work-items", { method: "POST", json: { op: "claim", item: { id: String(id || ""), touches } } });
+    return res.work_items || [];
+  },
+  async releaseWorkItem(id, status = "done") {
+    const res = await apiFetch("/project/work-items", { method: "POST", json: { op: "release", item: { id: String(id || ""), status } } });
+    return res.work_items || [];
+  },
+  async listArtifacts() {
+    const res = await apiFetch("/project/artifacts");
+    return res.artifacts || [];
+  },
+  onChange(cb) {
+    ensureProjectSSE();
+    projectListeners.add(cb);
+    return () => projectListeners.delete(cb);
+  },
+};
+
+const Builder = Object.freeze({ db, storage, blobs, embed, ui, llm, project, FieldValue });
 window.Builder = Builder;
+window.agentLiteProject = project;
 if (!window.AgentLite) {
-  window.AgentLite = { storage, db, blobs, embed, ui, llm, onThemeChange: ui.onThemeChange };
+  window.AgentLite = { storage, db, blobs, embed, ui, llm, project, onThemeChange: ui.onThemeChange };
 }
 if (!window.sendPrompt) {
   window.sendPrompt = (text) => ui.requestAgent(text, { deliver: "draft" });

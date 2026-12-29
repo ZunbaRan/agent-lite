@@ -413,6 +413,7 @@ func (s *Shell) teamActClientRevoke(deviceID string) {
 // top of Settings -> Team.
 func (s *Shell) renderTeamServerCards(host SurfaceHost) {
 	s.teamEnsureLoaded()
+	s.renderTeamPassportCard()
 	s.renderTeamClientCard(host)
 }
 

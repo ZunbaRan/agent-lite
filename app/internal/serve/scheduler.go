@@ -29,6 +29,9 @@ const (
 // RunDueAutomations runs every project automation that is due, one after the
 // other. The server calls it on a timer.
 func (s *Server) RunDueAutomations() {
+	if s.opts.LANOnly {
+		return // a LAN host runs nothing on a timer
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {

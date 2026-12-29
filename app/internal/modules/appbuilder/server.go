@@ -177,6 +177,9 @@ type Server struct {
 	sseHubSubs        map[uint64]func(DBChangeEvent)
 	reloadNextID      uint64
 	reloadSubs        map[uint64]func(AppReloadEvent)
+	projBridge        ProjectBridge
+	projSubNextID     uint64
+	projSubs          map[uint64]func(ProjectChangeEvent)
 	darkModeFn        func() bool
 	onAgentReq        func(AgentRequestEvent)
 	onPromote         PromoteFunc
@@ -187,6 +190,7 @@ type ServerConfig struct {
 	ArtifactService *artifact.Service
 	PBHost          *pbhost.Host
 	ModelBroker     modelbroker.Broker
+	ProjectBridge   ProjectBridge
 	DistDir         string
 	DataDir         string
 	DarkModeFunc    func() bool
@@ -232,6 +236,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		rootSessionCounts: map[string]int{},
 		dataSpaces:        map[string]*DataSpaceEngine{},
 		sseHubSubs:        map[uint64]func(DBChangeEvent){},
+		projBridge:        cfg.ProjectBridge,
+		projSubs:          map[uint64]func(ProjectChangeEvent){},
 		darkModeFn:        cfg.DarkModeFunc,
 		onAgentReq:        cfg.OnAgentRequest,
 		onPromote:         cfg.OnPromote,
@@ -1000,11 +1006,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized embed: server-minted embed ticket required via embed.render()", http.StatusUnauthorized)
 			return
 		}
+		eg.app.mu.Lock()
+		egProjID := eg.app.projectID
+		eg.app.mu.Unlock()
 		w.Header().Set("Content-Security-Policy", restrictedFrameCSP)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, RenderAppFrameHTMLWithMeta(eg.title, eg.token, "/_api/apps/"+eg.token, eg.compiledJS, eg.compiledCSS, AppFrameBootstrap{
 			ArtifactID:     eg.artifactID,
 			DataSpaceID:    eg.dataSpaceID,
+			ProjectID:      egProjID,
+			Role:           eg.role,
 			EmbedDepth:     max(1, len(eg.ancestors)-1),
 			EmbedAncestors: eg.ancestors,
 			IsEmbed:        true,
@@ -1031,9 +1042,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveAppFrame(w http.ResponseWriter, _ *http.Request, m *mountedApp, token string, embedDepth int) {
+	_, _, role := s.lookupAccess(token)
+	if role == "" {
+		role = "viewer"
+	}
 	m.mu.Lock()
 	artID := m.artifactID
 	dsID := m.dataSpaceID
+	projID := m.projectID
 	title := m.bundle.Title
 	js := m.compiled.JS
 	css := m.compiled.CSS
@@ -1044,6 +1060,8 @@ func (s *Server) serveAppFrame(w http.ResponseWriter, _ *http.Request, m *mounte
 	_, _ = io.WriteString(w, RenderAppFrameHTMLWithMeta(title, token, "/_api/apps/"+token, js, css, AppFrameBootstrap{
 		ArtifactID:     artID,
 		DataSpaceID:    dsID,
+		ProjectID:      projID,
+		Role:           role,
 		EmbedDepth:     embedDepth,
 		EmbedAncestors: []string{artID},
 		IsEmbed:        embedDepth > 0,
@@ -1110,6 +1128,9 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 	ds := s.dataSpace(dsID)
 
 	switch {
+	case strings.HasPrefix(actionPath, "/project/"):
+		s.handleProjectBridgeAPI(w, r, m, role, canWriteData, actionPath)
+
 	case actionPath == "/meta" && r.Method == http.MethodGet:
 		lanURL := ""
 		if shareOn {

@@ -17,9 +17,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"agentlite/internal/memory"
+	"agentlite/internal/passport"
 )
 
 // ErrUnauthorized is returned when the server no longer accepts this device's
@@ -37,6 +39,12 @@ type ServerConn struct {
 	UID         string
 	Handle      string
 	DisplayName string
+	// TLSFingerprint is the pin of the server's self-signed certificate
+	// ("sha256:<hex>", passport.CertFingerprint). With it set, an https://
+	// URL is accepted only from that certificate; without it, https:// needs
+	// a certificate the system trusts. It plays no part for http:// and
+	// when HTTPClient is given.
+	TLSFingerprint string
 }
 
 // Client speaks /v2/projects/* for one signed-in device. It lives in this
@@ -45,6 +53,9 @@ type ServerConn struct {
 type Client struct {
 	conn ServerConn
 	http *http.Client
+	// v1Work is set once the server turned out not to have the claim board
+	// and the memory log under /v2/projects (see workCall).
+	v1Work atomic.Bool
 }
 
 // NewClient returns a client for conn.
@@ -58,6 +69,10 @@ func NewClient(conn ServerConn) *Client {
 			ResponseHeaderTimeout: 60 * time.Second,
 			MaxIdleConns:          4,
 			IdleConnTimeout:       60 * time.Second,
+		}
+		if fp := strings.TrimSpace(conn.TLSFingerprint); fp != "" {
+			// A pin that cannot be read refuses every certificate.
+			tr.TLSClientConfig = passport.PinnedTLSConfig(fp)
 		}
 		hc = &http.Client{Transport: tr, Timeout: 60 * time.Second}
 	}
@@ -862,7 +877,8 @@ func (r *Remote) PutModuleData(ctx context.Context, id, moduleID string, data []
 
 // ---------- The claim board and the memory log ----------
 //
-// The server answers these from the caller's own tenant, under
+// The server answers these under /v2/projects/{id}/, straight from the
+// project, and older servers only from the caller's own tenant, under
 // /v1/projects/{id}/, next to the rest of the control contract. They are
 // server state: nothing is claimed or recorded while it cannot be reached.
 
@@ -870,6 +886,84 @@ var _ WorkLog = (*Team)(nil)
 
 func workPath(slug string, rest ...string) string {
 	return "/v1/projects/" + url.PathEscape(slug) + "/" + strings.Join(rest, "/")
+}
+
+// routeMissing reports whether err is a server saying it has no such route,
+// as opposed to no such project or item, which are 404 as well.
+func routeMissing(err error) bool {
+	if !errors.Is(err, ErrNotFound) {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "no such route") || strings.Contains(msg, "unknown endpoint")
+}
+
+// workCall performs one request of the claim board or the memory log of the
+// project slug: under /v2/projects first, and under /v1/projects when the
+// server does not have the route there. A route that is missing ran nothing,
+// so asking again elsewhere repeats nothing. The client remembers a server
+// without the /v2 routes.
+func (c *Client) workCall(ctx context.Context, method, slug string, in, out any, rest ...string) error {
+	if !c.v1Work.Load() {
+		err := c.call(ctx, method, projectPath(slug, rest...), in, out)
+		if !routeMissing(err) {
+			return err
+		}
+		c.v1Work.Store(true)
+	}
+	return c.call(ctx, method, workPath(slug, rest...), in, out)
+}
+
+// WorkItems returns the claim board of the project slug.
+func (c *Client) WorkItems(ctx context.Context, slug string) ([]WorkItem, error) {
+	var res WorkItemsResponse
+	err := c.workCall(ctx, http.MethodGet, slug, nil, &res, "claims")
+	return res.Items, err
+}
+
+// UpsertWorkItem creates or changes an item of the board.
+func (c *Client) UpsertWorkItem(ctx context.Context, slug string, in WorkItemInput) (WorkItem, error) {
+	var out WorkItem
+	err := c.workCall(ctx, http.MethodPut, slug, in, &out, "claims")
+	return out, err
+}
+
+// ClaimWorkItem claims an item; ClaimResult.Conflict says somebody else
+// holds it.
+func (c *Client) ClaimWorkItem(ctx context.Context, slug string, req WorkClaimRequest) (ClaimResult, error) {
+	var out ClaimResult
+	err := c.workCall(ctx, http.MethodPost, slug, req, &out, "claims")
+	return out, err
+}
+
+// ReleaseWorkItem ends a claim.
+func (c *Client) ReleaseWorkItem(ctx context.Context, slug, itemID string, req WorkReleaseRequest) (WorkItem, error) {
+	itemID, err := cleanWorkID(itemID)
+	if err != nil {
+		return WorkItem{}, err
+	}
+	var out WorkItem
+	err = c.workCall(ctx, http.MethodPost, slug, req, &out, "claims", url.PathEscape(itemID), "release")
+	return out, err
+}
+
+// MemoryLog returns the memory entries after afterSeq and the compaction.
+func (c *Client) MemoryLog(ctx context.Context, slug string, afterSeq uint64) (MemoryLogResponse, error) {
+	var out MemoryLogResponse
+	err := c.workCall(ctx, http.MethodGet, slug, nil, &out, "memory?after="+strconv.FormatUint(afterSeq, 10))
+	return out, err
+}
+
+// AppendMemory records a memory entry.
+func (c *Client) AppendMemory(ctx context.Context, slug string, in MemoryEntryInput) (MemoryEntry, error) {
+	var out MemoryEntry
+	err := c.workCall(ctx, http.MethodPost, slug, in, &out, "memory")
+	return out, err
+}
+
+// CompactMemory replaces the entries up to req.ThroughSeq with a summary.
+func (c *Client) CompactMemory(ctx context.Context, slug string, req MemoryCompactRequest) error {
+	return c.workCall(ctx, http.MethodPost, slug, req, nil, "memory", "compact")
 }
 
 func (t *Team) workCall(ctx context.Context, id, method string, in, out any, rest ...string) (string, error) {
@@ -881,7 +975,7 @@ func (t *Team) workCall(ctx context.Context, id, method string, in, out any, res
 	if err != nil {
 		return "", err
 	}
-	err = c.call(ctx, method, workPath(slug, rest...), in, out)
+	err = c.workCall(ctx, method, slug, in, out, rest...)
 	if errors.Is(err, ErrNotFound) && strings.Contains(err.Error(), "unknown endpoint") {
 		err = errors.New("project: the team server does not support work claims and the shared memory log yet; it needs a newer agent-lite")
 	}

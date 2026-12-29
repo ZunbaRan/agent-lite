@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"agentlite/internal/control"
+	"agentlite/internal/passport"
 )
 
 const (
@@ -146,31 +147,10 @@ func clip(s string, maxRunes int) string {
 
 // ---------- Handles ----------
 
-// deriveHandle turns a display name into a handle candidate.
-func deriveHandle(display string) string {
-	var sb strings.Builder
-	lastUnderscore := true
-	for _, r := range strings.ToLower(strings.TrimSpace(display)) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
-			sb.WriteRune(r)
-			lastUnderscore = false
-		default:
-			if !lastUnderscore {
-				sb.WriteByte('_')
-				lastUnderscore = true
-			}
-		}
-	}
-	h := strings.Trim(sb.String(), "_")
-	if len(h) > 24 {
-		h = strings.Trim(h[:24], "_")
-	}
-	if len(h) < 2 {
-		return "user"
-	}
-	return h
-}
+// deriveHandle turns a display name into a handle candidate. It is the
+// passport's rule, so a device and its servers derive the same handle; for a
+// name in ASCII it gives what this server always gave.
+func deriveHandle(display string) string { return passport.DeriveHandle(display) }
 
 func handleExistsTx(tx *sql.Tx, handle string) (bool, error) {
 	var one int
@@ -179,6 +159,27 @@ func handleExistsTx(tx *sql.Tx, handle string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// freeHandleTx returns base, or base with the first number after it that
+// makes it free ("leo", "leo2", "leo3").
+func freeHandleTx(tx *sql.Tx, base string) (string, error) {
+	handle := base
+	for n := 2; ; n++ {
+		taken, err := handleExistsTx(tx, handle)
+		if err != nil {
+			return "", err
+		}
+		if !taken {
+			return handle, nil
+		}
+		suffix := fmt.Sprintf("%d", n)
+		stem := base
+		if len(stem)+len(suffix) > 24 {
+			stem = stem[:24-len(suffix)]
+		}
+		handle = stem + suffix
+	}
 }
 
 // createUserTx inserts a user. An explicit handle must be valid and free; a
@@ -198,22 +199,9 @@ func createUserTx(tx *sql.Tx, displayName, handleReq, role string, now time.Time
 			return identity{}, control.ErrInvalidArg("handle @" + handle + " is already taken")
 		}
 	} else {
-		base := deriveHandle(display)
-		handle = base
-		for n := 2; ; n++ {
-			taken, err := handleExistsTx(tx, handle)
-			if err != nil {
-				return identity{}, err
-			}
-			if !taken {
-				break
-			}
-			suffix := fmt.Sprintf("%d", n)
-			stem := base
-			if len(stem)+len(suffix) > 24 {
-				stem = stem[:24-len(suffix)]
-			}
-			handle = stem + suffix
+		var err error
+		if handle, err = freeHandleTx(tx, deriveHandle(display)); err != nil {
+			return identity{}, err
 		}
 	}
 	if display == "" {
@@ -408,6 +396,9 @@ func (s *Server) mintInviteTx(tx *sql.Tx, req InviteRequest, now time.Time) (con
 		if projectRole != "owner" && projectRole != "editor" && projectRole != "viewer" {
 			return control.ServerInvite{}, control.ErrInvalidArg("project_role must be owner, editor or viewer")
 		}
+		if !s.projectAllowed(projectID) {
+			return control.ServerInvite{}, control.ErrForbidden("this host does not share that project")
+		}
 	}
 	ttl := req.TTL
 	if ttl <= 0 {
@@ -463,6 +454,9 @@ func (s *Server) mintInviteTx(tx *sql.Tx, req InviteRequest, now time.Time) (con
 		ExpiresAt:   unixTime(expires.Unix()),
 		MaxUses:     maxUses,
 		JoinCommand: s.joinCommand(code),
+		// The pin for whoever joins over https://. InviteURL and
+		// CollabWebURL are composed by whoever shows the invite.
+		TLSFingerprint: s.tlsFP,
 	}, nil
 }
 
@@ -532,9 +526,158 @@ func (s *Server) clearBootstrap() {
 	s.mu.Unlock()
 }
 
+// redeemCaller is a redeem request that came with a token of this server:
+// the device is signed in already.
+type redeemCaller struct {
+	id    identity
+	token string
+}
+
+// memberRow is a user as redeeming needs it.
+type memberRow struct {
+	identity
+	Status   string
+	PersonID string
+}
+
+// memberByTx reads one user by a column this package names ("uid",
+// "person_id" or "handle"; never input). found is false when there is none.
+func memberByTx(tx *sql.Tx, column, value string) (m memberRow, found bool, err error) {
+	err = tx.QueryRow(`SELECT uid, handle, display_name, role, status, person_id FROM users WHERE `+column+` = ?`, value).
+		Scan(&m.UID, &m.Handle, &m.DisplayName, &m.Role, &m.Status, &m.PersonID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return memberRow{}, false, nil
+	}
+	if err != nil {
+		return memberRow{}, false, err
+	}
+	return m, true, nil
+}
+
+// redeemingMemberTx finds the account that already belongs to whoever
+// redeems a user invite: the one of the token the request came with, or the
+// one of the passport it proved. found is false for a newcomer.
+//
+// A person_id that is only claimed proves nothing. It is ignored for a
+// newcomer and refused when that person has an account here: nobody gets
+// into an account by naming it.
+func redeemingMemberTx(tx *sql.Tx, via *redeemCaller, proof *passportProof, claimed string) (memberRow, bool, error) {
+	switch {
+	case via != nil:
+		return memberByTx(tx, "uid", via.id.UID)
+	case proof != nil:
+		return memberByTx(tx, "person_id", proof.PersonID)
+	case claimed != "":
+		_, found, err := memberByTx(tx, "person_id", claimed)
+		if err != nil {
+			return memberRow{}, false, err
+		}
+		if found {
+			return memberRow{}, false, control.ErrUnauthorized("this person already has an account on this server: sign the challenge of /v2/info with the passport, or send this device's token")
+		}
+	}
+	return memberRow{}, false, nil
+}
+
+// bindPersonTx records that the account who is the passport person's. An
+// account has one passport and a passport has one account.
+func bindPersonTx(tx *sql.Tx, who *memberRow, personID string) error {
+	if who.PersonID == personID {
+		return nil
+	}
+	if who.PersonID != "" {
+		return control.ErrForbidden("this account belongs to another passport")
+	}
+	owner, found, err := memberByTx(tx, "person_id", personID)
+	if err != nil {
+		return err
+	}
+	if found && owner.UID != who.UID {
+		return control.ErrForbidden("this passport already has another account on this server")
+	}
+	if _, err := tx.Exec(`UPDATE users SET person_id = ? WHERE uid = ?`, personID, who.UID); err != nil {
+		return err
+	}
+	who.PersonID = personID
+	return nil
+}
+
+// checkDeviceKeyTx protects a device that registered a passport key:
+// registering it again replaces its tokens, so only a request signed with
+// that key may do it.
+func checkDeviceKeyTx(tx *sql.Tx, deviceID string, proof *passportProof) error {
+	if deviceID == "" {
+		return nil
+	}
+	var pub string
+	err := tx.QueryRow(`SELECT pubkey FROM devices WHERE device_id = ?`, deviceID).Scan(&pub)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pub != "" && (proof == nil || proof.DevicePub != pub) {
+		return control.ErrUnauthorized("this device is registered with a passport key: sign the challenge of /v2/info with it")
+	}
+	return nil
+}
+
+func projectRoleRank(role string) int {
+	switch role {
+	case "owner":
+		return 3
+	case "editor":
+		return 2
+	case "viewer":
+		return 1
+	}
+	return 0
+}
+
+// joinProjectTx adds uid to the project of an invite. Someone who is a
+// member already keeps their role unless the invite gives a higher one. A
+// project that no longer exists is skipped.
+func joinProjectTx(tx *sql.Tx, projectID, uid, role string, now time.Time) error {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM projects WHERE id = ?`, projectID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if role == "" {
+		role = "editor"
+	}
+	var cur string
+	err = tx.QueryRow(`SELECT role FROM project_members WHERE project_id = ? AND uid = ?`, projectID, uid).Scan(&cur)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.Exec(`INSERT INTO project_members (project_id, uid, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)`,
+			projectID, uid, role, "invite", now.Unix())
+	case err != nil:
+	case projectRoleRank(role) > projectRoleRank(cur):
+		_, err = tx.Exec(`UPDATE project_members SET role = ? WHERE project_id = ? AND uid = ?`, role, projectID, uid)
+	}
+	return err
+}
+
 // Redeem exchanges an invite code for a user (bootstrap, user) or for another
 // device of an existing user (device), and returns that device's token.
+//
+// A user invite redeemed by someone who has an account here already (the
+// invite to a second project) creates no second account: the request proves
+// who sent it with the passport fields of the request (see
+// verifyRedeemProof), and that account joins the invite's project. Over HTTP
+// a token of this server proves it as well (POST /v2/auth/redeem).
 func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemResponse, error) {
+	return s.redeem(req, nil, false)
+}
+
+// redeem is Redeem for a request that may have come with a token of this
+// server (caller) and over TLS.
+func (s *Server) redeem(req control.ServerRedeemRequest, caller *redeemCaller, overTLS bool) (control.ServerRedeemResponse, error) {
 	canon := canonicalCode(req.Code)
 	if canon == "" {
 		return control.ServerRedeemResponse{}, control.ErrInvalidArg("code is required")
@@ -544,6 +687,11 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 	if err != nil {
 		return control.ServerRedeemResponse{}, err
 	}
+	proof, err := s.verifyRedeemProof(req, overTLS)
+	if err != nil {
+		return control.ServerRedeemResponse{}, err
+	}
+	claimed := strings.TrimSpace(req.PersonID)
 	now := s.now()
 	var out control.ServerRedeemResponse
 	usedBootstrap := false
@@ -564,21 +712,22 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 			return control.ErrGone("invite code expired or already used")
 		}
 
-		var who identity
+		var who memberRow
+		existing := false // the account was there before this request
+		via := caller
 		switch kind {
 		case kindDevice:
-			var status string
-			err := tx.QueryRow(`SELECT uid, handle, display_name, role, status FROM users WHERE uid = ?`, invUID.String).
-				Scan(&who.UID, &who.Handle, &who.DisplayName, &who.Role, &status)
-			if errors.Is(err, sql.ErrNoRows) {
-				return control.ErrGone("the user of this invite no longer exists")
-			}
+			// The invite names the account; the token of another device
+			// plays no part.
+			via = nil
+			m, found, err := memberByTx(tx, "uid", invUID.String)
 			if err != nil {
 				return err
 			}
-			if status != statusActive {
-				return control.ErrForbidden("this account is disabled")
+			if !found {
+				return control.ErrGone("the user of this invite no longer exists")
 			}
+			who, existing = m, true
 		default:
 			if kind == kindBootstrap {
 				var users int
@@ -590,57 +739,94 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 				}
 				serverRole = roleAdmin
 			}
-			who, err = createUserTx(tx, req.DisplayName, req.Handle, serverRole, now)
+			m, found, err := redeemingMemberTx(tx, via, proof, claimed)
 			if err != nil {
 				return err
 			}
+			if found {
+				who, existing = m, true
+			} else {
+				via = nil
+				id, err := createUserTx(tx, req.DisplayName, req.Handle, serverRole, now)
+				if err != nil {
+					return err
+				}
+				who = memberRow{identity: id, Status: statusActive}
+			}
 		}
-
+		if who.Status != statusActive {
+			return control.ErrForbidden("this account is disabled")
+		}
+		if proof != nil {
+			if err := bindPersonTx(tx, &who, proof.PersonID); err != nil {
+				return err
+			}
+		}
 		if err := setInvitePasswordTx(tx, who.UID, pwHash); err != nil {
 			return err
 		}
-		deviceID, err := upsertDeviceTx(tx, who.UID, req.DeviceID, req.DeviceName, req.Platform, req.AppVersion, now)
-		if err != nil {
-			return err
-		}
-		token, err := issueTokenTx(tx, who.UID, deviceID, now)
-		if err != nil {
-			return err
+
+		var deviceID, token string
+		if via != nil {
+			// Signed in on this device already: it keeps its token.
+			deviceID, token = via.id.DeviceID, via.token
+			if proof != nil && proof.DeviceID == deviceID {
+				if _, err := tx.Exec(`UPDATE devices SET pubkey = ? WHERE device_id = ? AND uid = ? AND pubkey = ''`, proof.DevicePub, deviceID, who.UID); err != nil {
+					return err
+				}
+			}
+		} else {
+			wantID := strings.TrimSpace(req.DeviceID)
+			if wantID == "" && proof != nil {
+				wantID = proof.DeviceID
+			}
+			if err := checkDeviceKeyTx(tx, wantID, proof); err != nil {
+				return err
+			}
+			var err error
+			if deviceID, err = upsertDeviceTx(tx, who.UID, wantID, req.DeviceName, req.Platform, req.AppVersion, now); err != nil {
+				return err
+			}
+			if proof != nil && proof.DeviceID == deviceID {
+				if _, err := tx.Exec(`UPDATE devices SET pubkey = ? WHERE device_id = ?`, proof.DevicePub, deviceID); err != nil {
+					return err
+				}
+			}
+			if token, err = issueTokenTx(tx, who.UID, deviceID, now); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`UPDATE invites SET uses = uses + 1 WHERE code_hash = ?`, hash); err != nil {
 			return err
 		}
-		// An invite may also add the new user to a Team Project. Projects
-		// arrive with a later milestone; an unknown project is skipped.
+		// An invite may also add its user to a Team Project.
 		if kind != kindDevice && projectID.Valid && projectID.String != "" {
-			var one int
-			perr := tx.QueryRow(`SELECT 1 FROM projects WHERE id = ?`, projectID.String).Scan(&one)
-			if perr == nil {
-				pr := projectRole.String
-				if pr == "" {
-					pr = "editor"
-				}
-				if _, err := tx.Exec(`INSERT OR IGNORE INTO project_members (project_id, uid, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)`,
-					projectID.String, who.UID, pr, "invite", now.Unix()); err != nil {
-					return err
-				}
-			} else if !errors.Is(perr, sql.ErrNoRows) {
-				return perr
+			if !s.projectAllowed(projectID.String) {
+				return control.ErrForbidden("this host no longer shares the project of this invite")
+			}
+			if err := joinProjectTx(tx, projectID.String, who.UID, projectRole.String, now); err != nil {
+				return err
 			}
 		}
-		if err := auditTx(tx, now, who.UID, "invite.redeem", inviteIDOf(hash), kind+" device="+deviceID); err != nil {
+		detail := kind + " device=" + deviceID
+		if existing && kind != kindDevice {
+			detail += " member"
+		}
+		if err := auditTx(tx, now, who.UID, "invite.redeem", inviteIDOf(hash), detail); err != nil {
 			return err
 		}
 		usedBootstrap = kind == kindBootstrap
 		out = control.ServerRedeemResponse{
-			UID:         who.UID,
-			Handle:      who.Handle,
-			DisplayName: who.DisplayName,
-			Role:        who.Role,
-			DeviceID:    deviceID,
-			Token:       token,
-			ServerID:    s.meta.ServerID,
-			ServerName:  s.meta.Name,
+			UID:            who.UID,
+			PersonID:       who.PersonID,
+			Handle:         who.Handle,
+			DisplayName:    who.DisplayName,
+			Role:           who.Role,
+			DeviceID:       deviceID,
+			Token:          token,
+			ServerID:       s.meta.ServerID,
+			ServerName:     s.meta.Name,
+			TLSFingerprint: s.tlsFP,
 		}
 		return nil
 	})
@@ -654,37 +840,92 @@ func (s *Server) Redeem(req control.ServerRedeemRequest) (control.ServerRedeemRe
 	return out, nil
 }
 
-// EnsureLocalAdminDevice registers the machine that hosts this server as an
-// admin device, with no invite code: whoever can call it already owns the
-// server's data directory. It is what lets a desktop app that hosts the
-// server join it in one click.
-//
-// The device is matched first by deviceID (the same user comes back with a
-// fresh token), then by handle (an existing user gets this device). Otherwise
-// a new admin is created. The user ends up an active admin in every case, and
-// any pending bootstrap code is withdrawn.
+// LocalAdmin describes the machine that hosts the server, for
+// EnsureLocalAdmin. PersonID and DevicePubKey come from its passport; they
+// are taken on trust, as is everything a caller in this process says.
+type LocalAdmin struct {
+	DisplayName  string
+	Handle       string
+	DeviceID     string
+	DeviceName   string
+	AppVersion   string
+	PersonID     string
+	DevicePubKey string
+}
+
+// SetLocalIdentity tells the server the passport of the machine that hosts
+// it, for EnsureLocalAdminDevice, whose signature has no room for it.
+func (s *Server) SetLocalIdentity(personID, devicePubKey string) {
+	s.mu.Lock()
+	s.localPersonID, s.localDevicePub = strings.TrimSpace(personID), strings.TrimSpace(devicePubKey)
+	s.mu.Unlock()
+}
+
+// EnsureLocalAdminDevice is EnsureLocalAdmin with the passport given to
+// SetLocalIdentity, if any.
 func (s *Server) EnsureLocalAdminDevice(displayName, handle, deviceID, deviceName, appVersion string) (control.ServerRedeemResponse, error) {
+	s.mu.Lock()
+	personID, devicePub := s.localPersonID, s.localDevicePub
+	s.mu.Unlock()
+	return s.EnsureLocalAdmin(LocalAdmin{
+		DisplayName: displayName, Handle: handle,
+		DeviceID: deviceID, DeviceName: deviceName, AppVersion: appVersion,
+		PersonID: personID, DevicePubKey: devicePub,
+	})
+}
+
+// EnsureLocalAdmin registers the machine that hosts this server as an admin
+// device, with no invite code: whoever can call it already owns the server's
+// data directory. It is what lets a desktop app that hosts the server join
+// it in one click.
+//
+// The account is the one of the device (the same user comes back with a
+// fresh token), else the one of the passport person, else an admin with the
+// requested handle. Otherwise a new admin is created. A handle is a name and
+// proves nothing: a member who happens to have the requested handle is left
+// alone, and the new admin gets the handle with a number after it. The user
+// ends up an active admin in every case, and any pending bootstrap code is
+// withdrawn.
+func (s *Server) EnsureLocalAdmin(in LocalAdmin) (control.ServerRedeemResponse, error) {
 	now := s.now()
+	personID := strings.TrimSpace(in.PersonID)
+	if !passport.ValidPersonID(personID) {
+		personID = ""
+	}
+	devicePub := strings.TrimSpace(in.DevicePubKey)
+	if raw, err := base64.StdEncoding.DecodeString(devicePub); err != nil || len(raw) != 32 {
+		devicePub = ""
+	}
 	var out control.ServerRedeemResponse
 	err := s.inTx(func(tx *sql.Tx) error {
-		var who identity
+		var who memberRow
 		found := false
-		if id := strings.TrimSpace(deviceID); id != "" {
-			err := tx.QueryRow(`SELECT u.uid, u.handle, u.display_name FROM devices d JOIN users u ON u.uid = d.uid WHERE d.device_id = ?`, id).
-				Scan(&who.UID, &who.Handle, &who.DisplayName)
-			if err == nil {
-				found = true
-			} else if !errors.Is(err, sql.ErrNoRows) {
+		if id := strings.TrimSpace(in.DeviceID); id != "" {
+			var uid string
+			err := tx.QueryRow(`SELECT uid FROM devices WHERE device_id = ?`, id).Scan(&uid)
+			switch {
+			case err == nil:
+				if who, found, err = memberByTx(tx, "uid", uid); err != nil {
+					return err
+				}
+			case !errors.Is(err, sql.ErrNoRows):
 				return err
 			}
 		}
-		if h := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(handle), "@")); !found && h != "" {
-			err := tx.QueryRow(`SELECT uid, handle, display_name FROM users WHERE handle = ?`, h).
-				Scan(&who.UID, &who.Handle, &who.DisplayName)
-			if err == nil {
-				found = true
-			} else if !errors.Is(err, sql.ErrNoRows) {
+		if !found && personID != "" {
+			var err error
+			if who, found, err = memberByTx(tx, "person_id", personID); err != nil {
 				return err
+			}
+		}
+		handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(in.Handle), "@"))
+		if !found && handle != "" {
+			m, ok, err := memberByTx(tx, "handle", handle)
+			if err != nil {
+				return err
+			}
+			if ok && m.Role == roleAdmin && (m.PersonID == "" || personID == "" || m.PersonID == personID) {
+				who, found = m, true
 			}
 		}
 		if found {
@@ -693,15 +934,36 @@ func (s *Server) EnsureLocalAdminDevice(displayName, handle, deviceID, deviceNam
 			}
 			who.Role = roleAdmin
 		} else {
-			var err error
-			who, err = createUserTx(tx, displayName, handle, roleAdmin, now)
+			if handleRE.MatchString(handle) {
+				var err error
+				if handle, err = freeHandleTx(tx, handle); err != nil {
+					return err
+				}
+			}
+			id, err := createUserTx(tx, in.DisplayName, handle, roleAdmin, now)
 			if err != nil {
 				return err
 			}
+			who = memberRow{identity: id, Status: statusActive}
 		}
-		id, err := upsertDeviceTx(tx, who.UID, deviceID, deviceName, runtime.GOOS, appVersion, now)
+		if personID != "" && who.PersonID == "" {
+			res, err := tx.Exec(`UPDATE users SET person_id = ? WHERE uid = ? AND NOT EXISTS (SELECT 1 FROM users WHERE person_id = ?)`,
+				personID, who.UID, personID)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				who.PersonID = personID
+			}
+		}
+		id, err := upsertDeviceTx(tx, who.UID, in.DeviceID, in.DeviceName, runtime.GOOS, in.AppVersion, now)
 		if err != nil {
 			return err
+		}
+		if devicePub != "" {
+			if _, err := tx.Exec(`UPDATE devices SET pubkey = ? WHERE device_id = ?`, devicePub, id); err != nil {
+				return err
+			}
 		}
 		token, err := issueTokenTx(tx, who.UID, id, now)
 		if err != nil {
@@ -714,14 +976,16 @@ func (s *Server) EnsureLocalAdminDevice(displayName, handle, deviceID, deviceNam
 			return err
 		}
 		out = control.ServerRedeemResponse{
-			UID:         who.UID,
-			Handle:      who.Handle,
-			DisplayName: who.DisplayName,
-			Role:        who.Role,
-			DeviceID:    id,
-			Token:       token,
-			ServerID:    s.meta.ServerID,
-			ServerName:  s.meta.Name,
+			UID:            who.UID,
+			PersonID:       who.PersonID,
+			Handle:         who.Handle,
+			DisplayName:    who.DisplayName,
+			Role:           who.Role,
+			DeviceID:       id,
+			Token:          token,
+			ServerID:       s.meta.ServerID,
+			ServerName:     s.meta.Name,
+			TLSFingerprint: s.tlsFP,
 		}
 		return nil
 	})

@@ -430,7 +430,7 @@ func TestInvitesDevicesAndAdminRules(t *testing.T) {
 	}
 	second := redeem(t, srv, control.ServerRedeemRequest{Code: inv.Code, DisplayName: "Ada"})
 	third := redeem(t, srv, control.ServerRedeemRequest{Code: inv.Code, DisplayName: "张伟"})
-	if second.Handle != "ada2" || third.Handle != "user" || third.DisplayName != "张伟" || !strings.HasPrefix(third.DeviceID, "d-") {
+	if second.Handle != "ada2" || third.Handle != "zhangwei" || third.DisplayName != "张伟" || !strings.HasPrefix(third.DeviceID, "d-") {
 		t.Fatalf("derived handles: %+v %+v", second, third)
 	}
 	// A refused redeem does not use the code up: two failures, two successes, one left.

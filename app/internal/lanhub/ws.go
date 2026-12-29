@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -105,26 +106,75 @@ func UpgradeWS(w http.ResponseWriter, r *http.Request) (*WSConn, error) {
 	return newWSConn(conn, br, false), nil
 }
 
-// DialWS connects to a ws:// endpoint with TCP_NODELAY enabled.
+// DialWS connects to a ws:// or wss:// endpoint with TCP_NODELAY enabled. A
+// wss:// server is verified the ordinary way, against the system's roots; for
+// a self-signed LAN server use DialWSWithTLS with a pinned configuration.
 func DialWS(ctx context.Context, rawURL string, headers map[string]string) (*WSConn, error) {
+	return dialWS(ctx, rawURL, headers, nil)
+}
+
+// DialWSWithTLS is DialWS with the TLS configuration to use for a wss://
+// endpoint, such as passport.PinnedTLSConfig. For ws:// it is not used.
+func DialWSWithTLS(ctx context.Context, rawURL string, tlsCfg *tls.Config) (*WSConn, error) {
+	return dialWS(ctx, rawURL, nil, tlsCfg)
+}
+
+// DialWSWithHeadersTLS is DialWSWithTLS with request headers, such as
+// Authorization.
+func DialWSWithHeadersTLS(ctx context.Context, rawURL string, headers map[string]string, tlsCfg *tls.Config) (*WSConn, error) {
+	return dialWS(ctx, rawURL, headers, tlsCfg)
+}
+
+func dialWS(ctx context.Context, rawURL string, headers map[string]string, tlsCfg *tls.Config) (*WSConn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
 	}
+	secure := false
+	switch strings.ToLower(u.Scheme) {
+	case "ws", "http":
+	case "wss", "https":
+		secure = true
+	default:
+		return nil, fmt.Errorf("websocket url must be ws:// or wss://, got %q", u.Scheme)
+	}
 	host := u.Host
-	if !strings.Contains(host, ":") {
-		if strings.EqualFold(u.Scheme, "wss") {
-			host += ":443"
-		} else {
-			host += ":80"
+	if u.Port() == "" {
+		port := "80"
+		if secure {
+			port = "443"
 		}
+		host = net.JoinHostPort(u.Hostname(), port)
 	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", host)
+	var conn net.Conn
+	conn, err = d.DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, err
 	}
 	configureLowLatencyConn(conn)
+	if secure {
+		cfg := tlsCfg
+		if cfg == nil {
+			cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		if cfg.ServerName == "" {
+			cfg = cfg.Clone()
+			cfg.ServerName = u.Hostname()
+		}
+		tc := tls.Client(conn, cfg)
+		hctx := ctx
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			hctx, cancel = context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+		}
+		if err := tc.HandshakeContext(hctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("websocket tls handshake: %w", err)
+		}
+		conn = tc
+	}
 
 	keyBytes := make([]byte, 16)
 	_, _ = rand.Read(keyBytes)

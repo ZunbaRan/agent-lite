@@ -334,6 +334,13 @@ func (c *wsSession) close() {
 
 func (c *wsSession) handle(f wire.Frame) {
 	s, id := c.s, c.id
+	if s.opts.LANOnly {
+		switch f.Type {
+		case wire.TypeSub, wire.TypeInput, wire.TypeAbort:
+			c.refuse(f, errLANOnly("synced threads"))
+			return
+		}
+	}
 	switch f.Type {
 	case wire.TypeHello:
 		var h wire.Hello

@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   role         TEXT NOT NULL CHECK (role IN ('admin','member')),
   status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
   created_at   INTEGER NOT NULL,
-  password_hash TEXT NOT NULL DEFAULT ''      -- scrypt (password.go), '' = no password; db.go adds it to older files
+  password_hash TEXT NOT NULL DEFAULT '',     -- scrypt (password.go), '' = no password; db.go adds it to older files
+  person_id    TEXT NOT NULL DEFAULT ''       -- passport PersonID ("p-" + 16 base32 chars) once proven, '' = none; db.go adds it to older files and indexes it
 );
 
 CREATE TABLE IF NOT EXISTS devices (
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS devices (
   tool_hash    TEXT NOT NULL DEFAULT '',      -- hash of the device's static tool manifest
   l1_hash      TEXT NOT NULL DEFAULT '',      -- hash of the device's canonical L1 (section 9)
   created_at   INTEGER NOT NULL,
-  last_seen_at INTEGER NOT NULL DEFAULT 0
+  last_seen_at INTEGER NOT NULL DEFAULT 0,
+  pubkey       TEXT NOT NULL DEFAULT ''       -- passport device key (base64 Ed25519) once proven, '' = none; db.go adds it to older files
 );
 
 CREATE TABLE IF NOT EXISTS auth_tokens (

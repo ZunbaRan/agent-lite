@@ -152,6 +152,7 @@ func (s *Shell) ArtifactBuilderServer() *appbuilder.Server {
 	if err != nil {
 		return nil
 	}
+	srv.SetProjectBridge(&shellBuilderProjectBridge{s: s})
 	st.srv = srv
 	return srv
 }

@@ -1344,7 +1344,7 @@ func roleAllowsWrite(role, route string) bool {
 		"_api/comments/remove", "_api/comments/send", "_api/collab/agent-act",
 		"_api/doc/suggest", "_api/agent/send":
 		return role == RoleCommenter || role == RoleEditor
-	case "_api/publish", "_api/assets", "_api/upload", "_api/db/write",
+	case "_api/publish", "_api/assets", "_api/upload", "_api/db/write", "_api/db/focus",
 		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
 		"_api/design/system-copy", "_api/ds/generate":
@@ -2291,6 +2291,65 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			"documents": docs,
 		})
 
+	case "_api/db/oplog":
+		if art.DB == nil {
+			return newHTTPError(404, "not_found", "This artifact has no db store.", nil)
+		}
+		sinceSeq, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
+		sinceEpoch := strings.TrimSpace(r.URL.Query().Get("epoch"))
+		epoch, headSeq, entries, needFull := art.DB.ChangesSince(sinceEpoch, sinceSeq)
+		return sendJSON(w, http.StatusOK, map[string]any{
+			"epoch":          epoch,
+			"seq":            headSeq,
+			"entries":        entries,
+			"need_full_sync": needFull,
+		})
+
+	case "_api/db/focus":
+		if art.DB == nil {
+			return newHTTPError(404, "not_found", "This artifact has no db store.", nil)
+		}
+		if r.Method == http.MethodGet {
+			return sendJSON(w, http.StatusOK, map[string]any{"locks": art.DB.ListFocus()})
+		}
+		if r.Method != http.MethodPost {
+			return newHTTPError(405, "invalid", "GET or POST only.", nil)
+		}
+		var body struct {
+			Action    string `json:"action"` // "acquire" | "release"
+			ElementID string `json:"element_id"`
+			Client    string `json:"client"`
+			Name      string `json:"name"`
+			Color     string `json:"color"`
+		}
+		if err := readJSONBody(r, 32<<10, &body); err != nil {
+			return err
+		}
+		holderID := strings.TrimSpace(body.Client)
+		if holderID == "" {
+			holderID = viewer.ID
+		}
+		holderName := strings.TrimSpace(body.Name)
+		if holderName == "" {
+			holderName = viewer.Name
+		}
+		if strings.EqualFold(strings.TrimSpace(body.Action), "release") {
+			locks := art.DB.ReleaseFocus(body.ElementID, holderID)
+			s.emit(art, "focus", map[string]any{"locks": locks}, holderID)
+			return sendJSON(w, http.StatusOK, map[string]any{"ok": true, "locks": locks})
+		}
+		lk, holder, ok := art.DB.AcquireFocus(body.ElementID, holderID, holderName, body.Color, defaultFocusTTL)
+		if !ok {
+			return sendJSON(w, http.StatusConflict, map[string]any{
+				"ok":     false,
+				"locked": true,
+				"holder": holder,
+			})
+		}
+		locks := art.DB.ListFocus()
+		s.emit(art, "focus", map[string]any{"locks": locks}, holderID)
+		return sendJSON(w, http.StatusOK, map[string]any{"ok": true, "lock": lk, "locks": locks})
+
 	case "_api/db/write":
 		if art.DB == nil {
 			return newHTTPError(404, "not_found", "This artifact has no db store.", nil)
@@ -2299,13 +2358,23 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			return newHTTPError(405, "invalid", "POST only.", nil)
 		}
 		var body struct {
+			OpID   string      `json:"op_id"`
 			Writes []DbWriteOp `json:"writes"`
 			Client string      `json:"client"`
+			Force  bool        `json:"force"`
 		}
 		if err := readJSONBody(r, 64<<20, &body); err != nil {
 			return err
 		}
-		epoch, seq, changes, docs, err := art.DB.Write(body.Writes)
+		actorID := strings.TrimSpace(body.Client)
+		if actorID == "" {
+			actorID = viewer.ID
+		}
+		actorKind := "human"
+		if isAgentActorRequest(r) {
+			actorKind = "agent"
+		}
+		epoch, seq, changes, docs, err := art.DB.WriteWithMeta(body.OpID, actorID, actorKind, body.Force, body.Writes)
 		if err != nil {
 			return err
 		}

@@ -173,6 +173,7 @@ func (s *Shell) renderReadexLabSurface(spec readexLabMountSpec) {
 				st.bumpLabSignal(labKey, markDirty && !spec.InWorkspace)
 				if spec.WorkspaceLabID != "" {
 					s.scheduleSaveWorkspaceLabValues(spec.WorkspaceLabID, inst)
+					s.broadcastReadexLabValues(spec.WorkspaceID, spec.WorkspaceLabID, inst)
 				}
 			}
 

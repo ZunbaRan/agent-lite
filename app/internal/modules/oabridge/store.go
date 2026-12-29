@@ -808,12 +808,16 @@ type DbWriteOp struct {
 }
 
 type DbStore struct {
-	mu          sync.Mutex
-	proj        *ProjectStore
-	epoch       string
-	seq         int64
-	rawElements bool
-	metaPath    string
+	mu            sync.Mutex
+	proj          *ProjectStore
+	epoch         string
+	seq           int64
+	rawElements   bool
+	metaPath      string
+	durableLoaded bool
+	opLog         []DbOpLogEntry
+	seenOps       map[string]int64
+	focusLocks    map[string]ElementFocusLock
 }
 
 func NewDbStore(proj *ProjectStore) *DbStore {
@@ -858,6 +862,7 @@ func (d *DbStore) metaDocPath() string {
 func (d *DbStore) Order() (string, int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.initDurableLocked()
 	return d.epoch, d.seq
 }
 
@@ -1198,6 +1203,7 @@ func (d *DbStore) Get(docPath string) (map[string]any, error) {
 func (d *DbStore) List(collection string) (string, int64, []DbDocument, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.initDurableLocked()
 	parts, err := validateDbDocPath(collection, true)
 	if err != nil {
 		return d.epoch, d.seq, nil, err
@@ -1271,14 +1277,28 @@ func (d *DbStore) ReadAllText() map[string]string {
 }
 
 func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes map[string]map[string]any, documents map[string]map[string]any, err error) {
+	return d.WriteWithMeta("", "", "human", false, writes)
+}
+
+func (d *DbStore) WriteWithMeta(opID, actorID, actorKind string, force bool, writes []DbWriteOp) (epoch string, seq int64, changes map[string]map[string]any, documents map[string]map[string]any, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.initDurableLocked()
 
 	if len(writes) == 0 {
 		return "", 0, nil, nil, newHTTPError(400, "invalid", "writes is a non-empty array.", nil)
 	}
 	if len(writes) > 500 {
 		return "", 0, nil, nil, newHTTPError(400, "invalid", "At most 500 writes in one batch.", nil)
+	}
+	opID = strings.TrimSpace(opID)
+	if opID != "" {
+		if prevSeq, dup := d.seenOps[opID]; dup {
+			return d.epoch, prevSeq, map[string]map[string]any{}, map[string]map[string]any{}, nil
+		}
+	}
+	if ferr := d.checkFocusConflictLocked(strings.TrimSpace(actorID), force, writes); ferr != nil {
+		return "", 0, nil, nil, ferr
 	}
 
 	staged := map[string]map[string]any{}
@@ -1443,6 +1463,17 @@ func (d *DbStore) Write(writes []DbWriteOp) (epoch string, seq int64, changes ma
 	}
 	if len(changes) > 0 {
 		d.seq++
+		d.appendOpLogLocked(DbOpLogEntry{
+			Seq:         d.seq,
+			Epoch:       d.epoch,
+			OpID:        opID,
+			Actor:       actorID,
+			ActorKind:   actorKind,
+			Changes:     changes,
+			TimestampMs: time.Now().UnixMilli(),
+		})
+	} else if opID != "" {
+		d.seenOps[opID] = d.seq
 	}
 	return d.epoch, d.seq, changes, documents, nil
 }

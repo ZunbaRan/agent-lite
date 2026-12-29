@@ -84,16 +84,7 @@ func (s *Shell) ProjectRegistry() *project.LocalRegistry {
 	defer st.mu.Unlock()
 	if st.reg == nil || st.regMem != mem {
 		st.regMem = mem
-		st.reg = project.NewLocalRegistry(mem, project.LocalHooks{
-			Me: localMember,
-			BizScope: func(projectID string) string {
-				if s == nil || s.dir == nil {
-					return ""
-				}
-				_, scopes, _, _ := s.bizLoadMetaMaps()
-				return scopes[projectID]
-			},
-		})
+		st.reg = project.NewLocalRegistry(mem, s.shellLocalProjectHooks())
 	}
 	return st.reg
 }

@@ -19,6 +19,7 @@ import (
 	"agentlite/internal/exec"
 	"agentlite/internal/hybrid/link"
 	"agentlite/internal/lanhub"
+	"agentlite/internal/passport"
 	"agentlite/internal/project"
 	"agentlite/internal/store"
 )
@@ -49,6 +50,26 @@ type ServerHostPrefs struct {
 	IdleUnload  string `json:"idle_unload,omitempty"`
 }
 
+// PeerHostConn describes one additional LAN or secondary project host joined
+// alongside (or without) the primary Dedicated Team Server. Peer links are
+// strictly client-only (never announcing RoleExecutor).
+type PeerHostConn struct {
+	ServerID       string    `json:"server_id"`
+	ServerName     string    `json:"server_name,omitempty"`
+	URL            string    `json:"url"`
+	AlternateURLs  []string  `json:"alternate_urls,omitempty"`
+	LastGoodURL    string    `json:"last_good_url,omitempty"`
+	TLSFingerprint string    `json:"tls_fingerprint,omitempty"`
+	Token          string    `json:"token"`
+	UID            string    `json:"uid,omitempty"`
+	PersonID       string    `json:"person_id,omitempty"`
+	Handle         string    `json:"handle,omitempty"`
+	DisplayName    string    `json:"display_name,omitempty"`
+	Role           string    `json:"role,omitempty"`
+	LANOnly        bool      `json:"lan_only,omitempty"`
+	AddedAt        time.Time `json:"added_at,omitempty"`
+}
+
 // ServerClientConfig is the content of server_client.json.
 type ServerClientConfig struct {
 	// DeviceID identifies this device to every server it joins. It is made
@@ -56,18 +77,69 @@ type ServerClientConfig struct {
 	DeviceID   string `json:"device_id,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
 
-	URL           string   `json:"server_url,omitempty"`
-	AlternateURLs []string `json:"server_alternate_urls,omitempty"`
-	LastGoodURL   string   `json:"server_last_good_url,omitempty"`
-	Token         string   `json:"server_token,omitempty"`
-	UID           string   `json:"server_uid,omitempty"`
-	Handle        string   `json:"server_handle,omitempty"`
-	DisplayName   string   `json:"server_display_name,omitempty"`
-	Role          string   `json:"server_role,omitempty"`
-	ServerID      string   `json:"server_id,omitempty"`
-	ServerName    string   `json:"server_name,omitempty"`
+	URL            string   `json:"server_url,omitempty"`
+	AlternateURLs  []string `json:"server_alternate_urls,omitempty"`
+	LastGoodURL    string   `json:"server_last_good_url,omitempty"`
+	TLSFingerprint string   `json:"server_tls_fingerprint,omitempty"`
+	Token          string   `json:"server_token,omitempty"`
+	UID            string   `json:"server_uid,omitempty"`
+	PersonID       string   `json:"server_person_id,omitempty"`
+	Handle         string   `json:"server_handle,omitempty"`
+	DisplayName    string   `json:"server_display_name,omitempty"`
+	Role           string   `json:"server_role,omitempty"`
+	ServerID       string   `json:"server_id,omitempty"`
+	ServerName     string   `json:"server_name,omitempty"`
 
-	Host ServerHostPrefs `json:"host"`
+	Peers []PeerHostConn  `json:"peers,omitempty"`
+	Host  ServerHostPrefs `json:"host"`
+}
+
+// UpsertPeer inserts or updates a secondary peer host by ServerID.
+func (c *ServerClientConfig) UpsertPeer(p PeerHostConn) {
+	if c == nil || strings.TrimSpace(p.ServerID) == "" {
+		return
+	}
+	if p.AddedAt.IsZero() {
+		p.AddedAt = time.Now().UTC()
+	}
+	for i := range c.Peers {
+		if c.Peers[i].ServerID == p.ServerID {
+			if !c.Peers[i].AddedAt.IsZero() {
+				p.AddedAt = c.Peers[i].AddedAt
+			}
+			c.Peers[i] = p
+			return
+		}
+	}
+	c.Peers = append(c.Peers, p)
+}
+
+// RemovePeer removes a secondary peer host by ServerID.
+func (c *ServerClientConfig) RemovePeer(serverID string) bool {
+	if c == nil || strings.TrimSpace(serverID) == "" {
+		return false
+	}
+	out := c.Peers[:0]
+	removed := false
+	for _, p := range c.Peers {
+		if p.ServerID == serverID {
+			removed = true
+			continue
+		}
+		out = append(out, p)
+	}
+	c.Peers = out
+	return removed
+}
+
+// PeerByServerID looks up a secondary peer host connection by ServerID.
+func (c ServerClientConfig) PeerByServerID(serverID string) (PeerHostConn, bool) {
+	for _, p := range c.Peers {
+		if p.ServerID == serverID {
+			return p, true
+		}
+	}
+	return PeerHostConn{}, false
 }
 
 // NormalizeAlternateURLs normalizes, deduplicates, and caps a list of backup /
@@ -374,26 +446,30 @@ func (h *TeamDevice) teamClient(cfg ServerClientConfig) (*Client, error) {
 	}
 	cands := cfg.CandidateURLs()
 	if len(cands) <= 1 {
-		return NewHTTPClientWithToken(h.activeBaseURL(cfg), cfg.Token)
+		return NewPinnedHTTPClient(h.activeBaseURL(cfg), cfg.Token, cfg.TLSFingerprint)
 	}
 	// If the WebSocket link is currently live on an endpoint, prefer it directly.
 	if l := h.Link(); l != nil && l.Connected() {
 		if active := strings.TrimSpace(l.ActiveURL()); active != "" {
-			return NewHTTPClientWithToken(active, cfg.Token)
+			return NewPinnedHTTPClient(active, cfg.Token, cfg.TLSFingerprint)
 		}
 	}
 	// Fast parallel probe (1.4s cap) across primary + alternate/Tailscale URLs,
 	// verifying ServerID before handing over the bearer token.
-	chosen, probes, ok := probeCandidateEndpoints(context.Background(), cands, cfg.ServerID, 1400*time.Millisecond)
+	chosen, probes, ok := probeCandidateEndpointsPinned(context.Background(), cands, cfg.ServerID, cfg.TLSFingerprint, 1400*time.Millisecond)
 	_ = probes
 	if ok && chosen != "" {
 		h.recordGoodURL(chosen)
-		return NewHTTPClientWithToken(chosen, cfg.Token)
+		return NewPinnedHTTPClient(chosen, cfg.Token, cfg.TLSFingerprint)
 	}
-	return NewHTTPClientWithDialTimeout(h.activeBaseURL(cfg), cfg.Token, 1600*time.Millisecond)
+	return NewPinnedHTTPClientWithDialTimeout(h.activeBaseURL(cfg), cfg.Token, cfg.TLSFingerprint, 1600*time.Millisecond)
 }
 
 func probeCandidateEndpoints(ctx context.Context, urls []string, expectedServerID string, timeout time.Duration) (bestURL string, results []EndpointProbeResult, anyReachable bool) {
+	return probeCandidateEndpointsPinned(ctx, urls, expectedServerID, "", timeout)
+}
+
+func probeCandidateEndpointsPinned(ctx context.Context, urls []string, expectedServerID, tlsFingerprint string, timeout time.Duration) (bestURL string, results []EndpointProbeResult, anyReachable bool) {
 	if len(urls) == 0 {
 		return "", nil, false
 	}
@@ -404,7 +480,7 @@ func probeCandidateEndpoints(ctx context.Context, urls []string, expectedServerI
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pr, _ := ProbeServerEndpoint(ctx, u, expectedServerID, timeout)
+			pr, _ := ProbeServerEndpointPinned(ctx, u, expectedServerID, tlsFingerprint, timeout)
 			results[i] = pr
 		}()
 	}
@@ -459,7 +535,7 @@ func (h *TeamDevice) ProbeReachability(ctx context.Context) ServerStatusResponse
 	}
 	cands := cfg.ConfiguredURLs()
 	ordered := cfg.CandidateURLs()
-	bestURL, probes, ok := probeCandidateEndpoints(ctx, ordered, cfg.ServerID, 1500*time.Millisecond)
+	bestURL, probes, ok := probeCandidateEndpointsPinned(ctx, ordered, cfg.ServerID, cfg.TLSFingerprint, 1500*time.Millisecond)
 	// Order endpoints in UI order (Primary first, then AlternateURLs).
 	byURL := make(map[string]EndpointProbeResult, len(probes))
 	for _, p := range probes {
@@ -481,7 +557,7 @@ func (h *TeamDevice) ProbeReachability(ctx context.Context) ServerStatusResponse
 		return res
 	}
 	// Verify authenticated /v2/auth/whoami on the winning endpoint.
-	cli, err := NewHTTPClientWithDialTimeout(bestURL, cfg.Token, 1500*time.Millisecond)
+	cli, err := NewPinnedHTTPClientWithDialTimeout(bestURL, cfg.Token, cfg.TLSFingerprint, 1500*time.Millisecond)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -565,9 +641,7 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 		return ServerStatusResponse{}, ErrInvalidArg("an invite code, or a handle and its password, is required")
 	}
 	cfg := h.loadServerClient()
-	if cfg.Connected() {
-		return ServerStatusResponse{}, ErrInvalidArg("already connected to " + cfg.URL + " (run `agent-lite server leave` first)")
-	}
+	pinFP := strings.TrimSpace(req.TLSFingerprint)
 	deviceID := strings.TrimSpace(cfg.DeviceID)
 	if deviceID == "" {
 		deviceID = NewDeviceID()
@@ -579,9 +653,23 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	if deviceName == "" {
 		deviceName = defaultDeviceName()
 	}
-	displayName := strings.TrimSpace(req.DisplayName)
+
+	var pp *passport.Passport
+	if strings.TrimSpace(h.dataDir) != "" {
+		pp, _ = passport.BindDevice(h.dataDir, deviceID, deviceName)
+	}
+	rawReqDisplay := strings.TrimSpace(req.DisplayName)
+	displayName := rawReqDisplay
+	if displayName == "" && pp != nil && strings.TrimSpace(pp.DisplayName) != "" {
+		displayName = strings.TrimSpace(pp.DisplayName)
+	}
 	if displayName == "" {
 		displayName = defaultDisplayName()
+	}
+	if handle == "" && code != "" && pp != nil && strings.TrimSpace(pp.PreferredHandle) != "" {
+		if rawReqDisplay == "" || (pp.Onboarded && strings.EqualFold(rawReqDisplay, strings.TrimSpace(pp.DisplayName))) {
+			handle = strings.TrimSpace(pp.PreferredHandle)
+		}
 	}
 
 	// If primary URL is unreachable and alternate/Tailscale URLs were supplied,
@@ -589,17 +677,30 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	// base as the stored primary URL and alts as AlternateURLs.
 	joinURL := base
 	var learnedTS []string
+	var probedInfo ServerInfo
 	if len(alts) > 0 {
 		allJoin := append([]string{base}, alts...)
-		if best, _, ok := probeCandidateEndpoints(ctx, allJoin, "", 1800*time.Millisecond); ok && best != "" {
+		if best, _, ok := probeCandidateEndpointsPinned(ctx, allJoin, "", pinFP, 1800*time.Millisecond); ok && best != "" {
 			joinURL = best
 		}
 	}
-	if pr, info := ProbeServerEndpoint(ctx, joinURL, "", 1500*time.Millisecond); pr.Reachable {
+	if pr, info := ProbeServerEndpointPinned(ctx, joinURL, "", pinFP, 1500*time.Millisecond); pr.Reachable {
+		probedInfo = info
 		learnedTS = info.TailscaleURLs
 	}
 
-	cli, err := NewHTTPClientWithToken(joinURL, "")
+	samePrimaryServer := cfg.Connected() && code != "" && probedInfo.ServerID != "" && probedInfo.ServerID == cfg.ServerID
+	if cfg.Connected() && !req.AsPeer && !samePrimaryServer {
+		return ServerStatusResponse{}, ErrInvalidArg("already connected to " + cfg.URL + " (run `agent-lite server leave` first, or join LAN project with as_peer=true)")
+	}
+
+	bearerForRedeem := ""
+	if samePrimaryServer {
+		bearerForRedeem = cfg.Token
+	} else if peer, ok := cfg.PeerByServerID(probedInfo.ServerID); ok && code != "" {
+		bearerForRedeem = peer.Token
+	}
+	cli, err := NewPinnedHTTPClient(joinURL, bearerForRedeem, pinFP)
 	if err != nil {
 		return ServerStatusResponse{}, err
 	}
@@ -617,7 +718,7 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 			}, &res)
 			return err
 		}
-		_, err := cli.Do(ctx, http.MethodPost, "/v2/auth/redeem", ServerRedeemRequest{
+		redeemReq := ServerRedeemRequest{
 			Code:        code,
 			DisplayName: displayName,
 			Handle:      handle,
@@ -626,7 +727,28 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 			Platform:    runtime.GOOS,
 			AppVersion:  AppVersion,
 			Password:    req.Password,
-		}, &res)
+		}
+		if pp != nil {
+			if pp.DeviceID != deviceID && strings.TrimSpace(h.dataDir) != "" {
+				if rebound, berr := passport.BindDevice(h.dataDir, deviceID, deviceName); berr == nil {
+					pp = rebound
+				}
+			}
+			redeemReq.PersonID = pp.PersonID
+			redeemReq.DevicePubKey = pp.DevicePub
+			redeemReq.DeviceCert = pp.DeviceCert
+			if strings.TrimSpace(probedInfo.ChallengeNonce) != "" {
+				sigFP := ""
+				if strings.HasPrefix(joinURL, "https://") {
+					sigFP, _ = passport.NormalizeFingerprint(pinFP)
+				}
+				if sig, serr := pp.SignChallenge(probedInfo.ChallengeNonce, probedInfo.ServerID, sigFP, passport.PurposeRedeem); serr == nil {
+					redeemReq.ChallengeNonce = probedInfo.ChallengeNonce
+					redeemReq.ChallengeSig = sig
+				}
+			}
+		}
+		_, err := cli.Do(ctx, http.MethodPost, "/v2/auth/redeem", redeemReq, &res)
 		return err
 	}
 	err = enter()
@@ -643,9 +765,59 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	if strings.TrimSpace(res.Token) == "" {
 		return ServerStatusResponse{}, ErrInternal("the server returned no token")
 	}
+	effPin := pinFP
+	if effPin == "" && strings.HasPrefix(base, "https://") {
+		effPin = res.TLSFingerprint
+	}
 	mergedAlts, _ := NormalizeAlternateURLs(append(append([]string{}, alts...), learnedTS...), base)
+	if req.AsPeer {
+		saved, uerr := h.updateServerClient(func(c *ServerClientConfig) {
+			if c.DeviceID == "" {
+				c.DeviceID = res.DeviceID
+			}
+			if c.DeviceName == "" {
+				c.DeviceName = deviceName
+			}
+			c.UpsertPeer(PeerHostConn{
+				ServerID:       res.ServerID,
+				ServerName:     res.ServerName,
+				URL:            base,
+				AlternateURLs:  mergedAlts,
+				LastGoodURL:    joinURL,
+				TLSFingerprint: effPin,
+				Token:          res.Token,
+				UID:            res.UID,
+				PersonID:       res.PersonID,
+				Handle:         res.Handle,
+				DisplayName:    res.DisplayName,
+				Role:           res.Role,
+				LANOnly:        probedInfo.LANOnly,
+			})
+		})
+		if uerr != nil {
+			return ServerStatusResponse{}, uerr
+		}
+		if saved.Connected() {
+			return h.ProbeReachability(ctx), nil
+		}
+		return ServerStatusResponse{
+			Connected:   true,
+			Reachable:   true,
+			URL:         base,
+			ActiveURL:   joinURL,
+			ServerID:    res.ServerID,
+			ServerName:  res.ServerName,
+			UID:         res.UID,
+			Handle:      res.Handle,
+			DisplayName: res.DisplayName,
+			Role:        res.Role,
+			DeviceID:    res.DeviceID,
+		}, nil
+	}
 	saved, err := h.updateServerClient(func(c *ServerClientConfig) {
 		applyRedeem(c, base, deviceName, res)
+		c.TLSFingerprint = effPin
+		c.PersonID = res.PersonID
 		c.AlternateURLs = mergedAlts
 		c.LastGoodURL = joinURL
 	})

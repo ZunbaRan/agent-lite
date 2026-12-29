@@ -69,6 +69,32 @@ type RoomSpec struct {
 	// that was revoked takes effect on a connection that is already open.
 	// nil keeps the LAN behaviour.
 	Authenticate func(req *http.Request) (who Participant, ok bool)
+
+	// OpenJoin announces the room's share token on the LAN: UDP discovery
+	// replies and announcements then carry the tokenized WSURL and InviteURL,
+	// so anyone on the network can find and join the room. Off by default:
+	// discovery tells that the room exists and where, and joining takes an
+	// invite.
+	OpenJoin bool
+	// EnforceCommenterAllowlist makes a "commenter" of a room without
+	// Authenticate able to send comment events and comment ops only, as in
+	// an authenticated room. A "viewer" can never change a room's state,
+	// whatever this says.
+	EnforceCommenterAllowlist bool
+
+	// Durable gives the room an operation log that outlives its connections
+	// (durable.go). nil keeps the room ephemeral.
+	Durable DurableStore
+	// ValidateOp may refuse an op before it gets a sequence number. It runs
+	// with the op log locked, in the order the ops will have.
+	ValidateOp func(peer Participant, op Op) error
+	// OnOp applies an accepted op to the host's state, in sequence order,
+	// after it was written to the log. Its result is the sender's reply.
+	OnOp func(peer Participant, op Op) (reply map[string]any)
+	// Snapshot returns the host's state for a checkpoint. With
+	// CheckpointEvery > 0 the room takes one after that many ops.
+	Snapshot        func() (state json.RawMessage, err error)
+	CheckpointEvery int
 }
 
 type roomPeerConn struct {
@@ -96,6 +122,17 @@ type Room struct {
 	cursors    map[string]CursorState
 	activities []AgentTrajectoryEvent
 	eventLog   []RoomEvent
+
+	// The durable op log (durable.go). opMu is taken before mu, never after,
+	// and never by the cursor, entity and tick paths.
+	opMu         sync.Mutex
+	opClosed     bool
+	opSeq        int64
+	opLog        []Op // the ops after the checkpoint
+	opIDs        map[string]int64
+	opIDOrder    []string
+	opCheckpoint Checkpoint
+	opsSinceCkpt int
 }
 
 // Hub coordinates all LAN rooms, shared HTTP/WebSocket serving, and UDP LAN discovery.
@@ -186,7 +223,7 @@ func (h *Hub) udpReadLoop(conn *net.UDPConn, stopCh <-chan struct{}) {
 		line := strings.TrimSpace(string(buf[:n]))
 		if strings.HasPrefix(line, beaconDiscoverMagic) {
 			modFilter := strings.TrimSpace(strings.TrimPrefix(line, beaconDiscoverMagic))
-			for _, sum := range h.ListRooms(modFilter) {
+			for _, sum := range h.announcedRooms(modFilter) {
 				raw, err := json.Marshal(sum)
 				if err == nil {
 					_, _ = conn.WriteToUDP([]byte(beaconAnnouncePrefix+string(raw)), raddr)
@@ -203,8 +240,38 @@ func (h *Hub) udpReadLoop(conn *net.UDPConn, stopCh <-chan struct{}) {
 	}
 }
 
-// BroadcastRoomAnnounce sends a non-blocking UDP broadcast of a hosted room on the local subnet.
+// announcedRooms is ListRooms as the LAN may see it over UDP: without share
+// tokens, except for the rooms that chose OpenJoin.
+func (h *Hub) announcedRooms(moduleFilter string) []RoomSummary {
+	h.mu.RLock()
+	rooms := make([]*Room, 0, len(h.rooms))
+	for _, rm := range h.rooms {
+		if moduleFilter == "" || rm.spec.ModuleID == moduleFilter {
+			rooms = append(rooms, rm)
+		}
+	}
+	h.mu.RUnlock()
+	out := make([]RoomSummary, 0, len(rooms))
+	for _, rm := range rooms {
+		out = append(out, rm.AnnounceSummary())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RoomID < out[j].RoomID })
+	return out
+}
+
+// BroadcastRoomAnnounce sends a non-blocking UDP broadcast of a hosted room on
+// the local subnet. A broadcast reaches every machine of the subnet, so the
+// share token is taken out of the URLs unless the room is one of this hub's
+// that chose OpenJoin.
 func (h *Hub) BroadcastRoomAnnounce(sum RoomSummary) {
+	open := false
+	if rm := h.GetRoom(sum.RoomID); rm != nil {
+		open = rm.spec.OpenJoin
+	}
+	if !open {
+		sum.WSURL = stripTokenParam(sum.WSURL)
+		sum.InviteURL = stripTokenParam(sum.InviteURL)
+	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		return
@@ -331,6 +398,9 @@ func (h *Hub) CreateRoom(spec RoomSpec, startSharedListener bool) (*Room, error)
 		stopCh:     make(chan struct{}),
 		peers:      map[string]*roomPeerConn{},
 		cursors:    map[string]CursorState{},
+	}
+	if err := rm.loadDurable(); err != nil {
+		return nil, fmt.Errorf("lanhub: room %s: %w", spec.RoomID, err)
 	}
 
 	h.mu.Lock()
@@ -640,6 +710,21 @@ func (r *Room) Summary() RoomSummary {
 	}
 }
 
+// AnnounceSummary is Summary as it may be told to the whole LAN and to the
+// room's own peers: the share token is taken out of WSURL and InviteURL,
+// unless the room chose OpenJoin. A peer holds whatever let it in already; a
+// viewer let in by a host's cookie must not learn the token that would let it
+// come back with the room's default role.
+func (r *Room) AnnounceSummary() RoomSummary {
+	sum := r.Summary()
+	if r.spec.OpenJoin {
+		return sum
+	}
+	sum.WSURL = stripTokenParam(sum.WSURL)
+	sum.InviteURL = stripTokenParam(sum.InviteURL)
+	return sum
+}
+
 func (r *Room) Peers() []Participant {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -691,6 +776,11 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 			return
 		}
 	}
+
+	// The hello never carries the share token (see AnnounceSummary).
+	// Compute before UpgradeWS so 101 Switching Protocols isn't delayed by interface scans
+	// between handshake completion and peer registration.
+	roomSum := r.AnnounceSummary()
 
 	ws, err := UpgradeWS(w, req)
 	if err != nil {
@@ -759,9 +849,19 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 		pc.req = req
 	}
 
+	sinceSeq, _ := strconv.ParseInt(strings.TrimSpace(q.Get("since_seq")), 10, 64)
+	durable := r.spec.Durable != nil
+	if durable {
+		// From joining to the end of the replay no op gets in between, so
+		// the peer's queue holds the replay first and then every later op.
+		r.opMu.Lock()
+	}
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
+		if durable {
+			r.opMu.Unlock()
+		}
 		_ = ws.Close()
 		return
 	}
@@ -775,16 +875,25 @@ func (r *Room) ServeWS(w http.ResponseWriter, req *http.Request, verifiedRole st
 	evSnap := append([]RoomEvent(nil), r.eventLog...)
 	r.mu.Unlock()
 
-	_ = ws.SendReliable(map[string]any{
+	hello := map[string]any{
 		"type":           "hello",
-		"room":           r.Summary(),
+		"room":           roomSum,
 		"self":           part,
 		"peers":          peersSnap,
 		"cursors":        cursorsSnap,
 		"activities":     actsSnap,
 		"events":         evSnap,
 		"server_time_ms": nowMs,
-	})
+	}
+	if durable {
+		hello["durable"] = true
+		hello["op_seq"] = r.opSeq
+	}
+	_ = ws.SendReliable(hello)
+	if durable {
+		r.sendOpReplayLocked(pc, sinceSeq)
+		r.opMu.Unlock()
+	}
 	r.broadcastPeers()
 
 	defer func() {
@@ -815,11 +924,34 @@ func roomRole(role string) string {
 	return "viewer"
 }
 
-// authorizeEvent checks an incoming change in an authenticated room: it asks
-// the hook again, then lets a commenter comment and nothing else. keep is
-// false when the peer may no longer be in the room at all.
+// commentKind reports whether an event or op kind is a comment.
+func commentKind(kind string) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	return k == "comment" || strings.HasPrefix(k, "comment_") || strings.HasPrefix(k, "comment.") || strings.HasPrefix(k, "comment:")
+}
+
+// authorizeEvent checks an incoming change (an event, an entity state, an
+// agent activity or a durable op) against the sender's role. keep is false
+// when the peer may no longer be in the room at all.
+//
+// In an authenticated room it asks the hook again, then lets owners, editors
+// and players change things, a commenter comment and nothing else, and
+// everybody else nothing. In a room without Authenticate the role is the one
+// the connection was given when it joined: a viewer changes nothing, a
+// commenter is held to comments when the room asks for it
+// (EnforceCommenterAllowlist), and every other role keeps the LAN behaviour.
 func (r *Room) authorizeEvent(pc *roomPeerConn, msgType, eventKind string) (allowed, keep bool) {
+	commentOnly := (msgType == "event" || msgType == "op") && commentKind(eventKind)
 	if r.spec.Authenticate == nil {
+		r.mu.RLock()
+		role := strings.ToLower(strings.TrimSpace(pc.info.Role))
+		r.mu.RUnlock()
+		switch role {
+		case "viewer":
+			return false, true
+		case "commenter":
+			return !r.spec.EnforceCommenterAllowlist || commentOnly, true
+		}
 		return true, true
 	}
 	who, ok := r.spec.Authenticate(pc.req)
@@ -834,8 +966,7 @@ func (r *Room) authorizeEvent(pc *roomPeerConn, msgType, eventKind string) (allo
 	case "owner", "editor", "player":
 		return true, true
 	case "commenter":
-		k := strings.ToLower(strings.TrimSpace(eventKind))
-		return msgType == "event" && (k == "comment" || strings.HasPrefix(k, "comment_") || strings.HasPrefix(k, "comment.") || strings.HasPrefix(k, "comment:")), true
+		return commentOnly, true
 	}
 	return false, true
 }
@@ -854,23 +985,38 @@ func (r *Room) peerReadLoop(pc *roomPeerConn) {
 			Cursor   CursorState          `json:"cursor"`
 			Event    RoomEvent            `json:"event"`
 			Activity AgentTrajectoryEvent `json:"activity"`
+			Op       Op                   `json:"op"`
+			SinceSeq int64                `json:"since_seq"`
 		}
 		if json.Unmarshal(raw, &env) != nil {
 			continue
 		}
 		nowMs := time.Now().UnixMilli()
 
-		if env.Type == "event" || env.Type == "entity" || env.Type == "agent_act" {
-			allowed, keep := r.authorizeEvent(pc, env.Type, env.Event.Kind)
+		if env.Type == "event" || env.Type == "entity" || env.Type == "agent_act" || env.Type == "op" {
+			kind := env.Event.Kind
+			if env.Type == "op" {
+				kind = env.Op.Kind
+			}
+			allowed, keep := r.authorizeEvent(pc, env.Type, kind)
 			if !keep {
 				return
 			}
 			if !allowed {
-				if env.ReqID != "" {
+				const denied = "your role in this room does not allow this"
+				switch {
+				case env.Type == "op":
+					_ = pc.ws.SendReliable(map[string]any{
+						"type":   "op_ack",
+						"req_id": env.ReqID,
+						"op_id":  env.Op.OpID,
+						"error":  denied,
+					})
+				case env.ReqID != "":
 					_ = pc.ws.SendReliable(map[string]any{
 						"type":   "event_ack",
 						"req_id": env.ReqID,
-						"reply":  map[string]any{"error": "your role in this room does not allow this"},
+						"reply":  map[string]any{"error": denied},
 					})
 				}
 				continue
@@ -958,6 +1104,16 @@ func (r *Room) peerReadLoop(pc *roomPeerConn) {
 					"seq":    seq,
 					"reply":  reply,
 				})
+			}
+
+		case "op":
+			r.handlePeerOp(pc, env.ReqID, env.Op)
+
+		case "op_sync":
+			if r.spec.Durable != nil {
+				r.opMu.Lock()
+				r.sendOpReplayLocked(pc, env.SinceSeq)
+				r.opMu.Unlock()
 			}
 
 		case "agent_act":
@@ -1195,6 +1351,7 @@ func (r *Room) Close() {
 	for _, pc := range conns {
 		_ = pc.ws.Close()
 	}
+	r.closeDurable()
 }
 
 // ---------- Go RoomClient (For Native Game/Collab Modules Joining Remote LAN Hosts) ----------

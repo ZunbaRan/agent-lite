@@ -2,20 +2,20 @@ name: CI
 
 on:
   pull_request:
-    branches: [main, "feat/**"]
+    branches: [main]
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
   core-and-windows:
-    name: Core Tests (Linux) & Windows Cross-Compile
+    name: Core Tests (Linux), Studio Verify & Windows Cross-Compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -24,21 +24,11 @@ jobs:
         with:
           path: agent-lite
 
-      - name: Checkout sibling pi-go (SSH deploy key)
-        if: ${{ secrets.PI_GO_DEPLOY_KEY != '' }}
+      - name: Checkout sibling pi-go
         uses: actions/checkout@v4
         with:
           repository: ZunbaRan/pi-go
           path: pi-go
-          ssh-key: ${{ secrets.PI_GO_DEPLOY_KEY }}
-
-      - name: Checkout sibling pi-go (HTTPS fallback)
-        if: ${{ secrets.PI_GO_DEPLOY_KEY == '' }}
-        uses: actions/checkout@v4
-        with:
-          repository: ZunbaRan/pi-go
-          path: pi-go
-          token: ${{ secrets.PI_GO_READ_TOKEN || github.token }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -47,6 +37,10 @@ jobs:
           cache-dependency-path: |
             agent-lite/app/go.sum
             pi-go/go.sum
+
+      - name: Verify Artifact Studio zero-bloat and size budget
+        working-directory: agent-lite
+        run: ./scripts/build-artifact-studio.sh --verify
 
       - name: Core MCP budget & multi-bot runtime unit tests
         working-directory: agent-lite/app
@@ -65,7 +59,7 @@ jobs:
         run: go build ./...
 
   macos-shell:
-    name: macOS App Build & Shell Regression
+    name: macOS App Build, Vet & Shell Regression
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -74,21 +68,11 @@ jobs:
         with:
           path: agent-lite
 
-      - name: Checkout sibling pi-go (SSH deploy key)
-        if: ${{ secrets.PI_GO_DEPLOY_KEY != '' }}
+      - name: Checkout sibling pi-go
         uses: actions/checkout@v4
         with:
           repository: ZunbaRan/pi-go
           path: pi-go
-          ssh-key: ${{ secrets.PI_GO_DEPLOY_KEY }}
-
-      - name: Checkout sibling pi-go (HTTPS fallback)
-        if: ${{ secrets.PI_GO_DEPLOY_KEY == '' }}
-        uses: actions/checkout@v4
-        with:
-          repository: ZunbaRan/pi-go
-          path: pi-go
-          token: ${{ secrets.PI_GO_READ_TOKEN || github.token }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -103,6 +87,10 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: go build ./...
+
+      - name: Run mygo vet
+        working-directory: agent-lite/app
+        run: go tool mygo vet .
 
       - name: Run Multi-Bot & Shell hygiene regression tests
         working-directory: agent-lite/app

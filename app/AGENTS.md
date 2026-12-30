@@ -4,15 +4,22 @@ The plan is `../MVP_PLAN.md`; spike results are in `SPIKES.md`.
 
 ## Commands
 
+`app/go.mod` resolves the local `pi-go` dependency via `replace pi-go => ../../pi-go`, so check out `ZunbaRan/pi-go` as a sibling directory next to `agent-lite/` (i.e. `../pi-go` from the repo root) before running build, vet, or test commands.
+
 ```sh
 go tool mygo dev                      # run in dev mode
 AGENT_LITE_FAKE=1 go tool mygo dev    # run the UI with a fake agent (no key, no Pi)
+../scripts/build-artifact-studio.sh --verify  # verify 7 Studio editors < 900 KB & zero bloat (or ./scripts/build-artifact-studio.sh --verify from repo root)
 go tool mygo vet .                    # stored build values, goroutine captures
+CGO_ENABLED=0 go build ./...          # full native build
 CGO_ENABLED=0 go test ./...           # all tests
+CGO_ENABLED=0 go test -v -run TestCoreMCPSchemaBudget ./internal/mcpserver
+CGO_ENABLED=0 go test ./internal/mcpserver ./internal/agent/... ./internal/botcoord/... ./internal/botpool/... ./internal/botroom/... ./internal/botroster/... ./internal/memory/... ./internal/modules/...  # Linux CI core package tests
+CGO_ENABLED=0 go test -v -run "TestMachineIdentitySetupAnd3x3RoutingGuards|TestBoardMultiBotUIAndLiveControlBridgeParity" ./internal/shell  # macOS CI shell regression tests
 go test -race ./internal/...          # race checks
 go test ./internal/shell -count=5     # UI tests must be stable
 PI_BIN=<path to pinned pi> go test ./internal/agent/pi   # real Pi against a fake model on 127.0.0.1
-GOOS=windows go build ./...           # Windows must compile
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...   # Windows amd64 cross-compile must succeed
 go tool mygo build                    # build/darwin-arm64: Agent Lite.app and a DMG
 ```
 

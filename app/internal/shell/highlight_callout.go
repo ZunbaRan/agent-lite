@@ -963,24 +963,36 @@ func easeOutCubicF(t float32) float32 {
 // sliding gently along the target pill toward the highlighted phrase above.
 // On live windows it animates an ink draw-in via Path.Trim over 260ms at 120fps
 // and settles at 0 idle CPU; in headless tests it paints immediately at t=1.
-func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes []ui.Reader[ui.Size], revealAt time.Time) {
+func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes []ui.Reader[ui.Size], revealAt time.Time) func() {
 	if recIdx < 0 || recIdx >= len(pillSizes) {
-		return
+		return nil
 	}
 	live := s.panel != nil && !s.reduceMotion()
 	el := ui.Box().Key(key).Style(
 		style.Width(style.Fill), style.Height(36), style.NoShrink(true),
 	)
-	ui.Effect(func() {
+	wireEffect := func() {
+		hasReader := false
 		for _, szR := range pillSizes {
 			if szR != nil {
-				_ = szR.Get()
+				hasReader = true
+				break
 			}
 		}
-		if el.Valid() {
-			el.Repaint()
+		if !hasReader {
+			return
 		}
-	})
+		ui.Effect(func() {
+			for _, szR := range pillSizes {
+				if szR != nil {
+					_ = szR.Get()
+				}
+			}
+			if el.Valid() {
+				el.Repaint()
+			}
+		})
+	}
 	el.Draw(func(p *ui.Painter, bounds ui.Rect) {
 		if bounds.W <= 48 || bounds.H <= 14 {
 			return
@@ -1131,4 +1143,5 @@ func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes [
 			p.StrokePath(w2.Trim(0, headT), 2.2, col)
 		}
 	})
+	return wireEffect
 }

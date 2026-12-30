@@ -7,6 +7,9 @@ import (
 	"unicode/utf8"
 
 	"agentlite/internal/agent"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestWbAdaptivePacerInterBurstSmoothnessAndTailSettle(t *testing.T) {
@@ -138,5 +141,143 @@ func TestWbSmoothScrollerContinuousVelocityNoLineWrapJerk(t *testing.T) {
 	nextAfterWrap, _, _ := sc.Step(cur, 48, time.Second/120)
 	if nextAfterWrap <= cur || nextAfterWrap > 48 || strings.Contains("", "unreachable") {
 		t.Fatalf("expected monotonic continuation across line wrap: %v -> %v", cur, nextAfterWrap)
+	}
+}
+
+func TestWbAdaptivePacerBackwardsClockNeverPanicsOrRewinds(t *testing.T) {
+	// Exact 0x291 (657-byte) mixed CJK + Markdown burst matching the macOS waitDisplay crash report.
+	base := "工作台流式稳定性回归验证：当 macOS Metal waitDisplay 回放较早的 CVDisplayLink 帧时间戳时，步进器与分词边界绝不能回退或产生负切片索引。 "
+	var sb strings.Builder
+	for sb.Len() < 0x291 {
+		sb.WriteString(base)
+	}
+	burst := sb.String()[:0x291]
+	// Ensure valid UTF-8 boundary at 657 bytes.
+	for !utf8.ValidString(burst) {
+		burst = burst[:len(burst)-1]
+	}
+	if len(burst) < 0x291 {
+		burst += strings.Repeat("a", 0x291-len(burst))
+	}
+
+	if got := wbSnapWordEnd(burst, -422, len(burst)); got <= 0 || got > len(burst) {
+		t.Fatalf("wbSnapWordEnd must clamp negative offsets safely, got %d", got)
+	}
+
+	tWall := time.Unix(1735529437, 752_000_000)
+	p := newWbAdaptivePacer(burst, false, tWall)
+
+	// Initial valid step at tWall + 16ms.
+	t1 := tWall.Add(16 * time.Millisecond)
+	p.Step(t1)
+	prevShown := p.shown
+	if prevShown <= 0 {
+		t.Fatalf("expected positive initial shown bytes, got %d", prevShown)
+	}
+
+	// Simulate non-monotonic deferred display frame timestamps (-20.55ms, -45ms, 0ms).
+	for _, skew := range []time.Duration{
+		-20550 * time.Microsecond,
+		-45 * time.Millisecond,
+		0,
+		-8 * time.Millisecond,
+	} {
+		p.Step(t1.Add(skew))
+		if p.shown < prevShown {
+			t.Fatalf("pacer rewound shown on skew %v: %d -> %d", skew, prevShown, p.shown)
+		}
+		if p.lastStep.Before(t1) {
+			t.Fatalf("pacer lastStep rewound on skew %v: %v < %v", skew, p.lastStep, t1)
+		}
+		if !utf8.ValidString(p.pacedText.Peek()) {
+			t.Fatalf("invalid UTF-8 after skew %v: %q", skew, p.pacedText.Peek())
+		}
+		prevShown = p.shown
+	}
+
+	// Complete drain cleanly after TurnDone.
+	p.Ingest(burst, true, t1.Add(24*time.Millisecond))
+	now := t1.Add(24 * time.Millisecond)
+	for range 32 {
+		now = now.Add(16 * time.Millisecond)
+		if _, more := p.Step(now); !more {
+			break
+		}
+	}
+	if p.shown != len(burst) || !p.pacedDone.Peek() {
+		t.Fatalf("expected full 657-byte burst drained cleanly, shown=%d/%d done=%v", p.shown, len(burst), p.pacedDone.Peek())
+	}
+}
+
+func TestWbLivePacedAgentBodyUsesMonotonicTimerOutsideFrameAndZeroReactiveViolations(t *testing.T) {
+	e := seedConsoleChatEnv(t)
+	s := e.s
+	s.ShowConsole("test")
+	_ = s.StartWorkbenchSession("WB Crash Regression")
+
+	msg := &message{
+		id:   801,
+		role: roleAgent,
+		text: "第一段工作台回复：验证流式推进完全通过帧外单调时钟定时器驱动，不注册帧内信号写入。",
+		done: false,
+	}
+	s.chat.msgs = []*message{
+		{id: 800, role: roleAgent, text: "上一轮已完成回复。", done: true, turn: 1},
+		msg,
+	}
+
+	rebuildSig := ui.NewSignal(0)
+	var revealed ui.Reader[bool]
+	tt := ui.NewTester(func() {
+		ui.Themed(s.themeSig()).Children(func() {
+			ui.Column().Style(style.Width(560)).Children(func() {
+				ui.Dynamic(func() {
+					_ = rebuildSig.Get()
+					_, revealed = s.wbRenderAgentBodyWithFade(msg, true)
+				})
+				s.renderSuggestionChipRow("wb-reg", []consoleSugItem{
+					{label: "继续检查流式稳定性，并跑完整回归测试", prompt: "继续检查流式稳定性，并跑完整回归测试", recommended: true},
+					{label: "查看改动摘要", prompt: "查看改动摘要"},
+				})
+			})
+		})
+	}, 640, 480)
+
+	tt.Frame()
+	// Pure prose pacing MUST be driven by c.After timers (outside e.frame), NOT ui.OnFrame (tt.Animating()).
+	if tt.Animating() {
+		t.Fatalf("expected wbRenderLivePacedAgentBody prose pacing NOT to register ui.OnFrame inside e.frame")
+	}
+	if tt.Timers() == 0 {
+		t.Fatalf("expected c.After timer armed for Workbench pacer")
+	}
+
+	// Stream additional bursts and force a mid-stream parent Dynamic rebuild while p != nil
+	// (regression check for former wb_alma_stream.go:194 signal write inside component body).
+	msg.text += "\n\n第二段补充：即使父容器在流式期间发生重绘，组件体内部也绝不直接写入信号。"
+	s.notifyStreamTextDelta(msg)
+	tt.Advance(32 * time.Millisecond)
+
+	rebuildSig.Set(1)
+	tt.Advance(32 * time.Millisecond)
+
+	msg.done = true
+	s.syncStreamMsgState(msg)
+	for range 36 {
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	if revealed == nil || !revealed.Peek() {
+		t.Fatalf("expected Workbench live stream to reach settled revealed=true")
+	}
+	if tt.Animating() || tt.FrameRequested() || tt.Timers() != 0 {
+		t.Fatalf("expected 0 idle frames/timers after settle: animating=%v frameReq=%v timers=%d",
+			tt.Animating(), tt.FrameRequested(), tt.Timers())
+	}
+	if writes := tt.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("unexpected signal writes during component body/effect: %v", writes)
+	}
+	if statics := tt.StaticEffects(); len(statics) > 0 {
+		t.Fatalf("unexpected static effects with 0 signal dependencies: %v", statics)
 	}
 }

@@ -36,6 +36,7 @@ const (
 	wbPaceMinRate       = 260.0                  // minimum bytes/s so trickles never crawl
 	wbPaceStreamCatchUp = 32 * time.Millisecond  // handoff horizon to markdown.Stream once paced
 	wbPaceWordFade      = 280 * time.Millisecond // Alma 16-level cubic ease-out per-word GPU fade
+	wbPaceStepInterval  = 16 * time.Millisecond  // timer step interval outside e.frame (monotonic clock)
 
 	wbFloorSlackRatio = 0.40                   // max slack as fraction of viewport height
 	wbFloorReleaseDur = 240 * time.Millisecond // post-settle floor release duration
@@ -123,6 +124,9 @@ func (p *wbAdaptivePacer) Ingest(src string, done bool, now time.Time) {
 	}
 	if now.IsZero() {
 		now = time.Now()
+	}
+	if p.shown < 0 {
+		p.shown = 0
 	}
 	// If source was rewritten non-monotonically (e.g. post-chips dedupe), snap cleanly.
 	if p.shown > len(src) || !strings.HasPrefix(src, p.raw[:p.shown]) {
@@ -213,7 +217,9 @@ func (p *wbAdaptivePacer) Step(now time.Time) (advanced bool, more bool) {
 	if p.lastStep.IsZero() || dt <= 0 || dt > 100*time.Millisecond {
 		dt = 16 * time.Millisecond
 	}
-	p.lastStep = now
+	if p.lastStep.IsZero() || now.After(p.lastStep) {
+		p.lastStep = now
+	}
 
 	rate := p.rate
 	if rate <= 0 {
@@ -265,6 +271,9 @@ func wbRuneStandsAlone(r rune) bool {
 // wbSnapWordEnd moves byte offset i forward to the end of the word (including
 // trailing spaces/newline) or single CJK ideograph/kana it lands inside.
 func wbSnapWordEnd(src string, i, target int) int {
+	if i < 0 {
+		i = 0
+	}
 	if i >= target {
 		return target
 	}
@@ -361,16 +370,26 @@ func (s *Shell) wbRenderLivePacedAgentBody(m *message) (*msgStreamSigs, ui.Reade
 	}
 
 	c := ui.Current()
-	now := c.Now()
+	clockNow := time.Now
+	if s.panel == nil {
+		clockNow = c.Now
+	}
+	now := clockNow()
 	if now.IsZero() {
 		now = time.Now()
 	}
+	needDeferredSync := false
 	if p == nil {
 		p = st.ensureWbPacer(m, now)
-		p.clockFn = c.Now
+		p.clockFn = clockNow
 	} else {
-		p.clockFn = c.Now
-		p.Ingest(m.text, m.done, now)
+		p.clockFn = clockNow
+		// Never write signals inside a component body: notifyStreamTextDelta and
+		// syncStreamMsgState already ingest ahead of render; only defer-sync on
+		// a timer if a caller mutated m directly without the stream hooks.
+		if p.raw != m.text || p.rawDone != m.done {
+			needDeferredSync = true
+		}
 	}
 	sigs := st.ensureMsgSigs(m)
 
@@ -378,20 +397,59 @@ func (s *Shell) wbRenderLivePacedAgentBody(m *message) (*msgStreamSigs, ui.Reade
 	opts.Reveal = wbPacedStreamReveal()
 	wbCalmBlocksAppear(opts)
 
-	loop := ui.OnFrame(func(f ui.Frame) bool {
-		fn := f.Now
-		if fn.IsZero() {
-			fn = c.Now()
+	// Drive p.Step via c.After (engine timers execute outside e.frame with a
+	// strictly monotonic clock) instead of ui.OnFrame. On macOS, waitDisplay
+	// replays deferred CVDisplayLink frames using the older request timestamp;
+	// mutating markdown.Stream signals inside e.frame exposes negative dt to
+	// mygo's revealState.step and panics with negative slice index in snap.
+	var (
+		cancelStep func()
+		stepping   bool
+		disposed   bool
+	)
+	stopStep := func() {
+		disposed = true
+		if cancelStep != nil {
+			cancelStep()
+			cancelStep = nil
 		}
-		_, more := p.Step(fn)
-		return more
-	})
-	if p.shown >= len(p.raw) {
-		loop.Stop()
+		stepping = false
+	}
+	var armStep func(delay time.Duration)
+	armStep = func(delay time.Duration) {
+		if disposed || stepping {
+			return
+		}
+		stepping = true
+		cancelStep = c.After(delay, func() {
+			stepping = false
+			cancelStep = nil
+			if disposed {
+				return
+			}
+			fn := clockNow()
+			if fn.IsZero() {
+				fn = time.Now()
+			}
+			if needDeferredSync {
+				needDeferredSync = false
+				p.Ingest(m.text, m.done, fn)
+			}
+			_, more := p.Step(fn)
+			if more || p.shown < len(p.raw) || (p.rawDone && !p.pacedDone.Peek()) {
+				armStep(wbPaceStepInterval)
+			}
+		})
+	}
+	ui.OnCleanup(stopStep)
+	if needDeferredSync {
+		armStep(0)
+	} else if p.shown < len(p.raw) || (p.rawDone && !p.pacedDone.Peek()) {
+		armStep(wbPaceStepInterval)
 	}
 	ui.Watch(p.wakeSig.Get, func(_, _ int) {
-		if p.shown < len(p.raw) {
-			loop.Start()
+		if p.shown < len(p.raw) || (p.rawDone && !p.pacedDone.Peek()) {
+			armStep(wbPaceStepInterval)
 		}
 	})
 

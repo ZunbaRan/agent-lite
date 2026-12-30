@@ -396,8 +396,9 @@ func (s *Shell) renderSuggestionChipRow(prefix string, sugs []consoleSugItem) {
 	pillSizes := make([]ui.Reader[ui.Size], len(sugs))
 
 	ui.Column().Key(fmt.Sprintf("%s-col-%d", prefix, seq)).Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+		var wireArrow func()
 		if recIdx >= 0 {
-			s.renderSuggestionPointerArrow(fmt.Sprintf("%s-arrow-%d", prefix, seq), recIdx, pillSizes, revealAt)
+			wireArrow = s.renderSuggestionPointerArrow(fmt.Sprintf("%s-arrow-%d", prefix, seq), recIdx, pillSizes, revealAt)
 		}
 		row := ui.Row().Key(fmt.Sprintf("%s-sugs-%d", prefix, seq)).Style(style.Gap(8), style.Wrap(true))
 		row.Children(func() {
@@ -486,6 +487,9 @@ func (s *Shell) renderSuggestionChipRow(prefix string, sugs []consoleSugItem) {
 				})
 			}
 		})
+		if wireArrow != nil {
+			wireArrow()
+		}
 	})
 }
 

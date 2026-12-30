@@ -180,6 +180,7 @@ type chat struct {
 
 	keyInput       string
 	keyError       string
+	setupProvider  string
 	setupAgentName string
 	setupNameInit  bool
 	installing     bool
@@ -675,7 +676,11 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		}
 	}
 	if s.needsSetup() {
-		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
+		if !s.piOK {
+			s.notice(s.tr("请先完成初始化配置：需要连接模型服务商并安装运行环境。", "Finish setup first: connect a model provider and install the agent runtime."), true)
+		} else {
+			s.notice(s.tr("请先连接模型服务商后再发送消息。", "Connect a model provider first."), true)
+		}
 		return
 	}
 	// A user-initiated message is never an incoming A2A peer privacy turn.

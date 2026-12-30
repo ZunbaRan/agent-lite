@@ -1903,7 +1903,7 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 						_, ghost, _, _, _ := s.panelSugState()
 						switch {
 						case s.needsSetup():
-							return s.tr("请先配置 DeepSeek API 密钥", "Connect DeepSeek first")
+							return s.tr("请先连接模型服务商", "Connect a model provider first")
 						case s.chat.status == agent.Offline:
 							return s.tr("助理离线", "Agent offline")
 						case s.chat.attached != "":

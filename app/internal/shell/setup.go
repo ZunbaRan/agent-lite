@@ -23,8 +23,17 @@ func (s *Shell) setupCard(m *message) {
 		cardBox().Children(func() {
 			switch m.setup {
 			case "key":
-				cardTitle("Connect DeepSeek")
-				ui.Text("Agent Lite runs on the DeepSeek API. Paste your key to start.").Style(style.LineHeight(1.45))
+				activeProv := s.chat.setupProvider
+				if activeProv == "" {
+					activeProv = "deepseek"
+				}
+				if activeProv == "deepseek" {
+					cardTitle("Connect DeepSeek")
+					ui.Text(s.tr("粘贴 DeepSeek API 密钥即可开始，或切换使用 OpenAI Auth、Antigravity ACP、自定义 API。", "Agent Lite runs on the DeepSeek API. Paste your key to start, or switch to another provider below.")).Style(style.LineHeight(1.45))
+				} else {
+					cardTitle(s.tr("连接模型服务商", "Connect a Model Provider"))
+					ui.Text(s.tr("选择任意支持的模型服务商完成初始化，即可解锁对话与全部工具。", "Choose any supported model provider to activate Agent Lite.")).Style(style.LineHeight(1.45))
+				}
 				machineName := ResolveMachineAgentName()
 				if !s.chat.setupNameInit {
 					s.chat.setupNameInit = true
@@ -44,25 +53,106 @@ func (s *Shell) setupCard(m *message) {
 						Label(s.tr("为主 Agent 起个名字", "Chief Agent name")).
 						Style(fieldStyle(), style.Width(style.Fill))
 				})
-				keySig := s.strSig("chat:keyInput", &s.chat.keyInput)
+
+				type setupProviderTab struct {
+					id    string
+					key   string
+					label string
+				}
+				tabs := []setupProviderTab{
+					{id: "deepseek", key: "setup-prov-deepseek", label: "DeepSeek API"},
+					{id: "openai-auth", key: "setup-prov-openai", label: "OpenAI Auth"},
+					{id: "antigravity-acp", key: "setup-prov-antigravity", label: "Antigravity ACP"},
+					{id: "custom", key: "setup-prov-custom", label: s.tr("自定义 API", "Custom API")},
+				}
 				ui.Column().Style(style.Gap(5)).Children(func() {
-					ui.Text("API key").Style(style.FontSize(12), style.FontWeight(600))
-					ui.Row().Style(style.Gap(6)).Children(func() {
-						s.bindInput("chat:keyInput", &s.chat.keyInput, nil).
-							Password(true).Placeholder("sk-…").OnSubmit(s.saveKey).
-							Label("DeepSeek API key").
-							Style(fieldStyle(), style.Grow(1))
-						btnEl("Save", btnPrimary, false).Key("setup-key-save").
-							Disabled(func() bool { return strings.TrimSpace(keySig.Get()) == "" }).
-							OnClick(s.saveKey)
+					ui.Text(s.tr("模型服务商", "Model provider")).Style(style.FontSize(12), style.FontWeight(600))
+					ui.Row().Style(style.Padding(3), style.Gap(4), style.Radius(12), style.Background(theme.SurfaceContainer), style.Wrap(true)).Children(func() {
+						for _, tab := range tabs {
+							tab := tab
+							selected := activeProv == tab.id
+							bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
+							if selected {
+								bg, fg, fw = theme.SurfaceLowest, theme.Ink, style.Weight(600)
+							}
+							ui.Row().Key(tab.key).Style(
+								style.Height(28), style.Padding(0, 10), style.Radius(9),
+								style.Align(style.Center), style.Background(bg), style.Cursor(style.CursorPointer),
+							).Role(ui.RoleButton).Label(tab.label).Children(func() {
+								ui.Text(tab.label).Style(style.FontSize(12), style.FontWeight(fw), style.TextColor(fg))
+							}).OnClick(func() {
+								s.chat.setupProvider = tab.id
+								p := providerUI(s)
+								if tab.id == "custom" && p.page != "custom:new" && !strings.HasPrefix(p.page, "custom:") {
+									s.openCustomProviderDraft(nil)
+									return
+								}
+								if tab.id == "antigravity-acp" && !p.acpAdvancedSynced && s.settings != nil {
+									st := s.settings.get()
+									cmd := strings.TrimSpace(st.AntigravityACP.Command)
+									if cmd == "" {
+										cmd = "agy"
+									}
+									args := strings.TrimSpace(st.AntigravityACP.Args)
+									if args == "" {
+										args = "acp"
+									}
+									s.setStr("prov:acp:cmd", &p.acpCmdDraft, cmd)
+									s.setStr("prov:acp:args", &p.acpArgsDraft, args)
+									p.acpAdvancedSynced = true
+								}
+								s.invalidate()
+							})
+						}
 					})
 				})
-				if s.chat.keyError != "" {
-					k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 100 * time.Millisecond, Value: -5}, {At: 300 * time.Millisecond, Value: 5}, {At: 400 * time.Millisecond, Value: 0}})
-					ui.Text(s.chat.keyError).Key("err-" + s.chat.keyError).Style(
-						style.FontSize(12), style.FontWeight(600), style.TextColor(theme.TomatoD),
-						ui.LivePose(func() style.Transform { return style.Transform{X: k.Get()} }),
-					)
+
+				switch activeProv {
+				case "openai-auth":
+					st := Settings{}
+					if s.settings != nil {
+						st = s.settings.get()
+					}
+					s.renderOpenAIAuthBody(st, providerUI(s), false)
+				case "antigravity-acp":
+					st := Settings{}
+					if s.settings != nil {
+						st = s.settings.get()
+					}
+					s.renderAntigravityACPBody(st, providerUI(s), false)
+				case "custom":
+					st := Settings{}
+					if s.settings != nil {
+						st = s.settings.get()
+					}
+					p := providerUI(s)
+					if p.page != "custom:new" && !strings.HasPrefix(p.page, "custom:") {
+						s.openCustomProviderDraft(nil)
+					}
+					s.renderCustomProviderEditorBody(st, p, false)
+				default:
+					keySig := s.strSig("chat:keyInput", &s.chat.keyInput)
+					ui.Column().Style(style.Gap(5)).Children(func() {
+						ui.Text("API key").Style(style.FontSize(12), style.FontWeight(600))
+						ui.Row().Style(style.Gap(6)).Children(func() {
+							s.bindInput("chat:keyInput", &s.chat.keyInput, nil).
+								Password(true).Placeholder("sk-…").OnSubmit(s.saveKey).
+								Label("DeepSeek API key").
+								Style(fieldStyle(), style.Grow(1))
+							btnEl("Save", btnPrimary, false).Key("setup-key-save").
+								Disabled(func() bool { return strings.TrimSpace(keySig.Get()) == "" }).
+								OnClick(s.saveKey)
+						})
+					})
+					if s.chat.keyError != "" {
+						k := ui.Keyframes([]ui.Keyframe{{Value: 0}, {At: 100 * time.Millisecond, Value: -5}, {At: 300 * time.Millisecond, Value: 5}, {At: 400 * time.Millisecond, Value: 0}})
+						ui.Text(s.chat.keyError).Key("err-" + s.chat.keyError).Style(
+							style.FontSize(12), style.FontWeight(600), style.TextColor(theme.TomatoD),
+							ui.LivePose(func() style.Transform { return style.Transform{X: k.Get()} }),
+						)
+					}
+					fine(s.tr("明文保存于 ~/.agent_lite/setting.json（仅发送至 api.deepseek.com，升级不弹钥匙串）。", "Saved in ~/.agent_lite/setting.json. Sent only to api.deepseek.com."))
+					ui.Link("Get a key", "https://platform.deepseek.com/api_keys").Style(style.FontSize(12))
 				}
 				if s.piOK {
 					label := "Pi " + piVersion + " found"
@@ -71,8 +161,6 @@ func (s *Shell) setupCard(m *message) {
 					}
 					okLine(label)
 				}
-				fine(s.tr("明文保存于 ~/.agent_lite/setting.json（仅发送至 api.deepseek.com，升级不弹钥匙串）。", "Saved in ~/.agent_lite/setting.json. Sent only to api.deepseek.com."))
-				ui.Link("Get a key", "https://platform.deepseek.com/api_keys").Style(style.FontSize(12))
 			case "identity":
 				machineName := ResolveMachineAgentName()
 				if !s.chat.setupNameInit {
@@ -155,11 +243,7 @@ func (s *Shell) confirmSetupAgentName() {
 	}
 }
 
-func (s *Shell) saveKey() {
-	key := strings.TrimSpace(s.chat.keyInput)
-	if key == "" {
-		return
-	}
+func (s *Shell) applySetupAgentNameIfNeeded() {
 	chosen := strings.TrimSpace(s.chat.setupAgentName)
 	if sig, ok := s.strSigs["chat:setupAgentName"]; ok && sig != nil {
 		if v := strings.TrimSpace(sig.Peek()); v != "" {
@@ -171,7 +255,19 @@ func (s *Shell) saveKey() {
 	} else if s.settings != nil && strings.TrimSpace(s.settings.get().AgentName) == "" {
 		s.applyAgentNameSetting(ResolveMachineAgentName())
 	}
-	s.setStr("chat:keyInput", &s.chat.keyInput, "")
+}
+
+func (s *Shell) saveKey() {
+	key := strings.TrimSpace(s.chat.keyInput)
+	if key == "" {
+		if sig, ok := s.strSigs["chat:keyInput"]; ok && sig != nil {
+			key = strings.TrimSpace(sig.Peek())
+		}
+	}
+	if key == "" {
+		return
+	}
+	s.applySetupAgentNameIfNeeded()
 	if s.onKey == nil {
 		return
 	}
@@ -180,8 +276,9 @@ func (s *Shell) saveKey() {
 		s.invalidate()
 		return
 	}
+	s.setStr("chat:keyInput", &s.chat.keyInput, "")
 	s.chat.keyError = ""
-	s.SetupDone(true, false)
+	s.completeProviderSetup("deepseek", true)
 }
 
 // piVersion is shown in the setup card; main sets it from the pin.

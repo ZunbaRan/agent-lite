@@ -315,7 +315,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 					s.invalidate()
 					return
 				}
-				s.SetupDone(true, false)
+				s.completeProviderSetup("deepseek", true)
 			}
 			se.apiKeyMsg = s.tr("已保存至 ~/.agent_lite/setting.json。", "Saved to ~/.agent_lite/setting.json.")
 			se.apiKeyReplacing = false
@@ -324,7 +324,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			s.invalidate()
 		}
 		keyStatus := s.tr("未配置 · ~/.agent_lite/setting.json", "Missing · ~/.agent_lite/setting.json")
-		if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
+		if s.hasDeepSeekConfigured(st) {
 			masked := maskAPIKey(st.DeepSeekAPIKey)
 			if masked != "" {
 				keyStatus = s.tr("已配置（", "Configured (") + masked + s.tr("）· ~/.agent_lite/setting.json", ") · ~/.agent_lite/setting.json")
@@ -349,7 +349,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 					s.invalidate()
 				})
 			})
-			if se.apiKeyReplacing || (host == HostFloatingCard && !s.hasKey && strings.TrimSpace(st.DeepSeekAPIKey) == "") {
+			if se.apiKeyReplacing || (host == HostFloatingCard && !s.hasDeepSeekConfigured(st)) {
 				ui.Row().Key("cset-key-row").Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					s.bindInput("setting:apikey:draft", &se.apiKeyDraft, nil).
 						Password(true).Placeholder("sk-…").OnSubmit(saveKey).
@@ -2451,7 +2451,7 @@ func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, erro
 			if err := s.onKey(trimmed); err != nil {
 				return SettingItemSnapshot{}, err
 			}
-			s.SetupDone(true, false)
+			s.completeProviderSetup("deepseek", true)
 		}
 		s.recordSettingTouch("api-key")
 		s.invalidate()

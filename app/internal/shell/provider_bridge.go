@@ -1321,6 +1321,9 @@ func (s *Shell) handleOpenAIAuthFinished(state ProviderOAuthState, err error) {
 		}
 		s.recordSettingTouch("providers")
 		s.consoleToast(s.tr("OpenAI Auth 已连接", "OpenAI Auth connected"))
+		if state.State == "connected" {
+			s.completeProviderSetup("openai-auth", false)
+		}
 	})
 }
 
@@ -1357,6 +1360,9 @@ func (s *Shell) handleAntigravityAuthFinished(acc AntigravityACPAccount, err err
 			syncProviderModelsToGlobalCatalog(s.settings.get())
 		}
 		s.recordSettingTouch("providers")
+		if err == nil && acc.State == "connected" {
+			s.completeProviderSetup("antigravity-acp", false)
+		}
 	})
 }
 

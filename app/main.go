@@ -249,16 +249,18 @@ func start() error {
 	cfg := shell.LoadSettingsFile(settingPath, dir)
 
 	var key []byte
+	var envDeepSeekKey string
 	if !fake {
 		// Prefer ~/.agent_lite/setting.json over shell environment variables so a
 		// stale DEEPSEEK_API_KEY in the parent shell never overrides the user's key.
+		envDeepSeekKey = strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY"))
 		if cfgKey := strings.TrimSpace(cfg.DeepSeekAPIKey); cfgKey != "" {
 			key = []byte(cfgKey)
-		} else if envKey := strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")); envKey != "" {
-			key = []byte(envKey)
+		} else if envDeepSeekKey != "" {
+			key = []byte(envDeepSeekKey)
 		}
 	}
-	hasKey := len(key) > 0
+	hasKey := shell.HasReadyProvider(cfg, envDeepSeekKey)
 
 	var keyMu sync.RWMutex
 	activeKey := string(key)
@@ -332,7 +334,7 @@ func start() error {
 		hasKey, piOK = true, true
 		shell.SetPiVersion(pigo.Version)
 	} else {
-		model, thinking := cfg.Model, cfg.Thinking
+		model, thinking := shell.ResolveReadyModel(cfg, envDeepSeekKey, ""), cfg.Thinking
 		if model == "" {
 			model = "deepseek-v4-flash"
 		}
@@ -482,6 +484,44 @@ func start() error {
 		}
 	}
 
+	var backendStartMu sync.Mutex
+	var backendStarted bool
+	ensureManagedRunning := func(targetModel, targetThinking string) {
+		if managed == nil || !piOK {
+			return
+		}
+		go func() {
+			backendStartMu.Lock()
+			started := backendStarted
+			var err error
+			if !started {
+				err = managed.Start()
+				if err == nil {
+					backendStarted = true
+				}
+			} else {
+				err = managed.Restart()
+			}
+			backendStartMu.Unlock()
+			if err != nil {
+				log.Printf("agent start/restart: %v", err)
+				return
+			}
+			if r, ok := managed.(interface{ ReloadAuth() error }); ok {
+				_ = r.ReloadAuth()
+			}
+			if strings.TrimSpace(targetModel) != "" {
+				if strings.TrimSpace(targetThinking) == "" {
+					targetThinking = "low"
+				}
+				_ = managed.SetModel(targetModel, targetThinking)
+			}
+			if !started && sh != nil {
+				sh.RestoreMainSession()
+			}
+		}()
+	}
+
 	sh, err = shell.New(shell.Options{
 		Data: data, Registry: reg, Bus: events, Backend: backend, Suggester: sugIface, Distiller: distiller, Dir: dir, SettingsPath: settingPath, AgentDir: agentDir, PluginsDir: pluginsDir, SessionDir: sessionDir, Memory: memStore, SessionDB: sessDB, BGStore: bgStore, WikiLLM: wikiLLM, ModelBroker: hostBroker, BackendFactory: backendFactory, PB: pb,
 		UIChinese: strings.HasPrefix(mygo.App.Locale(), "zh"),
@@ -501,11 +541,14 @@ func start() error {
 			if managed != nil {
 				managed.SetEnv("DEEPSEEK_API_KEY", k)
 				hasKey = true
-				if piOK {
-					go managed.Restart()
-				}
+				ensureManagedRunning("", "")
 			}
 			sh.UpdateAllBackendsEnv("DEEPSEEK_API_KEY", k)
+			return nil
+		},
+		OnProviderReady: func(targetModel, targetThinking string) error {
+			hasKey = true
+			ensureManagedRunning(targetModel, targetThinking)
 			return nil
 		},
 		OnInstall: onInstall,
@@ -587,7 +630,13 @@ func start() error {
 		mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = ctrlSrv.Close() })
 	}
 	if managed != nil && hasKey && piOK {
-		if err := managed.Start(); err != nil {
+		backendStartMu.Lock()
+		err := managed.Start()
+		if err == nil {
+			backendStarted = true
+		}
+		backendStartMu.Unlock()
+		if err != nil {
 			log.Printf("agent start: %v", err)
 		} else {
 			sh.RestoreMainSession()

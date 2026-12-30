@@ -190,6 +190,7 @@ type chat struct {
 
 	keyInput       string
 	keyError       string
+	setupProvider  string
 	setupAgentName string
 	setupNameInit  bool
 	installing     bool
@@ -719,14 +720,18 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		s.refreshSetupAuthState()
 	}
 	if s.needsSetup() {
-		n := s.notice(s.tr(
-			"尚未配置模型服务商或登录账号，请先前往「设置 → 模型」登录 Antigravity / OpenAI 或填写 API Key。",
-			"Finish setup first: sign in to Antigravity / OpenAI or enter an API key in Settings → Models.",
-		), true)
-		if n != nil {
-			n.actionL = s.tr("前往模型设置", "Open Model Settings")
-			n.action = func() {
-				s.NavigateToConsoleSetting(setTabModels, "providers", s.console.view)
+		if !s.piOK {
+			s.notice(s.tr("请先完成初始化配置：需要连接模型服务商并安装运行环境。", "Finish setup first: connect a model provider and install the agent runtime."), true)
+		} else {
+			n := s.notice(s.tr(
+				"尚未配置模型服务商或登录账号，请先在引导卡连接服务商，或前往「设置 → 模型」登录账号 / 填写 API Key。",
+				"Finish setup first: connect a model provider above, or sign in / enter an API key in Settings → Models.",
+			), true)
+			if n != nil {
+				n.actionL = s.tr("前往模型设置", "Open Model Settings")
+				n.action = func() {
+					s.NavigateToConsoleSetting(setTabModels, "providers", s.console.view)
+				}
 			}
 		}
 		return

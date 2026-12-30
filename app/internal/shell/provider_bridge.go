@@ -2564,6 +2564,9 @@ func (s *Shell) handleOpenAIAuthFinished(state ProviderOAuthState, err error) {
 		s.refreshSetupAuthState()
 		s.recordSettingTouch("providers")
 		s.consoleToast(s.tr("OpenAI Auth 已连接", "OpenAI Auth connected"))
+		if state.State == "connected" {
+			s.completeProviderSetup("openai-auth", false)
+		}
 	})
 }
 
@@ -2578,6 +2581,9 @@ func (s *Shell) handleAntigravityAuthFinished(acc AntigravityACPAccount, err err
 			p.acpNotice = s.tr("已完成 Antigravity ACP Google 授权。", "Antigravity ACP Google Auth connected.")
 		}
 		s.mergeACPAccount(acc)
+		if err == nil && acc.State == "connected" {
+			s.completeProviderSetup("antigravity-acp", false)
+		}
 	})
 }
 

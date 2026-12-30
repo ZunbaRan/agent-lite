@@ -155,8 +155,9 @@ type Shell struct {
 	hasKey            bool
 	piOK              bool
 	piErr             string
-	onKey             func(key string) error // saves the key and restarts the agent
-	onInstall         func() error           // installs the pinned Pi
+	onKey             func(key string) error             // saves the key and restarts the agent
+	onProviderReady   func(model, thinking string) error // starts or restarts the managed backend after any provider is configured
+	onInstall         func() error                       // installs the pinned Pi
 	mainBackendWaking atomic.Bool
 
 	// turn metrics for the usage log
@@ -404,8 +405,9 @@ type Options struct {
 	HasKey       bool
 	PiOK         bool
 	PiErr        string
-	OnKey        func(key string) error
-	OnInstall    func() error
+	OnKey           func(key string) error
+	OnProviderReady func(model, thinking string) error
+	OnInstall       func() error
 }
 
 // New makes a shell without windows (tests use it as is).
@@ -456,7 +458,7 @@ func New(o Options) (*Shell, error) {
 		mcpStore: mcpSt, skStore: skSt, connStore: sysmgr.NewConnectorStore(agentDir, mcpSt, skSt),
 		plugins: plugin.NewRegistry(pluginsDir, o.Registry), pb: pb, mem: mem, sessDB: sessDB, autoWiki: autoWiki, bgStore: bgStore, wikiLLM: o.WikiLLM, modelBroker: o.ModelBroker, botSvc: o.BotService, backendFactory: o.BackendFactory,
 		usage: newUsageLog(o.Dir), uiChinese: uiZh, hasKey: o.HasKey, piOK: o.PiOK, piErr: o.PiErr,
-		onKey: o.OnKey, onInstall: o.OnInstall, work: map[string]*cardWork{},
+		onKey: o.OnKey, onProviderReady: o.OnProviderReady, onInstall: o.OnInstall, work: map[string]*cardWork{},
 		rev: ui.NewSignal(uint64(0)), themeS: ui.NewSignal(theme.Pieces()),
 		strSigs: map[string]*ui.Signal[string]{}}
 	if o.Data != nil {

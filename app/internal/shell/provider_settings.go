@@ -352,7 +352,7 @@ func (s *Shell) openCustomProviderDraft(existing *CustomProviderConfig) {
 
 func (s *Shell) providersSummarySubtitle(st Settings) string {
 	connected := 0
-	if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
+	if s.hasDeepSeekConfigured(st) {
 		connected++
 	}
 	if effectiveOpenAIState(st).State == "connected" {
@@ -490,7 +490,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 	// Row 1: DeepSeek API (built-in)
 	dsBadge, dsBg, dsFg := s.tr("未配置", "Needs key"), theme.SurfaceContainer, theme.Ink2
 	dsSub := "api.deepseek.com · OpenAI Chat Completions"
-	if s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != "" {
+	if s.hasDeepSeekConfigured(st) {
 		dsBadge, dsBg, dsFg = s.tr("已配置", "Configured"), theme.OkBg, theme.OkFg
 		if m := maskAPIKey(st.DeepSeekAPIKey); m != "" {
 			dsSub = m + " · api.deepseek.com"
@@ -692,7 +692,7 @@ func (s *Shell) renderProviderCompactRow(r provRowSpec, p *providerUIState) {
 // ==================== 1B. DEEPSEEK API SECONDARY PAGE ====================
 
 func (s *Shell) renderDeepSeekProviderView(st Settings, p *providerUIState) {
-	configured := s.hasKey || strings.TrimSpace(st.DeepSeekAPIKey) != ""
+	configured := s.hasDeepSeekConfigured(st)
 	badgeText, badgeBg, badgeFg := s.tr("未配置", "Needs key"), theme.SurfaceLowest, theme.Ink3
 	if configured {
 		badgeText, badgeBg, badgeFg = s.tr("已配置", "Configured"), theme.OkBg, theme.OkFg
@@ -730,7 +730,7 @@ func (s *Shell) renderDeepSeekProviderView(st Settings, p *providerUIState) {
 				s.invalidate()
 				return
 			}
-			s.SetupDone(true, false)
+			s.completeProviderSetup("deepseek", true)
 		}
 		p.dsNotice = s.tr("已保存至 ~/.agent_lite/setting.json", "Saved to ~/.agent_lite/setting.json")
 		s.setStr("prov:ds:key", &p.dsKeyDraft, "")
@@ -801,6 +801,10 @@ func (s *Shell) renderDeepSeekProviderView(st Settings, p *providerUIState) {
 // ==================== 2. CUSTOM API EDITOR (DS-BOT PARITY) ====================
 
 func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
+	s.renderCustomProviderEditorBody(st, p, true)
+}
+
+func (s *Shell) renderCustomProviderEditorBody(st Settings, p *providerUIState, showHeader bool) {
 	accent := s.consoleAccent()
 	creating := p.draftEditingID == ""
 	var existing *CustomProviderConfig
@@ -816,24 +820,26 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 
 	protoMeta := providerProtocolMeta(p.draftProtocol)
 
-	// Top breadcrumb bar
-	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		s.consoleGhostBtn("prov-custom-back", s.tr("← 返回服务商", "← Providers"), func() {
-			p.page = ""
-			p.draftError = ""
-			p.draftNotice = ""
-			p.probeResult = nil
-			s.invalidate()
+	if showHeader {
+		// Top breadcrumb bar
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			s.consoleGhostBtn("prov-custom-back", s.tr("← 返回服务商", "← Providers"), func() {
+				p.page = ""
+				p.draftError = ""
+				p.draftNotice = ""
+				p.probeResult = nil
+				s.invalidate()
+			})
+			ui.Spacer()
+			title := s.tr("新建自定义 API", "Add Custom API")
+			if !creating {
+				title = s.tr("编辑自定义 API · ", "Edit Custom API · ") + p.draftEditingID
+			}
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		})
-		ui.Spacer()
-		title := s.tr("新建自定义 API", "Add Custom API")
-		if !creating {
-			title = s.tr("编辑自定义 API · ", "Edit Custom API · ") + p.draftEditingID
-		}
-		ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-	})
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+	}
 
 	// Provider ID + Display Name row
 	idVal := strings.TrimSpace(s.strSig("prov:custom:id", &p.draftID).Peek())
@@ -1211,7 +1217,11 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 		}
 		ui.Spacer()
 		s.consoleQuietBtn("prov-save-discard", s.tr("放弃", "Discard"), func() {
-			p.page = ""
+			if showHeader {
+				p.page = ""
+			} else {
+				s.openCustomProviderDraft(nil)
+			}
 			p.draftError = ""
 			p.probeResult = nil
 			s.invalidate()
@@ -1244,6 +1254,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				})
 			}
 			s.syncCustomProvidersToBackend()
+			s.completeProviderSetup(cfg.ID, false)
 			s.recordSettingTouch("providers")
 			p.page = ""
 			p.draftError = ""
@@ -1292,6 +1303,10 @@ func openAIStateHint(s *Shell, state string) string {
 }
 
 func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
+	s.renderOpenAIAuthBody(st, p, true)
+}
+
+func (s *Shell) renderOpenAIAuthBody(st Settings, p *providerUIState, showHeader bool) {
 	accent := s.consoleAccent()
 	oa := effectiveOpenAIState(st)
 	// Recover cleanly from a stale "signing-in" state if no live challenge exists.
@@ -1302,17 +1317,19 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 	bridge := s.ensureProviderBridge()
 	manualBridge, hasManualBridge := bridge.(openAIManualCallbackBridge)
 
-	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		s.consoleGhostBtn("prov-oa-back", s.tr("← 返回服务商", "← Providers"), func() {
-			p.page = ""
-			p.openAIConfirmOut = false
-			s.invalidate()
+	if showHeader {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			s.consoleGhostBtn("prov-oa-back", s.tr("← 返回服务商", "← Providers"), func() {
+				p.page = ""
+				p.openAIConfirmOut = false
+				s.invalidate()
+			})
+			ui.Spacer()
+			ui.Text(s.tr("OpenAI Auth · ChatGPT Plan", "OpenAI Auth · ChatGPT Plan")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		})
-		ui.Spacer()
-		ui.Text(s.tr("OpenAI Auth · ChatGPT Plan", "OpenAI Auth · ChatGPT Plan")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-	})
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+	}
 
 	updateOA := func(next ProviderOAuthState) {
 		if s.settings != nil {
@@ -1349,6 +1366,9 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 					p.openAIChallenge = &chCopy
 				}
 				updateOA(next)
+				if next.State == "connected" {
+					s.completeProviderSetup("openai-auth", false)
+				}
 			}
 		})
 	}
@@ -1613,22 +1633,28 @@ func (s *Shell) renderOpenAIAuthView(st Settings, p *providerUIState) {
 // ==================== 4. ANTIGRAVITY ACP GOOGLE AUTH (DS-BOT PARITY) ====================
 
 func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
+	s.renderAntigravityACPBody(st, p, true)
+}
+
+func (s *Shell) renderAntigravityACPBody(st Settings, p *providerUIState, showHeader bool) {
 	accent := s.consoleAccent()
 	accs := effectiveACPAccounts(st, s)
 
-	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-		s.consoleGhostBtn("prov-acp-back", s.tr("← 返回服务商", "← Providers"), func() {
-			p.page = ""
-			p.acpAddingProfile = false
-			p.acpConfirmOutID = ""
-			p.acpConfirmDelID = ""
-			s.invalidate()
+	if showHeader {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			s.consoleGhostBtn("prov-acp-back", s.tr("← 返回服务商", "← Providers"), func() {
+				p.page = ""
+				p.acpAddingProfile = false
+				p.acpConfirmOutID = ""
+				p.acpConfirmDelID = ""
+				s.invalidate()
+			})
+			ui.Spacer()
+			ui.Text(s.tr("Antigravity ACP · Google Auth", "Antigravity ACP · Google Auth")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		})
-		ui.Spacer()
-		ui.Text(s.tr("Antigravity ACP · Google Auth", "Antigravity ACP · Google Auth")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-	})
 
-	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
+	}
 
 	saveAccounts := func(updated []AntigravityACPAccount) {
 		if s.settings != nil {
@@ -1865,6 +1891,9 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 									if next.ID == "" {
 										next.ID = acc.ID
 									}
+									if next.Label == "" {
+										next.Label = acc.Label
+									}
 									if next.State != "connected" && s.acpAccountState(acc.ID) == "connected" {
 										return // the sign-in already finished
 									}
@@ -1875,6 +1904,9 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 										p.acpChallenges[acc.ID] = &cCopy
 									}
 									s.mergeACPAccount(next)
+									if next.State == "connected" {
+										s.completeProviderSetup("antigravity-acp", false)
+									}
 								}
 							})
 						})

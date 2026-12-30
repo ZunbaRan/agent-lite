@@ -2792,12 +2792,14 @@ func (s *Shell) spawnReadexFollowUpCard(ws readex.Workspace, spec readexCardSpaw
 	}
 
 	parentID := strings.TrimSpace(ws.BaseSessionID)
+	fromEntryID := strings.TrimSpace(ws.BaseEntryID)
 	if parentID == "" || s.sessionByID(parentID) == nil {
 		parentID = s.activeSessID()
+		fromEntryID = ""
 	}
 	childRec, err := s.forkChildSession(childForkSpec{
 		ParentID:          parentID,
-		FromEntryID:       ws.BaseEntryID,
+		FromEntryID:       fromEntryID,
 		Title:             title,
 		Surface:           "readex",
 		ReadexWorkspaceID: ws.ID,

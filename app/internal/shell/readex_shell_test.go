@@ -2,6 +2,8 @@ package shell
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1115,5 +1117,124 @@ func TestReadexFloatingCardDragAndResizeZeroWorkspaceRebuilds(t *testing.T) {
 	}
 	if writes := ct.OwnedWrites(); len(writes) > 0 {
 		t.Fatalf("unexpected signal writes during component body/effect: %v", writes)
+	}
+}
+
+func TestReadexFollowUpCardForksColdWorkbenchParentAfterRestart(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+	defer e.s.closeReadex()
+
+	tmpDir := t.TempDir()
+	parentFile := filepath.Join(tmpDir, "wb-cold-parent.jsonl")
+	parentJSONL := strings.Join([]string{
+		`{"type":"session","version":3,"id":"01a2c4ff-3ea7-7842-93bb-ddcb25339bb6","timestamp":"2026-12-30T03:29:51Z","cwd":"/tmp"}`,
+		`{"type":"message","id":"u1000001","parentId":null,"timestamp":"2026-12-30T03:29:55Z","message":{"role":"user","content":"美股怎么入门"}}`,
+		`{"type":"message","id":"984190d4","parentId":"u1000001","timestamp":"2026-12-30T03:29:59Z","message":{"role":"assistant","content":[{"type":"text","text":"先弄清楚合规渠道"}]}}`,
+		`{"type":"message","id":"u2000002","parentId":"984190d4","timestamp":"2026-12-30T03:35:00Z","message":{"role":"user","content":"后续另一轮问题"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(parentFile, []byte(parentJSONL), 0o600); err != nil {
+		t.Fatalf("write parent jsonl: %v", err)
+	}
+
+	// Configure multi-session backendFactory whose fresh runtimes are unbound
+	// (mimicking a fresh pigo.Backend before SwitchSession is called).
+	e.s.backendFactory = func(sessID, sDir, sBGDir string) (agent.Backend, error) {
+		return newMockRichBackend(sessID, sDir), nil
+	}
+
+	const coldParentID = "wb-cold-restart"
+	e.s.sess.records = append(e.s.sess.records, SessionRecord{
+		ID:             coldParentID,
+		Kind:           "workbench",
+		RuntimeProfile: "workbench",
+		Title:          "工作台会话 1",
+		SessionFile:    parentFile,
+		WorkDir:        tmpDir,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+	})
+
+	svc := e.s.ReadexService()
+	ws, err := svc.CreateWorkspace(readex.Workspace{
+		Title:         "美股入门测算台",
+		DocTitle:      "美股入门测算台",
+		DocMarkdown:   "# 美股入门\n\n场外 QDII 指数基金与跨境理财通。",
+		BaseSessionID: coldParentID,
+		BaseEntryID:   "984190d4",
+		LayoutMode:    readex.LayoutSplit,
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	st := e.s.readexState()
+	st.activeWorkspaceID = ws.ID
+	st.boardDetailOpen = true
+	st.boardGalleryForced = false
+	st.bumpWorkspaceRev()
+	e.s.openModuleBoardPage(readexModuleID, readexPageID)
+	settle(ct)
+
+	// 1. Cold parent session (never opened since app restart): asking a follow-up
+	// question in Readex must fork parentFile at "984190d4" directly from disk
+	// without spawning an unbound parent runtime or showing a fork failure notice.
+	e.s.setStr("rx:composer:"+ws.ID, nil, "拥有香港身份证怎么开美股账户？")
+	settle(ct)
+	mustClick(t, ct, "发送 ↵")
+	settle(ct)
+
+	if ct.HasText("继承父会话上下文失败") || ct.HasText("not found") {
+		t.Fatalf("cold parent session fork must not show failure banner; texts: %s", strings.Join(ct.Texts(), " | "))
+	}
+	if e.s.hasDedicatedRuntime(coldParentID) {
+		t.Fatalf("cold parent session should fork directly from disk without spawning an idle unbound parent runtime")
+	}
+	card1 := onlyReadexCard(t, e, ws.ID)
+	childRec1 := e.s.sessionByID(card1.SessionID)
+	if childRec1 == nil || childRec1.SessionFile == "" {
+		t.Fatalf("expected forked child SessionFile on card1, got %+v", childRec1)
+	}
+	raw1, err := os.ReadFile(childRec1.SessionFile)
+	if err != nil {
+		t.Fatalf("read forked child1 jsonl: %v", err)
+	}
+	if !strings.Contains(string(raw1), `"id":"984190d4"`) || strings.Contains(string(raw1), `"id":"u2000002"`) {
+		t.Fatalf("expected child1 jsonl branched at 984190d4 (excluding later u2000002), got:\n%s", string(raw1))
+	}
+
+	// 2. Even if an unbound runtime was already spawned for coldParentID (before
+	// SwitchSession bound parentFile), forking still reads parentFile on disk!
+	_ = e.s.backendForSession(coldParentID)
+	childRec2, err := e.s.forkChildSession(childForkSpec{
+		ParentID:          coldParentID,
+		FromEntryID:       "984190d4",
+		Title:             "Unbound Runtime Fallback",
+		Surface:           "readex",
+		ReadexWorkspaceID: ws.ID,
+	})
+	if err != nil || childRec2 == nil {
+		t.Fatalf("forkChildSession with unbound runtime failed: %v", err)
+	}
+	if msgs := e.s.sess.cache[childRec2.ID].msgs; len(msgs) != 0 {
+		t.Fatalf("expected zero error notices on child2, got %+v", msgs[0])
+	}
+	raw2, err := os.ReadFile(childRec2.SessionFile)
+	if err != nil || !strings.Contains(string(raw2), `"id":"984190d4"`) {
+		t.Fatalf("expected child2 jsonl to inherit 984190d4 from disk, err=%v", err)
+	}
+
+	// 3. Stale/rotated BaseEntryID gracefully falls back to parent's current leaf ("u2000002").
+	childRec3, err := e.s.forkChildSession(childForkSpec{
+		ParentID:          coldParentID,
+		FromEntryID:       "rotated-away-entry",
+		Title:             "Rotated Entry Leaf Fallback",
+		Surface:           "readex",
+		ReadexWorkspaceID: ws.ID,
+	})
+	if err != nil || childRec3 == nil {
+		t.Fatalf("forkChildSession with rotated entry failed: %v", err)
+	}
+	raw3, err := os.ReadFile(childRec3.SessionFile)
+	if err != nil || !strings.Contains(string(raw3), `"id":"u2000002"`) {
+		t.Fatalf("expected stale entry fallback to inherit parent current leaf u2000002, err=%v", err)
 	}
 }

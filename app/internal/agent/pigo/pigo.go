@@ -1968,6 +1968,64 @@ func (b *Backend) ForkSessionAt(targetEntryID, name string) (string, error) {
 	return childPath, nil
 }
 
+// ForkSessionFileAt creates a new persistent JSONL session file in sessionDir
+// branching from targetEntryID (or the file's current leaf when targetEntryID == "")
+// by opening parentFile directly from disk. This allows forking cold background
+// or post-restart sessions whose dedicated runtime has not been spawned or bound
+// yet, without mutating parentFile.
+func ForkSessionFileAt(parentFile, sessionDir, cwd, targetEntryID, name string) (string, error) {
+	parentFile = strings.TrimSpace(parentFile)
+	if parentFile == "" {
+		return "", fmt.Errorf("cannot fork in-memory session without persistence")
+	}
+	if fi, err := os.Stat(parentFile); err != nil || fi.IsDir() {
+		return "", fmt.Errorf("parent session file %q not found", parentFile)
+	}
+	if strings.TrimSpace(sessionDir) == "" {
+		sessionDir = filepath.Dir(parentFile)
+	}
+	if strings.TrimSpace(cwd) == "" {
+		cwd, _ = os.Getwd()
+	}
+
+	clone, err := session.Open(parentFile, sessionDir, cwd)
+	if err != nil {
+		return "", fmt.Errorf("open parent session for fork: %w", err)
+	}
+
+	leafID := strings.TrimSpace(targetEntryID)
+	if leafID == "" {
+		if cur := clone.LeafID(); cur != nil {
+			leafID = *cur
+		}
+	} else {
+		if _, ok := clone.GetEntry(leafID); !ok {
+			return "", fmt.Errorf("session entry %q not found", leafID)
+		}
+	}
+
+	trimmedName := strings.TrimSpace(name)
+	if leafID == "" {
+		return writeStandaloneBranchedSession(cwd, sessionDir, parentFile, nil, trimmedName)
+	}
+	childPath, err := clone.CreateBranchedSession(leafID)
+	if err != nil {
+		return "", fmt.Errorf("create branched session: %w", err)
+	}
+	if _, err := os.Stat(childPath); os.IsNotExist(err) {
+		if err := writeSessionJSONLFile(childPath, clone.Header(), clone.Entries(), trimmedName); err != nil {
+			return "", err
+		}
+		return childPath, nil
+	}
+	if trimmedName != "" {
+		if _, err := clone.AppendSessionInfo(trimmedName); err != nil {
+			return "", fmt.Errorf("append fork session name: %w", err)
+		}
+	}
+	return childPath, nil
+}
+
 func writeStandaloneBranchedSession(cwd, sessionDir, parentFile string, branch []session.Entry, name string) (string, error) {
 	childMgr, err := session.Create(cwd, sessionDir, &session.NewSessionOptions{
 		ParentSession: parentFile,

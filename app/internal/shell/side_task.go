@@ -16,6 +16,8 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/agent/pigo"
+	"agentlite/internal/applog"
 	"agentlite/internal/bus"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
@@ -129,20 +131,78 @@ func (s *Shell) forkChildSession(spec childForkSpec) (*SessionRecord, error) {
 		childID = fmt.Sprintf("%s-%d-%d", prefix, now.UnixNano(), n)
 	}
 
+	var childSessDir string
+	if s.mem != nil {
+		childSessDir, _ = s.mem.SessionDir(childID)
+	}
+	parentFile := strings.TrimSpace(parent.SessionFile)
+	parentFileExists := false
+	if parentFile != "" {
+		if fi, statErr := os.Stat(parentFile); statErr == nil && !fi.IsDir() {
+			parentFileExists = true
+		}
+	}
+	parentWorkDir := strings.TrimSpace(parent.WorkDir)
+	if parentWorkDir == "" && s.mem != nil {
+		parentWorkDir = s.mem.Root()
+	}
+
 	fromEntryID := strings.TrimSpace(spec.FromEntryID)
 	// Non-destructively fork parent's JSONL at fromEntryID (or current leaf) so
 	// the child inherits byte-identical history (KV-Cache prefix sharing) without
-	// mutating the parent runtime.
+	// mutating the parent runtime. When parentID is a cold post-restart or idle
+	// session whose dedicated runtime has not bound parent.SessionFile yet, fork
+	// directly from parent.SessionFile on disk instead of hitting an empty runtime.
+	tryFork := func(entryID string) (string, error) {
+		hasLiveParent := parentID == mainSessionID || s.backendFactory == nil || isSyncedRec(parent) || s.hasDedicatedRuntime(parentID)
+		if hasLiveParent {
+			parentBackend := s.backendForSession(parentID)
+			parentBoundToFile := true
+			if parentFileExists {
+				if sc, ok := parentBackend.(agent.SessionController); ok && sc != nil {
+					cur := strings.TrimSpace(sc.CurrentSessionFile())
+					bound, wasBound := s.sessionBackendBound(parentID)
+					if (!wasBound || filepath.Clean(bound) != filepath.Clean(parentFile)) &&
+						(cur == "" || filepath.Clean(cur) != filepath.Clean(parentFile)) {
+						parentBoundToFile = false
+					}
+				}
+			}
+			if parentBoundToFile {
+				if tree, ok := parentBackend.(agent.SessionTreeController); ok && tree != nil {
+					return tree.ForkSessionAt(entryID, title)
+				}
+			}
+		}
+		if parentFileExists {
+			return pigo.ForkSessionFileAt(parentFile, childSessDir, parentWorkDir, entryID, title)
+		}
+		if !hasLiveParent {
+			parentBackend := s.backendForSession(parentID)
+			if tree, ok := parentBackend.(agent.SessionTreeController); ok && tree != nil {
+				return tree.ForkSessionAt(entryID, title)
+			}
+		}
+		return "", nil
+	}
+
 	var childPath string
 	var forkErr error
-	parentBackend := s.backendForSession(parentID)
-	if tree, ok := parentBackend.(agent.SessionTreeController); ok && tree != nil {
-		p, err := tree.ForkSessionAt(fromEntryID, title)
-		if err != nil {
-			forkErr = err
-		} else if strings.TrimSpace(p) != "" {
-			childPath = p
+	actualFromEntryID := fromEntryID
+	if p, err := tryFork(fromEntryID); err != nil {
+		forkErr = err
+		// If the recorded entry ID was rotated or compacted out of the parent
+		// session, fall back to the parent's current leaf so we still inherit its
+		// conversation context instead of dropping to an empty session.
+		if fromEntryID != "" && strings.Contains(err.Error(), "not found") {
+			if pLeaf, leafErr := tryFork(""); leafErr == nil && strings.TrimSpace(pLeaf) != "" {
+				childPath = strings.TrimSpace(pLeaf)
+				forkErr = nil
+				actualFromEntryID = ""
+			}
 		}
+	} else if strings.TrimSpace(p) != "" {
+		childPath = strings.TrimSpace(p)
 	}
 
 	parentProfile := strings.TrimSpace(parent.RuntimeProfile)
@@ -174,7 +234,7 @@ func (s *Shell) forkChildSession(spec childForkSpec) (*SessionRecord, error) {
 		SessionFile:       childPath,
 		ParentID:          parentID,
 		RelationKind:      "side_task",
-		ForkedFromEntryID: fromEntryID,
+		ForkedFromEntryID: actualFromEntryID,
 		ForkedFromTitle:   parent.Title,
 		WorkDir:           parent.WorkDir,
 		Model:             parent.Model,
@@ -191,26 +251,29 @@ func (s *Shell) forkChildSession(spec childForkSpec) (*SessionRecord, error) {
 		SideSurface:       spec.Surface,
 		ReadexWorkspaceID: spec.ReadexWorkspaceID,
 	}
-	if s.mem != nil {
-		_, _ = s.mem.SessionDir(childID)
-	}
 	s.sess.records = append(s.sess.records, child)
 	if s.sess.cache == nil {
 		s.sess.cache = map[string]*cachedChatState{}
 	}
 	s.sess.cache[childID] = &cachedChatState{}
 	if forkErr != nil {
-		msg := s.tr("继承父会话上下文失败，已以独立上下文启动：", "Failed to inherit parent context; started fresh: ") + forkErr.Error()
-		s.sess.cache[childID].msgs = append(s.sess.cache[childID].msgs, &message{
-			id:        s.nextMsgID(),
-			role:      roleNotice,
-			text:      msg,
-			isErr:     true,
-			done:      true,
-			createdAt: now,
-		})
-		if spec.Surface == "" {
-			s.consoleToast(msg)
+		if spec.Surface == "readex" {
+			// Readex cards inject the document section and lab snapshot directly
+			// into their prompt; avoid polluting the Q&A card with internal errors.
+			applog.Warn("readex", "card_fork_fallback_standalone", "parent", parentID, "entry", fromEntryID, "err", forkErr)
+		} else {
+			msg := s.tr("继承父会话上下文失败，已以独立上下文启动：", "Failed to inherit parent context; started fresh: ") + forkErr.Error()
+			s.sess.cache[childID].msgs = append(s.sess.cache[childID].msgs, &message{
+				id:        s.nextMsgID(),
+				role:      roleNotice,
+				text:      msg,
+				isErr:     true,
+				done:      true,
+				createdAt: now,
+			})
+			if spec.Surface == "" {
+				s.consoleToast(msg)
+			}
 		}
 	}
 

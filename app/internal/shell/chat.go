@@ -88,6 +88,7 @@ type confirmCard struct {
 
 type message struct {
 	queuedFollowUp bool // already displayed, still behind the in-flight reply
+	museParallel   bool // concurrent Muse receptionist exchange anchored below an in-flight turn
 	mediaWrites    int  // main-thread count of outstanding archive and binding jobs
 	afterMedia     func()
 	needsReceipt   bool
@@ -219,11 +220,20 @@ func (s *Shell) shouldStreamInvalidate() bool {
 	return false
 }
 
-// Keep steps, cards and post-tool replies before prompts submitted mid-turn.
+// Keep steps, cards and post-tool replies before prompts submitted mid-turn
+// or concurrent Muse receptionist exchanges anchored at the bottom.
 func activeTranscriptEnd(msgs []*message) int {
 	end := len(msgs)
 	for i := end - 1; i >= 0; i-- {
-		if m := msgs[i]; m != nil && m.role == roleUser {
+		m := msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.museParallel {
+			end = i
+			continue
+		}
+		if m.role == roleUser {
 			if !m.queuedFollowUp {
 				break
 			}
@@ -761,13 +771,21 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	appShotPrefix := formatAppShotContextPrefix(imgs)
 	filesWirePrefix := formatAttachedFilesWirePrefix(files)
 
-	// Queue (Enter) or Steer (⌘Enter) when a turn is already running!
-	// Always run the unified context pipeline so FollowUp/Steer never drops
-	// post-compaction re-injection, mount/worktree deltas, or [auto_recall] guards.
+	// When a turn is already running:
+	// - In Muse mode (Main Chat / Side Chat / Lite) on normal Enter, spawn an
+	//   instant KV-Cache-sharing parallel receptionist right below the new bubble
+	//   so the user never stalls in a serial FollowUp queue!
+	// - In Workbench mode (or explicit ⌘Enter Steer, or unpersisted mock backends),
+	//   route through FollowUp / Steer with exact QueuedTurnStart ordering.
 	if s.chat.running {
 		clearDraft()
 		s.chat.hasAnswer = false
 		ctxPrefix, apps := s.assembleTurnContext(activeSessID, cleanQueryText)
+		fullWire := ctxPrefix + wbPrefix + appShotPrefix + filesWirePrefix + wireText
+		if !steer && s.tryDispatchMuseParallelTurn(activeSessID, fullDisplayText, fullWire, req, apps) {
+			s.invalidate()
+			return
+		}
 		uMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true, queuedFollowUp: true, ctx: apps})
 		s.markStreamUserMsg(uMsg.id)
 		s.markWbUserSend()
@@ -780,7 +798,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 			steer = false
 			s.chat.queuedCount++
 		}
-		s.submitUserPrompt(uMsg, req, ctxPrefix+wbPrefix+appShotPrefix+filesWirePrefix+wireText, true, steer)
+		s.submitUserPrompt(uMsg, req, fullWire, true, steer)
 		s.invalidate()
 		return
 	}
@@ -1055,6 +1073,15 @@ func (s *Shell) applyEvent(e agent.Event) {
 	case agent.CompactionStart, agent.CompactionEnd:
 		s.handleSessionCompactionEvent(s.activeSessID(), e)
 		return
+	case agent.QueuedTurnStart:
+		settled, _ := settleQueuedTurnBoundary(c.msgs, &c.queuedCount)
+		c.activeAssistantID = 0
+		for _, m := range settled {
+			s.syncStreamMsgState(m)
+		}
+		s.notifyStreamBusyChange()
+		s.invalidate()
+		return
 	case agent.Retrying:
 		c.tool = s.tr("重试中：", "Retrying: ") + e.Text
 		s.litePushPhase(phaseTool, c.tool, "retry")
@@ -1090,6 +1117,12 @@ func (s *Shell) applyEvent(e agent.Event) {
 		activeModel, _ := s.EffectiveSessionModelThinking(s.sess.activeID)
 		for _, m := range c.msgs {
 			m.queuedFollowUp = false
+			if m.museParallel {
+				if m.done {
+					m.museParallel = false
+				}
+				continue
+			}
 			if m.role == roleAgent {
 				if !m.done {
 					if m.elapsed == 0 && turnElapsed > 0 {
@@ -1216,6 +1249,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		if s.sessionCompactionQueueLen(activeSessID) > 0 && !s.isSessionCompacting(activeSessID) {
 			s.flushCompactionQueueFor(activeSessID)
 		}
+		s.flushCompletedMuseExchanges(activeSessID)
 		s.finishA2ATurn()
 	}
 	s.invalidate()
@@ -1602,11 +1636,12 @@ func stepGroupSummary(steps []stepItem) (summary string, phase string, live bool
 
 func (s *Shell) lastAgentMsg() *message {
 	// The session cache restores messages independently of the active ID.
-	// Recover the open bubble on return, never a closed pre-tool reply.
+	// Recover the open bubble on return, never a closed pre-tool reply or a
+	// concurrent Muse reception bubble anchored below activeTranscriptEnd.
 	var open *message
-	for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+	for i := activeTranscriptEnd(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
-		if m == nil || m.role != roleAgent || m.done {
+		if m == nil || m.role != roleAgent || m.done || m.museParallel {
 			continue
 		}
 		if m.id == s.chat.activeAssistantID {

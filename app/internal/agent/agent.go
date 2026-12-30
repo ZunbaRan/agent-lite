@@ -21,6 +21,7 @@ const (
 	ThinkDelta      EventKind = "think_delta"      // Text holds new reasoning text
 	ToolStart       EventKind = "tool_start"       // Tool, ToolID, Args (JSON)
 	ToolEnd         EventKind = "tool_end"         // Tool, ToolID, Result, IsError
+	QueuedTurnStart EventKind = "queued_turn_start" // a queued FollowUp/Steer user message started its sub-turn
 	TurnDone        EventKind = "turn_done"        // the run settled; Aborted says how
 	Error           EventKind = "error"            // Text: a message for the user
 	Retrying        EventKind = "retrying"         // Text: why
@@ -365,4 +366,11 @@ type InterruptedTurnController interface {
 type PreCompactionController interface {
 	StartPreCompact(customInstructions string) bool
 	HasPreparedCompaction() bool
+}
+
+// ParallelExchangeRecorder is optionally implemented by Backends that can
+// record a completed parallel Muse reception Q&A exchange into the parent
+// session's transcript context once idle so subsequent turns retain memory.
+type ParallelExchangeRecorder interface {
+	RecordParallelExchange(userText, assistantText string) error
 }

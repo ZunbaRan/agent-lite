@@ -12,9 +12,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT_DIR/app"
 INSTALL=0
+FORCE_FG=0
 for arg in "$@"; do
   case "$arg" in
     --install) INSTALL=1 ;;
+    --foreground) FORCE_FG=1 ;;
   esac
 done
 
@@ -48,6 +50,7 @@ fi
 
 if [[ "$INSTALL" == "1" ]]; then
   echo "→ Updating /Applications/Agent Lite.app in-place via ditto..."
+  FRONT_APP="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
   pkill -x "Agent Lite" || true
   for _ in 1 2 3 4 5; do
     pgrep -x "Agent Lite" >/dev/null 2>&1 || break
@@ -69,5 +72,10 @@ if [[ "$INSTALL" == "1" ]]; then
   fi
   mkdir -p "$HOME/.local/bin"
   install -m 0755 "$APP_DIR/build/darwin-arm64/agent-lite" "$HOME/.local/bin/agent-lite"
-  open "/Applications/Agent Lite.app"
+  if [[ "$FORCE_FG" == "1" || "$FRONT_APP" == "Agent Lite" ]]; then
+    open "/Applications/Agent Lite.app"
+  else
+    echo "→ Relaunching Agent Lite silently in background (preserving active app: ${FRONT_APP:-other})..."
+    open -g -j --env AGENT_LITE_BG_LAUNCH=1 "/Applications/Agent Lite.app"
+  fi
 fi

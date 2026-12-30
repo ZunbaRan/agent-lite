@@ -2618,6 +2618,7 @@ func stripInternalDirectives(txt string) string {
 		txt = stripPaired(txt, "[proactive_hook", "[/proactive_hook]")
 		txt = stripPaired(txt, "[snapshot_seed", "[/snapshot_seed]")
 		txt = stripPaired(txt, "[view_state]", "[/view_state]")
+		txt = stripPaired(txt, "[muse_parallel_turn]", "[/muse_parallel_turn]")
 		txt = stripPaired(txt, "<bot_inbox_updates>", "</bot_inbox_updates>")
 		lines := strings.Split(txt, "\n")
 		i := 0
@@ -2648,6 +2649,47 @@ func stripInternalDirectives(txt string) string {
 		txt = strings.TrimSpace(txt[:idx])
 	}
 	return txt
+}
+
+// RecordParallelExchange persists a completed parallel Muse reception Q&A pair
+// onto the active session branch once idle so both future LLM turns and disk
+// session reloads retain full continuity.
+func (b *Backend) RecordParallelExchange(userText, assistantText string) error {
+	userText = strings.TrimSpace(userText)
+	assistantText = strings.TrimSpace(assistantText)
+	if userText == "" || assistantText == "" {
+		return nil
+	}
+	rt := b.inner.Runtime()
+	if rt == nil || rt.SessionManager() == nil {
+		return fmt.Errorf("agent runtime is not started")
+	}
+	if rt.IsStreaming() {
+		return fmt.Errorf("agent runtime is busy")
+	}
+	sm := rt.SessionManager()
+	mProv, mID, mThink := b.CurrentProviderModelThinking()
+	if _, err := sm.AppendMessage(ai.NewUserTextMessage(userText)); err != nil {
+		return err
+	}
+	asstMsg := ai.Message{
+		Role:            ai.RoleAssistant,
+		Content:         []ai.ContentBlock{ai.TextBlock(assistantText)},
+		ContentIsBlocks: true,
+		Provider:        mProv,
+		Model:           mID,
+		ThinkingLevel:   ai.ThinkingLevel(mThink),
+		StopReason:      ai.StopComplete,
+		Timestamp:       ai.NowMillis(),
+	}
+	if _, err := sm.AppendMessage(asstMsg); err != nil {
+		return err
+	}
+	if rt.Agent() != nil {
+		rt.Agent().ReplaceMessages(sm.BuildContext().Messages)
+	}
+	b.invalidateStats()
+	return nil
 }
 
 // Close shuts down the in-process runtime and stops event forwarding.
@@ -2688,4 +2730,5 @@ var (
 	_ agent.TokenEconProvider         = (*Backend)(nil)
 	_ agent.InterruptedTurnController = (*Backend)(nil)
 	_ agent.PreCompactionController   = (*Backend)(nil)
+	_ agent.ParallelExchangeRecorder  = (*Backend)(nil)
 )

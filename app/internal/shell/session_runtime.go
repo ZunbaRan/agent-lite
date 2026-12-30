@@ -435,15 +435,17 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		}
 		var last *message
 		createdNew := false
-		if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleAgent && !st.msgs[n-1].done {
-			last = st.msgs[n-1]
+		endIdx := activeTranscriptEnd(st.msgs)
+		if endIdx > 0 && st.msgs[endIdx-1].role == roleAgent && !st.msgs[endIdx-1].done && !st.msgs[endIdx-1].museParallel {
+			last = st.msgs[endIdx-1]
 		} else {
 			// A fresh post-tool reply has started: drop any earlier provisional
 			// pre-tool narration bubbles from the current turn so background
 			// turns never render duplicate bubbles.
 			st.msgs = pruneCachedProvisionalMsgs(st.msgs)
+			endIdx = activeTranscriptEnd(st.msgs)
 			last = &message{id: s.nextMsgID(), role: roleAgent, createdAt: time.Now()}
-			st.msgs = append(st.msgs, last)
+			st.msgs = slices.Insert(st.msgs, endIdx, last)
 			createdNew = true
 		}
 		last.appendTextDelta(e.Text)
@@ -488,12 +490,15 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		}
 		if toolBase != "show_chips" {
 			item := buildRichToolStep(e.Tool, e.ToolID, e.Args, phase, lbl, time.Now())
-			if n := len(st.msgs); n > 0 && st.msgs[n-1].role == roleStep {
-				st.msgs[n-1].steps = append(st.msgs[n-1].steps, item)
+			endIdx := activeTranscriptEnd(st.msgs)
+			if endIdx > 0 && st.msgs[endIdx-1].role == roleStep {
+				st.msgs[endIdx-1].steps = append(st.msgs[endIdx-1].steps, item)
 			} else {
-				st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleStep, done: true, createdAt: time.Now(), steps: []stepItem{item}})
+				st.msgs = slices.Insert(st.msgs, endIdx, &message{id: s.nextMsgID(), role: roleStep, done: true, createdAt: time.Now(), steps: []stepItem{item}})
 			}
 		}
+	case agent.QueuedTurnStart:
+		settleQueuedTurnBoundary(st.msgs, &st.queuedCount)
 	case agent.ToolEnd:
 		st.tool = ""
 		for i := len(st.msgs) - 1; i >= 0; i-- {
@@ -544,6 +549,13 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		var replyText string
 		var lastAgent *message
 		for _, m := range st.msgs {
+			m.queuedFollowUp = false
+			if m.museParallel {
+				if m.done {
+					m.museParallel = false
+				}
+				continue
+			}
 			if m.role == roleAgent {
 				if !m.done && m.model == "" {
 					m.model = effModel
@@ -958,6 +970,7 @@ func (s *Shell) allBGTasks() []agent.BGTask {
 			}
 		}
 	}
+	out = append(out, s.museParallelBGTasks()...)
 	return out
 }
 

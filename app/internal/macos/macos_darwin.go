@@ -719,3 +719,25 @@ func sanitizeBrowserURL(raw string) string {
 	}
 	return clean
 }
+
+// IsAppActive reports whether this process is currently the frontmost active
+// macOS application.
+func IsAppActive() bool {
+	load()
+	app := objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
+	if app == 0 {
+		return false
+	}
+	return objc.Send[bool](app, sel("isActive"))
+}
+
+// SendWindowBack places an NSWindow behind other applications' windows without
+// hiding it, so background CLI commands or silent updates never cover an active
+// browser or video player. Main thread only.
+func SendWindowBack(handle uintptr) {
+	if handle == 0 {
+		return
+	}
+	load()
+	objc.ID(handle).Send(sel("orderBack:"), uintptr(0))
+}

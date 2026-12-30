@@ -24,6 +24,7 @@ import (
 	"agentlite/internal/artifact"
 	"agentlite/internal/botroster"
 	"agentlite/internal/control"
+	"agentlite/internal/macos"
 	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
@@ -473,8 +474,19 @@ func (s *Shell) ShowConsole(source string) {
 			}
 		})
 	}
-	s.console.win.Show()
-	s.console.win.Focus()
+	bgLaunch := os.Getenv("AGENT_LITE_BG_LAUNCH") == "1" && (source == "startup" || source == "startup-env")
+	nonInteractive := bgLaunch || ((source == "cli" || source == "artifact" || source == "module_control") && !macos.IsAppActive())
+	if nonInteractive {
+		// Never steal focus or jump in front of the user's active browser/video
+		// when triggered by background CLI/IPC checks or silent background updates.
+		if !s.console.win.IsVisible() {
+			s.console.win.ShowInactive()
+			macos.SendWindowBack(s.console.win.NativeHandle())
+		}
+	} else {
+		s.console.win.Show()
+		s.console.win.Focus()
+	}
 	s.usage.log("console_open", map[string]any{"source": source})
 	s.invalidate()
 }

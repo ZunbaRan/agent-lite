@@ -147,6 +147,22 @@ CREATE TABLE IF NOT EXISTS audit (
   action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS project_web_shares (             -- one guest link per project (/collab/<id>)
+  project_id   TEXT PRIMARY KEY,
+  token_hash   BLOB NOT NULL,                 -- SHA-256 of the link's token; the token itself is not kept
+  role         TEXT NOT NULL CHECK (role IN ('editor','viewer')),
+  created_by   TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS blob_owners (                    -- who uploaded a blob, for servers limited to some projects
+  sha256       TEXT NOT NULL,
+  uid          TEXT NOT NULL,
+  at           INTEGER NOT NULL,
+  PRIMARY KEY (sha256, uid)
+);
+
 CREATE INDEX IF NOT EXISTS idx_members_uid   ON project_members(uid);
 CREATE INDEX IF NOT EXISTS idx_snap_project  ON snapshots(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prop_project  ON proposals(project_id, status);

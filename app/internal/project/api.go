@@ -30,7 +30,29 @@ type Actor struct {
 	DisplayName string
 
 	system bool // see AutomationActor
+
+	guest        Role   // see WebGuestActor
+	guestProject string // the one project a guest may open
 }
+
+// WebGuestActor is who the server acts as for the holder of a project's
+// web-share link: somebody with no account, let into that one project as a
+// viewer or an editor (never an owner) for as long as the link lives. Only
+// the server makes one, after it checked the link's token; a guest writes as
+// "@guest" with the name it gave.
+func WebGuestActor(projectID, name string, role Role) Actor {
+	if role != RoleEditor {
+		role = RoleViewer
+	}
+	name = clipText(oneLine(name), 40)
+	if name == "" {
+		name = "Guest"
+	}
+	return Actor{UID: "web-guest", Handle: "guest", DisplayName: name, guest: role, guestProject: projectID}
+}
+
+// Guest reports whether the actor is a web-share guest.
+func (a Actor) Guest() bool { return a.guest != "" }
 
 // AutomationActor is who the server writes as when it runs a project's own
 // automations. It is an editor of every project and stands for no user, so

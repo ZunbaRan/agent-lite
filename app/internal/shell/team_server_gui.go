@@ -415,6 +415,8 @@ func (s *Shell) renderTeamServerCards(host SurfaceHost) {
 	s.teamEnsureLoaded()
 	s.renderTeamPassportCard()
 	s.renderTeamClientCard(host)
+	s.renderTeamLANPeerConnectionsCard(host)
+	s.renderLANGatewayCard(host)
 }
 
 func (s *Shell) teamBusyLabel(kind, label string) string {

@@ -78,9 +78,10 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 	}
 	h.stopLink()
 	team.Connect(project.ServerConn{
-		URL:        cfg.URL,
-		ResolveURL: func() string { return h.activeBaseURL(h.loadServerClient()) },
-		Token:      cfg.Token, ServerID: cfg.ServerID, ServerName: cfg.ServerName,
+		URL:            cfg.URL,
+		ResolveURL:     func() string { return h.activeBaseURL(h.loadServerClient()) },
+		TLSFingerprint: cfg.TLSFingerprint,
+		Token:          cfg.Token, ServerID: cfg.ServerID, ServerName: cfg.ServerName,
 		UID: cfg.UID, Handle: cfg.Handle, DisplayName: cfg.DisplayName,
 	})
 	// Stopping the link cancels a sync it started, so Stop never waits on
@@ -88,8 +89,9 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 	base, stop := context.WithCancel(context.Background())
 	executor := h.Executor()
 	expectedServerID := cfg.ServerID
+	pinFP := cfg.TLSFingerprint
 	lnk := link.New(link.Options{
-		URL: cfg.URL, URLs: cfg.CandidateURLs(), Token: cfg.Token, DeviceID: cfg.DeviceID,
+		URL: cfg.URL, URLs: cfg.CandidateURLs(), TLSFingerprint: pinFP, Token: cfg.Token, DeviceID: cfg.DeviceID,
 		AppVersion: AppVersion, DeviceName: cfg.DeviceName, Platform: runtime.GOOS,
 		Roles:    []string{wire.RoleClient, wire.RoleExecutor},
 		ToolHash: exec.ToolHash(), L1Hash: CanonicalL1Hash(),
@@ -97,7 +99,7 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 			if expectedServerID == "" {
 				return true
 			}
-			pr, _ := ProbeServerEndpoint(vCtx, baseURL, expectedServerID, 1500*time.Millisecond)
+			pr, _ := ProbeServerEndpointPinned(vCtx, baseURL, expectedServerID, pinFP, 1500*time.Millisecond)
 			return pr.Reachable
 		},
 		OnActiveURL: func(active string) {
@@ -155,6 +157,8 @@ func (h *TeamDevice) Close() {
 		return
 	}
 	h.stopLink()
+	h.StopPeerLinks()
+	_, _ = h.StopLANGateway()
 	h.mu.Lock()
 	executor := h.executor
 	h.mu.Unlock()

@@ -6,6 +6,7 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"math/rand"
@@ -16,6 +17,7 @@ import (
 
 	"agentlite/internal/hybrid/wire"
 	"agentlite/internal/lanhub"
+	"agentlite/internal/passport"
 )
 
 // PingInterval is how often the device pings the server.
@@ -31,9 +33,11 @@ const (
 
 // Options configures a Link.
 type Options struct {
-	URL        string   // primary server base URL, "http://host:19880"
-	URLs       []string // optional additional/Tailscale base URLs for automatic failover
-	Token      string   // bearer token
+	URL            string      // primary server base URL, "http://host:19880" or "https://host:19880"
+	URLs           []string    // optional additional/Tailscale base URLs for automatic failover
+	TLSFingerprint string      // optional "sha256:<hex>" certificate pin for self-signed wss:// endpoints
+	TLSConfig      *tls.Config // optional explicit TLS config (overrides TLSFingerprint when set)
+	Token          string      // bearer token
 	DeviceID   string
 	AppVersion string
 
@@ -302,8 +306,12 @@ func (l *Link) sessionAt(ctx context.Context, baseURL string, multi bool) (welco
 			return false, errors.New("endpoint identity check failed: " + baseURL)
 		}
 	}
+	tlsCfg := l.opts.TLSConfig
+	if tlsCfg == nil && strings.TrimSpace(l.opts.TLSFingerprint) != "" {
+		tlsCfg = passport.PinnedTLSConfig(l.opts.TLSFingerprint)
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, err := lanhub.DialWS(dialCtx, WSURL(baseURL), map[string]string{"Authorization": "Bearer " + l.opts.Token})
+	conn, err := lanhub.DialWSWithHeadersTLS(dialCtx, WSURL(baseURL), map[string]string{"Authorization": "Bearer " + l.opts.Token}, tlsCfg)
 	cancel()
 	if err != nil {
 		return false, err

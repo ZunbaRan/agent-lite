@@ -208,7 +208,13 @@ func (s *Server) onProjectChange(ev project.ChangeEvent) {
 	if ev.Kind == wire.KindMembers && s.rooms != nil {
 		s.rooms.closeProject(ev.ProjectID)
 	}
+	s.guests.ring(ev.ProjectID) // the web portal's long polls
 	if s.hub == nil || len(ev.Notify) == 0 {
+		return
+	}
+	if !s.projectAllowed(ev.ProjectID) {
+		// A server limited to some projects says nothing about the others:
+		// not that they exist, not that they change.
 		return
 	}
 	f := wire.New(wire.TypeChanged, wire.Changed{Kind: ev.Kind, ID: ev.ProjectID, Seq: ev.Seq})
@@ -233,6 +239,10 @@ func (s *Server) presence(id identity, online bool) {
 		return
 	}
 	peers := s.shared.CoMembers(id.UID)
+	if allowed := s.AllowedProjects(); allowed != nil {
+		// Only the people the caller shares a served project with.
+		peers = s.shared.CoMembersIn(id.UID, allowed)
+	}
 	if len(peers) == 0 {
 		return
 	}

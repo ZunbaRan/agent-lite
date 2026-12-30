@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Agent Lite · 协作空间</title>
+<link rel="stylesheet" href="/collab/assets/collab.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <div class="titles">
+      <h1 id="title">协作空间</h1>
+      <p id="subtitle" class="muted">Agent Lite</p>
+    </div>
+  </div>
+  <div class="who">
+    <span id="role" class="pill" hidden></span>
+    <button id="rename" class="btn ghost" type="button" hidden></button>
+    <span id="live" class="dot" title="连接状态 / connection"></span>
+  </div>
+</header>
+
+<p id="notice" class="notice" role="status" hidden></p>
+
+<!-- The link does not open the project (any more). -->
+<section id="gate" class="card narrow" hidden>
+  <h2 id="gate-title">这个链接已失效</h2>
+  <p id="gate-text" class="muted">请向项目所有者要一个新的链接。 This link is not valid any more; ask the project's owner for a new one.</p>
+</section>
+
+<nav id="tabs" class="tabs" hidden aria-label="Sections">
+  <button class="tab on" type="button" data-pane="pane-room">协作室 Room</button>
+  <button class="tab" type="button" data-pane="pane-docs">概览与文件 Files</button>
+  <button class="tab" type="button" data-pane="pane-board">任务板 Board</button>
+</nav>
+
+<main id="app" class="grid" hidden>
+  <!-- Overview and shared files -->
+  <section id="pane-docs" class="pane">
+    <div class="card">
+      <h2>概览 <span class="en">Overview</span></h2>
+      <p id="description" class="muted" hidden></p>
+      <div id="overview" class="doc"></div>
+    </div>
+    <div class="card">
+      <h2>共享文件 <span class="en">Shared files</span> <span id="file-count" class="count"></span></h2>
+      <ul id="files" class="files"></ul>
+      <div id="viewer" class="viewer" hidden>
+        <div class="viewer-head">
+          <strong id="viewer-path"></strong>
+          <span class="spacer"></span>
+          <a id="viewer-download" class="btn ghost" href="#" rel="noopener">下载 Download</a>
+          <button id="viewer-close" class="btn ghost" type="button">关闭 Close</button>
+        </div>
+        <div id="viewer-body" class="doc"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- The co-creation room -->
+  <section id="pane-room" class="pane on">
+    <div class="card room">
+      <h2>协作室 <span class="en">Live co-creation room</span></h2>
+      <div id="runs" class="runs" hidden></div>
+      <div id="messages" class="messages" aria-live="polite"></div>
+      <form id="composer" class="composer" autocomplete="off">
+        <div id="mentions" class="chips"></div>
+        <textarea id="draft" rows="2" maxlength="8000" placeholder="写点什么… 用 @agent 请智能体干活，用 @成员 提醒同事"></textarea>
+        <div class="composer-foot">
+          <span id="composer-hint" class="muted small">Enter 发送 · Shift+Enter 换行</span>
+          <button id="send" class="btn primary" type="submit">发送 Send</button>
+        </div>
+      </form>
+      <p id="readonly" class="muted small" hidden>只读链接：可以看，不能写。 Read-only link.</p>
+    </div>
+  </section>
+
+  <!-- Todos, the claim board, the people -->
+  <section id="pane-board" class="pane">
+    <div class="card">
+      <h2>待办 <span class="en">Todos</span> <span id="todo-count" class="count"></span></h2>
+      <ul id="todos" class="todos"></ul>
+      <form id="todo-form" class="inline" autocomplete="off" hidden>
+        <input id="todo-title" type="text" maxlength="200" placeholder="新待办… New todo">
+        <button class="btn" type="submit">添加 Add</button>
+      </form>
+    </div>
+    <div class="card">
+      <h2>进行中的工作 <span class="en">Work items</span> <span id="work-count" class="count"></span></h2>
+      <ul id="work" class="work"></ul>
+    </div>
+    <div class="card">
+      <h2>成员 <span class="en">Members</span></h2>
+      <ul id="members" class="members"></ul>
+    </div>
+  </section>
+</main>
+
+<dialog id="name-dialog" class="dialog">
+  <form id="name-form" method="dialog" autocomplete="off">
+    <h2>怎么称呼你？ <span class="en">Your name</span></h2>
+    <p class="muted small">会显示在你发的消息旁边。 Shown next to what you write.</p>
+    <input id="name-input" type="text" maxlength="24" placeholder="例如：小周 / Alex">
+    <div class="dialog-foot">
+      <button class="btn primary" type="submit">好 OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/collab/assets/collab.js"></script>
+</body>
+</html>

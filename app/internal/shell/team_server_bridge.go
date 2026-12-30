@@ -94,10 +94,12 @@ func (s *Shell) InitTeamClient() {
 		cfg.Host.Enabled = false
 		_ = control.SaveServerClient(dir, cfg)
 	}
+	s.syncTeamPeerLinksAndProjects()
 }
 
 // Close closes the TeamDevice link when the app quits.
 func (s *Shell) Close() {
+	s.stopEmbeddedLANProjectHost()
 	t := &s.team
 	t.mu.Lock()
 	dev := t.dev

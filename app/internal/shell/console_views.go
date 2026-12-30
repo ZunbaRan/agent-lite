@@ -4006,6 +4006,8 @@ func (s *Shell) consoleSettingsTeamTab() {
 			s.consoleQuietBtn("a2a-probe-btn", s.tr("手动连接", "Probe"), probePeer)
 		})
 
+		s.renderA2AKnockApprovalRows()
+
 		if len(peers) == 0 {
 			ui.Text(s.tr("尚未发现其他局域网成员节点，点击「扫描发现同伴」或输入对方 ip:port 连接。", "No LAN peers discovered yet.")).Style(style.FontSize(12), style.TextColor(theme.Ink3))
 		} else {
@@ -4024,6 +4026,9 @@ func (s *Shell) consoleSettingsTeamTab() {
 					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(peer.AgentName).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(fmt.Sprintf("%s · %dms", peer.Addr, peer.LatencyMs)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
+					})
+					s.consoleQuietBtn("peer-knock-"+peer.Addr, s.tr("敲门配对", "Knock"), func() {
+						s.knockLANPeerAsync(peer.Addr)
 					})
 					s.consoleQuietBtn("peer-rm-"+peer.Addr, s.tr("移除", "Remove"), func() {
 						node.RemovePeer(peer.Addr)

@@ -106,6 +106,7 @@ type Server struct {
 	bootstrapCode    string
 	bootstrapExpires time.Time
 	allowed          map[string]bool // nil = every project
+	guests           guestGate       // the web portal's limits and its long polls (collab_web.go)
 	localPersonID    string          // SetLocalIdentity
 	localDevicePub   string
 
@@ -642,6 +643,8 @@ func (s *Server) Handler() http.Handler {
 			s.handleEnvs(w, r)
 		case strings.HasPrefix(path, "/v2/blobs/"):
 			s.handleBlobs(w, r)
+		case path == "/collab" || strings.HasPrefix(path, "/collab/"):
+			s.handleCollabWeb(w, r)
 		case strings.HasPrefix(path, "/v2/"):
 			data, err := s.dispatchV2(r, strings.TrimSuffix(path, "/"))
 			if err != nil {

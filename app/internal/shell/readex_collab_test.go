@@ -178,3 +178,122 @@ func TestShellBuilderProjectBridgeLiveTodosAndWorkItems(t *testing.T) {
 		t.Fatalf("expected 403 Forbidden for viewer write on Project Bridge, got %d", code)
 	}
 }
+
+func TestShellWave2LANProjectShareInviteGatewayAndRoom(t *testing.T) {
+	// Host Shell (@xiaolin) shares a local project on LAN + opens Magpie LAN Model Gateway
+	hostEnv, _, _, _ := openReadexUXWorkspace(t)
+	hostEnv.s.SetTeamDataDir(t.TempDir())
+	hostEnv.s.team.inline = true
+	defer hostEnv.s.Close()
+	_, _ = hostEnv.s.SaveLocalPassportProfile("小林", "xiaolin", "#3FA796")
+
+	vaultProj, err := hostEnv.s.projectStore().Create(t.Context(), project.CreateInput{
+		Title: "保密保险箱项目",
+		Scope: project.ScopeIsolated,
+	})
+	if err != nil {
+		t.Fatalf("Create vault project: %v", err)
+	}
+	if _, verr := hostEnv.s.ShareProjectOnLAN(t.Context(), vaultProj.ID, "editor"); verr == nil {
+		t.Fatal("expected isolated vault project to be refused by ShareProjectOnLAN")
+	}
+
+	locProj, err := hostEnv.s.projectStore().Create(t.Context(), project.CreateInput{
+		Title: "多端局域网共创大盘",
+		Scope: project.ScopePersonal,
+	})
+	if err != nil {
+		t.Fatalf("Create local project: %v", err)
+	}
+
+	shareSt, err := hostEnv.s.ShareProjectOnLAN(t.Context(), locProj.ID, "editor")
+	if err != nil {
+		t.Fatalf("ShareProjectOnLAN: %v", err)
+	}
+	if !shareSt.Active || !project.TeamProjectID(shareSt.ProjectID) || !strings.HasPrefix(shareSt.InviteLink, "agentlite://join?") || shareSt.WebCollabURL == "" || shareSt.TLSFingerprint == "" {
+		t.Fatalf("unexpected ShareProjectOnLAN result: %+v", shareSt)
+	}
+
+	// Verify zero-install Web Guest Portal HTML loads cleanly over plain HTTP
+	webResp, err := http.Get(shareSt.WebCollabURL)
+	if err != nil {
+		t.Fatalf("GET zero-install WebCollabURL: %v", err)
+	}
+	webHTML, _ := io.ReadAll(webResp.Body)
+	_ = webResp.Body.Close()
+	if webResp.StatusCode != http.StatusOK || !strings.Contains(string(webHTML), "协作空间") {
+		t.Fatalf("expected zero-install collab portal HTML, got status=%d", webResp.StatusCode)
+	}
+
+	// Second Shell (@bob) joins via Pinned-TLS `agentlite://join?...` deep link as a Peer!
+	mateEnv, _, _, _ := openReadexUXWorkspace(t)
+	mateEnv.s.SetTeamDataDir(t.TempDir())
+	mateEnv.s.team.inline = true
+	defer mateEnv.s.Close()
+	_, _ = mateEnv.s.SaveLocalPassportProfile("大周", "dazhou", "#E07A5F")
+
+	mateDev, _ := mateEnv.s.teamCore()
+	_, parsed, err := mateDev.JoinInviteURL(t.Context(), shareSt.InviteLink, "", "")
+	if err != nil {
+		t.Fatalf("mate JoinInviteURL: %v", err)
+	}
+	mateEnv.s.syncTeamPeerLinksAndProjects()
+	joinedInf, err := mateEnv.s.joinProjectOnSpecificOrAnyHost(t.Context(), parsed.ServerID, parsed.ProjectID)
+	if err != nil || joinedInf.ID != shareSt.ProjectID {
+		t.Fatalf("mate JoinOnHost: inf=%+v err=%v", joinedInf, err)
+	}
+
+	// Teammate @dazhou posts an @agent task in the Project Co-Creation Room!
+	postRes, err := mateEnv.s.PostProjectRoomMessage(
+		t.Context(),
+		shareSt.ProjectID,
+		"@agent 请整理 @thing:OVERVIEW.md 的局域网并发方案",
+		[]string{"OVERVIEW.md"},
+	)
+	if err != nil || postRes.TaskRun == nil || postRes.TaskRun.Status != project.TaskRunQueued {
+		t.Fatalf("mate PostProjectRoomMessage: res=%+v err=%v", postRes, err)
+	}
+
+	// Host @xiaolin sees @dazhou's room message & parallel TaskRun card immediately!
+	msgs, runs, err := hostEnv.s.ListProjectRoomState(t.Context(), shareSt.ProjectID)
+	if err != nil || len(msgs) != 1 || len(runs) != 1 || runs[0].ID != postRes.TaskRun.ID {
+		t.Fatalf("host ListProjectRoomState mismatch: msgs=%+v runs=%+v err=%v", msgs, runs, err)
+	}
+
+	// Host transitions TaskRun -> landed, releasing the WorkItem lease!
+	landed, err := hostEnv.s.TransitionProjectTaskRun(t.Context(), shareSt.ProjectID, postRes.TaskRun.ID, project.TaskRunLanded, "已完成并发架构整理并合入")
+	if err != nil || landed.Status != project.TaskRunLanded {
+		t.Fatalf("TransitionProjectTaskRun: landed=%+v err=%v", landed, err)
+	}
+
+	// Host enables Magpie-style LAN Model API Gateway & mints a `sk-al-lan-...` key for @dazhou
+	hostEnv.s.settings.update(func(x *Settings) {
+		x.CustomProviders = append(x.CustomProviders, CustomProviderConfig{
+			ID:          "host-ds",
+			DisplayName: "Host DeepSeek",
+			Protocol:    "openai-completions",
+			BaseURL:     "http://127.0.0.1:59999/v1",
+			APIKey:      "sk-real-host-api-key",
+			Models:      []CustomProviderModel{{ID: "deepseek-chat"}, {ID: "deepseek-reasoner"}},
+			Enabled:     true,
+		})
+	})
+	gwSt, err := hostEnv.s.StartShellLANGateway("127.0.0.1:0")
+	if err != nil || !gwSt.Running {
+		t.Fatalf("StartShellLANGateway: st=%+v err=%v", gwSt, err)
+	}
+	hostDev, _ := hostEnv.s.teamCore()
+	_, gwSecret, err := hostDev.CreateLANGatewayKey("大周的笔记本", []string{"deepseek-chat"}, 100000)
+	if err != nil {
+		t.Fatalf("CreateLANGatewayKey: %v", err)
+	}
+
+	// @dazhou mounts @xiaolin's LAN Model Gateway in 1 click -> auto-discovers ONLY allowed models (`deepseek-chat`)!
+	mountedCfg, err := mateEnv.s.AddRemoteLANGatewayProvider(t.Context(), "小林的模型网关", gwSt.LocalBaseURL, gwSecret)
+	if err != nil {
+		t.Fatalf("AddRemoteLANGatewayProvider: %v", err)
+	}
+	if len(mountedCfg.Models) != 1 || mountedCfg.Models[0].ID != "deepseek-chat" {
+		t.Fatalf("expected auto-discovered filtered model [deepseek-chat], got %+v", mountedCfg.Models)
+	}
+}

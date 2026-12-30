@@ -268,7 +268,7 @@ func (r *Remote) collab(id string) (string, *Client, bool, error) {
 	if !ok {
 		return slug, nil, false, nil
 	}
-	c, err := r.t.client()
+	c, err := r.t.clientOf(slug)
 	return slug, c, true, err
 }
 
@@ -283,7 +283,7 @@ func (r *Remote) Snapshots(ctx context.Context, id string) ([]SnapshotMeta, erro
 	}
 	var res SnapshotsResponse
 	if err := c.call(ctx, http.MethodGet, projectPath(slug, "snapshots"), nil, &res); err != nil {
-		return nil, r.t.noteErr(err)
+		return nil, r.t.noteFor(slug, err)
 	}
 	return res.Snapshots, nil
 }
@@ -298,7 +298,7 @@ func (r *Remote) Snapshot(ctx context.Context, id, snapID string) (Snapshot, err
 		return Snapshot{}, err
 	}
 	var snap Snapshot
-	err = r.t.noteErr(c.call(ctx, http.MethodGet, projectPath(slug, "snapshots", url.PathEscape(snapID)), nil, &snap))
+	err = r.t.noteFor(slug, c.call(ctx, http.MethodGet, projectPath(slug, "snapshots", url.PathEscape(snapID)), nil, &snap))
 	return snap, err
 }
 
@@ -312,7 +312,7 @@ func (r *Remote) ShareSnapshot(ctx context.Context, id string, snap Snapshot) (S
 		return SnapshotMeta{}, err
 	}
 	var meta SnapshotMeta
-	err = r.t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "snapshots"), snap, &meta))
+	err = r.t.noteFor(slug, c.call(ctx, http.MethodPost, projectPath(slug, "snapshots"), snap, &meta))
 	return meta, err
 }
 
@@ -325,5 +325,5 @@ func (r *Remote) DeleteSnapshot(ctx context.Context, id, snapID string) error {
 	if err != nil {
 		return err
 	}
-	return r.t.noteErr(c.call(ctx, http.MethodDelete, projectPath(slug, "snapshots", url.PathEscape(snapID)), nil, nil))
+	return r.t.noteFor(slug, c.call(ctx, http.MethodDelete, projectPath(slug, "snapshots", url.PathEscape(snapID)), nil, nil))
 }

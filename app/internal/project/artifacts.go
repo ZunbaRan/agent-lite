@@ -384,12 +384,12 @@ func (s *Shared) ArtifactRole(a Actor, pid, aid string) (Role, Artifact, error) 
 
 // artifactCall is call with a revision mismatch turned back into the error
 // package artifact uses for it.
-func (t *Team) artifactCall(ctx context.Context, method, path string, in, out any) error {
-	c, err := t.client()
+func (t *Team) artifactCall(ctx context.Context, slug, method, path string, in, out any) error {
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return err
 	}
-	err = t.noteErr(c.call(ctx, method, path, in, out))
+	err = t.noteFor(slug, c.call(ctx, method, path, in, out))
 	if errors.Is(err, memory.ErrVersionConflict) {
 		return fmt.Errorf("%w: %w", artifact.ErrRevisionConflict, err)
 	}
@@ -411,7 +411,7 @@ func (t *Team) Artifacts(ctx context.Context, id string) ([]Artifact, error) {
 		return nil, err
 	}
 	var res ArtifactsResponse
-	err = t.artifactCall(ctx, http.MethodGet, projectPath(slug, "artifacts"), nil, &res)
+	err = t.artifactCall(ctx, slug, http.MethodGet, projectPath(slug, "artifacts"), nil, &res)
 	return res.Artifacts, err
 }
 
@@ -422,7 +422,7 @@ func (t *Team) Artifact(ctx context.Context, id, aid string) (Artifact, error) {
 		return Artifact{}, err
 	}
 	var out Artifact
-	err = t.artifactCall(ctx, http.MethodGet, projectPath(slug, "artifacts", url.PathEscape(aid)), nil, &out)
+	err = t.artifactCall(ctx, slug, http.MethodGet, projectPath(slug, "artifacts", url.PathEscape(aid)), nil, &out)
 	return out, err
 }
 
@@ -432,7 +432,7 @@ func (t *Team) ArtifactContent(ctx context.Context, id, aid, rev string) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +442,7 @@ func (t *Team) ArtifactContent(ctx context.Context, id, aid, rev string) ([]byte
 	}
 	status, _, body, err := c.send(ctx, http.MethodGet, p, nil, nil)
 	if err != nil {
-		return nil, t.noteErr(err)
+		return nil, t.noteFor(slug, err)
 	}
 	if status != http.StatusOK {
 		return nil, serverError(status, body)
@@ -460,7 +460,7 @@ func (t *Team) PublishArtifact(ctx context.Context, id string, in ArtifactInput)
 		return Artifact{}, err
 	}
 	var out Artifact
-	err = t.artifactCall(ctx, http.MethodPost, projectPath(slug, "artifacts"), in, &out)
+	err = t.artifactCall(ctx, slug, http.MethodPost, projectPath(slug, "artifacts"), in, &out)
 	return out, err
 }
 
@@ -475,7 +475,7 @@ func (t *Team) UpdateArtifact(ctx context.Context, id, aid string, in ArtifactIn
 		return Artifact{}, err
 	}
 	var out Artifact
-	err = t.artifactCall(ctx, http.MethodPut, projectPath(slug, "artifacts", url.PathEscape(aid)), in, &out)
+	err = t.artifactCall(ctx, slug, http.MethodPut, projectPath(slug, "artifacts", url.PathEscape(aid)), in, &out)
 	return out, err
 }
 
@@ -486,7 +486,7 @@ func (t *Team) ArtifactComments(ctx context.Context, id, aid string) ([]Artifact
 		return nil, err
 	}
 	var res ArtifactCommentsResponse
-	err = t.artifactCall(ctx, http.MethodGet, projectPath(slug, "artifacts", url.PathEscape(aid), "comments"), nil, &res)
+	err = t.artifactCall(ctx, slug, http.MethodGet, projectPath(slug, "artifacts", url.PathEscape(aid), "comments"), nil, &res)
 	return res.Comments, err
 }
 
@@ -497,6 +497,6 @@ func (t *Team) CommentArtifact(ctx context.Context, id, aid string, in ArtifactC
 		return ArtifactComment{}, err
 	}
 	var out ArtifactComment
-	err = t.artifactCall(ctx, http.MethodPost, projectPath(slug, "artifacts", url.PathEscape(aid), "comments"), in, &out)
+	err = t.artifactCall(ctx, slug, http.MethodPost, projectPath(slug, "artifacts", url.PathEscape(aid), "comments"), in, &out)
 	return out, err
 }

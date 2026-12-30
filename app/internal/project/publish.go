@@ -50,9 +50,15 @@ type PublishPlan struct {
 
 // PlanPublish checks that a project can be published and gathers its files.
 func (t *Team) PlanPublish(ctx context.Context, id string) (PublishPlan, error) {
-	if !t.Connected() {
+	h := t.primarySlot()
+	if h == nil {
 		return PublishPlan{}, fmt.Errorf("%w: no team server connected", ErrOffline)
 	}
+	return t.planPublish(id, h)
+}
+
+// planPublish is PlanPublish for the server of h.
+func (t *Team) planPublish(id string, h *hostSlot) (PublishPlan, error) {
 	meta, err := t.mem.GetProject(id)
 	if err != nil {
 		return PublishPlan{}, fmt.Errorf("%w: %v", ErrNotFound, err)
@@ -66,7 +72,7 @@ func (t *Team) PlanPublish(ctx context.Context, id string) (PublishPlan, error) 
 	if EnforcedScope(meta, t.local.bizScope(meta.ID)) == ScopeIsolated {
 		return PublishPlan{}, ErrVault
 	}
-	plan := PublishPlan{ProjectID: meta.ID, Title: meta.Title, ServerName: t.Conn().ServerName, meta: meta}
+	plan := PublishPlan{ProjectID: meta.ID, Title: meta.Title, ServerName: h.conn.ServerName, meta: meta}
 	for _, m := range t.mem.ListExternalFolders(meta.ID) {
 		plan.StaysOnDevice = append(plan.StaysOnDevice, m.Path)
 	}
@@ -109,14 +115,20 @@ func (t *Team) PlanPublish(ctx context.Context, id string) (PublishPlan, error) 
 // directory to the server's ID and leaves an alias, so the old ID keeps
 // resolving. A vault project is refused with ErrVault.
 func (t *Team) Publish(ctx context.Context, id string) (Info, error) {
-	plan, err := t.PlanPublish(ctx, id)
+	h := t.primarySlot()
+	if h == nil {
+		return Info{}, fmt.Errorf("%w: no team server connected", ErrOffline)
+	}
+	return t.publishOn(ctx, h, id)
+}
+
+// publishOn is Publish to the server of h, the primary or a peer.
+func (t *Team) publishOn(ctx context.Context, h *hostSlot, id string) (Info, error) {
+	plan, err := t.planPublish(id, h)
 	if err != nil {
 		return Info{}, err
 	}
-	c, err := t.client()
-	if err != nil {
-		return Info{}, err
-	}
+	c := h.cli
 	old := plan.meta.ID
 	im := ImportMeta{Title: plan.meta.Title, Kind: plan.meta.Kind, Description: plan.meta.Description}
 	if t.hooks.Biz != nil {
@@ -131,10 +143,10 @@ func (t *Team) Publish(ctx context.Context, id string) (Info, error) {
 	}
 	inf, err := c.Import(ctx, im, plan.uploads)
 	if err != nil {
-		return Info{}, t.noteErr(err)
+		return Info{}, h.note(err)
 	}
-	t.setOnline(true)
-	conn := t.Conn()
+	h.setOnline(true)
+	conn := h.conn
 	j := rekeyJournal{Old: old, New: inf.ID, ServerID: conn.ServerID, ServerURL: conn.URL, Role: string(RoleOwner), At: time.Now()}
 	if !TeamProjectID(j.New) {
 		return Info{}, fmt.Errorf("project: the server answered with an invalid project id %q", inf.ID)
@@ -252,45 +264,55 @@ func (t *Team) Available(ctx context.Context) ([]Info, error) {
 // Join creates the replica of a Team Project the caller is a member of and
 // pulls it with default hydration.
 func (t *Team) Join(ctx context.Context, id string) (Info, error) {
+	h := t.primarySlot()
+	if h == nil {
+		return Info{}, fmt.Errorf("%w: no team server connected", ErrOffline)
+	}
+	return t.joinOn(ctx, h, id)
+}
+
+// joinOn is Join on the server of h, the primary or a peer.
+func (t *Team) joinOn(ctx context.Context, h *hostSlot, id string) (Info, error) {
 	slug := memory.SanitizeSlug(id)
 	if !TeamProjectID(slug) {
 		return Info{}, fmt.Errorf("%w: %q is not a Team Project id", ErrInvalid, id)
 	}
-	c, err := t.client()
-	if err != nil {
-		return Info{}, err
-	}
 	if t.isReplica(slug) {
+		if o := t.origin(slug); otherServer(o, h.conn) {
+			return Info{}, fmt.Errorf("%w: %s is already joined from another server (%s)", ErrInvalid, slug, o.ServerID)
+		}
 		if err := t.Sync(ctx, slug); err != nil {
 			return Info{}, err
 		}
 		return t.All().Info(ctx, slug)
 	}
-	inf, err := c.Info(ctx, slug)
+	inf, err := h.cli.Info(ctx, slug)
 	if err != nil {
-		return Info{}, t.noteErr(err)
+		return Info{}, h.note(err)
 	}
+	h.setOnline(true)
 	if inf.Archived {
 		return Info{}, fmt.Errorf("%w: %s is archived", ErrInvalid, slug)
 	}
-	return t.materialize(ctx, inf)
+	return t.materialize(ctx, h, inf)
 }
 
 // materialize makes the replica directory of inf and pulls it.
-func (t *Team) materialize(ctx context.Context, inf Info) (Info, error) {
+func (t *Team) materialize(ctx context.Context, h *hostSlot, inf Info) (Info, error) {
 	slug := inf.ID
 	dir := t.dir(slug)
 	if err := os.MkdirAll(filepath.Join(dir, "_meta"), 0o700); err != nil {
 		return Info{}, err
 	}
-	conn := t.Conn()
+	conn := h.conn
 	if err := t.saveOrigin(slug, memory.ProjectOrigin{ServerID: conn.ServerID, ServerURL: conn.URL, Role: string(inf.MyRole)}); err != nil {
 		return Info{}, err
 	}
 	_ = writeJSON(t.metaPath(slug, replicaMembersFile), inf.Members)
-	t.syncMu.Lock()
+	mu := t.syncLock(slug)
+	mu.Lock()
 	err := t.pullLocked(ctx, slug)
-	t.syncMu.Unlock()
+	mu.Unlock()
 	if err != nil {
 		_ = os.RemoveAll(dir) // half a replica is worse than none
 		return Info{}, err
@@ -300,17 +322,17 @@ func (t *Team) materialize(ctx context.Context, inf Info) (Info, error) {
 
 // CreateShared creates an empty Team Project on the server and joins it.
 func (t *Team) CreateShared(ctx context.Context, in CreateInput) (Info, error) {
-	c, err := t.client()
-	if err != nil {
-		return Info{}, err
+	h := t.primarySlot()
+	if h == nil {
+		return Info{}, fmt.Errorf("%w: no team server connected", ErrOffline)
 	}
 	in.ID, in.Scope = "", ScopeShared
-	inf, err := c.Create(ctx, in)
+	inf, err := h.cli.Create(ctx, in)
 	if err != nil {
-		return Info{}, t.noteErr(err)
+		return Info{}, h.note(err)
 	}
-	t.setOnline(true)
-	return t.materialize(ctx, inf)
+	h.setOnline(true)
+	return t.materialize(ctx, h, inf)
 }
 
 // Pin sets or clears "keep for offline": a pinned replica holds every file.
@@ -319,7 +341,7 @@ func (t *Team) Pin(ctx context.Context, id string, pinned bool) (Info, error) {
 	if !t.isReplica(slug) {
 		return Info{}, fmt.Errorf("%w: %s is not a joined Team Project", ErrNotFound, id)
 	}
-	t.syncMu.Lock()
+	t.syncLock(slug).Lock()
 	o := t.origin(slug)
 	o.Pinned = pinned
 	err := t.saveOrigin(slug, o)
@@ -328,7 +350,7 @@ func (t *Team) Pin(ctx context.Context, id string, pinned bool) (Info, error) {
 			err = perr
 		}
 	}
-	t.syncMu.Unlock()
+	t.syncLock(slug).Unlock()
 	if err != nil {
 		return Info{}, err
 	}
@@ -346,13 +368,13 @@ func (t *Team) Leave(ctx context.Context, id string, quit bool) error {
 		return fmt.Errorf("%w: %s is not a joined Team Project", ErrNotFound, id)
 	}
 	if quit {
-		c, err := t.client()
+		c, err := t.clientOf(slug)
 		if err != nil {
 			return err
 		}
-		err = c.call(ctx, http.MethodDelete, projectPath(slug, "members", t.Conn().UID), nil, nil)
+		err = c.call(ctx, http.MethodDelete, projectPath(slug, "members", t.connOf(slug).UID), nil, nil)
 		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrGone) && !errors.Is(err, ErrForbidden) {
-			return t.noteErr(err)
+			return t.noteFor(slug, err)
 		}
 	}
 	_, err := t.dropIfPresent(slug, nil, false)
@@ -367,11 +389,11 @@ func (t *Team) Archive(ctx context.Context, id string) error {
 		return err
 	}
 	if err := c.call(ctx, http.MethodPost, projectPath(slug, "archive"), nil, nil); err != nil {
-		return t.noteErr(err)
+		return t.noteFor(slug, err)
 	}
 	// The server's "changed" frame may have archived the replica already.
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	t.syncLock(slug).Lock()
+	defer t.syncLock(slug).Unlock()
 	if !t.isReplica(slug) {
 		return nil
 	}
@@ -397,7 +419,7 @@ func (t *Team) Purge(ctx context.Context, id string) (memory.PurgeReceipt, error
 		return memory.PurgeReceipt{}, err
 	}
 	if err := c.call(ctx, http.MethodPost, projectPath(slug, "purge"), nil, nil); err != nil && !errors.Is(err, ErrGone) {
-		return memory.PurgeReceipt{}, t.noteErr(err)
+		return memory.PurgeReceipt{}, t.noteFor(slug, err)
 	}
 	return t.dropIfPresent(slug, nil, true)
 }
@@ -405,8 +427,8 @@ func (t *Team) Purge(ctx context.Context, id string) (memory.PurgeReceipt, error
 // dropIfPresent deletes a replica unless a pull that ran meanwhile (the
 // server's "changed" frame for this very change) has removed it already.
 func (t *Team) dropIfPresent(slug string, sdb *memory.SessionDB, scrub bool) (memory.PurgeReceipt, error) {
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	t.syncLock(slug).Lock()
+	defer t.syncLock(slug).Unlock()
 	if !t.isReplica(slug) {
 		return memory.PurgeReceipt{ProjectID: slug}, nil
 	}

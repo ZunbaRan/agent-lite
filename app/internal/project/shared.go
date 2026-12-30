@@ -94,7 +94,7 @@ func OpenShared(root string, db *sql.DB, opts SharedOptions) (*Shared, error) {
 	if opts.Now != nil {
 		s.mem.SetClock(opts.Now)
 	}
-	for _, schema := range []string{workItemsSchema, memoryLogSchema} {
+	for _, schema := range []string{workItemsSchema, memoryLogSchema, chatRoomsSchema, migrationSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			return nil, fmt.Errorf("project: create the shared tables: %w", err)
 		}
@@ -205,11 +205,18 @@ func (s *Shared) access(a Actor, pid, need string) (projectRow, Role, error) {
 	if a.system {
 		role, ok = RoleEditor, true
 	}
+	if a.guest != "" {
+		// A guest has the role of its link, in the project of its link.
+		role, ok = a.guest, a.guestProject == pid
+	}
 	if !ok {
 		return projectRow{}, "", fmt.Errorf("%w: you are not a member of %s", ErrForbidden, pid)
 	}
 	if s.purged(pid) {
 		return projectRow{}, "", ErrGone
+	}
+	if redir, moved := s.movedTo(pid); moved {
+		return projectRow{}, "", &MovedError{Redirect: redir}
 	}
 	switch need {
 	case needEdit:
@@ -917,6 +924,9 @@ func (s *Shared) Purge(a Actor, pid string) error {
 			`DELETE FROM project_work_items WHERE project_id = ?`,
 			`DELETE FROM project_memory_entries WHERE project_id = ?`,
 			`DELETE FROM project_memory_compactions WHERE project_id = ?`,
+			`DELETE FROM project_room_messages WHERE project_id = ?`,
+			`DELETE FROM project_task_runs WHERE project_id = ?`,
+			`DELETE FROM project_moves WHERE project_id = ?`,
 		} {
 			if _, err := tx.Exec(q, r.id); err != nil {
 				return err
@@ -1062,6 +1072,25 @@ func (s *Shared) CoMembers(uid string) []string {
 	return out
 }
 
+// CoMembersIn is CoMembers counting only the given projects.
+func (s *Shared) CoMembersIn(uid string, projectIDs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, pid := range projectIDs {
+		pid = memory.SanitizeSlug(pid)
+		if _, ok := s.roleOf(pid, uid); !ok {
+			continue
+		}
+		for _, v := range s.memberUIDs(pid) {
+			if v != uid && !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
 // ---------- Files ----------
 
 // Manifest returns the manifest rows changed after since, with the project's
@@ -1071,7 +1100,10 @@ func (s *Shared) Manifest(a Actor, pid string, since uint64) (ManifestResponse, 
 	s.lock()
 	defer s.unlock()
 	r, role, err := s.access(a, pid, needView)
-	if errors.Is(err, ErrGone) {
+	var moved *MovedError
+	if errors.Is(err, ErrGone) && !errors.As(err, &moved) {
+		// Purged for good. A project that moved is not: its error tells the
+		// replica where to go instead.
 		return ManifestResponse{Purged: true, Entries: []FileEntry{}}, nil
 	}
 	if err != nil {

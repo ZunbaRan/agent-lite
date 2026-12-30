@@ -139,6 +139,9 @@ func serverError(status int, body []byte) error {
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %s", ErrNotFound, msg)
 	case http.StatusGone:
+		if redir, ok := movedFrom(body); ok {
+			return &MovedError{Redirect: redir}
+		}
 		return fmt.Errorf("%w: %s", ErrGone, msg)
 	case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge:
 		return fmt.Errorf("%w: %s", ErrInvalid, msg)
@@ -392,9 +395,9 @@ func (r *Remote) write(ctx context.Context, slug string, need string, fn func(c 
 		return err
 	}
 	if err := fn(c); err != nil {
-		return r.t.noteErr(err)
+		return r.t.noteFor(slug, err)
 	}
-	r.t.setOnline(true)
+	r.t.noteFor(slug, nil)
 	return r.t.pullAfterWrite(ctx, slug)
 }
 
@@ -610,7 +613,7 @@ func (r *Remote) PurgeProject(projectID string, sdb *memory.SessionDB) (memory.P
 			return memory.PurgeReceipt{}, err
 		}
 		if err := c.call(bg(), http.MethodPost, projectPath(slug, "purge"), nil, nil); err != nil && !errors.Is(err, ErrGone) {
-			return memory.PurgeReceipt{}, r.t.noteErr(err)
+			return memory.PurgeReceipt{}, r.t.noteFor(slug, err)
 		}
 	}
 	return r.t.dropIfPresent(slug, sdb, true)
@@ -850,13 +853,13 @@ func (r *Remote) ModuleData(ctx context.Context, id, moduleID string) ([]byte, s
 			return b, hashBytes(b), nil
 		}
 	}
-	c, err := r.t.client()
+	c, err := r.t.clientOf(slug)
 	if err != nil {
 		return nil, "", err
 	}
 	var res ModuleDataResponse
 	if err := c.call(ctx, http.MethodGet, projectPath(slug, "modules", url.PathEscape(moduleID)), nil, &res); err != nil {
-		return nil, "", r.t.noteErr(err)
+		return nil, "", r.t.noteFor(slug, err)
 	}
 	return res.Data, res.SHA256, nil
 }
@@ -971,7 +974,7 @@ func (t *Team) workCall(ctx context.Context, id, method string, in, out any, res
 	if !TeamProjectID(slug) {
 		return "", fmt.Errorf("%w: %s", ErrLocalOnly, id)
 	}
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return "", err
 	}
@@ -979,7 +982,7 @@ func (t *Team) workCall(ctx context.Context, id, method string, in, out any, res
 	if errors.Is(err, ErrNotFound) && strings.Contains(err.Error(), "unknown endpoint") {
 		err = errors.New("project: the team server does not support work claims and the shared memory log yet; it needs a newer agent-lite")
 	}
-	return slug, t.noteErr(err)
+	return slug, t.noteFor(slug, err)
 }
 
 // WorkItems returns the claim board of a Team Project.

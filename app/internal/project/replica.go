@@ -32,13 +32,11 @@ type Team struct {
 	local *Local
 	hooks TeamHooks
 
-	mu      sync.Mutex
-	cli     *Client
-	conn    ServerConn
-	offline bool
-	bypass  map[string]int // slug → depth of local-only sections
-
-	syncMu sync.Mutex // one pull or scan at a time
+	mu        sync.Mutex
+	primary   *hostSlot            // the Dedicated Server; nil when none is connected
+	hosts     map[string]*hostSlot // every connected server by ServerID, the primary included
+	bypass    map[string]int       // slug → depth of local-only sections
+	syncLocks map[string]*sync.Mutex
 }
 
 // TeamHooks connects a Team to device state it does not own. Every hook is
@@ -66,7 +64,8 @@ var (
 
 // NewTeam builds the registry of the workspace mem. It starts disconnected.
 func NewTeam(mem *memory.Store, hooks TeamHooks) *Team {
-	return &Team{mem: mem, local: NewLocal(mem, hooks.LocalHooks), hooks: hooks, bypass: map[string]int{}}
+	return &Team{mem: mem, local: NewLocal(mem, hooks.LocalHooks), hooks: hooks, bypass: map[string]int{},
+		hosts: map[string]*hostSlot{}, syncLocks: map[string]*sync.Mutex{}}
 }
 
 // Local returns the store of local projects.
@@ -75,38 +74,52 @@ func (t *Team) Local() *Local { return t.local }
 // Memory returns the workspace's store.
 func (t *Team) Memory() *memory.Store { return t.mem }
 
-// Connect attaches the workspace to a server: it installs the replica
-// overlay and finishes a publish that a crash interrupted. It does not touch
-// the network; call SyncAll for that.
+// Connect attaches the workspace to its primary server (the Dedicated
+// Server): it installs the replica overlay and finishes a publish that a
+// crash interrupted. It does not touch the network; call SyncAll for that.
+// The LAN hosts next to it are attached with ConnectPeers.
 func (t *Team) Connect(conn ServerConn) {
 	if t == nil || t.mem == nil {
 		return
 	}
+	slot := newHostSlot(conn, true)
 	t.mu.Lock()
-	t.conn = conn
-	t.cli = NewClient(conn)
-	t.offline = false
+	if t.primary != nil {
+		delete(t.hosts, t.primary.conn.ServerID)
+	}
+	t.primary = slot
+	t.hosts[slot.conn.ServerID] = slot // a peer under the same ID gives way
 	t.mu.Unlock()
 	t.mem.SetProjectOverlay(t)
 	t.resumeRekeys()
 }
 
-// Disconnect detaches the workspace from its server. Replicas stay on disk as
-// read-only caches unless deleteReplicas is set.
+// Disconnect detaches the workspace from its primary server. Replicas stay
+// on disk as read-only caches unless deleteReplicas is set. The peers of
+// ConnectPeers stay connected, and so do their replicas.
 func (t *Team) Disconnect(deleteReplicas bool) {
 	if t == nil || t.mem == nil {
 		return
 	}
 	ids := t.Replicas()
+	var conn ServerConn
 	t.mu.Lock()
-	conn := t.conn
-	t.cli = nil
-	t.conn = ServerConn{}
+	if t.primary != nil {
+		conn = t.primary.conn
+		if t.hosts[conn.ServerID] == t.primary {
+			delete(t.hosts, conn.ServerID)
+		}
+		t.primary = nil
+	}
+	left := len(t.hosts)
 	t.mu.Unlock()
-	t.mem.SetProjectOverlay(nil)
+	if left == 0 {
+		t.mem.SetProjectOverlay(nil)
+	}
 	if deleteReplicas {
 		for _, id := range ids {
-			if otherServer(t.origin(id), conn) {
+			o := t.origin(id)
+			if otherServer(o, conn) || t.peerSlot(o.ServerID) != nil {
 				continue // leaving one server does not delete another's projects
 			}
 			_, _ = t.dropReplica(id, nil, false)
@@ -114,59 +127,66 @@ func (t *Team) Disconnect(deleteReplicas bool) {
 	}
 }
 
-// Connected reports whether a server is configured.
+// Connected reports whether the primary server is configured.
 func (t *Team) Connected() bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.cli != nil
+	return t.primary != nil
 }
 
-// Conn returns the current connection (zero when disconnected).
+// Conn returns the connection to the primary server (zero when
+// disconnected).
 func (t *Team) Conn() ServerConn {
 	if t == nil {
 		return ServerConn{}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.conn
+	if t.primary == nil {
+		return ServerConn{}
+	}
+	return t.primary.conn
 }
 
-// Online reports whether the last request reached the server.
+// Online reports whether the last request reached the primary server.
 func (t *Team) Online() bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
+	h := t.primary
+	t.mu.Unlock()
+	return h != nil && h.online()
+}
+
+// primarySlot returns the primary server's slot, or nil.
+func (t *Team) primarySlot() *hostSlot {
+	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.cli != nil && !t.offline
+	return t.primary
 }
 
 func (t *Team) setOnline(on bool) {
-	t.mu.Lock()
-	t.offline = !on
-	t.mu.Unlock()
-}
-
-// noteErr records whether err means the server is unreachable.
-func (t *Team) noteErr(err error) error {
-	if err == nil {
-		t.setOnline(true)
-	} else if errors.Is(err, ErrOffline) {
-		t.setOnline(false)
+	if h := t.primarySlot(); h != nil {
+		h.setOnline(on)
 	}
-	return err
 }
 
+// noteErr records whether err means the primary server is unreachable.
+func (t *Team) noteErr(err error) error {
+	return t.primarySlot().note(err)
+}
+
+// client returns the client of the primary server.
 func (t *Team) client() (*Client, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.cli == nil {
+	h := t.primarySlot()
+	if h == nil {
 		return nil, fmt.Errorf("%w: no team server connected", ErrOffline)
 	}
-	return t.cli, nil
+	return h.cli, nil
 }
 
 // ---------- Registry ----------
@@ -176,7 +196,7 @@ func (t *Team) For(id string) Store { return t.All() }
 
 // All returns the store over every project of the workspace.
 func (t *Team) All() Store {
-	if !t.Connected() {
+	if !t.AnyConnected() {
 		return t.local
 	}
 	return &Remote{Local: t.local, t: t}
@@ -206,7 +226,7 @@ func (t *Team) Mutator(slug string) (memory.ProjectBackend, bool) {
 		return nil, false
 	}
 	t.mu.Lock()
-	skip := t.cli == nil || t.bypass[slug] > 0
+	skip := len(t.hosts) == 0 || t.bypass[slug] > 0
 	t.mu.Unlock()
 	if skip || !t.isReplica(slug) {
 		return nil, false
@@ -316,13 +336,13 @@ func otherServer(o memory.ProjectOrigin, conn ServerConn) bool {
 	return o.ServerID != "" && conn.ServerID != "" && o.ServerID != conn.ServerID
 }
 
-// ForeignReplica reports whether the Team Project id is a replica of another
-// team server than the one this Team is connected to. Syncing leaves such a
-// replica alone: the connected server answering "not found" for it says
-// nothing about the server it came from.
+// ForeignReplica reports whether the Team Project id is a replica of a team
+// server this Team is not connected to: neither the primary nor one of the
+// peers. Syncing leaves such a replica alone: a connected server answering
+// "not found" for it says nothing about the server it came from.
 func (t *Team) ForeignReplica(id string) bool {
 	slug := t.mem.ResolveProjectAlias(id)
-	return t.isReplica(slug) && otherServer(t.origin(slug), t.Conn())
+	return t.isReplica(slug) && t.AnyConnected() && t.hostFor(slug) == nil
 }
 
 func (t *Team) origin(slug string) memory.ProjectOrigin {
@@ -365,12 +385,17 @@ func sortEntries(list []FileEntry) {
 	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
 }
 
-// decorate adds what only the server knows to a replica's Info.
+// decorate adds what only the server knows to a replica's Info: who the
+// caller is on the project's own server, and whether that server answers.
 func (t *Team) decorate(inf Info) Info {
+	h := t.hostFor(inf.ID)
 	c := t.Conn()
+	if h != nil {
+		c = h.conn
+	}
 	inf.Published = true
 	inf.EffScope = ScopeShared
-	inf.Stale = !t.Online()
+	inf.Stale = h == nil || !h.online()
 	inf.Me = Member{UID: c.UID, Handle: c.Handle, DisplayName: c.DisplayName, Role: inf.MyRole}
 	var members []Member
 	if readJSON(t.metaPath(inf.ID, replicaMembersFile), &members) && len(members) > 0 {
@@ -451,13 +476,54 @@ func storePrefix(dir string, block PrefixBlock) error {
 // ---------- Pull ----------
 
 // SyncAll flushes the outbox of, pushes local changes of, and pulls every
-// replica. It returns the first error; an unreachable server is ErrOffline.
+// replica of every connected server. Each server's replicas are synced on
+// their own, at the same time, so one that does not answer delays nothing of
+// another. It returns the first error of the primary server (an unreachable
+// one is ErrOffline); what went wrong with a peer is kept on that peer
+// (HostState) and returned only when there is no primary.
 func (t *Team) SyncAll(ctx context.Context) error {
-	if !t.Connected() {
+	if !t.AnyConnected() {
 		return nil
 	}
-	var first error
+	groups := map[*hostSlot][]string{}
 	for _, id := range t.Replicas() {
+		if h := t.hostFor(id); h != nil {
+			groups[h] = append(groups[h], id)
+		}
+	}
+	var (
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		first      error
+		firstPeer  error
+		hasPrimary = t.Connected()
+	)
+	for h, ids := range groups {
+		wg.Add(1)
+		go func(h *hostSlot, ids []string) {
+			defer wg.Done()
+			err := t.syncList(ctx, ids)
+			mu.Lock()
+			defer mu.Unlock()
+			if h.primary {
+				first = err
+			} else if firstPeer == nil {
+				firstPeer = err
+			}
+		}(h, ids)
+	}
+	wg.Wait()
+	if first == nil && !hasPrimary {
+		return firstPeer
+	}
+	return first
+}
+
+// syncList syncs the given replicas, all of one server, and returns the
+// first error. It stops at the first sign that the server is unreachable.
+func (t *Team) syncList(ctx context.Context, ids []string) error {
+	var first error
+	for _, id := range ids {
 		if err := t.Sync(ctx, id); err != nil && first == nil {
 			first = err
 		}
@@ -468,52 +534,84 @@ func (t *Team) SyncAll(ctx context.Context) error {
 	return first
 }
 
-// Sync brings one replica up to date in both directions.
+// Sync brings one replica up to date in both directions, with the server it
+// came from.
 func (t *Team) Sync(ctx context.Context, id string) error {
 	slug := t.mem.ResolveProjectAlias(id)
 	if !t.isReplica(slug) {
 		return fmt.Errorf("%w: %s is not a joined Team Project", ErrNotFound, id)
 	}
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	mu := t.syncLock(slug)
+	mu.Lock()
+	defer mu.Unlock()
+	err := t.syncLocked(ctx, slug)
+	if t.movedSwitch(ctx, slug, err) {
+		// The project moved and the replica followed: what was waiting to
+		// go up goes to the new server.
+		err = t.syncLocked(ctx, slug)
+	}
+	var moved *MovedError
+	if errors.As(err, &moved) {
+		return nil // it waits for the server it moved to (MovedTo)
+	}
+	return err
+}
+
+// syncLocked is one round of Sync: outbox, local changes, pull.
+func (t *Team) syncLocked(ctx context.Context, slug string) error {
 	if err := t.flushOutbox(ctx, slug); err != nil {
 		return err
 	}
 	if err := t.pushLocked(ctx, slug); err != nil {
 		return err
 	}
-	return t.pullLocked(ctx, slug)
+	return t.pullFrom(ctx, slug, false)
 }
 
-// HandleChanged is the WebSocket's "changed" frame: pull the project it
-// names. A "members" frame for a project with no replica needs nothing here;
-// the project shows up among those that can be joined.
+// HandleChanged is the primary server's WebSocket "changed" frame: pull the
+// project it names. A "members" frame for a project with no replica needs
+// nothing here; the project shows up among those that can be joined.
 func (t *Team) HandleChanged(ctx context.Context, kind, id string, seq uint64) {
+	t.HandleChangedForHost(ctx, t.Conn().ServerID, kind, id, seq)
+}
+
+// HandleChangedForHost is HandleChanged for the frame of the server
+// serverID, the primary or a peer. A frame about a replica that belongs to
+// another server is dropped: after a project moved, its old host still
+// announces changes, and two servers may use the same project ID.
+func (t *Team) HandleChangedForHost(ctx context.Context, serverID, kind, id string, seq uint64) {
 	slug := memory.SanitizeSlug(id)
+	changed := func() {
+		if t.hooks.Changed != nil {
+			t.hooks.Changed(slug)
+		}
+	}
 	if !t.isReplica(slug) {
-		if t.hooks.Changed != nil {
-			t.hooks.Changed(slug)
-		}
+		changed()
 		return
 	}
-	if kind == "artifacts" {
-		// Deliverables live on the server only: there is nothing to pull.
-		if t.hooks.Changed != nil {
-			t.hooks.Changed(slug)
-		}
+	if o := t.origin(slug); serverID != "" && o.ServerID != "" && o.ServerID != serverID {
 		return
 	}
-	t.syncMu.Lock()
+	switch kind {
+	case "artifacts", ChangeKindChat, ChangeKindTaskRuns:
+		// Deliverables, the room and its task runs live on the server only:
+		// there is nothing to pull.
+		changed()
+		return
+	}
+	mu := t.syncLock(slug)
+	mu.Lock()
 	err := t.pullLocked(ctx, slug)
-	t.syncMu.Unlock()
+	mu.Unlock()
 	if err != nil && !errors.Is(err, ErrOffline) && t.hooks.Notice != nil && !errors.Is(err, ErrGone) {
 		t.hooks.Notice(slug, "同步团队项目失败："+err.Error())
 	}
 }
 
 func (t *Team) pullAfterWrite(ctx context.Context, slug string) error {
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	t.syncLock(slug).Lock()
+	defer t.syncLock(slug).Unlock()
 	if err := t.pullLocked(ctx, slug); err != nil && !errors.Is(err, ErrOffline) {
 		return err
 	}
@@ -523,10 +621,7 @@ func (t *Team) pullAfterWrite(ctx context.Context, slug string) error {
 // conflictCopy moves a local file aside into _conflicts/.
 func (t *Team) conflictCopy(slug, rel string) string {
 	dir := t.dir(slug)
-	handle := t.Conn().Handle
-	if handle == "" {
-		handle = "me"
-	}
+	handle := t.handleFor(slug)
 	dst := filepath.Join("_conflicts", filepath.FromSlash(rel)+"."+handle+"."+time.Now().Format("20060102-150405"))
 	abs := filepath.Join(dir, dst)
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
@@ -578,16 +673,16 @@ func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *r
 
 // hydrateOne fetches a single file that was only a manifest row so far.
 func (t *Team) hydrateOne(ctx context.Context, slug, rel string) error {
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return err
 	}
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	t.syncLock(slug).Lock()
+	defer t.syncLock(slug).Unlock()
 	st := t.loadState(slug)
 	writable := t.role(slug).CanEdit()
 	if err := t.fetchInto(ctx, c, slug, rel, &st, writable); err != nil {
-		return t.noteErr(err)
+		return t.noteFor(slug, err)
 	}
 	return t.saveState(slug, st)
 }
@@ -596,37 +691,56 @@ func (t *Team) hydrateOne(ctx context.Context, slug, rel string) error {
 // Every step is idempotent by hash, so a pull that was cut short is simply
 // run again.
 func (t *Team) pullLocked(ctx context.Context, slug string) error {
-	c, err := t.client()
+	return t.pullFrom(ctx, slug, true)
+}
+
+// pullFrom is pullLocked; follow says whether a "moved to another server"
+// answer may be followed, which it is once.
+func (t *Team) pullFrom(ctx context.Context, slug string, follow bool) error {
+	h, ok, err := t.syncHost(slug)
 	if err != nil {
 		return err
 	}
-	o := t.origin(slug)
-	if otherServer(o, t.Conn()) {
-		// Another server's project. This server would answer 404 or 403,
-		// which below means "no longer a member" and deletes the replica;
-		// and a pull that got through would rewrite the origin to this
-		// server. Neither may happen: leave it as it is.
+	if !ok {
+		// A project of a server that is not connected. A connected one would
+		// answer 404 or 403, which below means "no longer a member" and
+		// deletes the replica; and a pull that got through would rewrite
+		// the origin. Neither may happen: leave it as it is.
 		return nil
 	}
+	c := h.cli
+	o := t.origin(slug)
 	st := t.loadState(slug)
 	since := o.Seq
 	if len(st.Files) == 0 {
 		since = 0 // first pull, or the bookkeeping was lost
 	}
 	res, err := c.Manifest(ctx, slug, since)
+	var moved *MovedError
 	switch {
+	case errors.As(err, &moved):
+		// The project lives on another server now. This is not a purge: the
+		// replica follows it there, or waits until that server is connected.
+		h.setOnline(true)
+		if !follow {
+			return err
+		}
+		if t.followMove(ctx, slug, moved.Redirect) {
+			return t.pullFrom(ctx, slug, false)
+		}
+		return nil
 	case errors.Is(err, ErrGone):
 		_, _ = t.dropReplica(slug, nil, true)
 		return nil
 	case errors.Is(err, ErrForbidden), errors.Is(err, ErrNotFound):
 		// No longer a member: the replica goes, private threads stay.
-		t.setOnline(true)
+		h.setOnline(true)
 		_, _ = t.dropReplica(slug, nil, false)
 		return nil
 	case err != nil:
-		return t.noteErr(err)
+		return h.note(err)
 	}
-	t.setOnline(true)
+	h.setOnline(true)
 	if res.Purged {
 		_, _ = t.dropReplica(slug, nil, true)
 		return nil
@@ -689,7 +803,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 				continue // deleted again meanwhile; the next manifest says so
 			}
 			_ = t.saveState(slug, st)
-			return t.noteErr(err)
+			return h.note(err)
 		}
 		changed = true
 	}
@@ -702,7 +816,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 			}
 			if err := t.fetchInto(ctx, c, slug, rel, &st, writable); err != nil && !errors.Is(err, ErrNotFound) {
 				_ = t.saveState(slug, st)
-				return t.noteErr(err)
+				return h.note(err)
 			}
 			changed = true
 		}
@@ -727,8 +841,7 @@ func (t *Team) pullLocked(ctx context.Context, slug string) error {
 	if err := t.saveState(slug, st); err != nil {
 		return err
 	}
-	conn := t.Conn()
-	o.ServerID, o.ServerURL = conn.ServerID, conn.URL
+	o.ServerID, o.ServerURL = h.conn.ServerID, h.conn.URL
 	o.Seq, o.Role, o.SyncedAt = res.Seq, string(res.MyRole), time.Now()
 	if err := t.saveOrigin(slug, o); err != nil {
 		return err
@@ -752,19 +865,20 @@ func (t *Team) PushLocal(ctx context.Context, id string) error {
 	if !t.isReplica(slug) {
 		return nil
 	}
-	t.syncMu.Lock()
-	defer t.syncMu.Unlock()
+	t.syncLock(slug).Lock()
+	defer t.syncLock(slug).Unlock()
 	return t.pushLocked(ctx, slug)
 }
 
 func (t *Team) pushLocked(ctx context.Context, slug string) error {
-	c, err := t.client()
+	h, ok, err := t.syncHost(slug)
 	if err != nil {
 		return err
 	}
-	if otherServer(t.origin(slug), t.Conn()) {
+	if !ok {
 		return nil // never push one server's files to another
 	}
+	c := h.cli
 	dir := t.dir(slug)
 	st := t.loadState(slug)
 	if len(st.Files) == 0 {
@@ -879,7 +993,7 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 			break
 		}
 		f.SHA, f.Local, f.Size, f.Seq = res.SHA256, res.SHA256, int64(len(data)), res.Seq
-		f.UpdatedBy, f.UpdatedAt = "@"+t.Conn().Handle, time.Now()
+		f.UpdatedBy, f.UpdatedAt = "@"+h.conn.Handle, time.Now()
 		if f.Type == "" {
 			f.Type = fileType(filepath.Base(rel))
 		}
@@ -911,7 +1025,8 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 				continue
 			}
 			if _, derr := c.DeleteFile(ctx, slug, rel, f.SHA); derr != nil {
-				if errors.Is(derr, ErrOffline) {
+				var moved *MovedError
+				if errors.Is(derr, ErrOffline) || errors.As(derr, &moved) {
 					pushErr = derr
 					break
 				}
@@ -930,7 +1045,7 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 			return err
 		}
 	}
-	return t.noteErr(pushErr)
+	return h.note(pushErr)
 }
 
 // ---------- Typed writes with an offline outbox ----------
@@ -938,7 +1053,7 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 // writer returns the client for a typed write after the checks that need no
 // server: the caller's role as of the last sync.
 func (t *Team) writer(slug, need string) (*Client, error) {
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return nil, err
 	}
@@ -973,13 +1088,14 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 	if !readJSON(p, &box) || len(box) == 0 {
 		return nil
 	}
-	c, err := t.client()
+	h, ok, err := t.syncHost(slug)
 	if err != nil {
 		return err
 	}
-	if otherServer(t.origin(slug), t.Conn()) {
+	if !ok {
 		return nil // the outbox waits for its own server
 	}
+	c := h.cli
 	for len(box) > 0 {
 		item := box[0]
 		var err error
@@ -991,9 +1107,12 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 		case item.Kind == "todo" && item.Todo != nil:
 			err = c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), item.Todo, nil)
 		}
-		if errors.Is(err, ErrOffline) {
+		var moved *MovedError
+		if errors.Is(err, ErrOffline) || errors.As(err, &moved) {
+			// Nothing was taken: the item waits, for the server to come
+			// back or for the replica to follow the project.
 			_ = writeJSON(p, box)
-			return t.noteErr(err)
+			return h.note(err)
 		}
 		var routed *ProposedError
 		switch {
@@ -1004,7 +1123,7 @@ func (t *Team) flushOutbox(ctx context.Context, slug string) error {
 		}
 		box = box[1:]
 	}
-	t.setOnline(true)
+	h.setOnline(true)
 	return os.Remove(p)
 }
 
@@ -1017,18 +1136,26 @@ func (t *Team) AppendNote(ctx context.Context, id, source, text string) error {
 	}
 	note := Proposal{Op: OpAppendNote, Path: "notes.md", Content: text}
 	c, err := t.writer(slug, needEdit)
-	if err != nil {
+	// A replica whose server is not connected right now (the laptop that
+	// hosts it is away) takes the note like one whose server does not answer.
+	if err != nil && !(errors.Is(err, ErrOffline) && t.isReplica(slug) && t.AnyConnected()) {
 		return t.routeDenied(ctx, slug, note, err)
 	}
 	req := NoteRequest{Text: text, Source: source, Key: newItemID("note", time.Now())}
-	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "notes"), req, nil))
-	if errors.Is(err, ErrOffline) {
+	if err == nil {
+		err = t.noteFor(slug, c.call(ctx, http.MethodPost, projectPath(slug, "notes"), req, nil))
+	}
+	var moved *MovedError
+	if errors.Is(err, ErrOffline) || errors.As(err, &moved) {
+		// The server is away, or the project moved and the replica has not
+		// followed yet: the note waits in the outbox for the server the
+		// replica syncs with next.
 		if qerr := t.queue(slug, outboxItem{Kind: "note", Note: &req}); qerr != nil {
 			return qerr
 		}
 		var lerr error
 		t.localOnly(slug, func() {
-			lerr = t.mem.AppendProjectNote(slug, "@"+t.Conn().Handle, strings.TrimSpace(source), text)
+			lerr = t.mem.AppendProjectNote(slug, "@"+t.handleFor(slug), strings.TrimSpace(source), text)
 		})
 		return lerr
 	}
@@ -1057,15 +1184,16 @@ func (t *Team) ApplyTodoOp(ctx context.Context, id string, op TodoOp) (Todo, err
 		op.Key = newItemID("todo-op", time.Now())
 	}
 	var res TodoResponse
-	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), op, &res))
-	if errors.Is(err, ErrOffline) && op.Op == TodoAdd {
+	err = t.noteFor(slug, c.call(ctx, http.MethodPost, projectPath(slug, "todos", "ops"), op, &res))
+	var moved *MovedError
+	if (errors.Is(err, ErrOffline) || errors.As(err, &moved)) && op.Op == TodoAdd {
 		p := filepath.Join(t.dir(slug), "todos.json")
 		b, _ := os.ReadFile(p)
 		todos, perr := ParseTodos(b)
 		if perr != nil {
 			return Todo{}, perr
 		}
-		todos, added, aerr := ApplyTodoOpTo(todos, op, slug, "@"+t.Conn().Handle, time.Now())
+		todos, added, aerr := ApplyTodoOpTo(todos, op, slug, "@"+t.handleFor(slug), time.Now())
 		if aerr != nil {
 			return Todo{}, aerr
 		}
@@ -1093,7 +1221,7 @@ func (t *Team) SetMember(ctx context.Context, id, user string, role Role) ([]Mem
 		Members []Member `json:"members"`
 	}
 	if err := c.call(ctx, http.MethodPut, projectPath(slug, "members", pathUser(user)), MemberRequest{Role: string(role)}, &out); err != nil {
-		return nil, t.noteErr(err)
+		return nil, t.noteFor(slug, err)
 	}
 	_ = writeJSON(t.metaPath(slug, replicaMembersFile), out.Members)
 	return out.Members, t.pullAfterWrite(ctx, slug)
@@ -1110,7 +1238,7 @@ func (t *Team) RemoveMember(ctx context.Context, id, user string) ([]Member, err
 		Members []Member `json:"members"`
 	}
 	if err := c.call(ctx, http.MethodDelete, projectPath(slug, "members", pathUser(user)), nil, &out); err != nil {
-		return nil, t.noteErr(err)
+		return nil, t.noteFor(slug, err)
 	}
 	return out.Members, t.pullAfterWrite(ctx, slug)
 }
@@ -1122,13 +1250,13 @@ func pathUser(user string) string {
 // RefreshMembers fetches the members of a replica now.
 func (t *Team) RefreshMembers(ctx context.Context, id string) ([]Member, error) {
 	slug := t.mem.ResolveProjectAlias(id)
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return nil, err
 	}
 	inf, err := c.Info(ctx, slug)
 	if err != nil {
-		return nil, t.noteErr(err)
+		return nil, t.noteFor(slug, err)
 	}
 	if t.isReplica(slug) {
 		_ = writeJSON(t.metaPath(slug, replicaMembersFile), inf.Members)

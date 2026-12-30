@@ -480,7 +480,7 @@ func (r *Remote) Proposals(ctx context.Context, id, status string) ([]Proposal, 
 	}
 	var res ProposalsResponse
 	if err := c.call(ctx, http.MethodGet, p, nil, &res); err != nil {
-		return nil, r.t.noteErr(err)
+		return nil, r.t.noteFor(slug, err)
 	}
 	return res.Proposals, nil
 }
@@ -514,19 +514,19 @@ func (r *Remote) DecideProposal(ctx context.Context, id, propID, decision string
 	}
 	var out Proposal
 	err = c.call(ctx, http.MethodPost, projectPath(slug, "proposals", url.PathEscape(propID), verb), ProposalApplyRequest{Force: force}, &out)
-	if err = r.t.noteErr(err); err != nil {
+	if err = r.t.noteFor(slug, err); err != nil {
 		return Proposal{}, err
 	}
 	return out, r.t.pullAfterWrite(ctx, slug)
 }
 
 func (t *Team) propose(ctx context.Context, slug string, p Proposal) (Proposal, error) {
-	c, err := t.client()
+	c, err := t.clientOf(slug)
 	if err != nil {
 		return Proposal{}, err
 	}
 	var out Proposal
-	err = t.noteErr(c.call(ctx, http.MethodPost, projectPath(slug, "proposals"), p, &out))
+	err = t.noteFor(slug, c.call(ctx, http.MethodPost, projectPath(slug, "proposals"), p, &out))
 	return out, err
 }
 
@@ -637,7 +637,7 @@ func (t *Team) appendPrivateNote(slug string, p Proposal) (string, error) {
 // Role returns the member's role in a joined Team Project as of the last
 // sync; ok is false for every other project.
 func (t *Team) Role(id string) (role Role, ok bool) {
-	if t == nil || !t.Connected() {
+	if t == nil || !t.AnyConnected() {
 		return "", false
 	}
 	slug := t.mem.ResolveProjectAlias(id)

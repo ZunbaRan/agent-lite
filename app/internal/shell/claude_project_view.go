@@ -186,14 +186,8 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 				style.SingleLine(true),
 			)
 
-			// Where this project lives and runs
-			switch {
-			case project.TeamProjectID(p.ID):
-				s.consolePill(s.tr("☁️ 团队项目 · 纯服务端运行", "☁️ Team Project · Server-only"), accent.Container, accent.OnContainer)
-				s.renderCloudRunnerBadge("cp-top-cloud-" + p.ID)
-			case sc == "isolated":
-				s.consolePill(s.tr("🔒 仅本机隔离", "🔒 Local Vault"), theme.WaitBg, theme.WaitFg)
-			}
+			// Where this project lives and runs (Primary Team Server vs LAN Peer vs Local)
+			s.renderProjectOriginBadge(p, sc)
 
 			if waitingCnt > 0 {
 				s.consolePill(fmt.Sprintf(s.tr("● %d 项待你拍板", "● %d waiting"), waitingCnt), theme.WaitBg, theme.WaitFg)
@@ -217,6 +211,7 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 				s.invalidate()
 			})
 
+			s.renderProjectLANShareButton(p, sc)
 			s.consoleQuietBtn("cp-open-wb", s.tr("独立工作台 ↗", "Workbench ↗"), func() {
 				s.StartWorkbenchSessionForProject(p.Title, p.ID)
 			})
@@ -235,8 +230,8 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-		// Immediate Cloud Server Reachability Probe & Offline Alert Banner
-		if project.TeamProjectID(p.ID) {
+		// Immediate Cloud Server Reachability Probe & Offline Alert Banner (for primary cloud server projects)
+		if s.isPrimaryServerTeamProject(p.ID) {
 			s.ensureCloudReachabilityProbe()
 			if !s.isCloudReachable() {
 				ui.Box().Key("cp-offline-wrap").Style(
@@ -271,10 +266,11 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 			s.renderClaudeProjectRightPane(p, dm, cfg, threadsList, activeThreadTotal)
 		})
 
-		// 3. Project Settings Modal Overlay
+		// 3. Project Settings & Ad-Hoc LAN Share Modal Overlays
 		if st.settingsOpen {
 			s.renderClaudeProjectSettingsModal(p, cfg)
 		}
+		s.renderProjectLANShareModal(p)
 	})
 }
 
@@ -763,6 +759,7 @@ func (s *Shell) renderClaudeProjectRightPane(
 				badgeCnt = len(threadsList.Waiting)
 			}
 			tabBtn("threads", s.tr("线程", "Threads"), badgeCnt)
+			tabBtn("room", s.tr("共创", "Room"), s.projectRoomBadgeCount(p.ID))
 			tabBtn("context", s.tr("上下文", "Context"), p.SourceCount)
 			tabBtn("scheduled", s.tr("定时", "Scheduled"), len(s.projectSchedulesFor(p.ID)))
 			tabBtn("views", s.tr("视图", "Views"), len(cfg.PinnedArtifacts))
@@ -770,6 +767,8 @@ func (s *Shell) renderClaudeProjectRightPane(
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
 		switch st.rightTab {
+		case "room":
+			s.renderClaudeProjectRoomTab(p, cfg)
 		case "context":
 			s.renderClaudeProjectContextTab(p, cfg)
 		case "scheduled":

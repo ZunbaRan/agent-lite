@@ -22,6 +22,9 @@ import (
 const (
 	maxProjectFileBytes   = 64 << 20  // one file of a project
 	maxProjectImportBytes = 512 << 20 // one published project
+	// A migration bundle is JSON: the files of a project in base64, which
+	// takes a third more than the files.
+	maxMigrationBytes = maxProjectImportBytes/3*4 + 64<<20
 )
 
 // ConflictDetail is the "data" of a 409 version_conflict answer.
@@ -54,7 +57,32 @@ func writeProjectError(w http.ResponseWriter, err error) {
 		})
 		return
 	}
+	var moved *project.MovedError
+	if errors.As(err, &moved) && moved != nil {
+		writeMoved(w, moved)
+		return
+	}
 	writeError(w, projectAPIError(err))
+}
+
+// writeMoved answers 410 for a project that moved to another server. Where
+// it went is in the envelope's data and in the error's details, both as
+// {"moved_to": redirect}.
+func writeMoved(w http.ResponseWriter, moved *project.MovedError) {
+	detail := project.MovedDetail{MovedTo: moved.Redirect}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusGone)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":        false,
+		"transport": control.TransportServer,
+		"data":      detail,
+		"error": map[string]any{
+			"code":    control.CodeGone,
+			"message": moved.Error(),
+			"details": detail,
+		},
+	})
 }
 
 func projectAPIError(err error) error {
@@ -297,6 +325,36 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(info, err)
 		return
+	case len(segs) == 1 && segs[0] == "import-migration":
+		// A project moving here from another server, under the ID it has.
+		if r.Method != http.MethodPost {
+			bad()
+			return
+		}
+		if !s.mayPublish(id) {
+			writeError(w, errPublishLimited())
+			return
+		}
+		raw, err := readLimited(r, maxMigrationBytes)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		var bundle project.MigrationBundle
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			writeError(w, control.ErrInvalidArg("migration bundle: "+err.Error()))
+			return
+		}
+		if bundle.FromServerID != "" && bundle.FromServerID == s.meta.ServerID {
+			writeError(w, control.ErrInvalidArg("this bundle was exported from this very server"))
+			return
+		}
+		info, err := s.shared.ImportMigrationBundle(a, bundle)
+		if err == nil {
+			s.allowCreatedProject(info.ID)
+		}
+		reply(info, err)
+		return
 	}
 
 	pid := segs[0]
@@ -502,6 +560,132 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	case "claims", "memory":
 		s.handleWorkLog(w, r, a, pid, sub, tail)
 
+	case "chat":
+		// The project's co-creation room.
+		switch {
+		case len(tail) != 0:
+			writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+		case r.Method == http.MethodGet:
+			after, limit, err := roomPage(q)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			list, err := s.shared.RoomMessages(a, pid, q.Get("room"), after, limit)
+			if list == nil {
+				list = []project.RoomMessage{}
+			}
+			reply(project.RoomMessagesResponse{Messages: list}, err)
+		case r.Method == http.MethodPost:
+			var in project.RoomMessageInput
+			if err := decodeBody(r, &in, false); err != nil {
+				writeError(w, err)
+				return
+			}
+			reply(s.shared.PostRoomMessage(a, pid, in))
+		default:
+			bad()
+		}
+
+	case "task-runs":
+		switch {
+		case len(tail) == 0 && r.Method == http.MethodGet:
+			list, err := s.shared.TaskRuns(a, pid)
+			if list == nil {
+				list = []project.TaskRun{}
+			}
+			reply(project.TaskRunsResponse{TaskRuns: list}, err)
+		case len(tail) == 1 && (r.Method == http.MethodPatch || r.Method == http.MethodPost):
+			var in project.TaskRunUpdate
+			if err := decodeBody(r, &in, false); err != nil {
+				writeError(w, err)
+				return
+			}
+			reply(s.shared.UpdateTaskRun(a, pid, tail[0], in))
+		case len(tail) > 1:
+			writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+		default:
+			bad()
+		}
+
+	case "export-migration":
+		if r.Method != http.MethodPost || len(tail) != 0 {
+			bad()
+			return
+		}
+		bundle, err := s.shared.ExportMigrationBundle(a, pid)
+		if err != nil {
+			writeProjectError(w, err)
+			return
+		}
+		bundle.FromServerID, bundle.FromServerName = s.meta.ServerID, s.meta.Name
+		raw, err := json.Marshal(bundle)
+		if err != nil {
+			writeError(w, control.ErrInternal(err.Error()))
+			return
+		}
+		// The bundle itself, not an envelope: it is what import-migration
+		// takes as its body.
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+
+	case "mark-moved":
+		if r.Method != http.MethodPost || len(tail) != 0 {
+			bad()
+			return
+		}
+		var redir project.ProjectMovedRedirect
+		if err := decodeBody(r, &redir, false); err != nil {
+			writeError(w, err)
+			return
+		}
+		redir.FromServerID = s.meta.ServerID // this server knows who it is
+		var err error
+		if rawSeq, rawRoom := q.Get("expect_seq"), q.Get("expect_room_seq"); rawSeq != "" || rawRoom != "" {
+			var at project.MigrationPoint
+			var e1, e2 error
+			at.ChangeSeq, e1 = strconv.ParseUint(rawSeq, 10, 64)
+			at.RoomSeq, e2 = strconv.ParseInt(rawRoom, 10, 64)
+			if e1 != nil || e2 != nil {
+				writeError(w, control.ErrInvalidArg("expect_seq and expect_room_seq are sequence numbers and go together"))
+				return
+			}
+			err = s.shared.MarkProjectMovedAt(a, pid, redir, at)
+		} else {
+			err = s.shared.MarkProjectMoved(a, pid, redir)
+		}
+		if err == nil {
+			// Nothing of the project is served from here any more.
+			slug := memory.SanitizeSlug(pid)
+			s.rooms.closeProject(slug)
+			s.dropWebShare(slug)
+		}
+		reply(map[string]any{"moved": true}, err)
+
+	case "web-share":
+		if len(tail) != 0 {
+			writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			reply(s.webShareStatus(a, pid))
+		case http.MethodPost:
+			var req project.WebShareRequest
+			if err := decodeBody(r, &req, true); err != nil {
+				writeError(w, err)
+				return
+			}
+			reply(s.createWebShare(a, pid, req, r))
+		case http.MethodDelete:
+			reply(map[string]any{"revoked": true}, s.revokeWebShare(a, pid))
+		default:
+			bad()
+		}
+
 	case "prefix":
 		if r.Method != http.MethodGet {
 			bad()
@@ -625,4 +809,20 @@ func importPartPath(part *multipart.Part) string {
 		}
 	}
 	return part.FileName()
+}
+
+// roomPage reads the paging of GET .../chat: after (a message sequence) and
+// limit.
+func roomPage(q url.Values) (after int64, limit int, err error) {
+	if raw := strings.TrimSpace(q.Get("after")); raw != "" {
+		if after, err = strconv.ParseInt(raw, 10, 64); err != nil || after < 0 {
+			return 0, 0, control.ErrInvalidArg("after must be a message sequence number")
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 0 {
+			return 0, 0, control.ErrInvalidArg("limit must be a number")
+		}
+	}
+	return after, limit, nil
 }

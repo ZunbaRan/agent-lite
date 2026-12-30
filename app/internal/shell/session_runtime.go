@@ -235,6 +235,7 @@ func (s *Shell) RestartSessionBackend(sessID string) {
 				defer doneInit()
 				if _, err := sc.SwitchSession(file); err == nil {
 					s.markSessionBackendBound(sessID, file)
+					s.captureBackendInterruptedTurn(sessID, b)
 				}
 				if effModel != "" || effThinking != "" {
 					_ = b.SetModel(effModel, effThinking)
@@ -511,6 +512,9 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 					item.done = true
 					item.isErr = e.IsError
 					item.result = e.Result
+					if files := extractStepSubjectFiles(e.Details); len(files) > 0 {
+						item.files = files
+					}
 					if !item.startedAt.IsZero() && item.dur == 0 {
 						item.dur = time.Since(item.startedAt)
 					}

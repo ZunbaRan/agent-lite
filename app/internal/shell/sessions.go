@@ -151,6 +151,7 @@ type sessionsState struct {
 	compactFlushGenBySess map[string]uint64
 	compactStartToasted   map[string]bool
 	compactEndToasted     map[string]bool
+	interruptedBySess     map[string]agent.InterruptedTurn
 
 	// Per-backend applied (model, thinking) tracking to skip no-op SetModel calls
 	// and prevent duplicate model_change/thinking_level_change JSONL entries.
@@ -1144,24 +1145,37 @@ func (s *Shell) maybeCompactSession(sessionID string) {
 		return
 	}
 	u := sp.SessionStats()
+	const autoCompactInstr = "Summarize key ongoing topics, decisions, active project/event slugs, and unfinished tasks concisely."
 	// Use TRUE live context window tokens (not cumulative multi-turn sum!) scaled
 	// to the active model's ContextWindow so we never prematurely compact a 1M
 	// model at 96k and bust its warm KV-Cache prefix.
-	if u.ContextTokens < effectiveCompactionBudget(u.ContextWindow) {
+	budget := effectiveCompactionBudget(u.ContextWindow)
+	if u.ContextTokens < budget {
+		if u.ContextTokens >= preCompactionStartBudget(u.ContextWindow) {
+			if pre, ok := b.(agent.PreCompactionController); ok && pre != nil {
+				pre.StartPreCompact(autoCompactInstr)
+			}
+		}
 		return
+	}
+	preWarmReady := false
+	if pre, ok := b.(agent.PreCompactionController); ok && pre != nil {
+		preWarmReady = pre.HasPreparedCompaction()
 	}
 	s.ensureCompactionMaps()
 	s.setSessionCompacting(sessID, true)
 	s.setSessionLastCompactAt(sessID, s.data.Now())
-	s.sess.compactStartToasted[sessID] = true
 	s.sess.compactEndToasted[sessID] = false
-	s.showCompactionToast(sessID, s.tr("正在压缩上下文…", "Compacting context…"))
+	if !preWarmReady {
+		s.sess.compactStartToasted[sessID] = true
+		s.showCompactionToast(sessID, s.tr("正在压缩上下文…", "Compacting context…"))
+	}
 	tokensBefore := u.ContextTokens
 	go func() {
 		s.waitSessionReady(sessID)
 		mu := s.sessionLock(sessID)
 		mu.Lock()
-		err := sc.Compact("Summarize key ongoing topics, decisions, active project/event slugs, and unfinished tasks concisely.")
+		err := sc.Compact(autoCompactInstr)
 		mu.Unlock()
 		tokensAfter := sp.SessionStats().ContextTokens
 		s.onMain(func() {
@@ -1276,6 +1290,9 @@ func (s *Shell) RestoreMainSession() {
 			s.sess.restoring = true
 			go func() {
 				msgs, err := sc.SwitchSession(file)
+				if err == nil {
+					s.captureBackendInterruptedTurn(mainSessionID, s.backend)
+				}
 				s.onMain(func() {
 					s.sess.restoring = false
 					if err != nil || !s.isMainSession() {
@@ -1433,6 +1450,7 @@ func (s *Shell) sessionMessagesToMsgs(msgs []agent.SessionMessage) []*message {
 				phase, lbl := s.classifyToolPhase(st.Tool)
 				item := buildRichToolStep(st.Tool, st.ToolID, st.Args, phase, lbl, stTime)
 				item.result = st.Result
+				item.files = slices.Clone(st.Files)
 				item.isErr = st.IsError
 				item.dur = dur
 				item.done = true
@@ -2053,6 +2071,7 @@ func (s *Shell) switchSession(id string) {
 				msgs, err := sc.SwitchSession(file)
 				if err == nil {
 					s.markSessionBackendBound(targetID, file)
+					s.captureBackendInterruptedTurn(targetID, targetBackend)
 					if effModel != "" || effThinking != "" {
 						_ = s.applyBackendModelIfChanged(targetBackend, effModel, effThinking)
 					}

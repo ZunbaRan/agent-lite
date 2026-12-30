@@ -51,10 +51,15 @@ var canonicalL1Hash = sync.OnceValue(func() string {
 // CanonicalL1Hash identifies the canonical system text of this build.
 func CanonicalL1Hash() string { return canonicalL1Hash() }
 
+// DefaultUnattendedMaxTurns bounds consecutive LLM tool-loop rounds in a single
+// unattended or server-hosted run so runaway tool loops halt cleanly.
+const DefaultUnattendedMaxTurns = 45
+
 // SyncedBackendOptions describes the backend of one synced thread.
 type SyncedBackendOptions struct {
 	ThreadID string
 	Kind     string // "main" | "side" | "workbench"
+	MaxTurns int    // 0 defaults to DefaultUnattendedMaxTurns (45)
 	// SessionDir holds the thread's transcript; Cwd is its folder on the server.
 	SessionDir string
 	Cwd        string
@@ -103,6 +108,10 @@ func (h *Headless) NewSyncedBackend(o SyncedBackendOptions) (agent.Backend, erro
 	core, studio, worker := h.mcpSrv.SessionServersRouted(o.ThreadID, o.Kind, o.Route, o.Cwd)
 	h.mu.Unlock()
 
+	maxTurns := o.MaxTurns
+	if maxTurns <= 0 {
+		maxTurns = DefaultUnattendedMaxTurns
+	}
 	pg := pigo.New(pigo.Config{
 		AgentDir:              h.agentDir,
 		Cwd:                   o.Cwd,
@@ -111,6 +120,7 @@ func (h *Headless) NewSyncedBackend(o SyncedBackendOptions) (agent.Backend, erro
 		Model:                 o.Model,
 		Thinking:              o.Thinking,
 		SystemPrompt:          o.SystemPrompt,
+		MaxTurns:              maxTurns,
 		Env:                   map[string]string{"DEEPSEEK_API_KEY": apiKey},
 		LiteServer:            core,
 		StudioServer:          studio,

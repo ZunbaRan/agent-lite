@@ -11,8 +11,8 @@ import (
 )
 
 func TestPigoOpenAIOAuthRuntimeReloadAndModelSwitch(t *testing.T) {
-	if !strings.Contains(Version, "1.11.0") {
-		t.Fatalf("expected pigo.Version to report 1.11.0, got %q", Version)
+	if !strings.Contains(Version, "1.12.0") {
+		t.Fatalf("expected pigo.Version to report 1.12.0, got %q", Version)
 	}
 
 	agentDir := t.TempDir()

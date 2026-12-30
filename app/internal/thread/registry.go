@@ -30,6 +30,10 @@ const (
 
 	keyPrefix    = "input:"
 	keyRetention = 7 * 24 * time.Hour
+
+	// MaxAutoRestarts bounds consecutive post-crash auto-resumes of a
+	// server-mode thread before circuit-breaking with RunFailure="restart_limit".
+	MaxAutoRestarts = 3
 )
 
 // ErrNotFound is returned for a thread that does not exist or belongs to
@@ -69,6 +73,8 @@ type Extra struct {
 	Model           string   `json:"model,omitempty"`
 	Thinking        string   `json:"thinking,omitempty"`
 	SessionFile     string   `json:"session_file,omitempty"` // relative to the thread's directory
+	Restarts        int      `json:"restarts,omitempty"`     // consecutive crash-recovery attempts; reset on clean TurnDone
+	RunFailure      string   `json:"run_failure,omitempty"`  // e.g. "restart_limit" when Restarts >= MaxAutoRestarts
 }
 
 // Options configures a Registry.
@@ -268,6 +274,7 @@ func (r *Registry) Actor(uid, id string) (*Actor, error) {
 	// A log that ends inside a turn is one the server was stopped in: say
 	// so, or readers would wait for the rest of it.
 	if ev, ok := log.last(); ok && ev.Kind != agent.TurnDone {
+		a.cutMidTurn = true
 		if err := log.Append(agent.Event{Kind: agent.TurnDone, Aborted: true}); err != nil {
 			return nil, err
 		}
@@ -275,6 +282,65 @@ func (r *Registry) Actor(uid, id string) (*Actor, error) {
 	}
 	r.actors[id] = a
 	return a, nil
+}
+
+// RecoverInterrupted scans server-mode threads serially after a server restart
+// and auto-resumes any thread that was cut off mid-turn, subject to the
+// MaxAutoRestarts (3-strike) circuit breaker persisted in thread.json.
+func (r *Registry) RecoverInterrupted(ctx context.Context) int {
+	if r == nil || r.opts.DB == nil {
+		return 0
+	}
+	rows, err := r.opts.DB.Query(`SELECT uid, id FROM threads WHERE sync_mode = 'server' ORDER BY updated_at DESC, id DESC`)
+	if err != nil {
+		return 0
+	}
+	type pair struct{ uid, id string }
+	var candidates []pair
+	for rows.Next() {
+		var p pair
+		if rows.Scan(&p.uid, &p.id) == nil {
+			candidates = append(candidates, p)
+		}
+	}
+	_ = rows.Close()
+
+	recovered := 0
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		r.mu.Lock()
+		closed := r.closed
+		existing := r.actors[c.id]
+		r.mu.Unlock()
+		if closed {
+			break
+		}
+		if existing == nil {
+			t, lerr := r.load(c.uid, c.id)
+			if lerr != nil || t.RunFailure == "restart_limit" {
+				continue
+			}
+			// Fast pre-filter before allocating an Actor: check whether either
+			// events.ndjson ended mid-turn or a persisted session JSONL exists.
+			hasLog := false
+			if _, serr := os.Stat(filepath.Join(r.Dir(t), EventsFile)); serr == nil {
+				hasLog = true
+			}
+			if !hasLog && t.SessionFile == "" {
+				continue
+			}
+		}
+		a, aerr := r.Actor(c.uid, c.id)
+		if aerr != nil {
+			continue
+		}
+		if ok, _ := a.RecoverIfInterrupted(ctx); ok {
+			recovered++
+		}
+	}
+	return recovered
 }
 
 // Get returns one thread of uid.

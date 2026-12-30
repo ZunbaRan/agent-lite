@@ -3244,6 +3244,9 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 								}
 								return rowLbl
 							}).Style(rowTxtSt)
+							if len(st.files) > 0 {
+								s.renderStepFilePills(stepKey, st.files)
+							}
 							if !stepDone {
 								ui.Text(s.tr("执行中", "running")).Style(style.FontSize(11), style.TextColor(theme.Ink2), style.NoShrink(true))
 							} else if stepErr {
@@ -3754,6 +3757,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 
 		// Where the session lives (only while a team server is connected)
 		s.renderScopePill()
+		s.renderInterruptedTurnBar()
 
 		// Pending AppShot images (with dimensions/KB), Side Task annotations & queued status badge
 		s.consoleComposerMetaStripEnhanced()

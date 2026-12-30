@@ -284,7 +284,22 @@ func (s *Server) Start() error {
 			}
 		}()
 	}
-	s.wg.Add(2)
+	s.wg.Add(3)
+	go func() {
+		defer s.wg.Done()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			select {
+			case <-s.stopCh:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		if n := s.threads.RecoverInterrupted(ctx); n > 0 {
+			s.logf("auto-recovered %d interrupted server thread(s)", n)
+		}
+	}()
 	go s.runEvery(time.Minute, func() {
 		if n := s.threads.UnloadIdle(); n > 0 {
 			s.logf("unloaded %d idle thread(s)", n)

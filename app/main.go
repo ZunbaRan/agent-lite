@@ -519,10 +519,15 @@ func start() error {
 				} else {
 					sessACP = shell.BuildInitialACPRuntimeConfig(cfg, makeACPPermHandler(sessID), nil)
 				}
+				sessMaxTurns := 0
+				if strings.HasPrefix(sessID, "cron-") || strings.HasPrefix(sessID, "bot-") || runtimeProfile == "bot" {
+					sessMaxTurns = control.DefaultUnattendedMaxTurns
+				}
 				spg := pigo.New(pigo.Config{
 					AgentDir: agentDir, Cwd: sessCwd, SessionDir: sDir,
 					Provider: "deepseek", Model: sessModel, Thinking: sessThinking,
 					SystemPrompt:          sessSysPrompt,
+					MaxTurns:              sessMaxTurns,
 					Env:                   sessEnv,
 					LiteServer:            coreSrv,
 					StudioServer:          studio,

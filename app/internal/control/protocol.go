@@ -33,7 +33,7 @@ import (
 
 const (
 	// AppVersion matches app/mygo.json.
-	AppVersion = "0.11.5"
+	AppVersion = "0.11.6"
 
 	TransportLive     = "live"
 	TransportHeadless = "headless"
@@ -1516,4 +1516,45 @@ type TeamBackend interface {
 	ListProjectAutomations(ctx context.Context, projectID string) ([]apps.ScheduledTask, error)
 	SaveProjectAutomation(ctx context.Context, projectID string, req ProjectAutomationRequest) (apps.ScheduledTask, error)
 	DeleteProjectAutomation(ctx context.Context, projectID, id string) (DeleteResponse, error)
+}
+
+// ProjectLANShareRequest configures an ad-hoc Client LAN project share.
+type ProjectLANShareRequest struct {
+	Role string `json:"role,omitempty"` // "editor" | "viewer"
+}
+
+// ProjectLANShareResponse describes an active Client LAN project share.
+type ProjectLANShareResponse struct {
+	Active         bool   `json:"active"`
+	ProjectID      string `json:"project_id"`
+	HostServerID   string `json:"host_server_id,omitempty"`
+	Role           string `json:"role"`
+	InviteCode     string `json:"invite_code,omitempty"`
+	InviteLink     string `json:"invite_link,omitempty"`
+	WebCollabURL   string `json:"web_collab_url,omitempty"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
+}
+
+// ServerJoinLinkRequest redeems an `agentlite://join?...` LAN or peer invite link.
+type ServerJoinLinkRequest struct {
+	InviteLink  string `json:"invite_link"`
+	DisplayName string `json:"display_name,omitempty"`
+	Handle      string `json:"handle,omitempty"`
+}
+
+// ServerJoinLinkResponse reports the joined host and any auto-mounted project.
+type ServerJoinLinkResponse struct {
+	Server    ServerStatusResponse `json:"server"`
+	PeerURL   string               `json:"peer_url,omitempty"`
+	ServerID  string               `json:"server_id,omitempty"`
+	ProjectID string               `json:"project_id,omitempty"`
+	AsPeer    bool                 `json:"as_peer"`
+}
+
+// LANProjectBackend is the optional Client-to-Client LAN co-creation surface
+// implemented by the live GUI Shell bridge.
+type LANProjectBackend interface {
+	ShareProjectLAN(ctx context.Context, projectID, role string) (ProjectLANShareResponse, error)
+	UnshareProjectLAN(ctx context.Context, projectID string) (DeleteResponse, error)
+	JoinInviteLink(ctx context.Context, req ServerJoinLinkRequest) (ServerJoinLinkResponse, error)
 }

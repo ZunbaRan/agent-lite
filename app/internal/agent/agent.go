@@ -42,6 +42,7 @@ type Event struct {
 	ToolID       string    `json:"tool_id,omitempty"` // pairs a ToolStart with its ToolEnd
 	Args         string    `json:"args,omitempty"`    // the tool's arguments, JSON (ToolStart)
 	Result       string    `json:"result,omitempty"`  // the tool's result text, cut short (ToolEnd)
+	Details      any       `json:"details,omitempty"` // structured tool details (e.g. codemode call subjects)
 	IsError      bool      `json:"is_error,omitempty"`
 	Aborted      bool      `json:"aborted,omitempty"`
 	Status       Status    `json:"status,omitempty"`
@@ -186,9 +187,10 @@ type SessionStep struct {
 	Kind       string // "think" | "tool"
 	Tool       string // tool name for Kind=="tool"
 	ToolID     string
-	Args       string // JSON-encoded tool arguments
-	Result     string // trimmed tool output / stdout
-	Text       string // full reasoning text for Kind=="think"
+	Args       string   // JSON-encoded tool arguments
+	Result     string   // trimmed tool output / stdout
+	Files      []string // subject file paths extracted from structured Details (e.g. codemode writes/edits)
+	Text       string   // full reasoning text for Kind=="think"
 	IsError    bool
 	DurationMs int64
 	Timestamp  int64 // unix milliseconds
@@ -333,4 +335,34 @@ type TokenEconProvider interface {
 	ContextImages() []ContextImageItem
 	SetContextImageOffloaded(id string, offloaded bool) error
 	KeepLatestContextImages(keepN int) (changed int, err error)
+}
+
+// InterruptedTurn describes a session branch whose last turn was cut short
+// by an abrupt process exit or crash before completing.
+type InterruptedTurn struct {
+	RepairedToolCalls []string `json:"repaired_tool_calls,omitempty"`
+	UnansweredUser    bool     `json:"unanswered_user,omitempty"`
+	LastUserText      string   `json:"last_user_text,omitempty"`
+}
+
+// Interrupted reports whether the session tail was cut off mid-turn.
+func (it InterruptedTurn) Interrupted() bool {
+	return len(it.RepairedToolCalls) > 0 || it.UnansweredUser
+}
+
+// InterruptedTurnController is optionally implemented by Backends that
+// automatically heal dangling tool_use tails on session open/switch and
+// support explicit user-confirmed or server-supervised continuation.
+type InterruptedTurnController interface {
+	ConsumeInterruptedTurn() (InterruptedTurn, bool)
+	ContinueInterruptedTurn() error
+}
+
+// PreCompactionController is optionally implemented by Backends that can
+// asynchronously pre-compute context compaction summaries in the background
+// ahead of the blocking compaction threshold so subsequent Compaction swaps
+// atomically in <1ms without stalling user input.
+type PreCompactionController interface {
+	StartPreCompact(customInstructions string) bool
+	HasPreparedCompaction() bool
 }

@@ -2907,6 +2907,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 
 					// Where the session lives (only while a team server is connected)
 					s.renderScopePill()
+					s.renderInterruptedTurnBar()
 
 					// Pending AppShot images, Side Task quote pills & queued status badge
 					s.consoleComposerMetaStripEnhanced()

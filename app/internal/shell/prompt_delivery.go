@@ -35,6 +35,7 @@ func (s *Shell) retryLastUser(notice *message, sid string, msgs []*message) {
 // background sends. Only an accepted request can write durable attachments.
 func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queued, steer bool) {
 	sid := req.sessID
+	s.clearSessionInterrupted(sid)
 	b := s.backendForSession(sid)
 	m.retry = &req
 	m.awaitingPrompt = true

@@ -61,8 +61,9 @@ type stepItem struct {
 	doneL     string // finished T3 1-line summary e.g. "git status -sb", "Read console.go"
 	text      string // full reasoning text when kind == "think"
 	deltas    deltaBuffer
-	args      string // JSON tool arguments
-	result    string // raw tool result / stdout
+	args      string   // JSON tool arguments
+	result    string   // raw tool result / stdout
+	files     []string // modified/written file paths extracted from structured tool Details
 	startedAt time.Time
 	dur       time.Duration
 	done      bool
@@ -1034,7 +1035,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			s.toolErrors++
 		}
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
-		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.IsError)
+		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.Details, e.IsError)
 		toolBase := normalizedToolName(e.Tool)
 		if toolBase == "show_chips" {
 			// Keep active markdown.Stream mounted cleanly with zero full rebuild across ALL modes.
@@ -1309,10 +1310,11 @@ func (s *Shell) finishOpenThinkSteps() bool {
 }
 
 func (s *Shell) finishToolStep(tool string, isErr bool) {
-	s.finishToolStepRich(tool, "", "", isErr)
+	s.finishToolStepRich(tool, "", "", nil, isErr)
 }
 
-func (s *Shell) finishToolStepRich(tool, toolID, result string, isErr bool) {
+func (s *Shell) finishToolStepRich(tool, toolID, result string, details any, isErr bool) {
+	stepFiles := extractStepSubjectFiles(details)
 	for i := activeTranscriptEnd(s.chat.msgs) - 1; i >= 0; i-- {
 		m := s.chat.msgs[i]
 		if m.role == roleUser {
@@ -1333,6 +1335,9 @@ func (s *Shell) finishToolStepRich(tool, toolID, result string, isErr bool) {
 				st.isErr = isErr
 				if result != "" {
 					st.result = result
+				}
+				if len(stepFiles) > 0 {
+					st.files = stepFiles
 				}
 				if !st.startedAt.IsZero() && st.dur == 0 {
 					st.dur = time.Since(st.startedAt)

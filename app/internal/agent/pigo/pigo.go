@@ -50,7 +50,7 @@ import (
 )
 
 // Version is shown in Setup/Settings to identify the built-in runtime.
-const Version = "pi-go 1.11.0 (built-in)"
+const Version = "pi-go 1.12.0 (built-in)"
 
 // Config configures an in-process pi-go backend.
 type Config struct {
@@ -95,6 +95,7 @@ type Config struct {
 	MaxSubagentConcurrency int
 
 	// Optional overrides for tests and extensions.
+	MaxTurns           int // >0 caps consecutive LLM turns per run (e.g. 45 for unattended bots/cron/server)
 	ExtraMCPEntries    []pimcp.ServerEntry
 	AutoEnableCodemode *bool
 	StreamFn           ai.StreamFn
@@ -213,8 +214,11 @@ type Backend struct {
 
 	// compactMu guards compactRun. It is separate from mu so Abort never waits
 	// on unrelated backend bookkeeping while a compaction is in flight.
-	compactMu  sync.Mutex
-	compactRun *compactHandle
+	compactMu       sync.Mutex
+	compactRun      *compactHandle
+	precompact      preCompactionState
+	interruptedMu   sync.Mutex
+	interruptedTurn agent.InterruptedTurn
 }
 
 // compactHandle is one in-flight Compact call. The pointer identity lets
@@ -618,12 +622,15 @@ func New(cfg Config) *Backend {
 			api.OnContext(func(ctx extensions.Context, ev extensions.ContextEvent) ([]ai.Message, error) {
 				return b.applyImageOffloadToContext(ctx, ev)
 			})
-			api.OnSessionBeforeCompact(func(ctx extensions.Context, _ extensions.SessionBeforeCompactEvent) (*extensions.SessionBeforeCompactResult, error) {
+			api.OnSessionBeforeCompact(func(ctx extensions.Context, ev extensions.SessionBeforeCompactEvent) (*extensions.SessionBeforeCompactResult, error) {
 				var sm *session.Manager
 				if ctx != nil {
 					sm = ctx.SessionManager()
 				}
 				b.writeCompactionArchive(sm)
+				if pre := b.takePreparedCompaction(sm, ev.CustomInstructions); pre != nil {
+					return &extensions.SessionBeforeCompactResult{Compaction: pre}, nil
+				}
 				return nil, nil
 			})
 			api.OnSessionCompact(func(ctx extensions.Context, ev extensions.SessionCompactEvent) error {
@@ -687,6 +694,7 @@ func New(cfg Config) *Backend {
 		// A message the user sends mid-turn is acted on at once: the tool
 		// calls of the turn that have not started yet are skipped.
 		SkipRemainingToolsOnSteer: true,
+		MaxTurns:                  cfg.MaxTurns,
 		Logf:                      cfg.Logf,
 	})
 	go b.pumpEvents()
@@ -926,6 +934,7 @@ func (b *Backend) pumpEvents() {
 				}
 				b.invalidateStats()
 				mapped.EntryID = b.CurrentLeafEntryID()
+				b.maybeAutoPreCompact()
 			}
 			b.emitEvent(mapped)
 		}
@@ -954,6 +963,7 @@ func mapEvent(ev sdk.Event) agent.Event {
 		ToolID:  ev.ToolID,
 		Args:    ev.Args,
 		Result:  ev.Result,
+		Details: ev.Details,
 		IsError: ev.IsError,
 		Aborted: ev.Aborted,
 		Status:  mapStatus(ev.Status),
@@ -969,6 +979,7 @@ func (b *Backend) Start() error {
 	}
 	b.attachRuntimeSubscriptions()
 	b.syncOnlineRuntime()
+	b.inspectAndRepairSessionTail()
 	b.invalidateStats()
 	return nil
 }
@@ -990,7 +1001,10 @@ func (b *Backend) syncOnlineRuntime() {
 }
 
 // Prompt sends a user message (or queues a follow-up while busy).
-func (b *Backend) Prompt(text string) error { return b.inner.Prompt(text) }
+func (b *Backend) Prompt(text string) error {
+	b.clearInterruptedTurn()
+	return b.inner.Prompt(text)
+}
 
 // Abort cancels the active run.
 // Abort also cancels an in-flight Compact so a user stop never leaves a
@@ -1013,6 +1027,8 @@ func (b *Backend) cancelCompaction() {
 
 // NewSession starts a fresh conversation.
 func (b *Backend) NewSession() error {
+	b.cancelPreCompact()
+	b.clearInterruptedTurn()
 	err := b.inner.NewSession()
 	if err == nil {
 		b.invalidateStats()
@@ -1648,6 +1664,7 @@ func (b *Backend) Status() agent.Status {
 
 // Restart closes the current SessionRuntime and starts a fresh one.
 func (b *Backend) Restart() error {
+	b.cancelPreCompact()
 	b.started.Store(true)
 	if err := b.inner.Restart(); err != nil {
 		b.started.Store(false)
@@ -1656,6 +1673,7 @@ func (b *Backend) Restart() error {
 	b.compacting.Store(false)
 	b.attachRuntimeSubscriptions()
 	b.syncOnlineRuntime()
+	b.inspectAndRepairSessionTail()
 	b.invalidateStats()
 	return nil
 }
@@ -1798,9 +1816,11 @@ func (b *Backend) SwitchSession(sessionPath string) ([]agent.SessionMessage, err
 	if rt == nil {
 		return nil, fmt.Errorf("agent runtime is not started")
 	}
+	b.cancelPreCompact()
 	if err := rt.SwitchSession(context.Background(), sessionPath); err != nil {
 		return nil, err
 	}
+	b.inspectAndRepairSessionTail()
 	b.invalidateStats()
 	return extractSessionMessages(rt), nil
 }
@@ -1812,6 +1832,8 @@ func (b *Backend) NewSessionFile(name string) (string, error) {
 	if rt == nil {
 		return "", fmt.Errorf("agent runtime is not started")
 	}
+	b.cancelPreCompact()
+	b.clearInterruptedTurn()
 	if err := rt.NewSession(context.Background(), ""); err != nil {
 		return "", err
 	}
@@ -2154,6 +2176,8 @@ func (b *Backend) RewindSessionTo(beforeEntryID string) ([]agent.SessionMessage,
 		}
 	}
 
+	b.cancelPreCompact()
+	b.clearInterruptedTurn()
 	b.invalidateStats()
 	return extractSessionMessages(rt), nil
 }
@@ -2177,6 +2201,7 @@ func toAIImageBlocks(images []agent.ImageAttachment) []ai.ContentBlock {
 }
 
 func (b *Backend) promptWithBlocks(text string, blocks []ai.ContentBlock, streamingBehavior string) error {
+	b.clearInterruptedTurn()
 	rt := b.inner.Runtime()
 	if rt == nil || b.Status() == agent.Offline {
 		return fmt.Errorf("agent is offline")
@@ -2497,6 +2522,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 				if m.DurationMs != nil {
 					durMs = *m.DurationMs
 				}
+				stepFiles := ExtractDetailSubjectFiles(m.Details)
 				matched := false
 				for i := len(pending.Steps) - 1; i >= 0; i-- {
 					st := &pending.Steps[i]
@@ -2506,6 +2532,9 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 					if (m.ToolCallID != "" && st.ToolID == m.ToolCallID) || (m.ToolCallID == "" && st.Tool == m.ToolName && st.Result == "") {
 						st.Result = resText
 						st.IsError = m.IsError
+						if len(stepFiles) > 0 {
+							st.Files = stepFiles
+						}
 						if durMs > 0 {
 							st.DurationMs = durMs
 						} else if m.Timestamp > 0 && st.Timestamp > 0 && m.Timestamp >= st.Timestamp {
@@ -2521,6 +2550,7 @@ func extractMessagesFromEntries(entries []session.Entry) []agent.SessionMessage 
 						Tool:       m.ToolName,
 						ToolID:     m.ToolCallID,
 						Result:     resText,
+						Files:      stepFiles,
 						IsError:    m.IsError,
 						DurationMs: durMs,
 						Timestamp:  m.Timestamp,
@@ -2622,6 +2652,7 @@ func stripInternalDirectives(txt string) string {
 
 // Close shuts down the in-process runtime and stops event forwarding.
 func (b *Backend) Close() error {
+	b.cancelPreCompact()
 	b.cancelCompaction()
 	b.mu.Lock()
 	unsub := b.unsubRT
@@ -2653,6 +2684,8 @@ var (
 	_ agent.SessionController       = (*Backend)(nil)
 	_ agent.SessionTreeController   = (*Backend)(nil)
 	_ agent.SteeringController      = (*Backend)(nil)
-	_ agent.HookController          = (*Backend)(nil)
-	_ agent.TokenEconProvider       = (*Backend)(nil)
+	_ agent.HookController            = (*Backend)(nil)
+	_ agent.TokenEconProvider         = (*Backend)(nil)
+	_ agent.InterruptedTurnController = (*Backend)(nil)
+	_ agent.PreCompactionController   = (*Backend)(nil)
 )

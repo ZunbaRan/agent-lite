@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/hybrid/wire"
@@ -29,6 +30,7 @@ const (
 	defaultReplay    = 500
 	maxReplay        = 2000
 	maxReplayBytes   = 4 << 20
+	maxLoggedResult  = 32 << 10
 )
 
 var errLogClosed = errors.New("thread: the event log is closed")
@@ -201,6 +203,13 @@ func (l *Log) flushLocked() error {
 }
 
 func (l *Log) writeLocked(ev agent.Event) error {
+	if len(ev.Result) > maxLoggedResult {
+		cut := maxLoggedResult
+		for cut > 0 && !utf8.RuneStart(ev.Result[cut]) {
+			cut--
+		}
+		ev.Result = ev.Result[:cut] + "\n… (truncated)"
+	}
 	env := wire.EventEnvelope{Seq: uint64(len(l.offsets)) + 1, At: l.now().UnixMilli(), Event: ev}
 	raw, err := json.Marshal(env)
 	if err != nil {

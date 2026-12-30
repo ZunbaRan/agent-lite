@@ -34,13 +34,15 @@ type Actor struct {
 
 	saveMu sync.Mutex // orders writes of the thread's index entry
 
-	mu       sync.Mutex // guards the fields below; never held while calling out
-	t        Thread
-	live     agent.Backend // b, for Abort, which must not wait for inputMu
-	running  bool
-	lastUsed time.Time
-	lastKey  string // key of the last message in the log
-	deleted  bool
+	mu         sync.Mutex // guards the fields below; never held while calling out
+	t          Thread
+	live       agent.Backend // b, for Abort, which must not wait for inputMu
+	running    bool
+	turnHadErr bool
+	cutMidTurn bool
+	lastUsed   time.Time
+	lastKey    string // key of the last message in the log
+	deleted    bool
 }
 
 // Info returns the thread as it is now.
@@ -88,6 +90,11 @@ func (a *Actor) Submit(ctx context.Context, in wire.ThreadInput) (ack wire.Input
 	a.mu.Lock()
 	wasRunning := a.running
 	a.running = true
+	if !wasRunning {
+		a.turnHadErr = false
+	}
+	a.cutMidTurn = false
+	a.t.RunFailure = ""
 	a.lastUsed = a.reg.now()
 	repeat := in.Key != "" && a.lastKey == in.Key
 	a.lastKey = in.Key
@@ -186,6 +193,73 @@ func (a *Actor) Subscribe(since uint64, burst int, fn func(wire.EventEnvelope)) 
 	return a.log.Subscribe(since, burst, fn)
 }
 
+// RecoverIfInterrupted checks whether this server-mode thread has an unfinished
+// turn on disk (repaired dangling tool calls or an unanswered user prompt) and
+// resumes it automatically up to MaxAutoRestarts consecutive times.
+func (a *Actor) RecoverIfInterrupted(ctx context.Context) (bool, error) {
+	a.inputMu.Lock()
+	defer a.inputMu.Unlock()
+
+	a.mu.Lock()
+	if a.deleted || a.running || a.t.SyncMode != "server" || a.t.RunFailure == "restart_limit" {
+		a.mu.Unlock()
+		return false, nil
+	}
+	hasSession := a.t.SessionFile != ""
+	wasCut := a.cutMidTurn
+	a.cutMidTurn = false
+	a.mu.Unlock()
+
+	if !wasCut && !hasSession {
+		return false, nil
+	}
+
+	b, err := a.openLocked(ctx)
+	if err != nil {
+		return false, err
+	}
+	ic, ok := b.(agent.InterruptedTurnController)
+	if !ok {
+		return false, nil
+	}
+	info, interrupted := ic.ConsumeInterruptedTurn()
+	if !interrupted || !info.Interrupted() {
+		return false, nil
+	}
+
+	a.mu.Lock()
+	restarts := a.t.Restarts
+	if restarts >= MaxAutoRestarts {
+		a.t.RunFailure = "restart_limit"
+		a.mu.Unlock()
+		_ = a.log.Append(agent.Event{
+			Kind: agent.Error,
+			Text: "Thread interrupted 3 times consecutively; automatic recovery paused.",
+		})
+		_ = a.log.Append(agent.Event{Kind: agent.TurnDone, Aborted: true})
+		a.save()
+		return false, nil
+	}
+	// Persist the incremented restart counter BEFORE resuming so another hard
+	// crash mid-turn is guaranteed to advance the 3-strike circuit breaker.
+	a.t.Restarts = restarts + 1
+	a.t.RunFailure = ""
+	a.running = true
+	a.turnHadErr = false
+	a.lastUsed = a.reg.now()
+	a.mu.Unlock()
+	a.save()
+
+	if err := ic.ContinueInterruptedTurn(); err != nil {
+		a.setRunning(false)
+		_ = a.log.Append(agent.Event{Kind: agent.Error, Text: err.Error()})
+		_ = a.log.Append(agent.Event{Kind: agent.TurnDone, Aborted: true})
+		a.save()
+		return false, err
+	}
+	return true, nil
+}
+
 // openLocked returns the backend, opening it when the thread was idle.
 func (a *Actor) openLocked(ctx context.Context) (agent.Backend, error) {
 	a.mu.Lock()
@@ -248,6 +322,11 @@ func (a *Actor) handle(ev agent.Event) {
 		}
 		return
 	}
+	if ev.Kind == agent.Error {
+		a.mu.Lock()
+		a.turnHadErr = true
+		a.mu.Unlock()
+	}
 	stopped := ev.Kind == agent.StatusChg && ev.Status == agent.Offline
 	if stopped {
 		a.mu.Lock()
@@ -264,6 +343,12 @@ func (a *Actor) handle(ev agent.Event) {
 			fn(a.Info())
 		}
 		a.mu.Lock()
+		cleanTurn := ev.Kind == agent.TurnDone && !ev.Aborted && !a.turnHadErr
+		if cleanTurn {
+			a.t.Restarts = 0
+			a.t.RunFailure = ""
+		}
+		a.turnHadErr = false
 		a.running = false
 		a.lastUsed = a.reg.now()
 		a.mu.Unlock()

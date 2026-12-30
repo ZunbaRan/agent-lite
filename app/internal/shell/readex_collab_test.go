@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"agentlite/internal/control"
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/modules/appbuilder"
 	"agentlite/internal/project"
+	"agentlite/internal/serve"
 )
 
 func TestReadexMultiplayerFollowVsExploreAloneAndLocalPassport(t *testing.T) {
@@ -295,5 +298,115 @@ func TestShellWave2LANProjectShareInviteGatewayAndRoom(t *testing.T) {
 	}
 	if len(mountedCfg.Models) != 1 || mountedCfg.Models[0].ID != "deepseek-chat" {
 		t.Fatalf("expected auto-discovered filtered model [deepseek-chat], got %+v", mountedCfg.Models)
+	}
+}
+
+func TestLANPeerProjectCoordinatorRunsLocallyAlongsidePrimaryTeamServer(t *testing.T) {
+	// 1. Spin up a real primary Team Server that BOTH hostEnv and mateEnv join.
+	srv, err := serve.New(serve.Options{
+		DataDir: t.TempDir(),
+		Listen:  "127.0.0.1:0",
+		Name:    "Primary Home Server",
+	})
+	if err != nil {
+		t.Fatalf("serve.New: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("srv.Start: %v", err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	hostEnv, _, _, _ := openReadexUXWorkspace(t)
+	hostEnv.s.SetTeamDataDir(t.TempDir())
+	hostEnv.s.team.inline = true
+	defer hostEnv.s.Close()
+	_, _ = hostEnv.s.SaveLocalPassportProfile("Mac mini", "macmini", "#3FA796")
+
+	hostDev, _ := hostEnv.s.teamCore()
+	if _, err := hostDev.ServerJoin(t.Context(), control.ServerJoinRequest{
+		URL:         srv.LocalURL(),
+		Code:        srv.BootstrapCode(),
+		DisplayName: "Mac mini",
+		Handle:      "macmini",
+		DeviceName:  "Home-Mac-mini",
+	}); err != nil {
+		t.Fatalf("host join primary server: %v", err)
+	}
+	inv, err := hostDev.ServerCreateInvite(t.Context(), control.ServerInviteRequest{Role: "admin"})
+	if err != nil {
+		t.Fatalf("ServerCreateInvite: %v", err)
+	}
+
+	mateEnv, _, _, _ := openReadexUXWorkspace(t)
+	mateEnv.s.SetTeamDataDir(t.TempDir())
+	mateEnv.s.team.inline = true
+	defer mateEnv.s.Close()
+	_, _ = mateEnv.s.SaveLocalPassportProfile("Lu", "lu", "#E07A5F")
+
+	mateDev, _ := mateEnv.s.teamCore()
+	if _, err := mateDev.ServerJoin(t.Context(), control.ServerJoinRequest{
+		URL:         srv.LocalURL(),
+		Code:        inv.Code,
+		DisplayName: "Lu",
+		Handle:      "lu",
+		DeviceName:  "Lu-MacBook-Pro",
+	}); err != nil {
+		t.Fatalf("mate join primary server: %v", err)
+	}
+
+	// 2. Host creates a local project and shares it via Client LAN Sharing (:19882 / fallback).
+	locProj, err := hostEnv.s.projectStore().Create(t.Context(), project.CreateInput{
+		Title: "Mac mini 局域网共创空间",
+		Scope: project.ScopePersonal,
+	})
+	if err != nil {
+		t.Fatalf("Create local project: %v", err)
+	}
+	shareSt, err := hostEnv.s.ShareProjectOnLAN(t.Context(), locProj.ID, "editor")
+	if err != nil {
+		t.Fatalf("ShareProjectOnLAN: %v", err)
+	}
+
+	// 3. Mate joins the Client LAN invite link while staying connected to primary Team Server.
+	_, parsed, err := mateDev.JoinInviteURL(t.Context(), shareSt.InviteLink, "", "")
+	if err != nil {
+		t.Fatalf("mate JoinInviteURL: %v", err)
+	}
+	mateEnv.s.syncTeamPeerLinksAndProjects()
+	if _, err := mateEnv.s.joinProjectOnSpecificOrAnyHost(t.Context(), parsed.ServerID, parsed.ProjectID); err != nil {
+		t.Fatalf("mate joinProjectOnSpecificOrAnyHost: %v", err)
+	}
+
+	// 4. Verify NEITHER host NOR mate misclassifies the LAN-peer project as a primary-server Cloud project!
+	for _, tc := range []struct {
+		name string
+		sh   *Shell
+	}{
+		{"host", hostEnv.s},
+		{"mate", mateEnv.s},
+	} {
+		if tc.sh.isPrimaryServerTeamProject(shareSt.ProjectID) {
+			t.Fatalf("%s: LAN-peer project %s misclassified as primary-server Team Project", tc.name, shareSt.ProjectID)
+		}
+		coord := tc.sh.EnsureProjectCoordinatorSession(shareSt.ProjectID)
+		if coord == nil {
+			t.Fatalf("%s: EnsureProjectCoordinatorSession returned nil", tc.name)
+		}
+		if isSyncedRec(coord) || tc.sh.isCloudSession(coord) {
+			t.Fatalf("%s: LAN-peer coordinator must run locally, got Home=%q SyncMode=%q isCloud=%v",
+				tc.name, coord.Home, coord.SyncMode, tc.sh.isCloudSession(coord))
+		}
+		target, terr := tc.sh.resolveProjectThreadTarget(shareSt.ProjectID, tc.sh.GetClaudeProjectConfig(shareSt.ProjectID), mcpserver.ProjectThreadSpawnRequest{})
+		if terr != nil || target != ProjTargetLocal {
+			t.Fatalf("%s: resolveProjectThreadTarget = (%q, %v), want (%q, nil)", tc.name, target, terr, ProjTargetLocal)
+		}
+
+		// Simulate previously poisoned coordinator record and verify self-healing.
+		coord.Home = control.HomeServer
+		coord.SyncMode = control.SyncModeServer
+		healed := tc.sh.EnsureProjectCoordinatorSession(shareSt.ProjectID)
+		if isSyncedRec(healed) || tc.sh.isCloudSession(healed) {
+			t.Fatalf("%s: failed to heal poisoned LAN-peer coordinator: Home=%q SyncMode=%q", tc.name, healed.Home, healed.SyncMode)
+		}
 	}
 }

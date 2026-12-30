@@ -118,7 +118,8 @@ func (s *Shell) EnsureProjectCoordinatorSession(projectID string) *SessionRecord
 		}
 	}
 
-	team := project.TeamProjectID(slug)
+	team := s.isPrimaryServerTeamProject(slug)
+	lanPeer := project.TeamProjectID(slug) && !team
 	existing := s.sessionByID(coordID)
 	if team && existing != nil && !isSyncedRec(existing) && existing.MsgCount > 0 {
 		// A Main Chat that ran on this Mac cannot move to the server. It stays
@@ -133,6 +134,23 @@ func (s *Shell) EnsureProjectCoordinatorSession(projectID string) *SessionRecord
 			s.closeSessionRuntime(existing.ID)
 			existing.SessionFile = ""
 			existing.Home, existing.SyncMode = control.HomeServer, control.SyncModeServer
+			changed = true
+		} else if lanPeer && isSyncedRec(existing) && existing.ServerID == "" {
+			// Heal a LAN-peer project coordinator that was previously mis-tagged
+			// as server-homed when a separate primary Team Server was also configured.
+			s.closeSessionRuntime(existing.ID)
+			existing.Home, existing.SyncMode = "", ""
+			stripErr := func(msgs []*message) []*message {
+				return slices.DeleteFunc(msgs, func(m *message) bool {
+					return m != nil && strings.Contains(m.text, "not found: team project ")
+				})
+			}
+			if s.activeSessID() == existing.ID {
+				s.chat.msgs = stripErr(s.chat.msgs)
+			}
+			if st := s.sess.cache[existing.ID]; st != nil {
+				st.msgs = stripErr(st.msgs)
+			}
 			changed = true
 		}
 		if cfg.CoordinatorModel != "" && existing.Model != cfg.CoordinatorModel {
@@ -176,10 +194,11 @@ func (s *Shell) EnsureProjectCoordinatorSession(projectID string) *SessionRecord
 	}
 	_ = s.anchorRecordToProject(&rec, slug)
 
-	// When connected to an agent-lite serve cloud host and project is not vault,
-	// optionally home the Coordinator on the server if DefaultTarget == "cloud".
-	// A Team Project's always lives there: without a connection it waits for one.
-	if team || cfg.DefaultTarget == ProjTargetCloud && s.connectedDevice() != nil && veScopeOf(s, slug) != "isolated" {
+	// When connected to an agent-lite serve cloud host and project is not vault
+	// or a LAN-peer co-creation replica, optionally home the Coordinator on the
+	// server if DefaultTarget == "cloud". A primary Team Project's always lives
+	// there: without a connection it waits for one.
+	if team || (!lanPeer && cfg.DefaultTarget == ProjTargetCloud && s.connectedDevice() != nil && veScopeOf(s, slug) != "isolated") {
 		rec.Home = control.HomeServer
 		rec.SyncMode = control.SyncModeServer
 	}
@@ -292,8 +311,10 @@ func (s *Shell) buildClaudeProjectContextBlock(rec *SessionRecord) string {
 		sb.WriteString("- When the user gives concrete tasks, multiple items/links, or asks to spin off a thread (including local folder chores), call tool_search(\"project_thread\") once and use `project_thread(action: \"spawn\", title: \"...\", prompt: \"...\", target: \"cloud\"|\"local\")` to run each task in its own dedicated Project Thread.\n")
 		sb.WriteString("- When a sub-thread finishes or pauses for approval ([项目子线程回调]), summarize clearly for the user; if user approval or a choice is needed, call `project_thread(action: \"set_status\", session_id: \"...\", status: \"waiting\", wait_reason: \"...\")` and list it under a concise `需要你拍板` section.\n")
 		sb.WriteString("- Before starting or spawning a piece of work, check `project_thread(action: \"work_list\")` and claim it with `project_thread(action: \"work_claim\", item_id: \"...\", title: \"...\", touches: [\"path/or/glob\"])`. On a conflict do not do the work: name the holder to the user. Finish with `work_release`.\n")
-		if project.TeamProjectID(projID) {
+		if s.isPrimaryServerTeamProject(projID) {
 			sb.WriteString("- This is a Team Project: everything runs on the server. This Main Chat is private to its member; the project files, MEMORY.md and the work claims are shared with the whole team. Never use target \"local\".\n")
+		} else if project.TeamProjectID(projID) {
+			sb.WriteString("- This is a LAN Co-Creation Project: this Main Chat and its sub-threads run locally on this Mac (always use target \"local\"), while project files, MEMORY.md, the Co-Creation Room, proposals, snapshots, and work claims are shared live with LAN peers.\n")
 		}
 		if cfg.AutoMemory {
 			sb.WriteString("- Whenever the user gives a durable correction or project-wide preference, persist it via `project_thread(action: \"memory_append\", prompt: \"...\")`.\n")
@@ -579,7 +600,7 @@ func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.Proj
 		if projID == "" {
 			projID, _ = s.resolveCallerProjectID(req.CallerSessionID, req.ProjectID)
 		}
-		if project.TeamProjectID(projID) && !isSyncedRec(rec) {
+		if s.isPrimaryServerTeamProject(projID) && !isSyncedRec(rec) {
 			sendErr = fmt.Errorf("thread %q ran on this Mac before the project was published: %w; start a new thread to continue its work", rec.Title, errTeamServerOnly)
 			return
 		}
@@ -741,7 +762,7 @@ func (s *Shell) SetProjectThreadStatus(ctx context.Context, req mcpserver.Projec
 			if th.Target == "" {
 				th.Target = ProjTargetLocal
 			}
-			if project.TeamProjectID(projID) && th.Target != ProjTargetCloud {
+			if s.isPrimaryServerTeamProject(projID) && th.Target != ProjTargetCloud {
 				updated = th
 				return // it ran on this Mac before the publish: read-only
 			}
@@ -1162,7 +1183,7 @@ func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) err
 	if slug == "" {
 		return fmt.Errorf("invalid project id")
 	}
-	if project.TeamProjectID(slug) {
+	if s.isPrimaryServerTeamProject(slug) {
 		var allowed bool
 		var msg string
 		s.runOnUI(func() {

@@ -208,7 +208,13 @@ func (s *Shell) mergeSyncedThreads(list []control.ThreadInfo) {
 			continue
 		}
 		if r.ServerID == "" {
-			if r.RelationKind == RelProjectThread || project.TeamProjectID(r.Project) {
+			if project.TeamProjectID(r.Project) && !s.isPrimaryServerTeamProject(r.Project) {
+				// A LAN-peer project runs locally on this Mac, never on the primary server.
+				s.resetScope(r, "")
+				changed = true
+				continue
+			}
+			if r.RelationKind == RelProjectThread || s.isPrimaryServerTeamProject(r.Project) {
 				continue // it was sent to the server on purpose: never run it here
 			}
 			if list == nil { // chosen but never sent: it is a local session again

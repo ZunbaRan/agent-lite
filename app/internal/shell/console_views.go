@@ -974,7 +974,7 @@ func (s *Shell) consoleProjectsView() {
 										s.consolePill(badgeLabel, theme.SurfaceContainer, theme.Ink2)
 									}
 									ui.Spacer()
-									if project.TeamProjectID(p.ID) {
+									if s.isPrimaryServerTeamProject(p.ID) {
 										s.renderCloudRunnerBadge("pcard-cloud-" + p.ID)
 									}
 									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), p.SourceCount)).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))

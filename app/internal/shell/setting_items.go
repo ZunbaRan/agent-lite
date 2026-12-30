@@ -2400,6 +2400,12 @@ func (s *Shell) snapshotForDef(def consoleSettingDef) SettingItemSnapshot {
 	case "a2a-name":
 		snap.Type = "string"
 		snap.Value = st.EffectiveAgentName()
+	case "a2a-enabled":
+		snap.Type = "bool"
+		snap.Value = st.EffectiveA2AEnabled()
+	case "a2a-pairing":
+		snap.Type = "string"
+		snap.Value = strings.TrimSpace(st.A2APairingToken)
 	case "domain-modules":
 		ve := viewsExt(s)
 		domMap := map[string]bool{}
@@ -2486,6 +2492,12 @@ func (s *Shell) GetSettingSnapshot(id string) (SettingItemSnapshot, bool) {
 		if strings.EqualFold(def.ID, canon) {
 			return s.snapshotForDef(def), true
 		}
+	}
+	switch canon {
+	case "a2a-enabled":
+		return s.snapshotForDef(consoleSettingDef{ID: "a2a-enabled", Tab: "team", TabLabel: s.settingsTabLabel("team"), Title: "LAN A2A Node Enabled"}), true
+	case "a2a-pairing":
+		return s.snapshotForDef(consoleSettingDef{ID: "a2a-pairing", Tab: "team", TabLabel: s.settingsTabLabel("team"), Title: "LAN A2A Pairing Token"}), true
 	}
 	return SettingItemSnapshot{}, false
 }
@@ -2819,6 +2831,23 @@ func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, erro
 			return SettingItemSnapshot{}, fmt.Errorf("a2a-name requires string value")
 		}
 		s.applyAgentNameSetting(str)
+
+	case "a2a-enabled":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("a2a-enabled requires boolean value")
+		}
+		if _, err := s.SetA2AEnabled(b, 0); err != nil {
+			return SettingItemSnapshot{}, err
+		}
+
+	case "a2a-pairing":
+		str, ok := value.(string)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("a2a-pairing requires string value")
+		}
+		s.setA2APairingToken(strings.TrimSpace(str))
+		s.syncA2AIdentity()
 
 	case "domain-modules":
 		ve := viewsExt(s)

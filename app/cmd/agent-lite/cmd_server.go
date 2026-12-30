@@ -241,7 +241,7 @@ func (a *cliApp) cmdServer(args []string) error {
 		}
 		return a.printServerStatus(res)
 
-	case "join":
+	case "join", "join-link":
 		fs := newFlagSet("server join")
 		code := fs.String("code", "", "invite code")
 		altURLs := fs.String("alt-url", "", "optional comma-separated backup / Tailscale server URLs")
@@ -254,7 +254,28 @@ func (a *cliApp) cmdServer(args []string) error {
 			return control.ErrInvalidArg(err.Error())
 		}
 		if fs.NArg() != 1 {
-			return control.ErrInvalidArg("usage: agent-lite server join <url> --code <code> [--name <display>] [--handle <handle>] [--password-stdin]")
+			return control.ErrInvalidArg("usage: agent-lite server join (<url> --code <code> | <agentlite://join?...>) [--name <display>] [--handle <handle>]")
+		}
+		target := strings.TrimSpace(fs.Arg(0))
+		if strings.HasPrefix(strings.ToLower(target), "agentlite://join") {
+			var res control.ServerJoinLinkResponse
+			if _, err := a.client.Do(a.ctx, http.MethodPost, "/v1/server/join-link", control.ServerJoinLinkRequest{
+				InviteLink:  target,
+				DisplayName: *name,
+				Handle:      *handle,
+			}, &res); err != nil {
+				return err
+			}
+			if a.opts.JSON {
+				a.emitJSON(res)
+				return nil
+			}
+			fmt.Fprintf(a.out, "Joined LAN peer host %s", res.PeerURL)
+			if res.ProjectID != "" {
+				fmt.Fprintf(a.out, " (project %s mounted)", res.ProjectID)
+			}
+			fmt.Fprintln(a.out)
+			return nil
 		}
 		if strings.TrimSpace(*code) == "" {
 			return control.ErrInvalidArg("--code is required")
@@ -263,7 +284,7 @@ func (a *cliApp) cmdServer(args []string) error {
 		if strings.TrimSpace(*altURLs) != "" {
 			alts = []string{*altURLs}
 		}
-		req := control.ServerJoinRequest{URL: fs.Arg(0), AlternateURLs: alts, Code: *code, DisplayName: *name, Handle: *handle, DeviceName: *device}
+		req := control.ServerJoinRequest{URL: target, AlternateURLs: alts, Code: *code, DisplayName: *name, Handle: *handle, DeviceName: *device}
 		// A password is optional here, so it is never asked for.
 		if *password != "" || *passwordStdin {
 			pw, err := newPasswordReader(*passwordStdin).read(*password, envPassword, "Password", false)

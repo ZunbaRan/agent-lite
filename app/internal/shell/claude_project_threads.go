@@ -32,7 +32,7 @@ func (s *Shell) resolveProjectThreadTarget(projID string, cfg ClaudeProjectConfi
 		return "", fmt.Errorf("unknown target %q (use auto, cloud or local)", req.Target)
 	}
 
-	if project.TeamProjectID(projID) {
+	if s.isPrimaryServerTeamProject(projID) {
 		switch {
 		case want == ProjTargetLocal:
 			return "", errTeamServerOnly
@@ -42,6 +42,12 @@ func (s *Shell) resolveProjectThreadTarget(projID string, cfg ClaudeProjectConfi
 			return "", errors.New("the team server is not connected; a team project's threads can only start while it is")
 		}
 		return ProjTargetCloud, nil
+	}
+	if project.TeamProjectID(projID) {
+		if want == ProjTargetCloud {
+			return "", errors.New("this LAN-shared project is hosted on a peer Mac, not on the cloud server; use target \"local\"")
+		}
+		return ProjTargetLocal, nil
 	}
 
 	isolated := veScopeOf(s, projID) == "isolated"
@@ -277,8 +283,11 @@ type threadTargetOption struct{ id, lbl string }
 // newThreadTargets lists where a thread of the project can run, and which of
 // them applies given the user's choice.
 func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOption, picked string) {
-	if project.TeamProjectID(projID) {
+	if s.isPrimaryServerTeamProject(projID) {
 		return []threadTargetOption{{ProjTargetCloud, s.tr("☁️ 服务端环境（团队项目固定）", "☁️ Server (fixed for team projects)")}}, ProjTargetCloud
+	}
+	if project.TeamProjectID(projID) {
+		return []threadTargetOption{{ProjTargetLocal, s.tr("💻 本机运行（局域网共创项目）", "💻 This Mac (LAN co-creation)")}}, ProjTargetLocal
 	}
 	local := threadTargetOption{ProjTargetLocal, s.tr("💻 此 Mac", "💻 This Mac")}
 	if veScopeOf(s, projID) == "isolated" {
@@ -296,7 +305,7 @@ func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOpti
 
 // sendToThreadFromUI sends a reply typed or clicked in the cockpit.
 func (s *Shell) sendToThreadFromUI(projID, sessionID, text string) {
-	isCloud := project.TeamProjectID(projID) || s.isCloudSession(s.sessionByID(sessionID))
+	isCloud := s.isPrimaryServerTeamProject(projID) || s.isCloudSession(s.sessionByID(sessionID))
 	if ok, msg := s.checkCloudSendAllowed(isCloud); !ok {
 		s.viewsSetNotice(msg)
 		s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))

@@ -1003,6 +1003,8 @@ func (b *ControlBridge) listSettingsItemsLocked() []control.SettingItemSnapshot 
 		{ID: "domain-modules", Tab: "domains", TabLabel: b.s.settingsTabLabel("domains"), Title: "Domain Modules", Subtitle: "Workspace modules", Type: "composite", Value: st.DisabledApps},
 		{ID: "channels-launchd", Tab: "channels", TabLabel: b.s.settingsTabLabel("channels"), Title: "Channels & Launchd", Subtitle: "Daemon and channels", Type: "composite", Value: st.Mode},
 		{ID: "a2a-name", Tab: "team", TabLabel: b.s.settingsTabLabel("team"), Title: "Assistant Name & A2A", Subtitle: st.EffectiveAgentName(), Type: "string", Value: st.EffectiveAgentName()},
+		{ID: "a2a-enabled", Tab: "team", TabLabel: b.s.settingsTabLabel("team"), Title: "LAN A2A Node Enabled", Subtitle: "Enable LAN peer discovery & messaging", Type: "bool", Value: st.EffectiveA2AEnabled()},
+		{ID: "a2a-pairing", Tab: "team", TabLabel: b.s.settingsTabLabel("team"), Title: "LAN A2A Pairing Token", Subtitle: "Shared token for LAN peers", Type: "string", Value: strings.TrimSpace(st.A2APairingToken)},
 		{ID: "rules-optional", Tab: "rules", TabLabel: b.s.settingsTabLabel("rules"), Title: "Team & Personal Rules", Subtitle: "USER.md & org rules", Type: "composite", Value: "rules"},
 	}
 	if b.s.mcpStore != nil {
@@ -1259,6 +1261,18 @@ func (b *ControlBridge) applySettingFallbackLocked(rawLower, canon string, value
 	case "a2a-name":
 		name := strings.TrimSpace(fmt.Sprint(value))
 		b.s.applyAgentNameSetting(name)
+	case "a2a-enabled":
+		v, err := bridgeBool(value)
+		if err != nil {
+			return err
+		}
+		if _, err := b.s.SetA2AEnabled(v, 0); err != nil {
+			return control.ErrInvalidArg(err.Error())
+		}
+	case "a2a-pairing":
+		tok := strings.TrimSpace(fmt.Sprint(value))
+		b.s.setA2APairingToken(tok)
+		b.s.syncA2AIdentity()
 	default:
 		return control.ErrNotFound("unsupported setting: " + canon)
 	}

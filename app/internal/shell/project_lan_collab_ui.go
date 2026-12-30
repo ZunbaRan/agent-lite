@@ -426,7 +426,73 @@ func (s *Shell) ShareProjectOnLAN(ctx context.Context, projectID, defaultRole st
 	rt.mu.Lock()
 	rt.sharedByProj[targetID] = out
 	rt.mu.Unlock()
+	s.savePersistedLANShares(dir)
 	return out, nil
+}
+
+const persistedLANSharesFile = "lan_shared_projects.json"
+
+func (s *Shell) savePersistedLANShares(dir string) {
+	if s == nil || strings.TrimSpace(dir) == "" {
+		return
+	}
+	rt := lanCollab(s)
+	rt.mu.Lock()
+	saved := map[string]string{}
+	for pid, st := range rt.sharedByProj {
+		if st.Active && strings.TrimSpace(pid) != "" {
+			role := st.Role
+			if role != "viewer" {
+				role = "editor"
+			}
+			saved[pid] = role
+		}
+	}
+	rt.mu.Unlock()
+	p := filepath.Join(dir, persistedLANSharesFile)
+	if len(saved) == 0 {
+		_ = os.Remove(p)
+		return
+	}
+	if raw, err := json.MarshalIndent(saved, "", "  "); err == nil {
+		_ = os.WriteFile(p, raw, 0o600)
+	}
+}
+
+func (s *Shell) resumePersistedLANSharesAsync() {
+	if s == nil {
+		return
+	}
+	_, dir := s.teamCore()
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, persistedLANSharesFile))
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var saved map[string]string
+	if json.Unmarshal(raw, &saved) != nil || len(saved) == 0 {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		restored := false
+		for pid, role := range saved {
+			if s.mem != nil {
+				if _, err := s.mem.GetProject(pid); err != nil {
+					continue
+				}
+			}
+			if _, err := s.ShareProjectOnLAN(ctx, pid, role); err == nil {
+				restored = true
+			}
+		}
+		if restored {
+			s.onMain(func() { s.invalidate() })
+		}
+	}()
 }
 
 // UnshareProjectOnLAN revokes zero-install web access and removes projectID from
@@ -439,6 +505,8 @@ func (s *Shell) UnshareProjectOnLAN(ctx context.Context, projectID string) error
 	delete(rt.sharedByProj, projectID)
 	remaining := s.allowedSharedProjectIDsLocked(rt)
 	rt.mu.Unlock()
+	_, teamDir := s.teamCore()
+	s.savePersistedLANShares(teamDir)
 
 	if t := s.teamProjects(); t != nil {
 		_ = t.RevokeWebShare(ctx, projectID)
@@ -487,6 +555,8 @@ func (s *Shell) PromoteLANProjectToTeamServer(ctx context.Context, projectID str
 	rt.mu.Lock()
 	delete(rt.sharedByProj, projectID)
 	rt.mu.Unlock()
+	_, teamDir := s.teamCore()
+	s.savePersistedLANShares(teamDir)
 	return inf, nil
 }
 
@@ -503,15 +573,30 @@ func (s *Shell) renderProjectOriginBadge(p memory.ProjectMeta, scope string) {
 		return
 	}
 	if project.TeamProjectID(p.ID) {
-		if t := s.teamProjects(); t != nil {
-			if hc, ok := t.HostConnFor(p.ID); ok && hc.ServerID != "" && hc.ServerID != t.Conn().ServerID {
-				hostLbl := strings.TrimSpace(hc.ServerName)
-				if hostLbl == "" {
-					hostLbl = hc.URL
+		if !s.isPrimaryServerTeamProject(p.ID) {
+			hostLbl := ""
+			if t := s.teamProjects(); t != nil {
+				if hc, ok := t.HostConnFor(p.ID); ok {
+					hostLbl = strings.TrimSpace(hc.ServerName)
+					if hostLbl == "" {
+						hostLbl = hc.URL
+					}
 				}
-				s.consolePill(s.tr("📡 局域网同伴 · ", "📡 LAN Peer · ")+hostLbl, theme.SecContainer, theme.OnSecContainer)
-				return
 			}
+			if hostLbl == "" && p.Origin != nil && p.Origin.ServerID != "" {
+				_, dir := s.teamCore()
+				if peer, ok := control.LoadServerClient(dir).PeerByServerID(p.Origin.ServerID); ok {
+					hostLbl = strings.TrimSpace(peer.ServerName)
+					if hostLbl == "" {
+						hostLbl = peer.URL
+					}
+				}
+			}
+			if hostLbl == "" {
+				hostLbl = "LAN"
+			}
+			s.consolePill(s.tr("📡 局域网同伴 · ", "📡 LAN Peer · ")+hostLbl, theme.SecContainer, theme.OnSecContainer)
+			return
 		}
 		s.consolePill(s.tr("☁️ 团队项目 · 纯服务端运行", "☁️ Team Project · Server-only"), accent.Container, accent.OnContainer)
 		s.renderCloudRunnerBadge("cp-top-cloud-" + p.ID)
@@ -522,10 +607,43 @@ func (s *Shell) isPrimaryServerTeamProject(projectID string) bool {
 	if !project.TeamProjectID(projectID) {
 		return false
 	}
+	if s == nil {
+		return true
+	}
 	if _, sharedHere := s.LANProjectShareInfo(projectID); sharedHere {
 		return false
 	}
-	if t := s.teamProjects(); t != nil {
+	originServerID := ""
+	if s.mem != nil {
+		slug := s.mem.ResolveProjectAlias(projectID)
+		if pm, err := s.mem.GetProject(slug); err == nil && pm.Origin != nil {
+			originServerID = strings.TrimSpace(pm.Origin.ServerID)
+		}
+	}
+	t := s.teamProjects()
+	if originServerID == "" && t != nil {
+		if hc, ok := t.HostConnFor(projectID); ok {
+			originServerID = strings.TrimSpace(hc.ServerID)
+		}
+	}
+	_, dir := s.teamCore()
+	cfg := control.LoadServerClient(dir)
+	primarySID := strings.TrimSpace(cfg.ServerID)
+	if primarySID == "" && t != nil {
+		primarySID = strings.TrimSpace(t.Conn().ServerID)
+	}
+	if originServerID != "" {
+		if peer, ok := cfg.PeerByServerID(originServerID); ok && (peer.LANOnly || peer.ServerID != primarySID) {
+			return false
+		}
+		if primarySID != "" && originServerID != primarySID {
+			return false
+		}
+		if primarySID == "" && len(cfg.Peers) > 0 {
+			return false
+		}
+	}
+	if t != nil {
 		if hc, ok := t.HostConnFor(projectID); ok && hc.ServerID != "" && t.Conn().ServerID != "" && hc.ServerID != t.Conn().ServerID {
 			return false
 		}

@@ -241,6 +241,22 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 	q := r.URL.Query()
 	m := r.Method
 
+	// Client-to-Client LAN invite link route (`POST /v1/server/join-link`).
+	if path == "/v1/server/join-link" {
+		lb, ok := b.(LANProjectBackend)
+		if !ok {
+			return nil, ErrNotFound("unknown endpoint: " + m + " " + path)
+		}
+		if m != http.MethodPost {
+			return nil, methodNotAllowed(m)
+		}
+		var req ServerJoinLinkRequest
+		if err := decodeJSON(r, &req); err != nil {
+			return nil, err
+		}
+		return lb.JoinInviteLink(ctx, req)
+	}
+
 	// Team routes exist only on a Backend that implements TeamBackend.
 	if path == "/v1/server" || strings.HasPrefix(path, "/v1/server/") {
 		tb, ok := b.(TeamBackend)
@@ -879,6 +895,18 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 
 	case strings.HasPrefix(path, "/v1/projects/"):
 		parts := splitPath(strings.TrimPrefix(path, "/v1/projects/"))
+		if lb, ok := b.(LANProjectBackend); ok && len(parts) == 2 && m == http.MethodPost {
+			switch parts[1] {
+			case "lan-share":
+				var req ProjectLANShareRequest
+				if err := decodeOptionalJSON(r, &req); err != nil {
+					return nil, err
+				}
+				return lb.ShareProjectLAN(ctx, parts[0], req.Role)
+			case "lan-unshare":
+				return lb.UnshareProjectLAN(ctx, parts[0])
+			}
+		}
 		if tb, ok := b.(TeamBackend); ok && len(parts) >= 2 {
 			if data, handled, err := dispatchTeamProject(ctx, r, parts, tb); handled {
 				return data, err

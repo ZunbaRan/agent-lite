@@ -192,7 +192,7 @@ func (b *shellBuilderProjectBridge) ListArtifacts(ctx context.Context, projectID
 	var out []appbuilder.ProjectArtifactItem
 
 	if project.TeamProjectID(projectID) {
-		if t := b.s.teamProjects(); t != nil && t.Connected() {
+		if t := b.s.teamProjects(); t != nil && t.AnyConnected() {
 			if arts, err := t.Artifacts(ctx, projectID); err == nil {
 				for _, a := range arts {
 					if seen[a.ID] {

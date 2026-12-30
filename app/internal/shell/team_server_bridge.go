@@ -95,6 +95,9 @@ func (s *Shell) InitTeamClient() {
 		_ = control.SaveServerClient(dir, cfg)
 	}
 	s.syncTeamPeerLinksAndProjects()
+	if !s.team.inline {
+		s.resumePersistedLANSharesAsync()
+	}
 }
 
 // Close closes the TeamDevice link when the app quits.
@@ -115,7 +118,10 @@ func teamJoinCommand(url, code string) string {
 
 // ---------- control.TeamBackend ----------
 
-var _ control.TeamBackend = (*ControlBridge)(nil)
+var (
+	_ control.TeamBackend       = (*ControlBridge)(nil)
+	_ control.LANProjectBackend = (*ControlBridge)(nil)
+)
 
 func (b *ControlBridge) teamDevice() *control.TeamDevice {
 	b.s.teamProjects() // the workspace is attached before the device is used
@@ -129,8 +135,94 @@ func (b *ControlBridge) ServerStatus(ctx context.Context) (control.ServerStatusR
 
 func (b *ControlBridge) ServerJoin(ctx context.Context, req control.ServerJoinRequest) (control.ServerStatusResponse, error) {
 	res, err := b.teamDevice().ServerJoin(ctx, req)
+	if err == nil {
+		b.s.syncTeamPeerLinksAndProjects()
+	}
 	b.s.teamChanged()
+	b.s.onMain(func() {
+		lanGWUI(b.s).loaded = false
+		b.s.invalidate()
+	})
 	return res, err
+}
+
+func (b *ControlBridge) ShareProjectLAN(ctx context.Context, projectID, role string) (control.ProjectLANShareResponse, error) {
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return control.ProjectLANShareResponse{}, control.ErrInvalidArg("project_id is required")
+	}
+	if b.s.mem != nil {
+		id = b.s.mem.ResolveProjectAlias(id)
+	}
+	old := id
+	st, err := b.s.ShareProjectOnLAN(ctx, id, role)
+	if err != nil {
+		return control.ProjectLANShareResponse{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.runOnUI(func() {
+		if st.ProjectID != "" && st.ProjectID != old {
+			b.s.teamRekeyUI(old, st.ProjectID)
+		}
+		lanGWUI(b.s).loaded = false
+		b.s.invalidate()
+	})
+	return control.ProjectLANShareResponse{
+		Active:         st.Active,
+		ProjectID:      st.ProjectID,
+		HostServerID:   st.HostServerID,
+		Role:           st.Role,
+		InviteCode:     st.InviteCode,
+		InviteLink:     st.InviteLink,
+		WebCollabURL:   st.WebCollabURL,
+		TLSFingerprint: st.TLSFingerprint,
+	}, nil
+}
+
+func (b *ControlBridge) UnshareProjectLAN(ctx context.Context, projectID string) (control.DeleteResponse, error) {
+	id := strings.TrimSpace(projectID)
+	if id == "" {
+		return control.DeleteResponse{}, control.ErrInvalidArg("project_id is required")
+	}
+	if b.s.mem != nil {
+		id = b.s.mem.ResolveProjectAlias(id)
+	}
+	if err := b.s.UnshareProjectOnLAN(ctx, id); err != nil {
+		return control.DeleteResponse{}, control.ErrInvalidArg(err.Error())
+	}
+	b.s.onMain(func() {
+		lanGWUI(b.s).loaded = false
+		b.s.invalidate()
+	})
+	return control.DeleteResponse{ID: id, Deleted: true}, nil
+}
+
+func (b *ControlBridge) JoinInviteLink(ctx context.Context, req control.ServerJoinLinkRequest) (control.ServerJoinLinkResponse, error) {
+	dev := b.teamDevice()
+	st, parsed, err := dev.JoinInviteURL(ctx, strings.TrimSpace(req.InviteLink), req.DisplayName, req.Handle)
+	if err != nil {
+		return control.ServerJoinLinkResponse{}, err
+	}
+	b.s.syncTeamPeerLinksAndProjects()
+	joinedProj := strings.TrimSpace(parsed.ProjectID)
+	if joinedProj != "" {
+		if _, jerr := b.s.joinProjectOnSpecificOrAnyHost(ctx, parsed.ServerID, joinedProj); jerr == nil {
+			b.s.onMain(func() {
+				b.s.console.activeProjectID = joinedProj
+			})
+		}
+	}
+	b.s.teamChanged()
+	b.s.onMain(func() {
+		lanGWUI(b.s).loaded = false
+		b.s.invalidate()
+	})
+	return control.ServerJoinLinkResponse{
+		Server:    st,
+		PeerURL:   parsed.URL,
+		ServerID:  parsed.ServerID,
+		ProjectID: joinedProj,
+		AsPeer:    parsed.AsPeer || st.ServerID != parsed.ServerID,
+	}, nil
 }
 
 func (b *ControlBridge) ServerLeave(ctx context.Context, deleteReplicas bool) (control.ServerStatusResponse, error) {

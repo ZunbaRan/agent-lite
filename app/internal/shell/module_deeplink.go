@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"agentlite/internal/modules"
 	"agentlite/internal/store"
@@ -176,11 +177,48 @@ func (s *Shell) DispatchOpenFile(rawPath string) {
 	s.onMain(func() { _ = s.HandleOpenFile(rawPath) })
 }
 
-// HandleOpenURL processes an OS custom-scheme deep link (agentlite://...) safely
-// by routing to the Module Marketplace review UI without ever silent-installing.
+// HandleOpenURL processes an OS custom-scheme deep link (agentlite://...) safely.
+// `agentlite://join?...` links redeem a pinned-TLS LAN or Team invite; module
+// links route to the Module Marketplace review UI without ever silent-installing.
 func (s *Shell) HandleOpenURL(rawURL string) error {
 	if s == nil {
 		return errors.New("shell is nil")
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(strings.ToLower(trimmed), "agentlite://join") {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			dev, _ := s.teamCore()
+			_, parsed, err := dev.JoinInviteURL(ctx, trimmed, "", "")
+			if err == nil {
+				s.syncTeamPeerLinksAndProjects()
+				if parsed.ProjectID != "" {
+					_, _ = s.joinProjectOnSpecificOrAnyHost(ctx, parsed.ServerID, parsed.ProjectID)
+				}
+			}
+			s.onMain(func() {
+				if err != nil {
+					s.ShowConsole("join-link-error")
+					s.consoleToast(s.tr("加入局域网协作失败：", "Failed to join LAN invite: ") + err.Error())
+					s.invalidate()
+					return
+				}
+				lanGWUI(s).loaded = false
+				s.team.ui.loaded = false
+				if parsed.ProjectID != "" {
+					s.console.activeProjectID = parsed.ProjectID
+					s.ShowConsole("join-link-project")
+					s.consoleSwitchView(cViewProjects)
+				} else {
+					s.ShowConsole("join-link-team")
+					s.NavigateToConsoleSetting("team", "", cViewChat)
+				}
+				s.viewsSetNotice(s.tr("已通过邀请链接加入局域网协作", "Joined LAN collaboration via invite link"))
+				s.invalidate()
+			})
+		}()
+		return nil
 	}
 	req, err := ParseModuleDeepLink(rawURL)
 	if err != nil {

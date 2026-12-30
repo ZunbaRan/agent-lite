@@ -69,6 +69,46 @@ func (a *cliApp) cmdProjectTeam(args []string) (handled bool, err error) {
 		fmt.Fprintf(a.out, "  project:%s still resolves to it\n", id)
 		return true, nil
 
+	case "lan-share":
+		fs := newFlagSet("project lan-share")
+		role := fs.String("role", "editor", "default role for LAN peers: editor|viewer")
+		if err := parseFlags(fs, rest); err != nil {
+			return true, control.ErrInvalidArg(err.Error())
+		}
+		if fs.NArg() != 1 {
+			return true, control.ErrInvalidArg("usage: agent-lite project lan-share <project-id> [--role editor|viewer]")
+		}
+		var res control.ProjectLANShareResponse
+		if _, err := a.client.Do(a.ctx, http.MethodPost, route(fs.Arg(0), "lan-share"), control.ProjectLANShareRequest{Role: *role}, &res); err != nil {
+			return true, err
+		}
+		if a.opts.JSON {
+			a.emitJSON(res)
+			return true, nil
+		}
+		fmt.Fprintf(a.out, "LAN sharing active for project %s (role: %s)\n", res.ProjectID, res.Role)
+		fmt.Fprintf(a.out, "  invite link: %s\n", res.InviteLink)
+		if res.WebCollabURL != "" {
+			fmt.Fprintf(a.out, "  web collab:  %s\n", res.WebCollabURL)
+		}
+		return true, nil
+
+	case "lan-unshare":
+		id, err := one("lan-unshare <project-id>")
+		if err != nil {
+			return true, err
+		}
+		var res control.DeleteResponse
+		if _, err := a.client.Do(a.ctx, http.MethodPost, route(id, "lan-unshare"), nil, &res); err != nil {
+			return true, err
+		}
+		if a.opts.JSON {
+			a.emitJSON(res)
+			return true, nil
+		}
+		fmt.Fprintf(a.out, "stopped LAN sharing for project %s\n", res.ID)
+		return true, nil
+
 	case "join":
 		id, err := one("join <team-project-id>")
 		if err != nil {

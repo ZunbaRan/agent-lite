@@ -176,7 +176,7 @@ func defaultClaudeProjectConfig(projectID, title string) *ClaudeProjectConfig {
 	}
 }
 
-func (c *ClaudeProjectConfig) normalize(projectID, title string) {
+func (c *ClaudeProjectConfig) normalize(projectID, title string, serverOnly bool) {
 	slug := memory.SanitizeSlug(projectID)
 	if slug == "" {
 		slug = projectID
@@ -213,8 +213,15 @@ func (c *ClaudeProjectConfig) normalize(projectID, title string) {
 	if c.Threads == nil {
 		c.Threads = map[string]ClaudeThreadState{}
 	}
-	if project.TeamProjectID(slug) {
+	if serverOnly {
 		c.enforceServerOnly()
+	} else if project.TeamProjectID(slug) {
+		// Client LAN-peer co-creation project: project files/room/claims sync with
+		// the peer host, while each teammate's Coordinator & threads run locally.
+		if c.DefaultTarget == ProjTargetCloud {
+			c.DefaultTarget = ProjTargetLocal
+		}
+		c.Environment.LocalComputerEnabled = true
 	}
 }
 
@@ -337,15 +344,16 @@ func (s *Shell) loadClaudeProjectLocked(st *claudeProjStoreExt, projectID string
 			}
 		}
 	}
+	serverOnly := s.isPrimaryServerTeamProject(slug)
 	cfg := defaultClaudeProjectConfig(slug, title)
 	cfg.InitialGoal = strings.TrimSpace(desc)
-	cfg.normalize(slug, title)
+	cfg.normalize(slug, title, serverOnly)
 
 	if p := s.claudeProjectConfigPath(slug); p != "" {
 		if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
 			loaded := &ClaudeProjectConfig{}
 			if json.Unmarshal(raw, loaded) == nil {
-				loaded.normalize(slug, title)
+				loaded.normalize(slug, title, serverOnly)
 				cfg = loaded
 			}
 		}
@@ -398,7 +406,7 @@ func (s *Shell) UpdateClaudeProjectConfig(projectID string, fn func(cfg *ClaudeP
 	st.mu.Lock()
 	cfg := s.loadClaudeProjectLocked(st, projectID)
 	fn(cfg)
-	cfg.normalize(projectID, cfg.Environment.Name)
+	cfg.normalize(projectID, cfg.Environment.Name, s.isPrimaryServerTeamProject(cfg.ProjectID))
 	for k, v := range st.chatBindings {
 		if v == cfg.ProjectID && !slices.Contains(cfg.BoundChannels, k) {
 			delete(st.chatBindings, k)
@@ -446,23 +454,28 @@ func (s *Shell) MigrateClaudeProjectOnPublish(oldID, newID string) {
 	// Publishing moves the project's directory, so the file loaded for newID
 	// is usually the old project's own.
 	dst := s.loadClaudeProjectLocked(st, newSlug)
+	serverOnly := s.isPrimaryServerTeamProject(newSlug)
 	if src != nil && dst.MigratedFrom != oldSlug {
 		moved := src.clone()
 		if moved.CoordinatorSessionID == "" {
 			moved.CoordinatorSessionID = "proj-coord-" + oldSlug
 		}
 		moved.ProjectID = newSlug
-		moved.normalize(newSlug, src.Environment.Name)
+		moved.normalize(newSlug, src.Environment.Name, serverOnly)
 		dst = &moved
 		st.configs[newSlug] = dst
 	}
 	dst.MigratedFrom = oldSlug
-	dst.enforceServerOnly()
-	for id, th := range dst.Threads {
-		// An archived thread nobody ever wrote in has nothing to show.
-		if rec := s.sessionByID(id); th.Target != ProjTargetCloud && (rec == nil || rec.MsgCount == 0) {
-			delete(dst.Threads, id)
+	if serverOnly {
+		dst.enforceServerOnly()
+		for id, th := range dst.Threads {
+			// An archived thread nobody ever wrote in has nothing to show.
+			if rec := s.sessionByID(id); th.Target != ProjTargetCloud && (rec == nil || rec.MsgCount == 0) {
+				delete(dst.Threads, id)
+			}
 		}
+	} else {
+		dst.normalize(newSlug, dst.Environment.Name, false)
 	}
 	for ch, id := range st.chatBindings {
 		if id == oldSlug {
@@ -536,7 +549,7 @@ func (s *Shell) SetProjectEnvVarsFromDotEnv(projectID, raw string) error {
 	if slug == "" {
 		return fmt.Errorf("invalid project id")
 	}
-	if project.TeamProjectID(slug) {
+	if s.isPrimaryServerTeamProject(slug) {
 		return fmt.Errorf("team projects run on the server and do not use this device's environment variables")
 	}
 	parsed := parseDotEnvMap(raw)
@@ -799,7 +812,7 @@ func (s *Shell) projectGrantForSession(sessionID string) string {
 		return ""
 	}
 	slug := memory.SanitizeSlug(rec.Project)
-	if slug == "" || project.TeamProjectID(slug) {
+	if slug == "" || s.isPrimaryServerTeamProject(slug) {
 		return ""
 	}
 	if !isClaudeProjectInternalRelation(rec.RelationKind) && memory.SanitizeSlug(rec.AnchorProject) != slug {

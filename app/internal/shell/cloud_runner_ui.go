@@ -200,10 +200,16 @@ func (s *Shell) isCloudSession(rec *SessionRecord) bool {
 	if rec == nil {
 		return false
 	}
+	if rec.ServerID == "" {
+		if (project.TeamProjectID(rec.Project) && !s.isPrimaryServerTeamProject(rec.Project)) ||
+			(project.TeamProjectID(rec.AnchorProject) && !s.isPrimaryServerTeamProject(rec.AnchorProject)) {
+			return false
+		}
+	}
 	if isSyncedRec(rec) {
 		return true
 	}
-	if project.TeamProjectID(rec.Project) || project.TeamProjectID(rec.AnchorProject) {
+	if s.isPrimaryServerTeamProject(rec.Project) || s.isPrimaryServerTeamProject(rec.AnchorProject) {
 		return true
 	}
 	if rec.Kind == "bot" && rec.BotID != "" && s != nil && s.botSvc != nil {

@@ -441,7 +441,7 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 			style.Width(style.Fill), style.MaxWidth(720), style.Margin(0, style.AutoMargin),
 			style.Padding(6, 18, 14, 18), style.Gap(4), style.NoShrink(true),
 		).Children(func() {
-			if project.TeamProjectID(p.ID) {
+			if s.isPrimaryServerTeamProject(p.ID) {
 				ui.Row().Key("cp-comp-cloud-row").Style(style.Align(style.Center), style.Padding(0, 4)).Children(func() {
 					s.renderCloudRunnerPill("cp-comp-cloud-" + p.ID)
 				})
@@ -986,7 +986,7 @@ func (s *Shell) renderClaudeProjectThreadsBoard(
 										})
 									})
 								}
-								if it.Status == ProjThreadResolved && (it.Target == ProjTargetCloud || !project.TeamProjectID(p.ID)) {
+								if it.Status == ProjThreadResolved && (it.Target == ProjTargetCloud || !s.isPrimaryServerTeamProject(p.ID)) {
 									s.consoleQuietBtn("cp-th-reopen-"+it.SessionID, s.tr("重新打开", "Reopen"), func() {
 										_, _ = s.SetProjectThreadStatus(context.Background(), mcpserver.ProjectThreadStatusRequest{
 											ProjectID: p.ID,
@@ -1126,7 +1126,7 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 			}
 		})
 
-		if project.TeamProjectID(p.ID) && th.Target != ProjTargetCloud {
+		if s.isPrimaryServerTeamProject(p.ID) && th.Target != ProjTargetCloud {
 			ui.Text(s.tr("此对话在发布前运行于本机，现为只读记录；请派发新线程继续。", "This conversation ran on this Mac before the project was published. It is read-only now; start a new thread to continue.")).
 				Key("cp-sub-archived").Style(style.Padding(10, 14), style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 			return
@@ -1861,7 +1861,7 @@ func (s *Shell) renderProjSettingsMemory(p memory.ProjectMeta, cfg ClaudeProject
 }
 
 func (s *Shell) renderProjSettingsEnvironment(p memory.ProjectMeta, cfg ClaudeProjectConfig, st *claudeProjUIState) {
-	team := project.TeamProjectID(p.ID)
+	team := s.isPrimaryServerTeamProject(p.ID)
 	// 1. Cloud Environment & Default Target
 	ui.Column().Style(style.Gap(8)).Children(func() {
 		ui.Text(s.tr("云端与默认环境 · Cloud environment", "Cloud environment")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))

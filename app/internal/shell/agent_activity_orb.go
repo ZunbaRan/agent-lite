@@ -303,6 +303,11 @@ type sessionActivity struct {
 	// progressFloor is the ring's progress as this phase began: it never
 	// falls below it within a turn.
 	progressFloor float64
+
+	// doneAt and doneFrom drive the brief post-TurnDone loop-closing sweep
+	// (progress -> 1.0 closed ring) on live desktop windows.
+	doneAt   time.Time
+	doneFrom float64
 }
 
 func (a *sessionActivity) begin(now time.Time) {
@@ -367,13 +372,49 @@ func (a *sessionActivity) stream(kind activityKind, now time.Time) {
 }
 
 const (
-	activityProgressMin = 0.18
-	activityProgressMax = 0.96
+	activityProgressMin = 0.14
+	activityProgressMax = 0.915
+	activityFinishSweep = 240 * time.Millisecond
+	activityFinishHold  = 80 * time.Millisecond
+	activityFinishDur   = activityFinishSweep + activityFinishHold
 )
 
+func (a *sessionActivity) finish(now time.Time) {
+	if a.running {
+		a.doneFrom = a.progress(now)
+		a.doneAt = now
+	}
+	a.running, a.waiting, a.tools = false, false, nil
+}
+
+func (a *sessionActivity) finishing(now time.Time) bool {
+	return !a.running && !a.doneAt.IsZero() && now.Sub(a.doneAt) < activityFinishDur
+}
+
+func (a *sessionActivity) displayProgress(now time.Time) float64 {
+	if a.running {
+		return a.progress(now)
+	}
+	if !a.doneAt.IsZero() {
+		el := now.Sub(a.doneAt)
+		if el <= 0 {
+			return max(a.doneFrom, activityProgressMin)
+		}
+		if el >= activityFinishSweep {
+			return 1.0
+		}
+		u := float64(el) / float64(activityFinishSweep)
+		inv := 1 - u
+		eased := 1 - inv*inv*inv
+		from := max(a.doneFrom, activityProgressMin)
+		return min(1.0, from+(1.0-from)*eased)
+	}
+	return 0
+}
+
 // progress is the ring's pseudo-progress at now. Nobody knows how long a turn
-// takes, so it nears each phase's milestone without reaching the end, and it
-// only ever rises within a turn.
+// takes, so it nears each phase's milestone without reaching the end, holding
+// steady at the final stage until TurnDone closes the loop.
 func (a *sessionActivity) progress(now time.Time) float64 {
 	floor := max(a.progressFloor, activityProgressMin)
 	since := func(t time.Time) float64 {
@@ -386,10 +427,10 @@ func (a *sessionActivity) progress(now time.Time) float64 {
 	var target float64
 	switch {
 	case a.kind == actWriting:
-		from := max(floor, 0.84)
-		target = from + max(0.95-from, 0)*(1-math.Exp(-phase/1.8))
+		from := max(floor, 0.82)
+		target = from + max(0.912-from, 0)*(1-math.Exp(-phase/1.8))
 	case a.stepCount == 0:
-		target = activityProgressMin + 0.20*(1-math.Exp(-since(a.turnStart)/2.2))
+		target = activityProgressMin + 0.18*(1-math.Exp(-since(a.turnStart)/2.2))
 		return min(max(floor, target), activityProgressMax)
 	default:
 		milestone := activityMilestone(a.stepCount)
@@ -404,7 +445,7 @@ func (a *sessionActivity) progress(now time.Time) float64 {
 }
 
 func activityMilestone(steps int) float64 {
-	return min(1-0.62*math.Pow(0.74, float64(steps)), 0.88)
+	return min(1-0.62*math.Pow(0.74, float64(steps)), 0.84)
 }
 
 // activityBGKey tracks background tasks that run with no session at work.
@@ -476,14 +517,35 @@ func (s *Shell) activityBegin(sessID string) {
 // activitySyncRun follows sessID's running flag after it was set or cleared.
 func (s *Shell) activitySyncRun(sessID string) {
 	running := s.isSessionRunningLocked(sessID)
+	startedFinish := false
 	s.activityChange(sessID, func(a *sessionActivity, now time.Time) {
 		switch {
 		case running && !a.running:
 			a.begin(now)
 		case !running:
-			a.running, a.waiting, a.tools = false, false, nil
+			if a.running && s.panel != nil && !s.reduceMotion() {
+				a.finish(now)
+				startedFinish = true
+			} else {
+				a.running, a.waiting, a.tools = false, false, nil
+				a.doneAt = time.Time{}
+			}
 		}
 	})
+	if startedFinish {
+		time.AfterFunc(activityFinishDur+20*time.Millisecond, func() {
+			if s.quitting {
+				return
+			}
+			s.onMainNoInv(func() {
+				a := s.activityFor(sessID)
+				if !a.running {
+					a.sig.Set(a.sig.Peek() + 1)
+					s.bumpAnyActivity()
+				}
+			})
+		})
+	}
 }
 
 // activityForget drops a deleted session.
@@ -569,7 +631,11 @@ func (s *Shell) syncedActivity(sessID string) *sessionActivity {
 		}
 	}
 	if !running {
-		a.running, a.waiting, a.tools = false, false, nil
+		if a.running && s.panel != nil && !s.reduceMotion() {
+			a.finish(now)
+		} else {
+			a.running, a.waiting, a.tools = false, false, nil
+		}
 		return a
 	}
 	if !a.running {
@@ -616,13 +682,41 @@ func (s *Shell) anySessionActivelyRunning() (sessID string, ok bool) {
 	return first, first != ""
 }
 
+// anySessionOrbFinishing reports a session playing its brief post-TurnDone
+// loop-closing ring sweep on a live desktop window.
+func (s *Shell) anySessionOrbFinishing(now time.Time) (sessID string, ok bool) {
+	if s.panel == nil || s.reduceMotion() {
+		return "", false
+	}
+	active := s.activeSessID()
+	if s.activityFor(active).finishing(now) {
+		return active, true
+	}
+	for i := range s.sess.records {
+		id := s.sess.records[i].ID
+		if id != active && !s.gemSessionGone(id) && s.activityFor(id).finishing(now) {
+			return id, true
+		}
+	}
+	first := ""
+	for id := range s.sess.cache {
+		if id != active && !s.gemSessionGone(id) && s.activityFor(id).finishing(now) && (first == "" || id < first) {
+			first = id
+		}
+	}
+	return first, first != ""
+}
+
 // activityTarget is the session an orb shows: sessID, or with "" whatever is
-// working.
+// working (or finishing its loop-close sweep).
 func (s *Shell) activityTarget(sessID string) string {
 	if sessID != "" {
 		return sessID
 	}
 	if id, ok := s.anySessionActivelyRunning(); ok {
+		return id
+	}
+	if id, ok := s.anySessionOrbFinishing(time.Now()); ok {
 		return id
 	}
 	if s.runningBGCount() > 0 {
@@ -697,7 +791,7 @@ func activityRingFor(size float32) activityRing {
 	switch {
 	case size >= activityHeroSize:
 		inset = 1.2
-		g = activityRing{stroke: 3.2, amp: 1.95, waves: 12, gap: 0.22, iconPx: size * 0.30}
+		g = activityRing{stroke: 3.2, amp: 1.95, waves: 12, gap: 0.22, iconPx: size * 0.33}
 	case size >= 24:
 		g = activityRing{stroke: 2.0, amp: 0.95, waves: 10, gap: 0.25, iconPx: max(9.5, size*0.48)}
 	default:
@@ -710,27 +804,44 @@ func activityRingFor(size float32) activityRing {
 // activityPoint is a point of an arc, from the ring's centre.
 type activityPoint struct{ X, Y float32 }
 
-// activityArcs is the ring at time t (in seconds): the wavy arc of progress
-// and the smooth track of the rest, as points around the origin. The wave
-// travels along the arc, so it moves even while the progress stands still.
-// The track is nil once there is no room for it.
+// activityArcs is the ring at time t (in seconds): an M3E download-style wavy
+// progress arc whose start stays anchored at top-right of 12 o'clock and sweeps
+// clockwise toward closing the loop at 12 o'clock, plus the smooth remaining
+// circular track. Only the wave crests travel along the arc; endpoints stay
+// pinned cleanly on the base circle radius, and the track disappears once closed.
 func activityArcs(g activityRing, prog, t float64) (wave, track []activityPoint) {
-	start := -math.Pi/2 + 0.22*t
-	sweep := max(0.45, 2*math.Pi*prog-g.gap)
-	phase := 2 * math.Pi * 1.45 * t
+	prog = min(max(prog, 0), 1)
+	closeT := 0.0
+	if prog > 0.94 {
+		closeT = activitySmoothstep((prog - 0.94) / 0.06)
+	}
+	gap := g.gap * (1 - closeT)
+	start := -math.Pi/2 + gap*0.5
+	sweep := min(2*math.Pi, max(0.38, 2*math.Pi*prog-gap))
+	if prog >= 0.999 {
+		sweep = 2 * math.Pi
+		gap = 0
+		start = -math.Pi / 2
+	}
+	phase := 2 * math.Pi * 1.25 * t
 	at := func(rad, theta float64) activityPoint {
 		return activityPoint{X: float32(rad * math.Cos(theta)), Y: float32(rad * math.Sin(theta))}
 	}
+	ramp := min(0.26, sweep*0.30)
 	n := 64 + int(32*min(sweep/(2*math.Pi), 1))
 	for i := 0; i <= n; i++ {
 		u := float64(i) / float64(n)
-		theta := start + sweep*u
-		taper := activitySmoothstep(u/0.10) * activitySmoothstep((1-u)/0.10)
-		env := 0.28 + 0.72*taper
-		wave = append(wave, at(float64(g.radius)+float64(g.amp)*env*math.Sin(float64(g.waves)*theta-phase), theta))
+		arcPos := sweep * u
+		theta := start + arcPos
+		taper := 1.0
+		if ramp > 1e-6 {
+			taper = activitySmoothstep(arcPos/ramp) * activitySmoothstep((sweep-arcPos)/ramp)
+		}
+		env := closeT + (1-closeT)*taper
+		wave = append(wave, at(float64(g.radius)+float64(g.amp)*env*math.Sin(float64(g.waves)*arcPos-phase), theta))
 	}
-	from, to := start+sweep+g.gap, start+2*math.Pi-g.gap
-	if to-from > 0.12 {
+	from, to := start+sweep+gap, start+2*math.Pi-gap
+	if to-from > 0.08 {
 		m := 8 + int(56*(to-from)/(2*math.Pi))
 		for i := 0; i <= m; i++ {
 			track = append(track, at(float64(g.radius), from+(to-from)*float64(i)/float64(m)))
@@ -773,12 +884,10 @@ func paintActivityRing(p *ui.Painter, r ui.Rect, size float32, seed theme.SeedPa
 	if hero {
 		disc := theme.PureInk
 		if theme.IsDark() {
-			disc = theme.SurfaceHigh
+			disc = theme.SurfaceContainer
 		}
 		p.Fill(box, disc, size/2)
-		p.Border(box, theme.PureWhite.Alpha(0.12), 1, size/2)
-		tile := size * 0.54
-		p.Fill(ui.Rect{X: box.X + (size-tile)/2, Y: box.Y + (size-tile)/2, W: tile, H: tile}, theme.PureWhite.Alpha(0.10), tile*0.30)
+		p.Border(box, theme.Outline, 1, size/2)
 	} else {
 		p.Fill(box, seed.Container.Alpha(0.35), size/2)
 	}
@@ -802,7 +911,7 @@ func (s *Shell) renderAgentActivityOrb(key any, sessID string, size float32) ui.
 		sig = s.activitySig(sessID)
 	}
 	el := s.activityRingElement(key, size, seed, func() float64 {
-		return s.activityFor(cur).progress(time.Now())
+		return s.activityFor(cur).displayProgress(time.Now())
 	})
 	el.Children(func() {
 		ui.Dynamic(func() {

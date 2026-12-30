@@ -166,6 +166,7 @@ func (s *Shell) showPanel(source string) {
 	}
 	if s.liteVisible() {
 		s.lite.closing = false
+		s.lite.hidden = true
 		s.lite.gen++
 		s.lite.win.Hide()
 	}
@@ -666,8 +667,11 @@ func (s *Shell) ballView() {
 		sessRunMemo := ui.NewMemo(func() bool {
 			_ = s.revSig().Get()
 			_ = s.anyActivitySig().Get()
-			_, ok := s.anySessionActivelyRunning()
-			return ok
+			if _, ok := s.anySessionActivelyRunning(); ok {
+				return true
+			}
+			_, finishing := s.anySessionOrbFinishing(time.Now())
+			return finishing
 		})
 		// The mark's gap, which opens as the disc swells. It lives outside the
 		// Dynamic, whose every run makes its elements anew, and only the mark

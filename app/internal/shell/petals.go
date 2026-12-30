@@ -491,6 +491,7 @@ func (s *Shell) showPetals() {
 			Title: "Agent Lite Petals", Panel: true, Hidden: true, Frameless: true, Transparent: true,
 			DisableShadow: true, DisableResize: true, Width: petalsW, Height: petalsH, Content: ui.View(s.petalsView),
 		})
+		macos.DisableWindowAnimation(s.petals.NativeHandle())
 	}
 	s.petalsLeftAt = time.Time{}
 	if s.petals.IsVisible() {

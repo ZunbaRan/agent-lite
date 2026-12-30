@@ -202,10 +202,11 @@ func (s *Shell) SwitchMode(mode, source string) error {
 			s.HideConsole()
 		}
 		if s.lite.win != nil {
-			s.lite.win.Hide()
+			s.lite.hidden = true
 			s.lite.closing = false
 			s.lite.barHidden = false
 			s.lite.barClosing = false
+			s.lite.win.Hide()
 		}
 		u.activeMode = ModeChat
 		s.showPanel(source)

@@ -212,10 +212,22 @@ func TestActivityRingUndulatesAtConstantProgress(t *testing.T) {
 			return out
 		}
 		wave1, track := activityArcs(g, 0.5, 1.0)
-		wave2, _ := activityArcs(g, 0.5, 1.2)
+		wave2, _ := activityArcs(g, 0.5, 2.35)
 		r1, r2 := radii(wave1), radii(wave2)
 		if len(r1) != len(r2) || len(r1) < 64 {
 			t.Fatalf("size %v: %d and %d samples", size, len(r1), len(r2))
+		}
+		// Start anchor must stay fixed at top-right of 12 o'clock (X > 0, Y < 0) on g.radius,
+		// and end cap at constante progress must also stay pinned on g.radius.
+		if math.Abs(float64(wave1[0].X-wave2[0].X)) > 1e-4 || math.Abs(float64(wave1[0].Y-wave2[0].Y)) > 1e-4 {
+			t.Fatalf("size %v: wave start rotated instead of staying anchored: %+v -> %+v", size, wave1[0], wave2[0])
+		}
+		if !(wave1[0].X > 0 && wave1[0].Y < 0) {
+			t.Fatalf("size %v: wave start %+v is not at top-right of 12 o'clock", size, wave1[0])
+		}
+		endIdx := len(wave1) - 1
+		if math.Abs(float64(wave1[endIdx].X-wave2[endIdx].X)) > 1e-4 || math.Abs(float64(wave1[endIdx].Y-wave2[endIdx].Y)) > 1e-4 {
+			t.Fatalf("size %v: wave head wobbled at constant progress: %+v -> %+v", size, wave1[endIdx], wave2[endIdx])
 		}
 		var moved, spread float64
 		for i := range r1 {
@@ -234,8 +246,13 @@ func TestActivityRingUndulatesAtConstantProgress(t *testing.T) {
 				t.Fatalf("size %v: the track is wavy: radius %v, want %v", size, r, g.radius)
 			}
 		}
-		if _, full := activityArcs(g, 1, 0); full != nil {
+		fullWave, full := activityArcs(g, 1, 1.3)
+		if full != nil {
 			t.Fatalf("size %v: a full ring still has a track", size)
+		}
+		lastFull := len(fullWave) - 1
+		if math.Hypot(float64(fullWave[0].X-fullWave[lastFull].X), float64(fullWave[0].Y-fullWave[lastFull].Y)) > 1e-3 {
+			t.Fatalf("size %v: full ring did not close seamlessly at 12 o'clock: start=%+v end=%+v", size, fullWave[0], fullWave[lastFull])
 		}
 	}
 }
@@ -352,5 +369,43 @@ func TestBallShowsAgentOrTimerOrb(t *testing.T) {
 	check("agent")
 	if !e.s.activityFor(e.s.activeSessID()).running {
 		t.Fatal("a running chat should go before the timer")
+	}
+}
+
+func TestHeroActivityOrbHasNoInnerSquareTileAndClosesLoopOnFinish(t *testing.T) {
+	now := time.Now()
+	a := &sessionActivity{}
+	a.begin(now)
+	a.stream(actWriting, now.Add(2*time.Second))
+	held := a.progress(now.Add(6 * time.Second))
+	if held < 0.88 || held > activityProgressMax {
+		t.Fatalf("expected final writing stage to hold near ~0.91 before completion, got %v", held)
+	}
+	a.finish(now.Add(6 * time.Second))
+	if !a.finishing(now.Add(6*time.Second + 100*time.Millisecond)) {
+		t.Fatal("expected orb to be in loop-closing finish window right after finish()")
+	}
+	mid := a.displayProgress(now.Add(6*time.Second + 120*time.Millisecond))
+	closed := a.displayProgress(now.Add(6*time.Second + activityFinishSweep))
+	if !(mid > held && closed == 1.0) {
+		t.Fatalf("expected smooth loop-closing sweep %v -> %v -> 1.0 (got closed=%v)", held, mid, closed)
+	}
+	if a.finishing(now.Add(6*time.Second + activityFinishDur + 10*time.Millisecond)) {
+		t.Fatal("expected finishing window to end after activityFinishDur")
+	}
+
+	// Render hero 56px orb and verify pixels inside the old 0.54 rounded-square
+	// corner (18,18) match the outer disc ring interior (11,28) with NO inner tile box.
+	e := newEnv(t)
+	e.s.chat.running = true
+	tt := ui.NewTester(func() {
+		e.s.renderAgentActivityOrb("hero-test", e.s.activeSessID(), 56)
+	}, 56, 56)
+	settle(tt)
+	img := tt.Image()
+	innerCorner := img.RGBAAt(18, 18) // previously inside the 30x30 inner square tile, outside 18.5px icon
+	outerDisc := img.RGBAAt(12, 28)   // between outer wave ring (r~21.6) and former inner tile (x in 13..43)
+	if innerCorner != outerDisc {
+		t.Fatalf("expected uniform disc background without inner square icon tile, got inner(18,18)=%+v vs outer(12,28)=%+v", innerCorner, outerDisc)
 	}
 }

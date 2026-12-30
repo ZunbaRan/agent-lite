@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 
 	"agentlite/internal/capability"
+	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
 
@@ -58,6 +59,7 @@ type liteState struct {
 	focus          bool
 	sel            int // the suggestion picked with the arrow keys, -1 for none
 	closing        bool
+	hidden         bool    // true once hideLite hid s.lite.win so hidden invalidations never paint a ghost frame
 	barHidden      bool    // true when outside click collapsed ONLY the input bar while keeping reply bubble(s) floating
 	barClosing     bool    // true while the input bar alone is playing its tuck-down exit
 	barGen         uint64  // cancels stale bar-collapse timers
@@ -171,19 +173,24 @@ func (s *Shell) liteShouldShowPhasePill() bool {
 func (s *Shell) liteCollapsibleSpringAttr(dur time.Duration, bounce float64, allowHeadlessExit bool) style.Attr {
 	bounce = 0 // Alma Calm: folds land once, no overshoot
 	tr := ui.Animate(&ui.Transition{
+		Opacity: true,
+		Pose:    true,
 		Animation: ui.Animation{
 			Spring: ui.SpringOptions{
 				Duration: dur,
 				Bounce:   bounce,
 			},
 		},
+		ExitDuration: 150 * time.Millisecond,
+		ExitEase:     curveOut,
+		ExitDelay:    -1,
 	})
 	if s.panel == nil && !allowHeadlessExit {
 		return style.Of(style.Enter(style.Collapse(true)), tr)
 	}
 	return style.Of(
 		style.Enter(style.Collapse(true)),
-		style.Exit(style.Collapse(true)),
+		style.Exit(style.Collapse(true), style.Opacity(0), style.Pose(style.Transform{Y: 6, Scale: 0.97})),
 		tr,
 	)
 }
@@ -219,6 +226,7 @@ func (s *Shell) liteInnerFadePoseOpts(enterY, enterScale float32, dur time.Durat
 			Animation:    enterAnim,
 			ExitDuration: exitDur,
 			ExitEase:     curveOut,
+			ExitDelay:    -1,
 		}),
 	)
 }
@@ -491,6 +499,7 @@ func (s *Shell) collapseLiteBar() {
 // beneath any floating reply bubble, restoring the generous fixed overlay height
 // synchronously BEFORE showing so the bar never pogo-jumps vertically.
 func (s *Shell) expandLiteBar() {
+	s.lite.hidden = false
 	s.lite.barHidden = false
 	s.lite.barClosing = false
 	s.lite.barGen++
@@ -547,6 +556,7 @@ func (s *Shell) showLitePreserveDraft(source string, preserveDraft bool) {
 			Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true, DisableShadow: true,
 			DisableResize: true, Width: liteW + 2*litePad, Height: liteMaxH, Content: ui.View(s.LiteView),
 		})
+		macos.DisableWindowAnimation(s.lite.win.NativeHandle())
 		s.lite.win.OnBlur(func() {
 			// Ignore blur caused by clicking the floating ball so ballClicked /
 			// toggleLite can cleanly close or collapse open Lite without tripping
@@ -575,6 +585,7 @@ func (s *Shell) showLitePreserveDraft(source string, preserveDraft bool) {
 		return
 	}
 	unifiedExt(s).liteOpen = true
+	s.lite.hidden = false
 	s.lite.closing = false
 	s.lite.barHidden = false
 	s.lite.barClosing = false
@@ -706,12 +717,16 @@ func (s *Shell) hideLite() {
 		return // a question waits for an answer
 	}
 	if s.panel == nil {
+		s.lite.hidden = true
 		s.lite.win.Hide()
 		return
 	}
-	// Smoothly tuck all surfaces back into the ball using cushioned spring
-	// collapse physics instead of an abrupt snap.
+	// Smoothly fade & tuck all surfaces to 100% transparent before ordering out.
+	// Once hidden, keep s.lite.hidden=true (and do NOT trigger a post-hide
+	// rebuild with closing=false) so CAMetalLayer never flashes a ghost frame
+	// during or after orderOut:.
 	s.lite.closing = true
+	s.lite.hidden = false
 	s.lite.barClosing = false
 	s.lite.barGen++
 	s.lite.gen++
@@ -720,15 +735,15 @@ func (s *Shell) hideLite() {
 	gen := s.lite.gen
 	s.invalidate()
 	go func() {
-		time.Sleep(260 * time.Millisecond)
+		time.Sleep(220 * time.Millisecond)
 		mygo.RunOnMain(func() {
 			if s.lite.win != nil && s.lite.closing && s.lite.gen == gen {
+				s.lite.hidden = true
 				s.lite.closing = false
 				s.lite.barHidden = false
 				s.lite.lastCards = nil
 				s.lite.lastSugs = nil
 				s.lite.win.Hide()
-				s.invalidate()
 			}
 		})
 		// Reclaim idle Lite window GPU surface after 15s hidden; chat state stays intact.
@@ -904,7 +919,7 @@ func (s *Shell) LiteView() {
 							s.lite.hadCardCount = 0
 						}
 					}
-					return showCards && !s.lite.closing
+					return showCards && !s.lite.closing && !s.lite.hidden
 				}, func() {
 					inner := ui.Column().Key("lcards-inner").Style(
 						style.Width(style.Fill), style.NoShrink(true),
@@ -933,7 +948,7 @@ func (s *Shell) LiteView() {
 					_ = inSig.Get()
 					_ = sugsOpenMemo.Get()
 					_, _, _, _, showCards, showSugs := s.liteViewState()
-					barVisible := !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing
+					barVisible := !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing && !s.lite.hidden
 					showChips := barVisible && !showSugs && showCards && !s.chat.running && (len(s.sug.nextItems) > 0 || (s.chat.turnHadChips && len(s.chat.chips) > 0))
 					if !s.lite.closing && !s.lite.barClosing {
 						s.lite.hadChips = showChips
@@ -975,7 +990,7 @@ func (s *Shell) LiteView() {
 					if !showSugs {
 						s.chat.sel = -1
 					}
-					return showSugs && !s.lite.closing
+					return showSugs && !s.lite.closing && !s.lite.hidden
 				}, func() {
 					outer := ui.Column().Key("lsugs-collapse").Style(
 						style.Width(style.Fill), style.NoShrink(true),
@@ -1011,7 +1026,7 @@ func (s *Shell) LiteView() {
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
 					_ = inSig.Get()
-					barVisible := !s.lite.barHidden
+					barVisible := !s.lite.barHidden && !s.lite.hidden
 					if barVisible && !s.lite.barClosing && !s.lite.closing && s.chat.hasAnswer {
 						a := s.chat.answer
 						ui.Row().Key("answer").Style(style.Gap(8), style.Padding(7, 8, 7, 14), style.Radius(16), style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline), style.Align(style.Center), style.Shadow(theme.Elev2)).Children(func() {
@@ -1022,8 +1037,10 @@ func (s *Shell) LiteView() {
 							})
 						})
 					}
-					s.bgStatusStrip(true)
-					s.liteAttentionPill()
+					if !s.lite.closing && !s.lite.hidden {
+						s.bgStatusStrip(true)
+						s.liteAttentionPill()
+					}
 					if barVisible && !s.lite.barClosing && !s.lite.closing {
 						if badge := s.ActiveSessionBadgeLabel(); badge != "" {
 							accent := s.consoleAccent()
@@ -1054,7 +1071,7 @@ func (s *Shell) LiteView() {
 				// 6. Floating Capsule Bar (cushioned spring expand/collapse + single-pass orbiting glow ring)
 				ui.Show(func() bool {
 					_ = s.revSig().Get()
-					return !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing
+					return !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing && !s.lite.hidden
 				}, func() {
 					s.liteBarMount(inSig, focusSig)
 				})
@@ -1467,7 +1484,7 @@ func (s *Shell) liteBubblesView() {
 	busySig := s.streamBusySig()
 	runSig := st.runningSig
 	wantPhase := func() bool {
-		return s.liteShouldShowPhasePill() && !s.lite.closing
+		return s.liteShouldShowPhasePill() && !s.lite.closing && !s.lite.hidden
 	}
 	initWant := wantPhase()
 	if initWant {
@@ -1726,7 +1743,7 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 			style.Width(style.Fill),
 			style.Position(style.Relative),
 			style.Origin(0.92, 1),
-			s.liteInnerFadePoseOpts(8, 0.96, 420*time.Millisecond, 0.18, 200*time.Millisecond, 0, true),
+			s.liteInnerFadePoseOpts(8, 0.96, 420*time.Millisecond, 0.18, 170*time.Millisecond, 0, true),
 		)
 		frame.Children(func() {
 			bar := ui.Row().Key("lbar").Style(
@@ -1857,7 +1874,11 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 						s.trackFocusBool(foc)
 						focusSig.Set(foc)
 						if !foc && s.panel != nil {
-							c.After(220*time.Millisecond, func() { s.invalidate() })
+							c.After(220*time.Millisecond, func() {
+								if !s.lite.closing && !s.lite.hidden {
+									s.invalidate()
+								}
+							})
 						}
 					}).Style(
 						style.Dynamic(func() style.Attr {

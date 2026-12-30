@@ -11,8 +11,9 @@ func FrontAppBundleID() string        { return "" }
 func SelfBundleID() string            { return "" }
 func DesktopLevel() int               { return 0 }
 func NormalLevel() int                { return 0 }
-func SetBottomLayer(handle uintptr)   {}
-func SetFloatLayer(handle uintptr)    {}
+func SetBottomLayer(handle uintptr)          {}
+func SetFloatLayer(handle uintptr)           {}
+func DisableWindowAnimation(handle uintptr)  {}
 func WindowLevel(handle uintptr) int  { return 0 }
 func WindowNumber(handle uintptr) int { return 0 }
 func LeftMouseDown() bool                               { return false }

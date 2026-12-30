@@ -197,6 +197,18 @@ func SetFloatLayer(handle uintptr) {
 	w.Send(sel("setCollectionBehavior:"), uint(collJoinAll|collIgnoresCycle))
 }
 
+// DisableWindowAnimation sets NSWindowAnimationBehaviorNone (2) on an
+// NSWindow/NSPanel so AppKit WindowServer never plays a secondary panel
+// dissolve on orderOut: after Agent Lite's own GPU exit transition finishes.
+// Main thread only.
+func DisableWindowAnimation(handle uintptr) {
+	if handle == 0 {
+		return
+	}
+	load()
+	objc.ID(handle).Send(sel("setAnimationBehavior:"), int(2))
+}
+
 // WindowLevel returns a window's level. Main thread only.
 func WindowLevel(handle uintptr) int {
 	load()

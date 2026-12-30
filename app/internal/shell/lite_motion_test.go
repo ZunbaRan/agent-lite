@@ -365,3 +365,37 @@ func TestLiteMotionCushionedCollapseSettle(t *testing.T) {
 		t.Fatalf("expected at most TextInput caret timer & 0 idle frames after phase pill collapse settle: timers=%d frameReq=%v", lt.Timers(), lt.FrameRequested())
 	}
 }
+
+func TestLiteHideKeepsHiddenSurfaceEmptyNoGhostRemount(t *testing.T) {
+	e := newEnv(t)
+	e.s.setLanguage(LangZH)
+
+	lt := ui.NewTester(e.s.LiteView, liteW+2*litePad, 640)
+	settle(lt)
+	if len(lt.Texts()) == 0 {
+		t.Fatal("expected open LiteView to render capsule and suggestions")
+	}
+
+	// Simulate hideLite post-exit completion: closing=false, hidden=true.
+	// Subsequent invalidations while hidden MUST NOT remount the composer or
+	// suggestion chips into the hidden window's backing store.
+	e.s.lite.closing = true
+	e.s.invalidate()
+	settle(lt)
+
+	e.s.lite.hidden = true
+	e.s.lite.closing = false
+	e.s.invalidate()
+	settle(lt)
+	if got := lt.Texts(); len(got) != 0 {
+		t.Fatalf("expected 0 mounted texts while Lite window is hidden (preventing post-close ghost flash), got: %v", got)
+	}
+
+	// Re-opening clears hidden=false and restores the Lite capsule cleanly.
+	e.s.lite.hidden = false
+	e.s.invalidate()
+	settle(lt)
+	if !strings.Contains(strings.Join(lt.Texts(), " | "), "发送") {
+		t.Fatalf("expected Lite capsule restored on reopen, got: %v", lt.Texts())
+	}
+}

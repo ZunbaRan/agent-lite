@@ -1071,15 +1071,16 @@ func normalizePeerAddr(raw string, defaultPort int) string {
 // mDNS names resolve only on the LAN, so they can't be used for DNS rebinding
 // from the internet.
 func localHostAliases() []string {
+	out := []string{"host.docker.internal", "host.containers.internal"}
 	host, err := os.Hostname()
 	if err != nil {
-		return nil
+		return out
 	}
 	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if host == "" {
-		return nil
+		return out
 	}
-	out := []string{host}
+	out = append(out, host)
 	if short, _, found := strings.Cut(host, "."); found && short != "" {
 		host = short
 		out = append(out, short)

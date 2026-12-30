@@ -829,10 +829,16 @@ export const project = {
     const res = await apiFetch("/project/artifacts");
     return res.artifacts || [];
   },
+  todos() { return this.listTodos(); },
+  workItems() { return this.listWorkItems(); },
+  artifacts() { return this.listArtifacts(); },
   onChange(cb) {
     ensureProjectSSE();
     projectListeners.add(cb);
     return () => projectListeners.delete(cb);
+  },
+  subscribe(cb) {
+    return this.onChange(cb);
   },
 };
 

@@ -381,11 +381,7 @@ func (v *readexPane) renderTopBar(total int) {
 		if svc == nil {
 			return
 		}
-		revs, _ := svc.ListRevisions(ws.ID)
-		if ws.Version > 1 || len(revs) > 0 {
-			ui.Text(fmt.Sprintf("v%d", max(ws.Version, 1))).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-			s.consoleGhostBtn("rx-undo-rev", s.tr("↶ 撤销", "↶ Undo"), func() { s.undoReadexRevision(ws, v.tabs) })
-		}
+		v.renderVersionSelector("rx-ver-sel", false)
 		s.consoleQuietBtn("rx-add-lab-btn", s.tr("+ 实验台", "+ Lab"), func() {
 			st.addLabOpen = true
 			st.bumpWorkspaceRev()
@@ -393,6 +389,151 @@ func (v *readexPane) renderTopBar(total int) {
 		v.renderCollabTopBarControls()
 		s.renderTearOutBtn("module:"+readexModuleID+"/"+readexPageID, "rx-tear-out")
 	})
+}
+
+func (v *readexPane) renderVersionSelector(key string, compact bool) {
+	s, ws := v.s, v.ws
+	svc := s.ReadexService()
+	if svc == nil {
+		return
+	}
+	versions, err := svc.ListWorkspaceVersions(ws.ID)
+	if err != nil || len(versions) <= 1 {
+		return
+	}
+	curVer := max(ws.Version, 1)
+	maxVer := curVer
+	for _, ver := range versions {
+		if ver.Version > maxVer {
+			maxVer = ver.Version
+		}
+	}
+
+	lk := curLook()
+	viewingOlder := curVer < maxVer
+	pillText := fmt.Sprintf("v%d", curVer)
+	if viewingOlder {
+		pillText = fmt.Sprintf("v%d / v%d", curVer, maxVer)
+	}
+	bg := theme.SurfaceLow
+	bdCol := theme.Outline
+	fg := theme.Ink2
+	if lk.E >= 0.5 {
+		bdCol = lk.Identity.Primary.Alpha(0.30)
+		fg = lk.Identity.OnContainer
+	}
+	hoverBg := lk.RowHover
+	if viewingOlder {
+		bg = lk.Accent.Container.Over(lk.Tile)
+		fg = lk.Accent.OnContainer
+		bdCol = lk.Accent.Primary.Alpha(0.34)
+		hoverBg = bg.Mix(theme.Ink, 0.06)
+	}
+
+	h := float32(30)
+	padH := float32(11)
+	fontPx := lk.Type.Meta
+	if compact {
+		h = 26
+		padH = 9
+		fontPx = 11.5
+	}
+
+	openSig := ui.NewSignal(false)
+	ariaLabel := fmt.Sprintf(s.tr("切换版本 v%d", "Switch version v%d"), curVer)
+	btn := ui.Row().Key(key).Role(ui.RoleButton).Label(ariaLabel).Style(
+		style.Height(h), style.Padding(0, padH-2, 0, padH), style.Gap(4),
+		style.Radius(999), style.Align(style.Center),
+		style.Background(bg), style.BorderWidth(1), style.BorderColor(bdCol),
+		style.Hover(style.Background(hoverBg)),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Children(func() {
+		ui.Text(pillText).Style(
+			style.FontSize(fontPx), style.FontWeight(600), style.TextColor(fg), style.SingleLine(true),
+		)
+		ui.Icon(lucide.ChevronDown()).Style(
+			style.FontSize(12), style.TextColor(fg), style.NoShrink(true),
+		)
+	}).OnClick(func() {
+		openSig.Set(!openSig.Peek())
+	})
+
+	ui.PopoverBase(btn, openSig, func(panel ui.Element) {
+		panel.Key(key + "-pop").Style(
+			style.Width(276), style.MaxHeight(310), style.Padding(6), style.Radius(14), style.Gap(4),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+			style.Shadow(theme.Elev2), style.Overflow(style.Scroll),
+		)
+		ui.Row().Style(
+			style.Width(style.Fill), style.Padding(4, 8, 4, 8), style.Align(style.Center),
+		).Children(func() {
+			ui.Text(s.tr("选择版本", "Select Version")).Style(
+				style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1),
+			)
+			ui.Text(fmt.Sprintf(s.tr("共 %d 版", "%d versions"), len(versions))).Style(
+				style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true),
+			)
+		})
+		ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+			for _, ver := range versions {
+				ver := ver
+				rowBg := style.Transparent
+				rowFg := theme.Ink
+				subFg := theme.Ink3
+				if ver.Current {
+					rowBg = theme.SecContainer
+					rowFg = theme.OnSecContainer
+					subFg = theme.OnSecContainer.Alpha(0.76)
+				}
+				note := strings.TrimSpace(ver.Note)
+				if note == "" {
+					if ver.Version == 1 {
+						note = s.tr("初始版本", "Initial version")
+					} else if strings.TrimSpace(ver.Title) != "" {
+						note = strings.TrimSpace(ver.Title)
+					} else {
+						note = fmt.Sprintf(s.tr("第 %d 版", "Version %d"), ver.Version)
+					}
+				}
+				rowLabel := fmt.Sprintf(s.tr("切换到 v%d", "Switch to v%d"), ver.Version)
+				ui.Row().Key(fmt.Sprintf("%s-v%d", key, ver.Version)).Role(ui.RoleButton).Label(rowLabel).Style(
+					style.Width(style.Fill), style.Padding(7, 9), style.Gap(8),
+					style.Radius(10), style.Align(style.Center), style.Background(rowBg),
+					style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Text(fmt.Sprintf("v%d", ver.Version)).Style(
+						style.FontSize(12), style.FontWeight(600), style.TextColor(rowFg), style.NoShrink(true),
+					)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+							ui.Text(note).Style(
+								style.FontSize(12), style.FontWeight(500), style.TextColor(rowFg),
+								style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+							).TooltipTruncated()
+							if ver.Latest {
+								ui.Text(s.tr("最新", "Latest")).Style(
+									style.FontSize(10.5), style.FontWeight(600), style.TextColor(subFg), style.NoShrink(true),
+								)
+							}
+						})
+						if ts := formatArtifactShortTime(ver.UpdatedAt); ts != "" {
+							ui.Text(ts).Style(
+								style.FontSize(10.5), style.TextColor(subFg), style.SingleLine(true),
+							)
+						}
+					})
+					if ver.Current {
+						ui.Icon(lucide.Check()).Style(
+							style.FontSize(13.5), style.TextColor(rowFg), style.NoShrink(true),
+						)
+					}
+				}).OnClick(func() {
+					openSig.Set(false)
+					s.switchReadexWorkspaceVersion(ws, v.tabs, ver.Version)
+				})
+			}
+		})
+	}, ui.Placement{Side: ui.SideBottom, Offset: 6, EdgeMargin: 8})
 }
 
 // iterating reports whether the workspace is being rewritten, or its session is
@@ -545,7 +686,7 @@ func (s *Shell) dispatchReadexWorkspaceIteration(ws readex.Workspace, tabs []rea
 
 	targetSID := strings.TrimSpace(ws.BaseSessionID)
 	exists := targetSID != "" && s.sessionByID(targetSID) != nil
-	sent := s.tr("已发送改写指令，完成后本页自动刷新，可随时撤销", "Rewrite sent; this page refreshes when it is done and can be undone")
+	sent := s.tr("已发送改写指令，完成后本页自动刷新，可在右上角切换版本", "Rewrite sent; this page refreshes when done and versions can be switched at top right")
 	if exists && !switchToChat && s.activeSessID() != targetSID && s.backendFactory != nil {
 		// Another chat is open: leave it open and work in the background.
 		if !s.sendFromSessionCard(targetSID, prompt) {
@@ -836,7 +977,9 @@ func (s *Shell) renderReadexCompactDetail(sc spatialScope, ws readex.Workspace, 
 	).Children(func() {
 		s.compactItemHeader("rx-compact-hd", s.tr("← 精读列表", "← Library"), ws.Title, func() {
 			s.openReadexWorkspace(sc, "", false)
-		}, nil, "")
+		}, func() {
+			v.renderVersionSelector("rx-compact-ver", true)
+		}, "")
 		ui.Box().Style(style.Width(style.Fill), style.Padding(6, 0), style.NoShrink(true)).Children(func() {
 			sgTabStrip("rx-compact-tabs", []sgTab{
 				{ID: readexTabRead, Label: s.tr("正文", "Read")},

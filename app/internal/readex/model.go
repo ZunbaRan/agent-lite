@@ -50,6 +50,7 @@ type Workspace struct {
 	LayoutMode    string    `json:"layout_mode"`
 	ActiveLabID   string    `json:"active_lab_id,omitempty"`
 	Version       int       `json:"version"`
+	VersionNote   string    `json:"version_note,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -116,7 +117,7 @@ type FollowUpCard struct {
 }
 
 // WorkspaceRevision is a saved copy of a Workspace's document and all of its
-// LabTabs, taken before an iteration rewrites them.
+// LabTabs for a non-active version.
 type WorkspaceRevision struct {
 	ID          string    `json:"id"`
 	WorkspaceID string    `json:"workspace_id"`
@@ -126,7 +127,19 @@ type WorkspaceRevision struct {
 	DocMarkdown string    `json:"doc_markdown,omitempty"`
 	LabsJSON    string    `json:"labs_json,omitempty"`
 	Note        string    `json:"note,omitempty"`
+	OwnNote     string    `json:"own_note,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// WorkspaceVersionInfo describes one selectable version of a Workspace across
+// its currently active state and saved revisions.
+type WorkspaceVersionInfo struct {
+	Version   int       `json:"version"`
+	Title     string    `json:"title"`
+	Note      string    `json:"note,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Current   bool      `json:"current"`
+	Latest    bool      `json:"latest"`
 }
 
 // ValidLayoutMode reports whether m is one of "split", "reading", or "lab".

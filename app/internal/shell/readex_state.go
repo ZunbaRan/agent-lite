@@ -725,42 +725,52 @@ func (st *readexShellState) stopReadexLabSave(labID string) bool {
 	return tm != nil && tm.Stop()
 }
 
+// flushReadexLiveLabValues commits any in-memory or debounced slider positions
+// for tabs into SQLite before snapshotting or switching versions.
+func (s *Shell) flushReadexLiveLabValues(wsID string, tabs []readex.LabTab) {
+	svc := s.ReadexService()
+	if svc == nil {
+		return
+	}
+	st := s.readexState()
+	for _, tb := range tabs {
+		pending := st.stopReadexLabSave(tb.ID)
+		if inst := st.reg.Get("readex-ws-"+wsID, "labtab-"+tb.ID, tb.ID); inst != nil {
+			encoded := encodeLabValuesJSON(inst.ValuesCopy())
+			if pending || encoded != tb.LiveValuesJSON {
+				_, _ = svc.UpdateLabValues(tb.ID, encoded)
+			}
+		}
+	}
+}
+
 // saveReadexRevision records the workspace as it is now, slider positions
-// still waiting to be saved included, for the undo button.
+// still waiting to be saved included, before rewriting or modifying it.
 func (s *Shell) saveReadexRevision(ws readex.Workspace, tabs []readex.LabTab, note string) error {
 	svc := s.ReadexService()
 	if svc == nil {
 		return readex.ErrNotFound
 	}
-	st := s.readexState()
-	for _, tb := range tabs {
-		if !st.stopReadexLabSave(tb.ID) {
-			continue
-		}
-		if inst := st.reg.Get("readex-ws-"+ws.ID, "labtab-"+tb.ID, tb.ID); inst != nil {
-			_, _ = svc.UpdateLabValues(tb.ID, encodeLabValuesJSON(inst.ValuesCopy()))
-		}
-	}
+	s.flushReadexLiveLabValues(ws.ID, tabs)
 	_, err := svc.SaveRevisionSnapshot(ws.ID, note)
 	return err
 }
 
-// undoReadexRevision goes back to the last saved revision, the live labs too.
-func (s *Shell) undoReadexRevision(ws readex.Workspace, tabs []readex.LabTab) {
+// switchReadexWorkspaceVersion switches ws to targetVersion non-destructively,
+// saving the outgoing version's live lab values and rehydrating the target
+// version's live lab instances.
+func (s *Shell) switchReadexWorkspaceVersion(ws readex.Workspace, tabs []readex.LabTab, targetVersion int) {
 	svc := s.ReadexService()
-	if svc == nil {
+	if svc == nil || targetVersion == max(ws.Version, 1) {
+		return
+	}
+	s.flushReadexLiveLabValues(ws.ID, tabs)
+	switched, labs, err := svc.SwitchWorkspaceVersion(ws.ID, targetVersion)
+	if err != nil {
+		s.consoleToast(s.tr("切换版本失败：", "Could not switch version: ") + err.Error())
 		return
 	}
 	st := s.readexState()
-	// A slider write still pending would land on top of the restored values.
-	for _, tb := range tabs {
-		st.stopReadexLabSave(tb.ID)
-	}
-	restored, labs, err := svc.UndoWorkspaceRevision(ws.ID)
-	if err != nil {
-		s.consoleToast(s.tr("无法撤销：", "Could not undo: ") + err.Error())
-		return
-	}
 	for _, tb := range labs {
 		inst := s.readexLabInstance(ws.ID, tb)
 		inst.ApplyPreset(uilab.PresetSpec{Reset: true})
@@ -768,12 +778,15 @@ func (s *Shell) undoReadexRevision(ws readex.Workspace, tabs []readex.LabTab) {
 			applyValuesMapToInstance(inst, vals)
 		}
 		st.bumpLabSignal(inst.Key, false)
+		if tb.ID == switched.ActiveLabID {
+			s.broadcastReadexLabValues(ws.ID, tb.ID, inst)
+		}
 	}
 	delete(st.linkUndo, ws.ID)
 	st.popoverSig.Set(nil)
 	st.bumpComposer()
 	st.bumpWorkspaceRev()
-	s.consoleToast(fmt.Sprintf(s.tr("已撤销上一次改写，回到 v%d", "Undid the last rewrite, back to v%d"), max(restored.Version, 1)))
+	s.consoleToast(fmt.Sprintf(s.tr("已切换到 v%d", "Switched to v%d"), max(switched.Version, 1)))
 }
 
 // readexSnapshotPreset spells saved lab values as a <Preset>. It returns ""

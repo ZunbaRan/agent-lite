@@ -72,6 +72,8 @@ func OpenStore(dbPath string) (*Store, error) {
 // from older builds get them through ALTER TABLE.
 var addedColumns = []struct{ table, column, def string }{
 	{"workspaces", "version", "INTEGER NOT NULL DEFAULT 1"},
+	{"workspaces", "version_note", "TEXT NOT NULL DEFAULT ''"},
+	{"workspace_revisions", "own_note", "TEXT NOT NULL DEFAULT ''"},
 	{"follow_up_cards", "placement", "TEXT NOT NULL DEFAULT 'docked'"},
 	{"follow_up_cards", "anchor_y", "REAL NOT NULL DEFAULT 0"},
 	{"follow_up_cards", "float_x", "REAL NOT NULL DEFAULT 0"},
@@ -204,6 +206,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 	layout_mode     TEXT NOT NULL CHECK(layout_mode IN ('split','reading','lab')),
 	active_lab_id   TEXT NOT NULL DEFAULT '',
 	version         INTEGER NOT NULL DEFAULT 1,
+	version_note    TEXT NOT NULL DEFAULT '',
 	created         INTEGER NOT NULL,
 	updated         INTEGER NOT NULL
 );
@@ -275,6 +278,7 @@ CREATE TABLE IF NOT EXISTS workspace_revisions (
 	doc_markdown TEXT NOT NULL DEFAULT '',
 	labs_json    TEXT NOT NULL DEFAULT '[]',
 	note         TEXT NOT NULL DEFAULT '',
+	own_note     TEXT NOT NULL DEFAULT '',
 	created      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS revisions_by_workspace ON workspace_revisions(workspace_id, version DESC);

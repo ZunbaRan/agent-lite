@@ -600,6 +600,111 @@ func TestRevisionSnapshotAndUndo(t *testing.T) {
 	}
 }
 
+func TestSwitchWorkspaceVersionNonDestructiveAndBranchToV3(t *testing.T) {
+	svc, ws := openWithWorkspace(t, Workspace{Title: "V1 Title", DocTitle: "Doc 1", DocMarkdown: "# Version One"})
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lab1, err := svc.UpsertLabTab(LabTab{
+		WorkspaceID:    ws.ID,
+		Title:          "Compound Lab",
+		Source:         "<Lab>v1</Lab>",
+		LiveValuesJSON: `{"rate":7}`,
+	})
+	must(err)
+
+	if vers, err := svc.ListWorkspaceVersions(ws.ID); err != nil || len(vers) != 1 || vers[0].Version != 1 || !vers[0].Current || !vers[0].Latest {
+		t.Fatalf("initial versions = %+v, err=%v", vers, err)
+	}
+
+	// Create v2.
+	_, err = svc.SaveRevisionSnapshot(ws.ID, "补充费率与回撤")
+	must(err)
+	_, err = svc.UpdateWorkspaceTitle(ws.ID, "V2 Title")
+	must(err)
+	_, err = svc.UpdateWorkspaceDoc(ws.ID, "Doc 2", "# Version Two", "", "")
+	must(err)
+	lab1.Source, lab1.LiveValuesJSON = "<Lab>v2</Lab>", `{"rate":12}`
+	_, err = svc.UpsertLabTab(lab1)
+	must(err)
+
+	vers, err := svc.ListWorkspaceVersions(ws.ID)
+	must(err)
+	if len(vers) != 2 || vers[0].Version != 2 || !vers[0].Current || !vers[0].Latest || vers[0].Note != "补充费率与回撤" ||
+		vers[1].Version != 1 || vers[1].Current || vers[1].Note != "" {
+		t.Fatalf("versions at v2 = %+v", vers)
+	}
+
+	// Switch back to v1 non-destructively: v2 must remain in the list.
+	gotV1, tabsV1, err := svc.SwitchWorkspaceVersion(ws.ID, 1)
+	must(err)
+	if gotV1.Version != 1 || gotV1.Title != "V1 Title" || gotV1.DocMarkdown != "# Version One" {
+		t.Fatalf("switched to v1 = %+v", gotV1)
+	}
+	if len(tabsV1) != 1 || tabsV1[0].Source != "<Lab>v1</Lab>" || tabsV1[0].LiveValuesJSON != `{"rate":7}` {
+		t.Fatalf("tabs at v1 = %+v", tabsV1)
+	}
+	vers, err = svc.ListWorkspaceVersions(ws.ID)
+	must(err)
+	if len(vers) != 2 || vers[0].Version != 2 || vers[0].Current || !vers[0].Latest || vers[0].Note != "补充费率与回撤" ||
+		vers[1].Version != 1 || !vers[1].Current {
+		t.Fatalf("versions while viewing v1 = %+v", vers)
+	}
+
+	// Switch forward to v2 again: v2's document, lab source, and live values are intact.
+	gotV2, tabsV2, err := svc.SwitchWorkspaceVersion(ws.ID, 2)
+	must(err)
+	if gotV2.Version != 2 || gotV2.Title != "V2 Title" || gotV2.DocMarkdown != "# Version Two" {
+		t.Fatalf("switched back to v2 = %+v", gotV2)
+	}
+	if len(tabsV2) != 1 || tabsV2[0].Source != "<Lab>v2</Lab>" || tabsV2[0].LiveValuesJSON != `{"rate":12}` {
+		t.Fatalf("tabs back at v2 = %+v", tabsV2)
+	}
+
+	// Switch to v1 and create a new iteration: must advance to v3 without clobbering v2!
+	_, _, err = svc.SwitchWorkspaceVersion(ws.ID, 1)
+	must(err)
+	_, err = svc.SaveRevisionSnapshot(ws.ID, "从 v1 分支出的港股通对比")
+	must(err)
+	_, err = svc.UpdateWorkspaceDoc(ws.ID, "Doc 3", "# Version Three", "", "")
+	must(err)
+
+	vers, err = svc.ListWorkspaceVersions(ws.ID)
+	must(err)
+	if len(vers) != 3 ||
+		vers[0].Version != 3 || !vers[0].Current || !vers[0].Latest || vers[0].Note != "从 v1 分支出的港股通对比" ||
+		vers[1].Version != 2 || vers[1].Note != "补充费率与回撤" ||
+		vers[2].Version != 1 || vers[2].Note != "" {
+		t.Fatalf("versions after branching v1 -> v3 = %+v", vers)
+	}
+
+	// Verify legacy pre-0.11.4 revision rows (empty own_note + version_note) retain v2's note across switches.
+	_, err = svc.store.db.Exec("UPDATE workspaces SET version_note='' WHERE id=?", ws.ID)
+	must(err)
+	wsLegacy, err := svc.CreateWorkspace(Workspace{Title: "Legacy V2", DocMarkdown: "# Legacy Two", Version: 2})
+	must(err)
+	_, err = svc.store.db.Exec(
+		"INSERT INTO workspace_revisions(id,workspace_id,version,title,doc_title,doc_markdown,labs_json,note,own_note,created) VALUES('leg-r1',?,1,'Legacy V1','','# Legacy One','[]','旧版改写说明','',100)",
+		wsLegacy.ID,
+	)
+	must(err)
+	legVers, err := svc.ListWorkspaceVersions(wsLegacy.ID)
+	must(err)
+	if len(legVers) != 2 || legVers[0].Note != "旧版改写说明" || legVers[1].Note != "" {
+		t.Fatalf("legacy versions before switch = %+v", legVers)
+	}
+	_, _, err = svc.SwitchWorkspaceVersion(wsLegacy.ID, 1)
+	must(err)
+	legVers, err = svc.ListWorkspaceVersions(wsLegacy.ID)
+	must(err)
+	if len(legVers) != 2 || legVers[0].Note != "旧版改写说明" || !legVers[1].Current {
+		t.Fatalf("legacy versions after switch to v1 = %+v", legVers)
+	}
+}
+
 func TestExtractSectionContext(t *testing.T) {
 	short := "# Optics\n\nIntro.\n\n## Brewster **Angle** ##\n\nAt *this* angle\nR_p drops to zero.\n"
 	for _, quote := range []string{"R_p drops to zero.", "angle   R_p drops", "At this angle R_p drops to ZERO"} {

@@ -591,17 +591,39 @@ func TestReadexComposerRewritesInPlaceAndUndoRestoresLab(t *testing.T) {
 	if !ct.HasText("过阻尼时没有振荡") {
 		t.Fatal("the rewrite should show in place")
 	}
+	if ct.HasText("↶ 撤销") {
+		t.Fatal("destructive undo button must be replaced by version selector")
+	}
 
-	mustClick(t, ct, "↶ 撤销")
+	// Open version selector at v2 and switch back to v1.
+	mustClick(t, ct, "切换版本 v2")
+	mustClick(t, ct, "切换到 v1")
 	got, err := svc.GetWorkspace(ws.ID)
 	if err != nil || got.DocMarkdown != ws.DocMarkdown {
-		t.Fatalf("undo should bring the text back (err=%v): %q", err, truncateRunes(got.DocMarkdown, 40, "…"))
+		t.Fatalf("switching to v1 should bring the v1 text back (err=%v): %q", err, truncateRunes(got.DocMarkdown, 40, "…"))
 	}
 	if v, _ := inst.GetValue("g"); math.Abs(v.AsFloat()-1.4) > 1e-9 {
-		t.Fatalf("undo should bring the live lab back to g=1.4, got %v", v.AsFloat())
+		t.Fatalf("switching to v1 should restore the live lab to g=1.4, got %v", v.AsFloat())
 	}
 	if ct.HasText("新读数") {
-		t.Fatal("undo should bring the lab source back")
+		t.Fatal("switching to v1 should restore the v1 lab source")
+	}
+	if !ct.HasText("v1 / v2") {
+		t.Fatal("viewing an older version should show v1 / v2 in the version pill")
+	}
+
+	// Switch forward to v2 again: v2's document, lab source, and live slider value (g=0.1) are preserved!
+	mustClick(t, ct, "切换版本 v1")
+	mustClick(t, ct, "切换到 v2")
+	gotV2, err := svc.GetWorkspace(ws.ID)
+	if err != nil || !strings.Contains(gotV2.DocMarkdown, "过阻尼时没有振荡") {
+		t.Fatalf("switching back to v2 should preserve v2 text (err=%v): %q", err, gotV2.DocMarkdown)
+	}
+	if !ct.HasText("新读数") {
+		t.Fatal("switching back to v2 should preserve v2 lab source")
+	}
+	if v, _ := inst.GetValue("g"); math.Abs(v.AsFloat()-0.1) > 1e-9 {
+		t.Fatalf("switching back to v2 should preserve v2 live slider g=0.1, got %v", v.AsFloat())
 	}
 }
 

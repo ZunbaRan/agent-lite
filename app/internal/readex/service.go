@@ -1,8 +1,10 @@
 package readex
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -46,11 +48,11 @@ func (s *Service) Close() error {
 }
 
 const (
-	workspaceCols = "id,title,project_id,doc_title,doc_markdown,doc_artifact_id,doc_revision_id,base_session_id,base_entry_id,layout_mode,active_lab_id,version,created,updated"
+	workspaceCols = "id,title,project_id,doc_title,doc_markdown,doc_artifact_id,doc_revision_id,base_session_id,base_entry_id,layout_mode,active_lab_id,version,version_note,created,updated"
 	labTabCols    = "id,workspace_id,title,source,artifact_id,revision_id,origin_entry_id,live_values_json,ord,updated"
 	snapshotCols  = "id,workspace_id,lab_id,lab_title,values_json,summary,section_heading,created"
 	cardCols      = "id,workspace_id,session_id,title,source_kind,quote_text,section_heading,snapshot_id,state,pinned,ord,placement,anchor_y,float_x,float_y,float_w,float_h,written_in,created,updated"
-	revisionCols  = "id,workspace_id,version,title,doc_title,doc_markdown,labs_json,note,created"
+	revisionCols  = "id,workspace_id,version,title,doc_title,doc_markdown,labs_json,note,own_note,created"
 )
 
 func scanWorkspace(row scanner) (Workspace, error) {
@@ -59,7 +61,7 @@ func scanWorkspace(row scanner) (Workspace, error) {
 	err := row.Scan(
 		&w.ID, &w.Title, &w.ProjectID, &w.DocTitle, &w.DocMarkdown,
 		&w.DocArtifactID, &w.DocRevisionID, &w.BaseSessionID, &w.BaseEntryID,
-		&w.LayoutMode, &w.ActiveLabID, &w.Version, &created, &updated,
+		&w.LayoutMode, &w.ActiveLabID, &w.Version, &w.VersionNote, &created, &updated,
 	)
 	if err != nil {
 		return Workspace{}, found(err)
@@ -124,7 +126,7 @@ func scanRevision(row scanner) (WorkspaceRevision, error) {
 	var created int64
 	err := row.Scan(
 		&r.ID, &r.WorkspaceID, &r.Version, &r.Title, &r.DocTitle,
-		&r.DocMarkdown, &r.LabsJSON, &r.Note, &created,
+		&r.DocMarkdown, &r.LabsJSON, &r.Note, &r.OwnNote, &created,
 	)
 	if err != nil {
 		return WorkspaceRevision{}, found(err)
@@ -180,10 +182,10 @@ func (s *Service) CreateWorkspace(w Workspace) (Workspace, error) {
 
 	err := s.store.write(func(tx *sql.Tx) error {
 		_, e := tx.Exec(
-			"INSERT INTO workspaces("+workspaceCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO workspaces("+workspaceCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			w.ID, w.Title, w.ProjectID, w.DocTitle, w.DocMarkdown,
 			w.DocArtifactID, w.DocRevisionID, w.BaseSessionID, w.BaseEntryID,
-			w.LayoutMode, w.ActiveLabID, w.Version, w.CreatedAt.UnixNano(), w.UpdatedAt.UnixNano(),
+			w.LayoutMode, w.ActiveLabID, w.Version, w.VersionNote, w.CreatedAt.UnixNano(), w.UpdatedAt.UnixNano(),
 		)
 		return e
 	})
@@ -496,9 +498,41 @@ const (
 	revisionsSQL   = "SELECT " + revisionCols + " FROM workspace_revisions WHERE workspace_id=? ORDER BY version DESC, created DESC, rowid DESC"
 )
 
+// resolveWorkspaceVersionNotes maps each version number of ws and revs to the
+// note describing how that version was produced. Pre-0.11.4 databases stored
+// the note for version V+1 in revision V's `note` column with empty `own_note`
+// and `version_note`; this helper recovers those notes seamlessly.
+func resolveWorkspaceVersionNotes(ws Workspace, revs []WorkspaceRevision) map[int]string {
+	notes := make(map[int]string, len(revs)+1)
+	curVer := max(ws.Version, 1)
+	if ws.VersionNote != "" {
+		notes[curVer] = ws.VersionNote
+	}
+	hasOwnNotes := ws.VersionNote != ""
+	legacyLinear := ws.VersionNote == ""
+	for _, r := range revs {
+		if r.OwnNote != "" {
+			notes[r.Version] = r.OwnNote
+			hasOwnNotes = true
+		}
+		if r.Version >= curVer {
+			legacyLinear = false
+		}
+	}
+	if !hasOwnNotes && legacyLinear {
+		for _, r := range revs {
+			if r.Note != "" && notes[r.Version+1] == "" {
+				notes[r.Version+1] = r.Note
+			}
+		}
+	}
+	return notes
+}
+
 // SaveRevisionSnapshot stores the current document and labs of workspaceID as a
-// revision, then increments the workspace's version. Call it before rewriting
-// the workspace, so that UndoWorkspaceRevision can bring this state back.
+// revision, then advances the workspace to the next version number (max+1 across
+// active and saved versions). Existing versions are preserved so the user can
+// freely switch among all versions.
 func (s *Service) SaveRevisionSnapshot(workspaceID, note string) (WorkspaceRevision, error) {
 	if workspaceID == "" {
 		return WorkspaceRevision{}, ErrInvalid
@@ -509,6 +543,24 @@ func (s *Service) SaveRevisionSnapshot(workspaceID, note string) (WorkspaceRevis
 		if e != nil {
 			return e
 		}
+		revs, e := collect(tx, scanRevision, revisionsSQL, workspaceID)
+		if e != nil {
+			return e
+		}
+		notes := resolveWorkspaceVersionNotes(ws, revs)
+		curVer := max(ws.Version, 1)
+		maxVer := curVer
+		for _, r := range revs {
+			if r.Version > maxVer {
+				maxVer = r.Version
+			}
+			if r.Version != curVer && r.OwnNote == "" && notes[r.Version] != "" {
+				if _, e = tx.Exec("UPDATE workspace_revisions SET own_note=? WHERE id=?", notes[r.Version], r.ID); e != nil {
+					return e
+				}
+			}
+		}
+
 		tabs, e := collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
 		if e != nil {
 			return e
@@ -524,23 +576,31 @@ func (s *Service) SaveRevisionSnapshot(workspaceID, note string) (WorkspaceRevis
 		rev := WorkspaceRevision{
 			ID:          uuid.NewString(),
 			WorkspaceID: workspaceID,
-			Version:     max(ws.Version, 1),
+			Version:     curVer,
 			Title:       ws.Title,
 			DocTitle:    ws.DocTitle,
 			DocMarkdown: ws.DocMarkdown,
 			LabsJSON:    string(labsJSON),
 			Note:        note,
+			OwnNote:     notes[curVer],
 			CreatedAt:   t,
 		}
+		if _, e = tx.Exec("DELETE FROM workspace_revisions WHERE workspace_id=? AND version=?", workspaceID, curVer); e != nil {
+			return e
+		}
 		_, e = tx.Exec(
-			"INSERT INTO workspace_revisions("+revisionCols+") VALUES(?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO workspace_revisions("+revisionCols+") VALUES(?,?,?,?,?,?,?,?,?,?)",
 			rev.ID, rev.WorkspaceID, rev.Version, rev.Title, rev.DocTitle,
-			rev.DocMarkdown, rev.LabsJSON, rev.Note, t.UnixNano(),
+			rev.DocMarkdown, rev.LabsJSON, rev.Note, rev.OwnNote, t.UnixNano(),
 		)
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec("UPDATE workspaces SET version=?, updated=? WHERE id=?", rev.Version+1, t.UnixNano(), workspaceID)
+		nextVer := maxVer + 1
+		_, e = tx.Exec(
+			"UPDATE workspaces SET version=?, version_note=?, updated=? WHERE id=?",
+			nextVer, note, t.UnixNano(), workspaceID,
+		)
 		if e != nil {
 			return e
 		}
@@ -556,6 +616,189 @@ func (s *Service) ListRevisions(workspaceID string) ([]WorkspaceRevision, error)
 		return nil, ErrInvalid
 	}
 	return collect(s.store.db, scanRevision, revisionsSQL, workspaceID)
+}
+
+// ListWorkspaceVersions returns all selectable versions of workspaceID (merging
+// the currently active version and all saved revisions), ordered newest first.
+func (s *Service) ListWorkspaceVersions(workspaceID string) ([]WorkspaceVersionInfo, error) {
+	if workspaceID == "" {
+		return nil, ErrInvalid
+	}
+	ws, err := getWorkspace(s.store.db, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	revs, err := collect(s.store.db, scanRevision, revisionsSQL, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	notes := resolveWorkspaceVersionNotes(ws, revs)
+	curVer := max(ws.Version, 1)
+
+	seen := make(map[int]bool, len(revs)+1)
+	seen[curVer] = true
+	versions := make([]WorkspaceVersionInfo, 0, len(revs)+1)
+	versions = append(versions, WorkspaceVersionInfo{
+		Version:   curVer,
+		Title:     ws.Title,
+		Note:      notes[curVer],
+		UpdatedAt: ws.UpdatedAt,
+		Current:   true,
+	})
+	maxVer := curVer
+	for _, r := range revs {
+		ver := max(r.Version, 1)
+		if seen[ver] {
+			continue
+		}
+		seen[ver] = true
+		if ver > maxVer {
+			maxVer = ver
+		}
+		versions = append(versions, WorkspaceVersionInfo{
+			Version:   ver,
+			Title:     r.Title,
+			Note:      notes[ver],
+			UpdatedAt: r.CreatedAt,
+			Current:   false,
+		})
+	}
+	slices.SortFunc(versions, func(a, b WorkspaceVersionInfo) int {
+		return cmp.Compare(b.Version, a.Version)
+	})
+	for i := range versions {
+		if versions[i].Version == maxVer {
+			versions[i].Latest = true
+		}
+	}
+	return versions, nil
+}
+
+// SwitchWorkspaceVersion switches workspaceID to targetVersion non-destructively.
+// The outgoing version (document, title, and all LabTabs with their live values)
+// is saved into workspace_revisions so the user can freely switch back and forth
+// across v1, v2, v3, etc. without losing any version.
+func (s *Service) SwitchWorkspaceVersion(workspaceID string, targetVersion int) (Workspace, []LabTab, error) {
+	if workspaceID == "" || targetVersion < 1 {
+		return Workspace{}, nil, ErrInvalid
+	}
+	var outWS Workspace
+	var outTabs []LabTab
+	err := s.store.write(func(tx *sql.Tx) error {
+		ws, e := getWorkspace(tx, workspaceID)
+		if e != nil {
+			return e
+		}
+		curVer := max(ws.Version, 1)
+		if targetVersion == curVer {
+			outWS = ws
+			outTabs, e = collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
+			return e
+		}
+		revs, e := collect(tx, scanRevision, revisionsSQL, workspaceID)
+		if e != nil {
+			return e
+		}
+		var targetRev *WorkspaceRevision
+		for i := range revs {
+			if max(revs[i].Version, 1) == targetVersion {
+				targetRev = &revs[i]
+				break
+			}
+		}
+		if targetRev == nil {
+			return ErrNotFound
+		}
+
+		notes := resolveWorkspaceVersionNotes(ws, revs)
+
+		curTabs, e := collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
+		if e != nil {
+			return e
+		}
+		if curTabs == nil {
+			curTabs = []LabTab{}
+		}
+		curLabsJSON, e := json.Marshal(curTabs)
+		if e != nil {
+			return e
+		}
+		curOwnNote := notes[curVer]
+		savedAt := ws.UpdatedAt
+		if savedAt.IsZero() {
+			savedAt = now()
+		}
+		if _, e = tx.Exec("DELETE FROM workspace_revisions WHERE workspace_id=? AND version=?", workspaceID, curVer); e != nil {
+			return e
+		}
+		_, e = tx.Exec(
+			"INSERT INTO workspace_revisions("+revisionCols+") VALUES(?,?,?,?,?,?,?,?,?,?)",
+			uuid.NewString(), workspaceID, curVer, ws.Title, ws.DocTitle,
+			ws.DocMarkdown, string(curLabsJSON), curOwnNote, curOwnNote, savedAt.UnixNano(),
+		)
+		if e != nil {
+			return e
+		}
+
+		for _, r := range revs {
+			rVer := max(r.Version, 1)
+			if rVer == targetVersion || rVer == curVer {
+				continue
+			}
+			if r.OwnNote == "" && notes[rVer] != "" {
+				if _, e = tx.Exec("UPDATE workspace_revisions SET own_note=? WHERE id=?", notes[rVer], r.ID); e != nil {
+					return e
+				}
+			}
+		}
+
+		var nextTabs []LabTab
+		if strings.TrimSpace(targetRev.LabsJSON) != "" {
+			if e = json.Unmarshal([]byte(targetRev.LabsJSON), &nextTabs); e != nil {
+				return e
+			}
+		}
+		if _, e = tx.Exec("DELETE FROM lab_tabs WHERE workspace_id=?", workspaceID); e != nil {
+			return e
+		}
+		activeLabID := ""
+		for i, tab := range nextTabs {
+			_, e = tx.Exec(
+				"INSERT INTO lab_tabs("+labTabCols+") VALUES(?,?,?,?,?,?,?,?,?,?)",
+				tab.ID, workspaceID, tab.Title, tab.Source,
+				tab.ArtifactID, tab.RevisionID, tab.OriginEntryID,
+				tab.LiveValuesJSON, tab.Order, tab.UpdatedAt.UnixNano(),
+			)
+			if e != nil {
+				return e
+			}
+			if i == 0 || tab.ID == ws.ActiveLabID {
+				activeLabID = tab.ID
+			}
+		}
+
+		targetOwnNote := notes[targetVersion]
+		_, e = tx.Exec(
+			"UPDATE workspaces SET title=?, doc_title=?, doc_markdown=?, version=?, version_note=?, active_lab_id=?, updated=? WHERE id=?",
+			targetRev.Title, targetRev.DocTitle, targetRev.DocMarkdown,
+			targetVersion, targetOwnNote, activeLabID, now().UnixNano(), workspaceID,
+		)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.Exec("DELETE FROM workspace_revisions WHERE workspace_id=? AND version=?", workspaceID, targetVersion); e != nil {
+			return e
+		}
+		if outWS, e = getWorkspace(tx, workspaceID); e != nil {
+			return e
+		}
+		outTabs, e = collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
+		return e
+	})
+	if err != nil {
+		return Workspace{}, nil, err
+	}
+	return outWS, outTabs, nil
 }
 
 // UndoWorkspaceRevision restores the newest revision of workspaceID (title,
@@ -604,8 +847,8 @@ func (s *Service) UndoWorkspaceRevision(workspaceID string) (Workspace, []LabTab
 		}
 
 		_, e = tx.Exec(
-			"UPDATE workspaces SET title=?, doc_title=?, doc_markdown=?, version=?, active_lab_id=?, updated=? WHERE id=?",
-			rev.Title, rev.DocTitle, rev.DocMarkdown, max(rev.Version, 1), activeLabID, now().UnixNano(), workspaceID,
+			"UPDATE workspaces SET title=?, doc_title=?, doc_markdown=?, version=?, version_note=?, active_lab_id=?, updated=? WHERE id=?",
+			rev.Title, rev.DocTitle, rev.DocMarkdown, max(rev.Version, 1), rev.OwnNote, activeLabID, now().UnixNano(), workspaceID,
 		)
 		if e != nil {
 			return e

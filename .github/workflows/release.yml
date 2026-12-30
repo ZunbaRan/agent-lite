@@ -1,0 +1,279 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      pi_go_ref:
+        description: 'Optional branch, tag, or commit SHA of sibling ZunbaRan/pi-go (defaults to its default branch)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build macOS (arm64)
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out agent-lite
+        uses: actions/checkout@v4 # v4
+        with:
+          path: agent-lite
+
+      - name: Check out sibling pi-go
+        uses: actions/checkout@v4 # v4
+        with:
+          repository: ZunbaRan/pi-go
+          ref: ${{ inputs.pi_go_ref }}
+          path: pi-go
+          token: ${{ secrets.PI_GO_READ_TOKEN || github.token }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5 # v5
+        with:
+          go-version-file: agent-lite/app/go.mod
+          cache: true
+          cache-dependency-path: agent-lite/app/go.sum
+
+      - name: Verify version consistency
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_PATH: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          MYGO_VERSION="$(jq -r '.version // empty' agent-lite/app/mygo.json)"
+          PROTOCOL_VERSION="$(sed -nE 's/^[[:space:]]*AppVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' agent-lite/app/internal/control/protocol.go | head -n 1)"
+
+          if [[ -z "$MYGO_VERSION" ]]; then
+            echo "ERROR: could not read version from agent-lite/app/mygo.json" >&2
+            exit 1
+          fi
+          if [[ -z "$PROTOCOL_VERSION" ]]; then
+            echo "ERROR: could not read AppVersion from agent-lite/app/internal/control/protocol.go" >&2
+            exit 1
+          fi
+
+          echo "app/mygo.json version: ${MYGO_VERSION}"
+          echo "app/internal/control/protocol.go AppVersion: ${PROTOCOL_VERSION}"
+
+          if [[ "$MYGO_VERSION" != "$PROTOCOL_VERSION" ]]; then
+            echo "ERROR: version mismatch between app/mygo.json (${MYGO_VERSION}) and app/internal/control/protocol.go (${PROTOCOL_VERSION})" >&2
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "push" && "$REF_PATH" == refs/tags/v* ]]; then
+            TAG_VERSION="${REF_NAME#v}"
+            echo "Release tag version: ${TAG_VERSION}"
+            if [[ "$TAG_VERSION" != "$MYGO_VERSION" ]]; then
+              echo "ERROR: tag ${REF_NAME} (${TAG_VERSION}) does not match app/mygo.json (${MYGO_VERSION}) and app/internal/control/protocol.go (${PROTOCOL_VERSION})" >&2
+              exit 1
+            fi
+          fi
+
+          echo "version=${MYGO_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Artifact Studio zero-bloat guardrail
+        working-directory: agent-lite
+        run: ./scripts/build-artifact-studio.sh --verify
+
+      - name: Import Apple Developer ID certificate (optional)
+        env:
+          APPLE_SIGNING_CERT_P12_BASE64: ${{ secrets.APPLE_SIGNING_CERT_P12_BASE64 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${APPLE_SIGNING_CERT_P12_BASE64}" || -z "${APPLE_SIGNING_CERT_PASSWORD}" ]]; then
+            echo "No Apple Developer ID signing secrets configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+
+          umask 077
+          CERT_PATH="${RUNNER_TEMP}/agent-lite-signing.p12"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/agent-lite-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+
+          printf '%s' "${APPLE_SIGNING_CERT_P12_BASE64}" | base64 --decode > "${CERT_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" \
+            -P "${APPLE_SIGNING_CERT_PASSWORD}" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -k "${KEYCHAIN_PASSWORD}" \
+            "${KEYCHAIN_PATH}"
+
+          existing_keychains=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc#\"}"
+            kc="${kc%\"}"
+            if [[ -n "$kc" ]]; then
+              existing_keychains+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          if [[ "${#existing_keychains[@]}" -gt 0 ]]; then
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" "${existing_keychains[@]}"
+          else
+            security list-keychains -d user -s "${KEYCHAIN_PATH}"
+          fi
+
+          rm -f "${CERT_PATH}"
+          echo "SIGNING_KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "$GITHUB_ENV"
+
+          if [[ -n "${APPLE_SIGNING_IDENTITY}" ]]; then
+            echo "AGENT_LITE_SIGN_IDENTITY=${APPLE_SIGNING_IDENTITY}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build macOS app DMG and CLI binary
+        working-directory: agent-lite
+        run: ./scripts/build-macos.sh
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "${RUNNER_TEMP}/agent-lite-signing.p12"
+          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" && -f "${SIGNING_KEYCHAIN_PATH}" ]]; then
+            security delete-keychain "${SIGNING_KEYCHAIN_PATH}" || true
+          fi
+
+      - name: Package release artifacts and checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: arm64
+        run: |
+          set -euo pipefail
+
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          rm -rf "${DIST_DIR}"
+          mkdir -p "${DIST_DIR}"
+
+          EXPECTED_DMG_NAME="agent-lite-${VERSION}-${ARCH}.dmg"
+          BUILD_ROOT="agent-lite/app/build"
+          DEFAULT_DMG="${BUILD_ROOT}/darwin-${ARCH}/${EXPECTED_DMG_NAME}"
+
+          if [[ -f "${DEFAULT_DMG}" ]]; then
+            SOURCE_DMG="${DEFAULT_DMG}"
+          else
+            FOUND_DMGS=()
+            while IFS= read -r dmg; do
+              if [[ -n "$dmg" ]]; then
+                FOUND_DMGS+=("$dmg")
+              fi
+            done < <(find "${BUILD_ROOT}" -maxdepth 2 -type f -name '*.dmg' | sort)
+            if [[ "${#FOUND_DMGS[@]}" -ne 1 ]]; then
+              echo "ERROR: expected 1 DMG under ${BUILD_ROOT}, found ${#FOUND_DMGS[@]}" >&2
+              if [[ "${#FOUND_DMGS[@]}" -gt 0 ]]; then
+                printf '  %s\n' "${FOUND_DMGS[@]}" >&2
+              fi
+              exit 1
+            fi
+            SOURCE_DMG="${FOUND_DMGS[0]}"
+          fi
+
+          cp "${SOURCE_DMG}" "${DIST_DIR}/${EXPECTED_DMG_NAME}"
+
+          CLI_BIN="${BUILD_ROOT}/darwin-${ARCH}/agent-lite"
+          if [[ ! -x "${CLI_BIN}" ]]; then
+            echo "ERROR: missing built CLI binary at ${CLI_BIN}" >&2
+            exit 1
+          fi
+
+          CLI_ARCHIVE_NAME="agent-lite-${VERSION}-darwin-${ARCH}.tar.gz"
+          tar -C "${BUILD_ROOT}/darwin-${ARCH}" -czf "${DIST_DIR}/${CLI_ARCHIVE_NAME}" agent-lite
+
+          cd "${DIST_DIR}"
+          shasum -a 256 "${EXPECTED_DMG_NAME}" "${CLI_ARCHIVE_NAME}" > checksums.txt
+          shasum -a 256 -c checksums.txt
+
+          ls -lh "${DIST_DIR}"
+          cat checksums.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4 # v4
+        with:
+          name: release-artifacts-darwin-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Attest and Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4 # v4
+        with:
+          name: release-artifacts-darwin-arm64
+          path: dist
+
+      - name: Verify checksums before publishing
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum -c checksums.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2 # v2
+        with:
+          subject-path: |
+            dist/agent-lite-*.dmg
+            dist/agent-lite-*.tar.gz
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          DMG="dist/agent-lite-${VERSION}-arm64.dmg"
+          CLI_ARCHIVE="dist/agent-lite-${VERSION}-darwin-arm64.tar.gz"
+          CHECKSUMS="dist/checksums.txt"
+
+          for f in "$DMG" "$CLI_ARCHIVE" "$CHECKSUMS"; do
+            if [[ ! -s "$f" ]]; then
+              echo "ERROR: missing release asset: $f" >&2
+              exit 1
+            fi
+          done
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$DMG" "$CLI_ARCHIVE" "$CHECKSUMS" --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "$DMG" "$CLI_ARCHIVE" "$CHECKSUMS" \
+              --title "Agent Lite ${TAG_NAME}" \
+              --generate-notes \
+              --verify-tag
+          fi

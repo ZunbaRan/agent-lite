@@ -116,3 +116,44 @@ Development overrides (environment):
   labels or defaults. Don't copy code from mygo-cloudmusic (AGPL).
 - **Pins.** MyGo v1.0.0-beta.2, Pi 1.4.0, go-sdk v1.8.0. A new dependency version
   must be at least 7 days old.
+
+## Release
+
+macOS `arm64` releases are built, attested, and published by `.github/workflows/release.yml`.
+
+### 1. Bump version
+Update both files to the exact same semver (without a leading `v`) before tagging:
+- `app/mygo.json` (`"version"`)
+- `app/internal/control/protocol.go` (`AppVersion`)
+
+The release workflow fails fast if these two files differ from each other or from the pushed `v*.*.*` tag.
+
+### 2. Local build parity checks
+Run from the repository root (with sibling `../pi-go` checked out so `replace pi-go => ../../pi-go` resolves):
+
+```sh
+./scripts/build-artifact-studio.sh --verify
+./scripts/build-macos.sh
+(cd app && go tool mygo vet . && CGO_ENABLED=0 go test ./... && go test -race ./internal/...)
+```
+
+To test an app bundle locally on macOS without resetting TCC permissions, use `./scripts/build-macos.sh --install` (which overlays `/Applications/Agent Lite.app` in-place via `ditto`).
+
+### 3. Dry-run verification & cutting a release
+- **Dry run before tagging:** Trigger **Actions → Release → Run workflow** (`workflow_dispatch`) to validate the `macos-latest` build, sibling `pi-go` checkout, DMG (`agent-lite-<version>-arm64.dmg`), CLI archive (`agent-lite-<version>-darwin-arm64.tar.gz`), and `checksums.txt` as downloadable workflow artifacts without creating a GitHub Release.
+- **Publish a release:** Tag and push the release commit:
+  ```sh
+  git tag v0.10.2
+  git push origin v0.10.2
+  ```
+- **Optional Developer ID signing:** Configure encrypted repository secrets `APPLE_SIGNING_CERT_P12_BASE64` and `APPLE_SIGNING_CERT_PASSWORD` (plus optional `APPLE_SIGNING_IDENTITY`). When omitted, CI falls back cleanly to ad-hoc signing.
+
+### 4. Verify downloaded release assets
+Download `agent-lite-<version>-arm64.dmg`, `agent-lite-<version>-darwin-arm64.tar.gz`, and `checksums.txt` into the same directory, then verify both SHA-256 integrity and SLSA build provenance:
+
+```sh
+shasum -a 256 -c checksums.txt
+gh attestation verify agent-lite-<version>-arm64.dmg --repo ZunbaRan/agent-lite
+gh attestation verify agent-lite-<version>-darwin-arm64.tar.gz --repo ZunbaRan/agent-lite
+```
+

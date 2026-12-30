@@ -63,12 +63,23 @@ type inlineSettingCard struct {
 	ConnID string
 }
 
+type consoleNavFrame struct {
+	view         string
+	settingsTab  string
+	builtinAppID string
+	projectID    string
+	moduleID     string
+	modulePageID string
+}
+
 type consoleIAState struct {
 	// Settings portal, search, highlight & recent history
 	settingsQuery      string
 	highlightSettingID string
 	highlightSettingAt time.Time
 	returnView         string
+	navStack           []consoleNavFrame
+	navRestoring       bool
 	lastBreadcrumbItem string
 	recentSettingIDs   []string
 
@@ -93,8 +104,31 @@ type consoleIAState struct {
 	mcpAddTarget        string
 	mcpAddExpIdx        int
 	mcpAddErr           string
+	mcpSelectedName     string
+	mcpSeenHL           string
 	connQuery           string // 连接器 page search
-	mcpQuery            string // MCP 服务器 page search
+	mcpQuery            string // MCP page search
+
+	// Skill left-right manager state
+	skillSelectedID string
+	skillEditID     string
+	skillEditDraft  string
+	skillAddOpen    bool
+	skillAddID      string
+	skillAddDraft   string
+	skillAddErr     string
+
+	// Project Template left-right preview & editor state
+	projTplSelectedID   string
+	projTplEditing      bool
+	projTplNameDraft    string
+	projTplSummaryDraft string
+	projTplRulesDraft   string
+	projTplFoldersDraft []consoleBusinessFolder
+	projTplAddOpen      bool
+	projTplNewName      string
+	projTplNewSummary   string
+	projTplNewErr       string
 
 	// Settings sidebar: the 更多 fold (persisted) and one-shot deep-link marks
 	moreLoaded    bool
@@ -202,9 +236,9 @@ func (s *Shell) settingsTabLabel(tab string) string {
 	case setTabConnectors:
 		return s.tr("连接器", "Connectors")
 	case setTabMCP:
-		return s.tr("MCP 服务器", "MCP Servers")
+		return "MCP"
 	case setTabSkills:
-		return s.tr("技能", "Skills")
+		return "Skill"
 	case setTabRules:
 		return s.tr("规则", "Rules")
 	case setTabBriefings:
@@ -219,6 +253,8 @@ func (s *Shell) settingsTabLabel(tab string) string {
 		return s.tr("子代理", "Agents")
 	case setTabApps:
 		return s.tr("应用", "Apps")
+	case setTabModules:
+		return s.tr("模组", "Modules")
 	case setTabTeam:
 		return s.tr("团队与设备", "Team & Devices")
 	case setTabDeveloper:
@@ -255,6 +291,11 @@ func (s *Shell) applyDefaultModelThinking(model, thinking string) {
 			x.Model = model
 			x.Thinking = clamped
 		})
+	}
+	if mainRec := s.mainSession(); mainRec != nil && (mainRec.Model != "" || mainRec.Thinking != "") {
+		mainRec.Model = model
+		mainRec.Thinking = clamped
+		s.saveSessions()
 	}
 	// Collect s.backend and every active session backend (including side chats)
 	// so switching the default model takes effect immediately across sessions.
@@ -334,6 +375,9 @@ func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
 	ia := iaExt(s)
 	if returnView != "" && returnView != cViewSettings {
 		ia.returnView = returnView
+		if len(ia.navStack) == 0 && (s.console.view == "" || s.console.view == cViewSettings) {
+			ia.navStack = append(ia.navStack, consoleNavFrame{view: returnView})
+		}
 	}
 	// The catalog is the single source of where a setting lives: a caller's
 	// tab from before the IA moved it (快捷键 → 定时简报, 消息渠道 → 通用 …)
@@ -615,9 +659,9 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			ID:       "rules-optional",
 			Tab:      "rules",
 			TabLabel: s.settingsTabLabel("rules"),
-			Title:    s.tr("团队协作规则与个人规则（USER.md）", "Team & Personal Rules (USER.md)"),
-			Subtitle: s.tr("开关团队口径规范与自定义个人偏好规则", "Toggle team guidelines and edit personal rules"),
-			Synonyms: "rule policy user.md email tone 规则 口径 邮件规范 团队规则 个人规则 约束",
+			Title:    s.tr("个人规则（USER.md）", "Personal Rules (USER.md)"),
+			Subtitle: s.tr("管理个人写作风格、输出偏好与长期工作约束", "Edit personal preferences and standing constraints in USER.md"),
+			Synonyms: "rule policy user.md email tone 规则 口径 邮件规范 个人规则 偏好 约束",
 		},
 		{
 			ID:       "channels-launchd",
@@ -639,9 +683,9 @@ func (s *Shell) consoleSettingCatalog() []consoleSettingDef {
 			ID:       "domain-modules",
 			Tab:      "domains",
 			TabLabel: s.settingsTabLabel("domains"),
-			Title:    s.tr("项目模板预设与开发者调试槽", "Project Templates & Dev Slots"),
-			Subtitle: s.tr("启停研发、交付、增长项目模板及架构透视调试槽", "Toggle project templates and X-Ray debug slots"),
-			Synonyms: "domain module slot business 项目 模板 边界 研发 交付 增长 扩展槽",
+			Title:    s.tr("项目模板预设与初始指令", "Project Templates & Initial Instructions"),
+			Subtitle: s.tr("预览、启停并编辑研发、交付、增长等项目模板的指引目录与初始指令", "Preview, toggle and edit project templates, guided folders and instructions"),
+			Synonyms: "domain module slot business template 项目 模板 边界 研发 交付 增长 扩展槽",
 		},
 	}
 
@@ -736,20 +780,20 @@ func (s *Shell) consoleSettingSearchCatalog() []consoleSettingDef {
 	}
 	nav("a2a-pairing", setTabTeam, s.tr("局域网 A2A 配对密钥", "LAN A2A Pairing Token"),
 		s.tr("为局域网同伴互访设置共享密钥", "A shared token for LAN peers"), "a2a pairing token lan 配对 密钥 局域网 鉴权")
-	nav("memory-dreams", setTabMemory, s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams"),
+	nav("memory-dreams", setTabMemory, s.tr("长期记忆去重与整理", "Memory Cleanup & Consolidation"),
 		s.tr("审阅并应用记忆整理提案", "Review and apply memory upkeep proposals"), "memory dream dreams 记忆 整理 归纳 审阅 提案")
 	nav("page-hooks", setTabHooks, s.tr("Hooks 本地钩子", "Hooks"),
 		s.tr("会话与工具调用前后的本地 Shell 钩子", "Local shell hooks around sessions and tool calls"), "hook hooks pretooluse 钩子 拦截 shell")
-	nav("page-skills", setTabSkills, s.tr("技能", "Skills"),
-		s.tr("内置与团队共享的工作流技能", "Built-in and team workflow skills"), "skill skills 技能 工作流")
+	nav("page-skills", setTabSkills, "Skill",
+		s.tr("内置与个人工作流 Skill（预览与编辑 SKILL.md）", "Built-in and personal workflow skills (SKILL.md)"), "skill skills 技能 工作流")
 	nav("page-plugins", setTabPlugins, s.tr("插件（Agent Plugins）", "Plugins"),
 		s.tr("标准 Agent Plugin 包", "Standard Agent Plugin bundles"), "plugin plugins 插件 扩展")
 	nav("page-agents", setTabAgents, s.tr("子代理与内置角色", "Agents & Subagents"),
 		s.tr("内置角色、后台专员与子代理", "Core roles, background worker and subagents"), "agent subagent bgworker 子代理 角色 后台专员")
 	nav("page-apps", setTabApps, s.tr("应用（内置与自定义 App）", "Apps"),
 		s.tr("自带小工具与对话生成的专属 App", "Built-in mini-apps and custom apps"), "app apps 应用 小工具 功能大全")
-	nav("page-modules", setTabDeveloper, s.tr("Harness 模块与扩展槽位", "Harness Modules & Slots"),
-		s.tr("模块商店、本地导入与架构透视", "Module marketplace, local import and X-Ray"), "module modules harness marketplace xray 模块 槽位 透视 调试")
+	nav("page-modules", setTabModules, s.tr("模组（Harness Modules）", "Modules (Harness)"),
+		s.tr("模组管理、商店 Marketplace 与本地导入", "Installed modules, Marketplace and local import"), "module modules harness marketplace 模组 模块 商店 本地导入")
 	return defs
 }
 

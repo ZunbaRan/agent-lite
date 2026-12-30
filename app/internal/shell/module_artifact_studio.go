@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,6 +55,7 @@ type studioShellState struct {
 	provLoaded         bool
 	preferStudio       map[string]bool // sessionID -> prefer studio over traditional file preview
 	webviews           map[studioWebViewKey]*mygo.WebView
+	webviewCompact     map[studioWebViewKey]bool // the shell each WebView was last told to use
 	onWinClose         map[*mygo.Window]func()
 	boardRoot          string // selected artifact root on the dedicated Board page
 	boardDetailOpen    bool
@@ -73,11 +75,12 @@ func (s *Shell) studioState() *studioShellState {
 	st := studioStates[s]
 	if st == nil {
 		st = &studioShellState{
-			selectedRoot: map[string]string{},
-			rootSessions: map[string]string{},
-			preferStudio: map[string]bool{},
-			webviews:     map[studioWebViewKey]*mygo.WebView{},
-			onWinClose:   map[*mygo.Window]func(){},
+			selectedRoot:   map[string]string{},
+			rootSessions:   map[string]string{},
+			preferStudio:   map[string]bool{},
+			webviews:       map[studioWebViewKey]*mygo.WebView{},
+			webviewCompact: map[studioWebViewKey]bool{},
+			onWinClose:     map[*mygo.Window]func(){},
 		}
 		studioStates[s] = st
 	}
@@ -159,6 +162,7 @@ func (s *Shell) destroyAllStudioWebViews() {
 	wvs := make([]*mygo.WebView, 0, len(st.webviews))
 	for k, wv := range st.webviews {
 		delete(st.webviews, k)
+		delete(st.webviewCompact, k)
 		if wv != nil {
 			wvs = append(wvs, wv)
 		}
@@ -198,6 +202,7 @@ func (s *Shell) closeArtifactStudio() {
 	wvs := make([]*mygo.WebView, 0, len(st.webviews))
 	for k, wv := range st.webviews {
 		delete(st.webviews, k)
+		delete(st.webviewCompact, k)
 		if wv != nil {
 			wvs = append(wvs, wv)
 		}
@@ -635,7 +640,29 @@ func (s *Shell) hasActiveStudioArtifact() bool {
 	return ok
 }
 
-func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.OpenResult) (*mygo.WebView, error) {
+// studioHostURL adds the host's view options to an editor URL and keeps its
+// own parameters (lang, al_skin). artboard shows one Design board alone.
+func studioHostURL(viewURL string, compact bool, artboard string) string {
+	u, err := url.Parse(viewURL)
+	if err != nil {
+		return viewURL
+	}
+	q := u.Query()
+	if compact {
+		q.Set("al_compact", "1")
+	}
+	if artboard != "" {
+		q.Set("al_artboard", artboard)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func studioCompactScript(compact bool) string {
+	return fmt.Sprintf(`window.__AGENTLITE_SET_COMPACT && window.__AGENTLITE_SET_COMPACT(%t)`, compact)
+}
+
+func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.OpenResult, compact bool, artboard string) (*mygo.WebView, error) {
 	if win == nil || !mygo.WebViewAvailable() {
 		return nil, fmt.Errorf("webview unavailable")
 	}
@@ -643,7 +670,15 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 	st := s.studioState()
 	st.mu.Lock()
 	if existing := st.webviews[key]; existing != nil && !existing.IsDestroyed() {
+		changed := st.webviewCompact[key] != compact
+		st.webviewCompact[key] = compact
 		st.mu.Unlock()
+		if changed {
+			// Morph in place: a reload would lose the editor's state.
+			go func(p *mygo.Page) {
+				_, _ = p.Eval(studioCompactScript(compact))
+			}(existing.Page())
+		}
 		return existing, nil
 	}
 	st.mu.Unlock()
@@ -652,7 +687,7 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 	s.ArtifactStudioServer().SetHostSkin(skin)
 	bg := oabridge.StudioBackgroundForSkin(skin)
 	wv, err := win.NewWebView(mygo.WebViewOptions{
-		URL:               res.ViewURL,
+		URL:               studioHostURL(res.ViewURL, compact, artboard),
 		BackgroundColor:   bg,
 		ScrollToContainer: false,
 	})
@@ -662,8 +697,13 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 	wv.Page().OnDOMReady(func() {
 		curSkin := theme.Skin()
 		rawSkin, _ := json.Marshal(curSkin)
+		// The card may have crossed the breakpoint while the page was loading.
+		st.mu.Lock()
+		curCompact := st.webviewCompact[key]
+		st.mu.Unlock()
 		go func(p *mygo.Page, js string) {
 			_, _ = p.Eval(js)
+			_, _ = p.Eval(studioCompactScript(curCompact))
 		}(wv.Page(), fmt.Sprintf(`typeof window.__AGENTLITE_SET_SKIN__ === "function" && window.__AGENTLITE_SET_SKIN__(%s)`, string(rawSkin)))
 	})
 	st.mu.Lock()
@@ -671,6 +711,7 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 		prev.Destroy()
 	}
 	st.webviews[key] = wv
+	st.webviewCompact[key] = compact
 	if st.onWinClose[win] == nil {
 		st.onWinClose[win] = win.OnClosed(func() {
 			s.destroyWindowStudioWebViews(win)
@@ -687,6 +728,7 @@ func (s *Shell) destroyWindowStudioWebViews(win *mygo.Window) {
 	for k, wv := range st.webviews {
 		if k.win == win {
 			delete(st.webviews, k)
+			delete(st.webviewCompact, k)
 			if wv != nil {
 				dead = append(dead, wv)
 			}
@@ -741,19 +783,75 @@ func (s *Shell) syncStudioWebViewThemes() {
 // renderWorkbenchStudioArtifact renders the live Design & Office Studio editor
 // directly inside Workboard's right split pane with switcher & LAN review controls.
 func (s *Shell) renderWorkbenchStudioArtifact(res oabridge.OpenResult, all []oabridge.DetectedArtifact) {
-	s.renderStudioSurface(s.console.win, "wb.preview", res, all)
+	s.renderStudioSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("wb.preview"), res, all)
+}
+
+// openStudioProject selects a project on the page scope belongs to, "" for the
+// list. A card keeps its own selection, so it never moves the Board's page.
+func (s *Shell) openStudioProject(sc spatialScope, root string) {
+	if sc.f != nil {
+		sc.set("studio.item", root)
+		return
+	}
+	st := s.studioState()
+	st.mu.Lock()
+	if root != "" {
+		st.boardRoot = root
+	}
+	st.boardDetailOpen = root != ""
+	st.boardGalleryForced = root == ""
+	st.mu.Unlock()
+	s.invalidate()
+}
+
+// renderStudioLiveView mounts the live editor in win, without a toolbar (or a
+// deterministic headless card in unit tests).
+func (s *Shell) renderStudioLiveView(win *mygo.Window, slot string, res oabridge.OpenResult, compact bool, artboard string) {
+	if wv, err := s.studioWebViewFor(win, slot, res, compact, artboard); err == nil && wv != nil {
+		ui.Watch(s.themeSig().Get, func(_, _ *ui.Theme) { s.syncStudioWebViewThemes() })
+		ui.WebView(wv).Key("studio-wv-"+slot+"-"+res.ID).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		)
+		return
+	}
+
+	ui.Column().Key("studio-headless-"+res.ID).Style(
+		style.Width(style.Fill), style.Grow(1), style.Padding(18), style.Gap(8),
+	).Children(func() {
+		ui.Text(res.Title + " (" + oabridge.StudioTypeTitle(res.Type) + ")").Style(
+			style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
+		)
+		ui.Text(res.Root).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2))
+		ui.Text(studioHostURL(res.ViewURL, compact, artboard)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
+		if lanInfo, _ := s.ArtifactStudioServer().GetLANShare(res.Root); lanInfo.Enabled {
+			ui.Text("LAN: " + lanInfo.URL + " (" + lanInfo.Role + ")").Style(
+				style.Font(mono), style.FontSize(11.5), style.TextColor(theme.OkFg),
+			)
+		}
+	})
 }
 
 func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.OpenResult, all []oabridge.DetectedArtifact) {
 	lk := curLook()
 	srv := s.ArtifactStudioServer()
 	lanInfo, _ := srv.GetLANShare(res.Root)
-	isBoard := slot == "board.page"
+	// A torn-out card's slot carries its instance after the base name.
+	isBoard := strings.HasPrefix(slot, "board.studio")
+	sc := s.captureSpatialScope()
 
 	ui.Column().Key("studio-surface-"+slot+"-"+res.ID).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
 		style.Background(lk.Canvas),
 	).Children(func() {
+		if sc.compact {
+			var back func()
+			if isBoard {
+				back = func() { s.openStudioProject(sc, "") }
+			}
+			s.compactItemHeader("studio-compact-hd", s.tr("← 列表", "← List"), res.Title, back, nil, studioSurfaceID(res))
+			s.renderStudioLiveView(win, slot, res, true, "")
+			return
+		}
 		// Compact Studio Header Toolbar (1–2 tidy rows without duplicate title or pill-order jumps)
 		ui.Row().Key("studio-toolbar-"+res.ID).Style(
 			style.Width(style.Fill), style.Padding(6, 10), style.Gap(6),
@@ -769,14 +867,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Children(func() {
 					ui.Text(backLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				}).OnClick(func() {
-					st := s.studioState()
-					st.mu.Lock()
-					st.boardDetailOpen = false
-					st.boardGalleryForced = true
-					st.mu.Unlock()
-					s.invalidate()
-				})
+				}).OnClick(func() { s.openStudioProject(sc, "") })
 			}
 
 			s.consolePill(oabridge.StudioTypeTitle(res.Type), lk.Identity.Container, lk.Identity.OnContainer)
@@ -836,7 +927,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 
 			ui.Spacer()
 
-			if slot == "wb.preview" && s.hasTraditionalWorkbenchDoc(s.activeSessID()) {
+			if strings.HasPrefix(slot, "wb.preview") && s.hasTraditionalWorkbenchDoc(s.activeSessID()) {
 				backText := s.tr("返回文件预览", "Back to File")
 				ui.Box().Key("studio-back-file-"+res.ID).Role(ui.RoleButton).Label(backText).Style(
 					style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceContainer),
@@ -940,29 +1031,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 			})
 		})
 
-		// Live Embedded WebView (or deterministic headless card in unit tests)
-		if wv, err := s.studioWebViewFor(win, slot, res); err == nil && wv != nil {
-			ui.Watch(s.themeSig().Get, func(_, _ *ui.Theme) { s.syncStudioWebViewThemes() })
-			ui.WebView(wv).Key("studio-wv-"+slot+"-"+res.ID).Style(
-				style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
-			)
-			return
-		}
-
-		ui.Column().Key("studio-headless-"+res.ID).Style(
-			style.Width(style.Fill), style.Grow(1), style.Padding(18), style.Gap(8),
-		).Children(func() {
-			ui.Text(res.Title + " (" + oabridge.StudioTypeTitle(res.Type) + ")").Style(
-				style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
-			)
-			ui.Text(res.Root).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2))
-			ui.Text(res.ViewURL).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
-			if lanInfo.Enabled {
-				ui.Text("LAN: " + lanInfo.URL + " (" + lanInfo.Role + ")").Style(
-					style.Font(mono), style.FontSize(11.5), style.TextColor(theme.OkFg),
-				)
-			}
-		})
+		s.renderStudioLiveView(win, slot, res, false, "")
 	})
 }
 
@@ -1142,6 +1211,148 @@ func (s *Shell) handleArtifactStudioModuleAction(action string, payload map[stri
 	}
 }
 
+var studioCreateTypes = []struct{ slug, label string }{
+	{oabridge.TypeDocs, "+ Docs 云文档"},
+	{oabridge.TypeDesign, "+ Design 画布"},
+	{oabridge.TypeDesignSystem, "+ Design System"},
+	{oabridge.TypeSlides, "+ Slides 演示"},
+	{oabridge.TypeSheets, "+ Sheets 表格"},
+	{oabridge.TypeCanvas, "+ Canvas 自由画布"},
+	{oabridge.TypeWhiteboard, "+ Whiteboard 白板"},
+	{oabridge.TypeVerify, "+ Verify 验收"},
+}
+
+// createStudioProject makes a new project of type slug and opens it.
+func (s *Shell) createStudioProject(sc spatialScope, slug string) {
+	base := s.defaultPTYWorkDir()
+	if base == "" && s.mem != nil {
+		base = filepath.Join(s.mem.Root(), "workspace")
+	}
+	folder := filepath.Join(base, fmt.Sprintf("%s-%d", slug, time.Now().Unix()%100000))
+	curSID := s.activeSessID()
+	res, err := s.ArtifactStudioServer().Open(oabridge.OpenRequest{
+		Root:      folder,
+		Type:      slug,
+		Title:     oabridge.StudioTypeTitle(slug),
+		SessionID: curSID,
+		Create:    true,
+	})
+	if err != nil {
+		s.toast(err.Error())
+		return
+	}
+	s.recordStudioRootSession(res.Root, curSID)
+	s.openStudioProject(sc, res.Root)
+}
+
+func detectedStudioItems(items []studioGalleryItem) []oabridge.DetectedArtifact {
+	out := make([]oabridge.DetectedArtifact, 0, len(items))
+	for _, g := range items {
+		out = append(out, oabridge.DetectedArtifact{Root: g.Root, Type: g.Type, Title: g.Title})
+	}
+	return out
+}
+
+// filterStudioItems applies the gallery's type filter and search text.
+func (s *Shell) filterStudioItems(items []studioGalleryItem, typeFilter string) []studioGalleryItem {
+	st := s.studioState()
+	q := strings.ToLower(strings.TrimSpace(s.strSig("studio:gallery:q", &st.galleryQuery).Peek()))
+	var filtered []studioGalleryItem
+	for _, item := range items {
+		if typeFilter != "all" && item.Type != typeFilter {
+			continue
+		}
+		sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
+		if q != "" &&
+			!strings.Contains(strings.ToLower(item.Title), q) &&
+			!strings.Contains(strings.ToLower(item.Root), q) &&
+			!strings.Contains(strings.ToLower(sessTitle), q) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+// renderCompactStudioPage is the page in a card narrower than 768px: the
+// project list, or one project full-bleed.
+func (s *Shell) renderCompactStudioPage(sc spatialScope, items []studioGalleryItem, selRoot string, showDetail bool, typeFilter string) {
+	// A deleted folder must not be opened: Open would create it again.
+	if showDetail && selRoot != "" && oabridge.DetectType(selRoot) != "" {
+		if res, err := s.ArtifactStudioServer().Open(oabridge.OpenRequest{Root: selRoot}); err == nil {
+			s.renderStudioSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("board.studio"), res, detectedStudioItems(items))
+			return
+		}
+	}
+	st := s.studioState()
+	creating := sc.get("studio.new", "") == "1"
+	ui.Column().Key("studio-compact-list").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(8),
+	).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			s.bindInput("studio:gallery:q", &st.galleryQuery, func(string) { s.invalidate() }).
+				Placeholder(s.tr("搜索作品…", "Search projects…")).
+				Key("studio-compact-search").Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+			s.consoleTintedBtn("studio-compact-new", s.tr("+ 新建", "+ New"), func() {
+				next := "1"
+				if creating {
+					next = ""
+				}
+				sc.set("studio.new", next)
+			})
+		})
+		if creating {
+			ui.Row().Key("studio-compact-create").Style(style.Width(style.Fill), style.Gap(6), style.Wrap(true), style.NoShrink(true)).Children(func() {
+				for _, t := range studioCreateTypes {
+					t := t
+					s.consoleTintedBtn("studio-compact-new-"+t.slug, t.label, func() {
+						sc.set("studio.new", "")
+						s.createStudioProject(sc, t.slug)
+					})
+				}
+			})
+		}
+		types := []string{"all", oabridge.TypeDocs, oabridge.TypeDesign, oabridge.TypeSheets, oabridge.TypeSlides, oabridge.TypeCanvas, oabridge.TypeWhiteboard}
+		active := 0
+		for i, t := range types {
+			if t == typeFilter {
+				active = i
+			}
+		}
+		s.consoleFilterChips("studio-compact-filter", []string{
+			s.tr("全部", "All"), "Docs", "Design", "Sheets", "Slides", "Canvas", "Whiteboard",
+		}, active, func(i int) {
+			st.mu.Lock()
+			st.galleryTypeFilter = types[i]
+			st.mu.Unlock()
+			s.invalidate()
+		})
+		filtered := s.filterStudioItems(items, typeFilter)
+		if len(filtered) == 0 {
+			fine(s.tr("没有匹配的工坊作品。", "No matching Studio projects."))
+			return
+		}
+		ui.ScrollView().Key("studio-compact-scroll").TrackScroll(s.consoleScrollState(sc.scrollKey("studio:compact"))).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 0, 12, 0)).Children(func() {
+				for _, item := range filtered {
+					item := item
+					meta := oabridge.StudioTypeTitle(item.Type)
+					if ts := formatArtifactShortTime(item.UpdatedAt); ts != "" {
+						meta += " · " + ts
+					}
+					// Not every project is open yet, so name it by its folder.
+					peelID := spatialStudio + ":" + item.Type + ":" + item.Root
+					s.compactGalleryRow("studio-compact-"+item.Root, lucide.Blocks(), item.Title, meta, peelID, func() {
+						s.openStudioProject(sc, item.Root)
+					})
+				}
+			})
+		})
+	})
+}
+
 func (s *Shell) renderArtifactStudioBoardPage() {
 	lk := curLook()
 	accent := s.consoleAccent()
@@ -1162,6 +1373,14 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 		selRoot = galleryItems[0].Root
 	}
 	showDetail := len(galleryItems) > 0 && !galleryForced && (detailOpen || len(galleryItems) == 1)
+	sc := s.captureSpatialScope()
+	if own, ok := sc.local("studio.item"); ok {
+		selRoot, showDetail = own, own != ""
+	}
+	if sc.compact {
+		s.renderCompactStudioPage(sc, galleryItems, selRoot, showDetail, typeFilter)
+		return
+	}
 
 	ui.Column().Key("studio-board-page").Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
@@ -1187,63 +1406,21 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 			ui.Text(s.tr("新建作品：", "New:")).Style(
 				style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2),
 			)
-			types := []struct {
-				slug  string
-				label string
-			}{
-				{oabridge.TypeDocs, "+ Docs 云文档"},
-				{oabridge.TypeDesign, "+ Design 画布"},
-				{oabridge.TypeDesignSystem, "+ Design System"},
-				{oabridge.TypeSlides, "+ Slides 演示"},
-				{oabridge.TypeSheets, "+ Sheets 表格"},
-				{oabridge.TypeCanvas, "+ Canvas 自由画布"},
-				{oabridge.TypeWhiteboard, "+ Whiteboard 白板"},
-				{oabridge.TypeVerify, "+ Verify 验收"},
-			}
-			for _, t := range types {
+			for _, t := range studioCreateTypes {
 				t := t
-				s.consoleTintedBtn("studio-new-"+t.slug, t.label, func() {
-					base := s.defaultPTYWorkDir()
-					if base == "" && s.mem != nil {
-						base = filepath.Join(s.mem.Root(), "workspace")
-					}
-					folder := filepath.Join(base, fmt.Sprintf("%s-%d", t.slug, time.Now().Unix()%100000))
-					curSID := s.activeSessID()
-					res, err := srv.Open(oabridge.OpenRequest{
-						Root:      folder,
-						Type:      t.slug,
-						Title:     oabridge.StudioTypeTitle(t.slug),
-						SessionID: curSID,
-						Create:    true,
-					})
-					if err != nil {
-						s.toast(err.Error())
-						return
-					}
-					s.recordStudioRootSession(res.Root, curSID)
-					st.mu.Lock()
-					st.boardRoot = res.Root
-					st.boardDetailOpen = true
-					st.boardGalleryForced = false
-					st.mu.Unlock()
-					s.invalidate()
-				})
+				s.consoleTintedBtn("studio-new-"+t.slug, t.label, func() { s.createStudioProject(sc, t.slug) })
 			}
 		})
 
 		if showDetail && selRoot != "" {
 			// Pass SessionID: "" when viewing from Board so we preserve the artifact's original creating SessionID!
 			if res, err := srv.Open(oabridge.OpenRequest{Root: selRoot}); err == nil {
-				allDetected := make([]oabridge.DetectedArtifact, 0, len(galleryItems))
-				for _, g := range galleryItems {
-					allDetected = append(allDetected, oabridge.DetectedArtifact{Root: g.Root, Type: g.Type, Title: g.Title})
-				}
 				ui.Box().Style(
 					style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 					style.Radius(12), style.BorderWidth(1), style.BorderColor(theme.Line),
 					style.Overflow(style.Clip),
 				).Children(func() {
-					s.renderStudioSurface(s.console.win, "board.page", res, allDetected)
+					s.renderStudioSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("board.studio"), res, detectedStudioItems(galleryItems))
 				})
 				return
 			}
@@ -1278,21 +1455,7 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 			})
 		})
 
-		q := strings.ToLower(strings.TrimSpace(s.strSig("studio:gallery:q", &st.galleryQuery).Peek()))
-		var filtered []studioGalleryItem
-		for _, item := range galleryItems {
-			if typeFilter != "all" && item.Type != typeFilter {
-				continue
-			}
-			sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
-			if q != "" &&
-				!strings.Contains(strings.ToLower(item.Title), q) &&
-				!strings.Contains(strings.ToLower(item.Root), q) &&
-				!strings.Contains(strings.ToLower(sessTitle), q) {
-				continue
-			}
-			filtered = append(filtered, item)
-		}
+		filtered := s.filterStudioItems(galleryItems, typeFilter)
 
 		ui.ScrollView().Key("studio-gallery-scroll").TrackScroll(s.consoleScrollState("studio:gallery")).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
@@ -1310,14 +1473,7 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 					lanInfo, _ := srv.GetLANShare(item.Root)
 					cardKey := filepath.Base(item.Root) + "-" + item.Type
 
-					openThis := func() {
-						st.mu.Lock()
-						st.boardRoot = item.Root
-						st.boardDetailOpen = true
-						st.boardGalleryForced = false
-						st.mu.Unlock()
-						s.invalidate()
-					}
+					openThis := func() { s.openStudioProject(sc, item.Root) }
 
 					ui.Row().Key("studio-card-"+item.Root).Style(
 						style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(12),

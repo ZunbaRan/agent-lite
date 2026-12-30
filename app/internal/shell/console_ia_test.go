@@ -82,17 +82,20 @@ func TestConsoleOverviewPortalsAndModelPopover(t *testing.T) {
 		t.Fatal("landing on a folded page should open 更多")
 	}
 	setTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"← 返回对话", "已定位", "定时简报", "晚间回顾（18:00 后）"} {
+	for _, want := range []string{"已定位", "定时简报", "晚间回顾（18:00 后）"} {
 		if !strings.Contains(setTxt, want) {
 			t.Fatalf("Settings briefings portal missing %q; got: %s", want, setTxt)
 		}
+	}
+	if _, ok := ct.AccessNamed("← 返回"); !ok {
+		t.Fatal("expected icon-only '← 返回' button accessible in top bar")
 	}
 	if strings.Contains(setTxt, "⌥ Space") {
 		t.Fatalf("定时简报 must not carry the shortcuts; got: %s", setTxt)
 	}
 
-	// Return to Chat via smart Back button
-	if err := ct.Click("← 返回对话"); err != nil {
+	// Return to Chat via Back button
+	if err := ct.Click("← 返回"); err != nil {
 		t.Fatalf("click smart back button: %v", err)
 	}
 	settle(ct)
@@ -180,9 +183,19 @@ func TestConsoleSettingsWeightedSearchPositiveClipboardAndMCP(t *testing.T) {
 	if strings.Contains(connTxt, "最近与常用") {
 		t.Fatalf("Settings must no longer render removed '最近与常用' strip; got: %s", connTxt)
 	}
-	for _, want := range []string{"MCP 服务器", "figma-dev", "postgres-ro", "https://mcp.example/pg", "Direct · 直连", "Code · 脚本", "Defer · 按需", "Hide · 隐藏"} {
+	for _, want := range []string{"MCP", "lite", "figma-dev", "postgres-ro"} {
 		if !strings.Contains(connTxt, want) {
-			t.Fatalf("Connectors/MCP tab missing %q; got: %s", want, connTxt)
+			t.Fatalf("MCP tab missing %q; got: %s", want, connTxt)
+		}
+	}
+	if err := ct.Click("postgres-ro"); err != nil {
+		t.Fatalf("select postgres-ro in left list: %v", err)
+	}
+	settle(ct)
+	detTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"https://mcp.example/pg", "Direct · 直连", "Code · 脚本", "Defer · 按需", "Hide · 隐藏"} {
+		if !strings.Contains(detTxt, want) {
+			t.Fatalf("MCP detail pane missing %q; got: %s", want, detTxt)
 		}
 	}
 	if err := ct.Click("+ 添加服务器"); err != nil {
@@ -250,7 +263,7 @@ func TestConsoleChatToSettingDisambiguationAndUndo(t *testing.T) {
 		t.Fatalf("expected Undo to restore %q, got %q", prevName, got)
 	}
 
-	// 3. Portal link inside Chat inline card jumps to Settings -> Team with "← 返回对话"
+	// 3. Portal link inside Chat inline card jumps to Settings -> Team with "← 返回"
 	if err := ct.Click("前往定位 →"); err != nil {
 		t.Fatalf("click portal link in chat inline setting card: %v", err)
 	}
@@ -258,8 +271,8 @@ func TestConsoleChatToSettingDisambiguationAndUndo(t *testing.T) {
 	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "team" {
 		t.Fatalf("expected portal to open settings/team, got view=%q tab=%q", e.s.console.view, viewsExt(e.s).settingsTab)
 	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "← 返回对话") {
-		t.Fatalf("expected smart '← 返回对话' button when arriving from Chat")
+	if _, ok := ct.AccessNamed("← 返回"); !ok {
+		t.Fatalf("expected icon-only '← 返回' button when arriving from Chat")
 	}
 
 	_ = ui.RoleButton

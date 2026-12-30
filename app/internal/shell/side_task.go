@@ -291,6 +291,7 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 	}
 
 	st.running = true
+	s.activityBegin(sideID)
 	s.setStr("console:sidetask-input", &s.console.sideTaskDraft, "")
 	s.recordSessionActivityFor(sideID, true, text)
 	s.invalidate()
@@ -298,6 +299,7 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 	targetBackend := s.backendForSession(sideID)
 	if targetBackend == nil {
 		st.running = false
+		s.activitySyncRun(sideID)
 		s.invalidate()
 		return
 	}
@@ -307,6 +309,7 @@ func (s *Shell) SendSideTaskPrompt(sideID, text string) {
 			s.onMain(func() {
 				if cst := s.sess.cache[sideID]; cst != nil {
 					cst.running = false
+					s.activitySyncRun(sideID)
 					cst.msgs = append(cst.msgs, &message{
 						id:        s.nextMsgID(),
 						role:      roleNotice,
@@ -1108,7 +1111,7 @@ func (s *Shell) consoleSideTaskBody() {
 					}
 					if st != nil && st.running {
 						ui.Row().Key("c-stask-busy").Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 2)).Children(func() {
-							theme.Mark(4, true, ui.Current().Now())
+							s.renderAgentActivityOrb("c-stask-busy-orb", activeID, 18)
 							lbl := s.tr("侧边推理中…", "Running side task…")
 							if strings.TrimSpace(st.tool) != "" {
 								lbl = st.tool
@@ -1193,6 +1196,7 @@ func (s *Shell) consoleSideTaskBody() {
 								go func() { _ = b.Abort() }()
 							}
 							curSt.running = false
+							s.activitySyncRun(activeID)
 							s.consoleToast(s.tr("已停止侧边任务", "Side task stopped"))
 							s.invalidate()
 							return

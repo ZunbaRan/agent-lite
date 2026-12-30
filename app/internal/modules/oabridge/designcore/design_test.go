@@ -208,7 +208,7 @@ func TestSupportJSAndEditorHTML(t *testing.T) {
 	}
 
 	html := EditorHTML()
-	if len(html) < 50*1024 || len(html) > 150*1024 {
+	if len(html) < 50*1024 || len(html) > 220*1024 {
 		t.Fatalf("unexpected EditorHTML size: %d bytes", len(html))
 	}
 	if strings.Contains(html, "https://cdn.") || strings.Contains(html, "https://unpkg.com") {

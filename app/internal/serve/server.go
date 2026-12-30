@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/exec"
 	"agentlite/internal/lanhub"
 	"agentlite/internal/project"
+	"agentlite/internal/sandboxrun"
 	"agentlite/internal/thread"
 )
 
@@ -35,9 +36,13 @@ type Options struct {
 	Listen string
 	// Name is the server's display name. Empty keeps the stored name.
 	Name string
-	// ServerShell allows the shell tool for server-side agents. Off by
-	// default: every user's directory belongs to one OS user.
+	// ServerShell allows the shell tool for server-side agents inside an
+	// OS-native sandbox (Seatbelt on macOS, Bubblewrap on Linux, or srt).
+	// Off by default; fails closed if no working OS sandbox is present.
 	ServerShell bool
+	// SandboxDriver selects a specific OS sandbox driver ("seatbelt", "bwrap",
+	// or "srt"). Empty picks the platform default and runs SelfTest.
+	SandboxDriver string
 	// IdleUnload is how long an idle tenant stays loaded. 0 means
 	// DefaultIdleUnload; a negative value never unloads.
 	IdleUnload time.Duration
@@ -71,6 +76,7 @@ type Server struct {
 	rooms   *roomSet        // collaboration rooms of shared deliverables
 	router  *exec.Router    // tool calls of synced threads to their devices
 	threads *thread.Registry
+	sandbox *sandboxrun.Manager
 	autoMu  sync.Mutex // guards every project's automations.json
 
 	clockMu sync.RWMutex
@@ -134,6 +140,12 @@ func New(opts Options) (*Server, error) {
 	s.rooms = newRoomSet()
 	s.router = s.newRouter()
 	s.threads = s.newThreadRegistry()
+	s.sandbox = sandboxrun.NewManager(context.Background(), abs, opts.ServerShell, opts.SandboxDriver)
+	if opts.ServerShell && !s.sandbox.Active() {
+		s.logf("WARNING: --server-shell requested, but OS sandbox failed self-test (%v); shell execution remains disabled", s.sandbox.InitError())
+	} else if s.sandbox.Active() {
+		s.logf("cloud OS sandbox active (driver=%s)", s.sandbox.DriverName())
+	}
 	shared, err := project.OpenShared(filepath.Join(abs, "shared"), db, project.SharedOptions{
 		Now:      s.now,
 		OnChange: s.onProjectChange,
@@ -289,6 +301,9 @@ func (s *Server) Stop() error {
 	s.rooms.closeAll()
 	s.wg.Wait()
 	s.threads.Close() // before the tenants their agents run in
+	if s.sandbox != nil {
+		s.sandbox.Close()
+	}
 	s.tenants.closeAll()
 	if cerr := s.shared.Close(); cerr != nil {
 		err = cerr
@@ -387,11 +402,39 @@ func (s *Server) LANURLs() []string {
 	}
 }
 
+// TailscaleURLs returns the server's Tailscale overlay URLs (100.64.0.0/10)
+// when listening on all interfaces or on an explicit Tailscale IP.
+func (s *Server) TailscaleURLs() []string {
+	host, port := s.hostPort()
+	if port == "" {
+		return nil
+	}
+	switch {
+	case allInterfaces(host):
+		ips := lanhub.DetectTailscaleIPv4s()
+		out := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			out = append(out, "http://"+net.JoinHostPort(ip, port))
+		}
+		return out
+	case loopbackHost(host):
+		return nil
+	default:
+		if ip := net.ParseIP(host); ip != nil && lanhub.IsPureTailscaleIP(ip) {
+			return []string{"http://" + net.JoinHostPort(host, port)}
+		}
+		return nil
+	}
+}
+
 // PrimaryURL is the address to print in a join command: the first LAN URL,
-// or the local one when the server is not reachable from the network.
+// then Tailscale URL, or the local one when the server is loopback-only.
 func (s *Server) PrimaryURL() string {
 	if urls := s.LANURLs(); len(urls) > 0 {
 		return urls[0]
+	}
+	if ts := s.TailscaleURLs(); len(ts) > 0 {
+		return ts[0]
 	}
 	return s.LocalURL()
 }
@@ -405,15 +448,17 @@ func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
 	s.lifeMu.Unlock()
 
 	st := control.HostServerStatusResponse{
-		Supported:   true,
-		Running:     running,
-		Listen:      s.opts.Listen,
-		Addr:        s.Addr(),
-		DataDir:     s.dataDir,
-		Name:        s.meta.Name,
-		ServerID:    s.meta.ServerID,
-		ServerShell: s.opts.ServerShell,
-		IdleUnload:  s.idleUnload().String(),
+		Supported:     true,
+		Running:       running,
+		Listen:        s.opts.Listen,
+		Addr:          s.Addr(),
+		DataDir:       s.dataDir,
+		Name:          s.meta.Name,
+		ServerID:      s.meta.ServerID,
+		ServerShell:   s.opts.ServerShell && s.sandbox.Active(),
+		SandboxDriver: s.sandbox.DriverName(),
+		SandboxActive: s.sandbox.Active(),
+		IdleUnload:    s.idleUnload().String(),
 	}
 	if s.opts.IdleUnload < 0 {
 		st.IdleUnload = "never"
@@ -421,6 +466,7 @@ func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
 	if running {
 		st.LocalURL = s.LocalURL()
 		st.LANURLs = s.LANURLs()
+		st.TailscaleURLs = s.TailscaleURLs()
 		st.StartedAt = started.UTC().Format(time.RFC3339)
 	}
 	if stopped {
@@ -441,6 +487,9 @@ func (s *Server) Info() control.ServerInfo {
 		Name:           s.meta.Name,
 		Version:        control.AppVersion,
 		LANURLs:        s.LANURLs(),
+		TailscaleURLs:  s.TailscaleURLs(),
+		SandboxDriver:  s.sandbox.DriverName(),
+		SandboxActive:  s.sandbox.Active(),
 		NeedsBootstrap: s.BootstrapCode() != "",
 	}
 }
@@ -467,6 +516,8 @@ func (s *Server) Handler() http.Handler {
 			s.handleProjects(w, r)
 		case path == "/v2/threads" || strings.HasPrefix(path, "/v2/threads/"):
 			s.handleThreads(w, r)
+		case path == "/v2/envs" || strings.HasPrefix(path, "/v2/envs/"):
+			s.handleEnvs(w, r)
 		case strings.HasPrefix(path, "/v2/blobs/"):
 			s.handleBlobs(w, r)
 		case strings.HasPrefix(path, "/v2/"):

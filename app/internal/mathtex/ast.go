@@ -86,6 +86,7 @@ const (
 	NodeStyleSwitch
 	NodePhantom
 	NodeStack
+	NodeBrace
 )
 
 // Node is a node in the parsed TeX mathematical syntax tree.
@@ -131,6 +132,9 @@ type Node struct {
 
 	// Accent kind (NodeAccent).
 	Accent AccentKind
+
+	// Brace side (NodeBrace): true for \overbrace, false for \underbrace.
+	BraceOver bool
 
 	// Environment grid cells [row][col] (NodeMatrix).
 	Rows [][]*Node

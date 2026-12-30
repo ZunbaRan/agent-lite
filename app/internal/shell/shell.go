@@ -152,11 +152,12 @@ type Shell struct {
 	shortcutErr string
 
 	// setup
-	hasKey    bool
-	piOK      bool
-	piErr     string
-	onKey     func(key string) error // saves the key and restarts the agent
-	onInstall func() error           // installs the pinned Pi
+	hasKey            bool
+	piOK              bool
+	piErr             string
+	onKey             func(key string) error // saves the key and restarts the agent
+	onInstall         func() error           // installs the pinned Pi
+	mainBackendWaking atomic.Bool
 
 	// turn metrics for the usage log
 	turnStart  time.Time
@@ -329,6 +330,20 @@ func (s *Shell) setStr(key string, ptr *string, val string) {
 		if sig, ok := s.strSigs[key]; ok && sig.Peek() != val {
 			sig.Set(val)
 		}
+	}
+}
+
+// initStrInRender initializes or replaces a string draft signal before an input
+// mounts during render without mutating a tracked signal inside a component body.
+func (s *Shell) initStrInRender(key string, ptr *string, val string) {
+	if ptr != nil {
+		*ptr = val
+	}
+	if s.strSigs == nil {
+		s.strSigs = map[string]*ui.Signal[string]{}
+	}
+	if sig, ok := s.strSigs[key]; !ok || sig.Peek() != val {
+		s.strSigs[key] = ui.NewSignal(val)
 	}
 }
 

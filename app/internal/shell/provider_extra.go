@@ -70,10 +70,13 @@ type oauthHydrationBridge interface {
 
 // Quota window labels as stored. The view translates them.
 const (
-	quotaLabelFiveHour = "5h"
-	quotaLabelWeekly   = "7d"
-	quotaLabelOpus     = "7d-opus"
-	quotaLabelSonnet   = "7d-sonnet"
+	quotaLabelFiveHour  = "5h"
+	quotaLabelWeekly    = "7d"     // Claude Subscription's 7-day rolling limit
+	quotaLabelAgyWeekly = "weekly" // Antigravity ACP's weekly rolling limit (never "7d")
+	quotaLabelOpus      = "7d-opus"
+	quotaLabelSonnet    = "7d-sonnet"
+
+	acpQuotaAutoRefreshTTL = 2 * time.Minute
 )
 
 // quotaBucket builds a bucket from a used percentage, so that used and remaining always
@@ -126,29 +129,80 @@ func quotaTone(usedPct int) style.Color {
 	}
 }
 
-func (s *Shell) quotaWindowLabel(label string) string {
-	switch label {
-	case quotaLabelFiveHour:
+// quotaBucketLabel localizes a stored quota bucket label, supporting both per-model-group
+// Antigravity labels ("Gemini Models · 5h", "Claude and GPT models · weekly") and
+// standalone Claude window labels ("5h", "7d", "7d-opus", "7d-sonnet").
+func (s *Shell) quotaBucketLabel(label string) string {
+	trimmed := strings.TrimSpace(label)
+	switch trimmed {
+	case quotaLabelFiveHour, "fiveHour":
 		return s.tr("5 小时", "5-hour")
+	case quotaLabelAgyWeekly:
+		return s.tr("每周", "weekly")
 	case quotaLabelWeekly:
 		return s.tr("7 天", "7-day")
 	case quotaLabelOpus:
 		return s.tr("7 天 · Opus", "7-day · Opus")
 	case quotaLabelSonnet:
 		return s.tr("7 天 · Sonnet", "7-day · Sonnet")
-	default:
-		return label
 	}
+	if grp, win, ok := strings.Cut(trimmed, " · "); ok && grp != "" && grp != "7d" {
+		wTrim := strings.TrimSpace(win)
+		switch {
+		case wTrim == quotaLabelFiveHour || wTrim == "fiveHour" || strings.EqualFold(wTrim, "Five Hour Limit Remaining"):
+			return grp + " · " + s.tr("5 小时", "5h")
+		case strings.EqualFold(wTrim, quotaLabelAgyWeekly) || strings.EqualFold(wTrim, "Weekly Limit Remaining"):
+			return grp + " · " + s.tr("每周", "weekly")
+		}
+	}
+	return trimmed
+}
+
+func (s *Shell) quotaWindowLabel(label string) string {
+	return s.quotaBucketLabel(label)
+}
+
+func parseProviderQuotaReset(resetsAt string) (time.Time, bool) {
+	s := strings.TrimSpace(resetsAt)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// filterValidQuotaBuckets drops stale cached buckets whose reset timestamp is <= now
+// (or an invalid <= 1971 epoch placeholder). Buckets without a reset timestamp stay valid.
+func filterValidQuotaBuckets(buckets []ProviderQuotaBucket, now time.Time) []ProviderQuotaBucket {
+	if len(buckets) == 0 {
+		return nil
+	}
+	out := make([]ProviderQuotaBucket, 0, len(buckets))
+	for _, b := range buckets {
+		if strings.TrimSpace(b.ResetsAt) != "" {
+			if t, ok := parseProviderQuotaReset(b.ResetsAt); ok {
+				if t.UTC().Year() <= 1971 || !t.After(now) {
+					continue
+				}
+			}
+		}
+		out = append(out, b)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // quotaResetLabel says when a window resets, relative to now. It is empty when the time
 // is unknown or already past.
 func (s *Shell) quotaResetLabel(resetsAt string, now time.Time) string {
-	if resetsAt == "" {
-		return ""
-	}
-	t, err := time.Parse(time.RFC3339, resetsAt)
-	if err != nil {
+	t, ok := parseProviderQuotaReset(resetsAt)
+	if !ok || t.UTC().Year() <= 1971 {
 		return ""
 	}
 	d := t.Sub(now)
@@ -166,24 +220,41 @@ func (s *Shell) quotaResetLabel(resetsAt string, now time.Time) string {
 	}
 }
 
-// renderQuotaBars draws one fill-to-remaining bar per window: the fill is what is left, so
-// a full bar is a fresh quota and the bar drains as it is used.
+// renderQuotaBars draws one 2-line Alma-style fill-to-remaining bar per live bucket:
+// top row has `Group · Window` unclipped on the left and `剩余 88% · 2 小时 21 分后重置`
+// on the right; bottom row is a full-width 6px progress bar. Expired buckets are skipped.
 func (s *Shell) renderQuotaBars(key string, buckets []ProviderQuotaBucket) {
-	if len(buckets) == 0 {
+	now := time.Now()
+	valid := filterValidQuotaBuckets(buckets, now)
+	if len(valid) == 0 {
 		return
 	}
-	now := time.Now()
-	ui.Column().Key(key).Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
-		for _, b := range buckets {
+	ui.Column().Key(key).Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
+		for _, b := range valid {
 			used := max(0, min(100, b.UsedPct))
 			remaining := 100 - used
 			tone := quotaTone(used)
-			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Width(style.Fill)).Children(func() {
-				ui.Text(s.quotaWindowLabel(b.Label)).Style(
-					style.Width(86), style.NoShrink(true), style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true),
-				)
+			rightColor := theme.Ink2
+			if used >= 70 {
+				rightColor = tone
+			}
+			rightText := fmt.Sprintf(s.tr("剩余 %d%%", "%d%% left"), remaining)
+			if reset := s.quotaResetLabel(b.ResetsAt, now); reset != "" {
+				rightText += " · " + reset
+			}
+			ui.Column().Style(style.Gap(4), style.Width(style.Fill)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Width(style.Fill)).Children(func() {
+					ui.Text(s.quotaBucketLabel(b.Label)).Style(
+						style.Grow(1), style.MinWidth(0), style.FontSize(11.5), style.FontWeight(500),
+						style.TextColor(theme.Ink2), style.SingleLine(true),
+					)
+					ui.Text(rightText).Style(
+						style.NoShrink(true), style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"),
+						style.TextColor(rightColor), style.SingleLine(true),
+					)
+				})
 				ui.Box().Style(
-					style.Grow(1), style.MinWidth(40), style.Height(6), style.Radius(999),
+					style.Width(style.Fill), style.Height(6), style.Radius(999),
 					style.Background(theme.SurfaceContainer), style.Overflow(style.Clip),
 				).Children(func() {
 					if remaining > 0 {
@@ -193,16 +264,6 @@ func (s *Shell) renderQuotaBars(key string, buckets []ProviderQuotaBucket) {
 						)
 					}
 				})
-				ui.Text(fmt.Sprintf(s.tr("剩余 %d%%", "%d%% left"), remaining)).Style(
-					style.NoShrink(true), style.FontSize(11), style.FontWeight(600), style.FontFeatures("tnum"),
-					style.TextColor(tone), style.SingleLine(true),
-				)
-				if reset := s.quotaResetLabel(b.ResetsAt, now); reset != "" {
-					ui.Text(reset).Style(
-						style.NoShrink(true), style.FontSize(10.5), style.FontFeatures("tnum"),
-						style.TextColor(theme.Ink3), style.SingleLine(true),
-					)
-				}
 			})
 		}
 	})
@@ -1015,11 +1076,21 @@ func (s *Shell) leaveProviderModels(prefixes ...string) {
 // ==================== SHELL: ANTIGRAVITY ACCOUNTS ====================
 
 // mergeACPAccount saves what a bridge call reported about one account, keeping what only
-// Settings knows (its label, its config folder, its plan).
+// Settings knows (its label, its config folder, its plan). Stale cached quota is never
+// carried over when a refresh returns empty/nil Quota, and expired buckets are stripped.
 func (s *Shell) mergeACPAccount(next AntigravityACPAccount) {
 	if s.settings == nil {
 		return
 	}
+	hadBuckets := len(next.Quota) > 0
+	next.Quota = filterValidQuotaBuckets(next.Quota, time.Now())
+	switch {
+	case len(next.Quota) > 0:
+		next.QuotaPct = lowestRemainingPct(next.Quota)
+	case hadBuckets || next.State != "connected":
+		next.QuotaPct = 0
+	}
+
 	accs := effectiveACPAccounts(s.settings.get(), s)
 	found := false
 	for i := range accs {
@@ -1033,15 +1104,13 @@ func (s *Shell) mergeACPAccount(next AntigravityACPAccount) {
 			next.ConfigDir = accs[i].ConfigDir
 		}
 		if next.State == "connected" {
-			// A refresh that could not read something keeps what was known.
+			// A refresh that could not read identity/catalog keeps what was known,
+			// but NEVER carries over stale Quota from yesterday's setting.json.
 			if next.Plan == "" {
 				next.Plan = accs[i].Plan
 			}
 			if next.Email == "" {
 				next.Email = accs[i].Email
-			}
-			if next.Quota == nil {
-				next.Quota, next.QuotaPct = accs[i].Quota, accs[i].QuotaPct
 			}
 			if len(next.ModelNames) == 0 && len(accs[i].ModelNames) > 0 {
 				next.ModelNames = accs[i].ModelNames
@@ -1094,14 +1163,28 @@ func (s *Shell) acpAccountState(accountID string) string {
 // refreshAntigravityAccount re-reads one account's sign-in and quota in the background.
 // A quiet refresh, as when the page opens, reports nothing unless the account changed.
 func (s *Shell) refreshAntigravityAccount(accountID string, quiet bool) {
+	s.startAntigravityAccountRefresh(accountID, quiet, false)
+}
+
+func (s *Shell) startAntigravityAccountRefresh(accountID string, quiet, inRender bool) {
 	p := providerUI(s)
-	bridge := s.ensureProviderBridge()
+	key := "acp-refresh:" + accountID
+	if p.busy[key] {
+		return
+	}
+	p.acpRefreshedAt[accountID] = time.Now()
 	if !quiet {
 		p.acpError = ""
 	}
-	s.providerAsync("acp-refresh:"+accountID, func() func() {
+	p.busy[key] = true
+	if !inRender {
+		s.invalidate()
+	}
+	bridge := s.ensureProviderBridge()
+	go func() {
 		next, err := bridge.AntigravityRefresh(accountID)
-		return func() {
+		s.onMain(func() {
+			delete(p.busy, key)
 			if err != nil {
 				if !quiet {
 					p.acpError = err.Error()
@@ -1111,12 +1194,39 @@ func (s *Shell) refreshAntigravityAccount(accountID string, quiet bool) {
 			if next.ID == "" {
 				next.ID = accountID
 			}
+			if sb, ok := bridge.(antigravityQuotaSummaryBridge); ok {
+				if sum := strings.TrimSpace(sb.AntigravityQuotaSummary(accountID)); sum != "" {
+					p.acpQuotaSummary[accountID] = sum
+				} else {
+					delete(p.acpQuotaSummary, accountID)
+				}
+			} else {
+				delete(p.acpQuotaSummary, accountID)
+			}
 			s.mergeACPAccount(next)
 			if !quiet {
 				p.acpNotice = s.tr("已刷新模型与配额状态", "Refreshed models & quota")
 			}
+		})
+	}()
+}
+
+// ensureAntigravityQuotasFresh triggers a quiet background refresh for any connected
+// account whose quota has not been refreshed in this process session or within the last
+// 2 minutes. When inRender is true, it avoids mutating reactive invalidation signals
+// synchronously during the render pass.
+func (s *Shell) ensureAntigravityQuotasFresh(accs []AntigravityACPAccount, inRender bool) {
+	p := providerUI(s)
+	now := time.Now()
+	for _, acc := range accs {
+		if acc.State == "connected" || (s.panel != nil && acc.IsGlobal && acc.State == "signed-out") {
+			last := p.acpRefreshedAt[acc.ID]
+			if !last.IsZero() && now.Sub(last) < acpQuotaAutoRefreshTTL {
+				continue
+			}
+			s.startAntigravityAccountRefresh(acc.ID, true, inRender)
 		}
-	})
+	}
 }
 
 // refreshAntigravityQuotas refreshes every connected account, as the page opens.
@@ -1131,11 +1241,7 @@ func (s *Shell) refreshAntigravityQuotas() {
 	if s.panel != nil {
 		accs = effectiveACPAccounts(st, s)
 	}
-	for _, acc := range accs {
-		if acc.State == "connected" || (s.panel != nil && acc.IsGlobal && acc.State == "signed-out") {
-			s.refreshAntigravityAccount(acc.ID, true)
-		}
-	}
+	s.ensureAntigravityQuotasFresh(accs, false)
 }
 
 // startAutoDetectLocalACP checks non-destructively at desktop startup whether

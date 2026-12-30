@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"agentlite/internal/agent"
 	"agentlite/internal/readex"
 	"agentlite/internal/uilab"
@@ -208,7 +210,7 @@ func TestReadexDualPaneWorkspaceAndFloatingCardsZeroScrollShift(t *testing.T) {
 		t.Fatalf("expected seeded Readex showcase workspace with LabTab")
 	}
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Intelligent UI", "菲涅尔流形、生态瓶折射与 AgX 色管推导", "双栏", "14.15%"} {
+	for _, want := range []string{"Intelligent UI", "菲涅尔流形、生态瓶折射与 AgX 色管推导", "+ 实验台", "14.15%"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("expected Readex workspace UI to render %q, got: %s", want, joined)
 		}
@@ -332,13 +334,13 @@ func TestReadexGalleryProvenanceAndInPlaceUpdateAction(t *testing.T) {
 	e.s.openModuleBoardPage(readexModuleID, readexPageID)
 	settle(ct)
 
-	// 1. Single seeded showcase workspace clearly identifies itself as a Built-in Sample ("内置示例") and renders "← 精读列表 (1)" + "✦ 迭代本篇"
+	// 1. Single seeded showcase workspace clearly identifies itself as a Built-in Sample ("内置示例") and renders "← 精读列表 (1)" with the composer's "✦ 改写" mode
 	ws1, _, ok := e.s.ensureActiveReadexWorkspace()
 	if !ok {
 		t.Fatal("expected seeded showcase workspace")
 	}
 	texts1 := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"← 精读列表 (1)", "内置示例", "✦ 迭代本篇"} {
+	for _, want := range []string{"← 精读列表 (1)", "内置示例", "✦ 改写"} {
 		if !strings.Contains(texts1, want) {
 			t.Fatalf("expected %q in Readex toolbar, got: %s", want, texts1)
 		}
@@ -394,7 +396,635 @@ func TestReadexGalleryProvenanceAndInPlaceUpdateAction(t *testing.T) {
 			t.Fatalf("expected in-place updated Readex workspace to show %q, got: %s", want, updatedTexts)
 		}
 	}
+
+	// 4. Tear out Intelligent UI into a standalone 1180x780 floating desktop window and dock back cleanly.
+	surfaceID := "module:" + readexModuleID + "/" + readexPageID
+	if err := ct.Click("弹出卡片 " + surfaceID); err != nil {
+		t.Fatalf("click Intelligent UI tear-out button: %v", err)
+	}
+	settle(ct)
+	if !e.s.IsSurfaceTornOut(surfaceID) {
+		t.Fatal("expected Intelligent UI surface marked torn out")
+	}
+	w, h := cardSize(SurfaceFragmentID(surfaceID))
+	if w != 1180 || h != 780 {
+		t.Fatalf("Intelligent UI standalone window default size = %dx%d, want 1180x780", w, h)
+	}
+	frag := e.s.frags.byID(SurfaceFragmentID(surfaceID))
+	if frag == nil {
+		t.Fatal("expected open fragment for torn-out Intelligent UI")
+	}
+	ft := ui.NewTester(frag.view, float32(w), float32(h))
+	settle(ft)
+	fragTxt := strings.Join(ft.Texts(), " | ")
+	for _, want := range []string{"Intelligent UI", "全反射与光纤数值孔径推导 v2", "数值孔径实验台"} {
+		if !strings.Contains(fragTxt, want) {
+			t.Fatalf("torn-out Intelligent UI window missing %q; got: %s", want, fragTxt)
+		}
+	}
+	if err := ct.Click("放回看板 " + surfaceID); err != nil {
+		t.Fatalf("click dock-back button on Board: %v", err)
+	}
+	settle(ct)
+	if e.s.IsSurfaceTornOut(surfaceID) {
+		t.Fatal("expected Intelligent UI docked back into Board")
+	}
 	_ = ws1
 }
 
+const readexUXLabSource = `<Lab id="osc" title="振子实验台">
+  <Slider name="g" label="阻尼" min="0" max="2" step="0.1" value="0.5" />
+  <Slider name="w" label="频率" min="1" max="10" step="1" value="4" />
+  <Value label="乘积" value="g * w" digits="2" />
+  <Callout when="g >= 1" anchor="临界阻尼" tone="warning">进入临界与过阻尼区（g={g}）</Callout>
+</Lab>`
 
+// openReadexUXWorkspace opens a small workspace with one lab on the Board.
+func openReadexUXWorkspace(t *testing.T) (*env, *ui.Tester, readex.Workspace, readex.LabTab) {
+	t.Helper()
+	e, ct := setupWorkbenchTestEnv(t)
+	t.Cleanup(e.s.closeReadex)
+	e.s.backendFactory = func(string, string, string) (agent.Backend, error) { return agent.NewFake(), nil }
+	ct.Resize(1280, 760)
+
+	doc := "# 阻尼振子\n\n振幅按指数衰减，见 [强阻尼](lab://set?g=1.5&w=6)。\n\n" +
+		strings.Repeat("能量逐周期耗散，包络线随时间下降。\n\n", 30) +
+		"## 二、临界阻尼\n\n临界阻尼时系统最快回到平衡。\n\n" +
+		strings.Repeat("此后不再振荡，只剩单调衰减。\n\n", 30)
+	svc := e.s.ReadexService()
+	ws, err := svc.CreateWorkspace(readex.Workspace{Title: "阻尼振子", DocTitle: "阻尼振子", DocMarkdown: doc, LayoutMode: readex.LayoutSplit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := svc.UpsertLabTab(readex.LabTab{WorkspaceID: ws.ID, Title: "振子实验台", Source: readexUXLabSource})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws, err = svc.SetWorkspaceLayout(ws.ID, readex.LayoutSplit, tab.ID); err != nil {
+		t.Fatal(err)
+	}
+	st := e.s.readexState()
+	st.activeWorkspaceID, st.boardDetailOpen = ws.ID, true
+	e.s.openModuleBoardPage(readexModuleID, readexPageID)
+	settle(ct)
+	return e, ct, ws, tab
+}
+
+func mustFind(t *testing.T, ct *ui.Tester, label string) ui.Rect {
+	t.Helper()
+	r, ok := ct.Find(label)
+	if !ok {
+		t.Fatalf("%q is not shown; texts: %s", label, strings.Join(ct.Texts(), " | "))
+	}
+	return r
+}
+
+func dragBy(ct *ui.Tester, from ui.Point, dx, dy float32) {
+	ct.PressButton(from, 0, 1)
+	ct.MoveTo(ui.Point{X: from.X + dx/2, Y: from.Y + dy/2})
+	ct.MoveTo(ui.Point{X: from.X + dx, Y: from.Y + dy})
+	ct.ReleaseButton(ui.Point{X: from.X + dx, Y: from.Y + dy}, 0)
+	settle(ct)
+}
+
+func onlyReadexCard(t *testing.T, e *env, wsID string) readex.FollowUpCard {
+	t.Helper()
+	cards, err := e.s.ReadexService().ListCards(wsID)
+	if err != nil || len(cards) != 1 {
+		t.Fatalf("want 1 card, got %d (err=%v)", len(cards), err)
+	}
+	return cards[0]
+}
+
+func readexCardByID(t *testing.T, e *env, id string) readex.FollowUpCard {
+	t.Helper()
+	c, err := e.s.ReadexService().GetCard(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func setReadexLabValue(e *env, ws readex.Workspace, tab readex.LabTab, name string, v float64) *uilab.LabInstance {
+	inst := e.s.readexLabInstance(ws.ID, tab)
+	inst.SetValue(name, uilab.NumberValue(v))
+	e.s.readexState().bumpLabSignal(inst.Key, false)
+	return inst
+}
+
+func TestReadexComposerAttachesLiveLabValues(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	if ct.HasText("🎛") || !ct.HasText("+ 附带实验参数") {
+		t.Fatal("untouched lab values must not be attached")
+	}
+
+	setReadexLabValue(e, ws, tab, "g", 0.8)
+	settle(ct)
+	if !ct.HasText("🎛 g=0.8") {
+		t.Fatalf("moving a slider should attach its values: %s", strings.Join(ct.Texts(), " | "))
+	}
+	setReadexLabValue(e, ws, tab, "g", 1.1)
+	settle(ct)
+	if !ct.HasText("🎛 g=1.1") {
+		t.Fatal("the attached chip should follow the slider")
+	}
+	mustClick(t, ct, "不附带实验参数")
+	setReadexLabValue(e, ws, tab, "g", 1.2)
+	settle(ct)
+	if ct.HasText("🎛") {
+		t.Fatal("a detached chip must stay off for this draft")
+	}
+	mustClick(t, ct, "+ 附带实验参数")
+
+	e.s.setStr("rx:composer:"+ws.ID, nil, "为什么衰减变快了？")
+	settle(ct)
+	mustClick(t, ct, "发送 ↵")
+	card := onlyReadexCard(t, e, ws.ID)
+	if card.Placement != readex.PlacementDocked || card.SourceKind != readex.SourceParams || card.SnapshotID == "" {
+		t.Fatalf("want a docked card with a snapshot, got %+v", card)
+	}
+	snap, err := e.s.ReadexService().GetSnapshot(card.SnapshotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vals, _ := snap.Values(); vals["g"] != 1.2 {
+		t.Fatalf("snapshot should hold the values asked at, got %v", vals)
+	}
+}
+
+func TestReadexComposerRewritesInPlaceAndUndoRestoresLab(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	svc := e.s.ReadexService()
+	inst := setReadexLabValue(e, ws, tab, "g", 1.4)
+	e.s.scheduleSaveWorkspaceLabValues(tab.ID, inst) // still pending when the rewrite is sent
+	view := e.s.console.view
+
+	mustClick(t, ct, "改写模式")
+	if !ct.HasText("↗ 去会话") || ct.HasText("🎛") {
+		t.Fatal("rewrite mode should offer the chat and drop the lab chip")
+	}
+	e.s.setStr("rx:composer:"+ws.ID, nil, "补充过阻尼的情形")
+	settle(ct)
+	mustClick(t, ct, "开始改写 ↵")
+	if e.s.console.view != view {
+		t.Fatalf("a rewrite must not leave the page: view %q -> %q", view, e.s.console.view)
+	}
+	if ct.HasText("↗ 去会话") {
+		t.Fatal("the composer should go back to asking after a rewrite")
+	}
+	if cards, _ := svc.ListCards(ws.ID); len(cards) != 0 {
+		t.Fatalf("a rewrite is not a question, got %d cards", len(cards))
+	}
+	if revs, _ := svc.ListRevisions(ws.ID); len(revs) != 1 {
+		t.Fatalf("want 1 revision saved before the rewrite, got %d", len(revs))
+	}
+
+	if _, err := e.s.handleReadexModuleAction(t.Context(), "update", map[string]any{
+		"workspace_id": ws.ID,
+		"doc_markdown": "# 新正文\n\n过阻尼时没有振荡。",
+		"lab_source":   strings.Replace(readexUXLabSource, "乘积", "新读数", 1),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setReadexLabValue(e, ws, tab, "g", 0.1)
+	settle(ct)
+	if !ct.HasText("过阻尼时没有振荡") {
+		t.Fatal("the rewrite should show in place")
+	}
+
+	mustClick(t, ct, "↶ 撤销")
+	got, err := svc.GetWorkspace(ws.ID)
+	if err != nil || got.DocMarkdown != ws.DocMarkdown {
+		t.Fatalf("undo should bring the text back (err=%v): %q", err, truncateRunes(got.DocMarkdown, 40, "…"))
+	}
+	if v, _ := inst.GetValue("g"); math.Abs(v.AsFloat()-1.4) > 1e-9 {
+		t.Fatalf("undo should bring the live lab back to g=1.4, got %v", v.AsFloat())
+	}
+	if ct.HasText("新读数") {
+		t.Fatal("undo should bring the lab source back")
+	}
+}
+
+func TestReadexSelectionPopoverPinsCardToPassage(t *testing.T) {
+	e, ct, ws, _ := openReadexUXWorkspace(t)
+	scroll := e.s.consoleScrollState("rx-doc:" + ws.ID)
+	scroll.ScrollTo(0, 200)
+	settle(ct)
+
+	const passage = "能量逐周期耗散，包络线随时间下降。"
+	stage := mustFind(t, ct, "拖动调整左右分栏，双击复原") // the divider starts at the same Y as the text
+	var mid ui.Point
+	for _, a := range ct.AccessAll() { // a paragraph well inside the view
+		if a.Name == passage && a.Bounds.H > 10 && a.Bounds.Y > stage.Y+150 {
+			mid = ui.Point{X: a.Bounds.X + 4, Y: a.Bounds.Center().Y}
+			break
+		}
+	}
+	if mid.Y == 0 {
+		t.Fatal("no paragraph in view")
+	}
+	ct.PressButton(mid, 0, 1)
+	ct.MoveTo(ui.Point{X: mid.X + 120, Y: mid.Y})
+	ct.ReleaseButton(ui.Point{X: mid.X + 120, Y: mid.Y}, 0)
+	settle(ct)
+	p := e.s.readexState().popoverSig.Peek()
+	if p == nil || p.Kind != readex.SourceSelection || !strings.Contains(passage, p.Quote) {
+		t.Fatalf("selecting text should open the question box, got %+v", p)
+	}
+	if want := mid.Y - stage.Y + 200; p.AnchorY > want || p.AnchorY < want-40 {
+		t.Fatalf("anchor %.0f is not at the passage near %.0f", p.AnchorY, want)
+	}
+	if !ct.HasText("解释 ↵") {
+		t.Fatalf("an empty question should offer to explain: %s", strings.Join(ct.Texts(), " | "))
+	}
+	ct.Type("为什么")
+	settle(ct)
+	if !ct.HasText("提问 ↵") || ct.HasText("解释 ↵") {
+		t.Fatal("typing should land in the box and turn the button into a question")
+	}
+	ct.Key(0, ui.KeyEnter)
+	settle(ct)
+	if e.s.readexState().popoverSig.Peek() != nil {
+		t.Fatal("asking should close the box")
+	}
+	card := onlyReadexCard(t, e, ws.ID)
+	if card.Placement != readex.PlacementAnchored || card.QuoteText != p.Quote || card.AnchorY != float64(p.AnchorY) {
+		t.Fatalf("want a card pinned to the passage, got %+v", card)
+	}
+	if got := scroll.Y(); math.Abs(float64(got-200)) > 0.5 {
+		t.Fatalf("the text moved: scroll %.1f, want 200", got)
+	}
+
+	// The card follows its passage.
+	e.s.focusReadexCard(ws.ID, card.ID)
+	settle(ct)
+	before := mustFind(t, ct, "折叠为胶囊").Y
+	scroll.ScrollTo(0, 240)
+	settle(ct)
+	if after := mustFind(t, ct, "折叠为胶囊").Y; before-after < 1 || before-after > 41 {
+		t.Fatalf("an anchored card should scroll with the text: y %.0f -> %.0f", before, after)
+	}
+
+	e.s.readexState().popoverSig.Set(&readexPopover{Scope: ws.ID, Kind: readex.SourceFormula, Quote: "x"})
+	settle(ct)
+	ct.Key(0, ui.KeyEscape)
+	settle(ct)
+	if e.s.readexState().popoverSig.Peek() != nil {
+		t.Fatal("Esc should close the box")
+	}
+}
+
+func TestReadexCardsDragFloatAndGoHome(t *testing.T) {
+	e, ct, ws, _ := openReadexUXWorkspace(t)
+	svc := e.s.ReadexService()
+	docked := e.s.spawnReadexFollowUpCard(ws, readexCardSpawnSpec{Title: "停靠卡", SourceKind: readex.SourceGeneral})
+	anchored := e.s.spawnReadexFollowUpCard(ws, readexCardSpawnSpec{
+		Title: "段落卡", SourceKind: readex.SourceSelection, QuoteText: "振幅", Placement: readex.PlacementAnchored, AnchorY: 120,
+	})
+	settle(ct)
+	if c := readexCardByID(t, e, docked); c.State != readex.CardCollapsed {
+		t.Fatalf("opening a card should fold the docked one, got %q", c.State)
+	}
+
+	// A small wobble is still a click.
+	at := mustFind(t, ct, "追问卡：停靠卡").Center()
+	dragBy(ct, at, 2, 1)
+	if c := readexCardByID(t, e, docked); c.Placement != readex.PlacementDocked || c.State != readex.CardOpen {
+		t.Fatalf("a press moving 2px should open the card in place, got %+v", c)
+	}
+	_, _ = svc.SetCardState(docked, readex.CardCollapsed)
+	_, _ = svc.SetCardState(anchored, readex.CardCollapsed)
+	e.s.readexState().bumpWorkspaceRev()
+	settle(ct)
+
+	// Pull the anchored bubble out over the lab, then open it there.
+	dragBy(ct, mustFind(t, ct, "追问卡：段落卡").Center(), -770, 160)
+	c := readexCardByID(t, e, anchored)
+	if c.Placement != readex.PlacementFloating || c.State != readex.CardCollapsed || c.AnchorY != 120 {
+		t.Fatalf("dragging should float the capsule without opening it, got %+v", c)
+	}
+	if r := mustFind(t, ct, "追问卡：段落卡"); r.X > mustFind(t, ct, "拖动调整左右分栏，双击复原").X {
+		t.Fatalf("the capsule should show over the lab, got x=%.0f", r.X)
+	}
+	mustClick(t, ct, "追问卡：段落卡")
+	if c = readexCardByID(t, e, anchored); c.State != readex.CardOpen {
+		t.Fatal("a floating capsule should open on click")
+	}
+
+	// Opening another card leaves the floating one open.
+	mustClick(t, ct, "追问卡：停靠卡")
+	if c = readexCardByID(t, e, anchored); c.State != readex.CardOpen {
+		t.Fatal("a floating card must not fold when another opens")
+	}
+
+	// Drag the open card by its header; double-click sends it back.
+	head := mustFind(t, ct, "收回原处")
+	grip := ui.Point{X: head.X - 20, Y: head.Center().Y}
+	was := c
+	dragBy(ct, grip, 50, -30)
+	if c = readexCardByID(t, e, anchored); math.Abs(c.FloatX-was.FloatX-50) > 1.5 || math.Abs(c.FloatY-was.FloatY+30) > 1.5 {
+		t.Fatalf("header drag moved (%.0f,%.0f) -> (%.0f,%.0f), want +50,-30", was.FloatX, was.FloatY, c.FloatX, c.FloatY)
+	}
+	head = mustFind(t, ct, "收回原处")
+	grip = ui.Point{X: head.X - 20, Y: head.Center().Y}
+	ct.ClickCount(grip, 1)
+	ct.ClickCount(grip, 2)
+	settle(ct)
+	if c = readexCardByID(t, e, anchored); c.Placement != readex.PlacementAnchored || c.AnchorY != 120 {
+		t.Fatalf("double-click should put the card back beside its passage, got %+v", c)
+	}
+}
+
+func TestReadexLabLinkAppliesAndRestores(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	inst := setReadexLabValue(e, ws, tab, "g", 0.3)
+	want := func(g, w float64) {
+		t.Helper()
+		gv, _ := inst.GetValue("g")
+		wv, _ := inst.GetValue("w")
+		if math.Abs(gv.AsFloat()-g) > 1e-9 || math.Abs(wv.AsFloat()-w) > 1e-9 {
+			t.Fatalf("lab is at g=%v w=%v, want %v and %v", gv.AsFloat(), wv.AsFloat(), g, w)
+		}
+	}
+	settle(ct)
+	link, ok := ct.AccessByRole(ui.RoleLink, "强阻尼")
+	if !ok {
+		t.Fatal("the lab link is not shown as a link")
+	}
+	ct.ClickAt(link.Bounds.Center())
+	settle(ct)
+	want(1.5, 6)
+	if !ct.HasText("已应用文中实验参数") {
+		t.Fatal("following a lab link should offer to restore")
+	}
+	mustClick(t, ct, "还原刚才参数")
+	want(0.3, 4)
+	if ct.HasText("已应用文中实验参数") {
+		t.Fatal("restoring should clear the bar")
+	}
+
+	// A link naming another lab opens it before setting its values.
+	other, err := e.s.ReadexService().UpsertLabTab(readex.LabTab{
+		WorkspaceID: ws.ID, Title: "第二实验台", Order: 1,
+		Source: `<Lab id="second" title="第二实验台"><Slider name="k" label="系数" min="0" max="9" step="1" value="1" /></Lab>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := e.s.newReadexPane(ws, []readex.LabTab{tab, other}, spatialScope{s: e.s})
+	v.followLabLink("lab://second/set?k=7")
+	settle(ct)
+	if got, _ := e.s.ReadexService().GetWorkspace(ws.ID); got.ActiveLabID != other.ID {
+		t.Fatalf("active lab is %q, want the linked one %q", got.ActiveLabID, other.ID)
+	}
+	if k, _ := e.s.readexLabInstance(ws.ID, other).GetValue("k"); k.AsFloat() != 7 {
+		t.Fatalf("k=%v, want 7", k.AsFloat())
+	}
+}
+
+func TestReadexDividerSnapsAndRestores(t *testing.T) {
+	e, ct, ws, _ := openReadexUXWorkspace(t)
+	layout := func() string {
+		got, err := e.s.ReadexService().GetWorkspace(ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.LayoutMode
+	}
+	const divider = "拖动调整左右分栏，双击复原"
+	first := mustFind(t, ct, divider)
+	dragBy(ct, first.Center(), 100, 0)
+	moved := mustFind(t, ct, divider)
+	if math.Abs(float64(moved.X-first.X-100)) > 1.5 || layout() != readex.LayoutSplit {
+		t.Fatalf("divider moved %.0f, want 100; layout %q", moved.X-first.X, layout())
+	}
+	ct.ClickCount(moved.Center(), 2)
+	settle(ct)
+	if back := mustFind(t, ct, divider); math.Abs(float64(back.X-first.X)) > 1.5 {
+		t.Fatalf("double-click should restore the split: x %.0f, want %.0f", back.X, first.X)
+	}
+
+	dragBy(ct, first.Center(), -500, 0)
+	if layout() != readex.LayoutReading || ct.HasText("乘积") {
+		t.Fatalf("dragging to the left edge should fold the lab, layout %q", layout())
+	}
+	mustClick(t, ct, "恢复双栏：显示实验台")
+	if back := mustFind(t, ct, divider); layout() != readex.LayoutSplit || math.Abs(float64(back.X-first.X)) > 1.5 {
+		t.Fatalf("restoring gives layout %q, divider at %.0f, want %.0f", layout(), back.X, first.X)
+	}
+	dragBy(ct, first.Center(), 650, 0)
+	if layout() != readex.LayoutLab || ct.HasText("能量逐周期耗散") {
+		t.Fatalf("dragging to the right edge should fold the text, layout %q", layout())
+	}
+	if !ct.HasText("改写模式") {
+		t.Fatal("the composer should move under the lab")
+	}
+}
+
+func TestReadexReadingPaneFullWidthUntilAnchored(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	svc := e.s.ReadexService()
+	st := e.s.readexState()
+
+	// A paragraph long enough to wrap fills the column, so it measures it.
+	passage := strings.Repeat("能量逐周期耗散包络线随时间下降", 20)
+	if _, err := svc.UpdateWorkspaceDoc(ws.ID, ws.DocTitle, passage+"\n\n"+ws.DocMarkdown, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	prose := func() ui.Rect {
+		t.Helper()
+		var widest ui.Rect
+		for _, a := range ct.AccessAll() {
+			if a.Name == passage && a.Bounds.W > widest.W {
+				widest = a.Bounds
+			}
+		}
+		if widest.W == 0 {
+			t.Fatalf("the long paragraph is not shown; texts: %s", strings.Join(ct.Texts(), " | "))
+		}
+		return widest
+	}
+	rightGap := func(windowW float32) float32 {
+		r := prose()
+		return windowW - r.X - r.W
+	}
+
+	// The lab's callout names a section: only the thin tick lane is kept.
+	st.bumpWorkspaceRev()
+	settle(ct)
+	withTicks := rightGap(1280)
+	if withTicks > 90 {
+		t.Fatalf("text without anchored cards leaves %.0fpx on its right", withTicks)
+	}
+	hasTicks := func() bool {
+		return e.s.newReadexPane(ws, []readex.LabTab{tab}, spatialScope{s: e.s}).railHasTicks()
+	}
+	if !hasTicks() {
+		t.Fatal("a callout that names a section needs the tick lane")
+	}
+
+	// Without such a callout there is no lane either.
+	tab.Source = strings.Replace(tab.Source, ` anchor="临界阻尼"`, "", 1)
+	if _, err := svc.UpsertLabTab(tab); err != nil {
+		t.Fatal(err)
+	}
+	st.bumpWorkspaceRev()
+	settle(ct)
+	full := prose()
+	if got := rightGap(1280); hasTicks() || got > withTicks+1 {
+		t.Fatalf("an empty rail should take no room: gap %.0f, with ticks %.0f", got, withTicks)
+	}
+
+	card, err := svc.CreateCard(readex.FollowUpCard{
+		WorkspaceID: ws.ID, Title: "段落卡", SourceKind: readex.SourceSelection, QuoteText: "振幅",
+		State: readex.CardCollapsed, Placement: readex.PlacementAnchored, AnchorY: 120,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.bumpWorkspaceRev()
+	settle(ct)
+	label := "追问卡：" + card.Title
+	if r := mustFind(t, ct, label); r.W > 30 {
+		t.Fatalf("a narrow pane should show a bubble, got one %.0fpx wide", r.W)
+	}
+	if lost := full.W - prose().W; lost > 50 {
+		t.Fatalf("a bubble took %.0fpx from the text", lost)
+	}
+
+	ct.Resize(1680, 820)
+	settle(ct)
+	capsule, text := mustFind(t, ct, label), prose()
+	if capsule.W < 150 {
+		t.Fatalf("a wide pane should show a capsule, got one %.0fpx wide", capsule.W)
+	}
+	if text.W < 650 {
+		t.Fatalf("the text is %.0fpx wide beside a capsule, want at least 650", text.W)
+	}
+	if text.X+text.W > capsule.X+1 {
+		t.Fatalf("the text ends at %.0f, under the capsule at %.0f", text.X+text.W, capsule.X)
+	}
+
+	// An open card lies over the text, which gets the margin back.
+	if _, err := svc.SetCardState(card.ID, readex.CardOpen); err != nil {
+		t.Fatal(err)
+	}
+	st.bumpWorkspaceRev()
+	settle(ct)
+	if got := prose().W; got < text.W+100 {
+		t.Fatalf("with no resting card the text should widen: %.0f -> %.0f", text.W, got)
+	}
+}
+
+func TestReadexTopBarShowsRewriteBeforeSessionRuns(t *testing.T) {
+	e, ct, ws, _ := openReadexUXWorkspace(t)
+	const label = "正在迭代本篇"
+	if ct.HasText(label) {
+		t.Fatal("nothing is being rewritten yet")
+	}
+	e.s.beginReadexHandoff(ws.ID)
+	settle(ct)
+	if !ct.HasText(label) {
+		t.Fatalf("a sent rewrite should show in the top bar: %s", strings.Join(ct.Texts(), " | "))
+	}
+	st := e.s.readexState()
+	if !st.endWorkspaceHandoff(ws.ID) || st.isWorkspaceIterating(ws.ID) {
+		t.Fatal("ending the handoff should clear it")
+	}
+	st.handoffSig.Set(st.handoffSig.Peek() + 1)
+	settle(ct)
+	if ct.HasText(label) {
+		t.Fatal("the top bar should settle once the handoff is over")
+	}
+}
+
+func TestReadexCalloutJumpShowsHeading(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	scroll := e.s.consoleScrollState("rx-doc:" + ws.ID)
+	if ct.HasText("进入临界与过阻尼区") {
+		t.Fatal("conditional callout must stay hidden while g < 1")
+	}
+	setReadexLabValue(e, ws, tab, "g", 1.2)
+	settle(ct)
+	if !ct.HasText("进入临界与过阻尼区（g=1.2）") {
+		t.Fatalf("conditional callout should appear live when g crosses 1: %s", strings.Join(ct.Texts(), " | "))
+	}
+	mustClick(t, ct, uilab.CalloutJumpLabel+" 临界阻尼")
+	if scroll.Y() < 200 {
+		t.Fatalf("a callout should scroll to its heading, Y=%.0f", scroll.Y())
+	}
+	if h := mustFind(t, ct, "二、临界阻尼"); h.Y < 0 || h.Y > 400 {
+		t.Fatalf("heading at y=%.0f, want it in view", h.Y)
+	}
+}
+
+func TestReadexCardInsightGoesBackIntoWorkspace(t *testing.T) {
+	e, ct, ws, tab := openReadexUXWorkspace(t)
+	inst := setReadexLabValue(e, ws, tab, "g", 0.7)
+	id := e.s.spawnReadexParamCard(ws, tab, inst.Snapshot(), "")
+	settle(ct)
+	if ct.HasText("✦ 并入本篇") {
+		t.Fatal("there is nothing to merge before the first answer")
+	}
+	card := readexCardByID(t, e, id)
+	if e.s.sess.cache[card.SessionID] == nil {
+		e.s.sess.cache[card.SessionID] = &cachedChatState{}
+	}
+	e.s.sess.cache[card.SessionID].msgs = append(e.s.sess.cache[card.SessionID].msgs,
+		&message{id: 9000, role: roleUser, text: "为什么衰减", done: true},
+		&message{id: 9001, role: roleAgent, text: "因为能量耗散。", done: true},
+	)
+	e.s.notifyReadexCardSessionEvent(card.SessionID)
+	settle(ct)
+
+	mustClick(t, ct, "存为预设")
+	got, err := e.s.ReadexService().GetLabTab(tab.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := uilab.Compile(got.Source, false)
+	if len(c.Presets) != 1 || len(c.Controls) != 2 {
+		t.Fatalf("want the lab with 1 preset, got %d presets, %d controls:\n%s", len(c.Presets), len(c.Controls), got.Source)
+	}
+	inst.SetValue("g", uilab.NumberValue(0.1))
+	e.s.readexLabInstance(ws.ID, got).ApplyPreset(c.Presets[0])
+	if v, _ := inst.GetValue("g"); math.Abs(v.AsFloat()-0.7) > 1e-9 {
+		t.Fatalf("the preset should bring back g=0.7, got %v", v.AsFloat())
+	}
+
+	mustClick(t, ct, "✦ 并入本篇")
+	if !readexCardByID(t, e, id).WrittenIn || !ct.HasText("✓ 已并入") {
+		t.Fatal("merging should mark the card")
+	}
+	if revs, _ := e.s.ReadexService().ListRevisions(ws.ID); len(revs) != 2 {
+		t.Fatalf("want a revision for the preset and one for the merge, got %d", len(revs))
+	}
+}
+
+func TestReadexDocHelpers(t *testing.T) {
+	ws := readex.Workspace{Title: "阻尼 振子", DocTitle: "别名", DocMarkdown: "# 阻尼振子\n\n正文"}
+	if got := readexDocBody(ws); got != "正文" {
+		t.Errorf("a heading repeating the title should go, got %q", got)
+	}
+	ws.DocMarkdown = "# 阻尼振子的能量\n\n正文"
+	if got := readexDocBody(ws); got != ws.DocMarkdown {
+		t.Errorf("a heading saying more must stay, got %q", got)
+	}
+
+	heads := []string{"一、内积", "二、收敛界与 AgX 色管", "Results"}
+	for anchor, want := range map[string]int{"#results": 2, "收敛界与AgX色管": 1, "一、内积（引言）": 0, "没有": -1, "": -1} {
+		if got := matchReadexHeading(heads, anchor); got != want {
+			t.Errorf("anchor %q -> %d, want %d", anchor, got, want)
+		}
+	}
+
+	tops := readexCapsuleTops([]float32{10, 12, 200}, 40)
+	if tops[0] != 10 || tops[1] != 50 || tops[2] != 200 {
+		t.Errorf("capsules at %v", tops)
+	}
+	for _, c := range []struct{ y, want float32 }{{100, 100}, {450, 192}, {500, 192}, {520, 212}} {
+		if got := readexOpenCardTop(c.y, 300, 500); got != c.want {
+			t.Errorf("open card for a passage at %v sits at %v, want %v", c.y, got, c.want)
+		}
+	}
+}

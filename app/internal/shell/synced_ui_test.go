@@ -50,7 +50,7 @@ func TestComposerScopePill(t *testing.T) {
 		t.Fatalf("a session was synced without a team server: %+v, %v", rec, err)
 	}
 
-	// ---- Connected: Local Only stays the default ----
+	// ---- Connected: Local Only stays the default, with ZERO noisy "仅本机" or Runner strip above composer ----
 	joinTestServerAsAdmin(t, e.s, "Studio", "Leo", "leo")
 	e.s.teamProjects()
 	if rec = e.s.activeSession(); rec.Home != "" || rec.SyncMode != "" {
@@ -59,28 +59,18 @@ func TestComposerScopePill(t *testing.T) {
 	rec = newChat("After", "")
 	id := rec.ID
 	sc := e.s.sessionScopeOf(rec)
-	if rec.Home != "" || !sc.Visible || !sc.Choose || sc.Mode != "" || sc.Label != e.s.syncScopeLabel("") {
-		t.Fatalf("a new session must be Local Only: %+v, %+v", rec, sc)
+	if rec.Home != "" || !sc.Visible || !sc.Choose || sc.Mode != "" || e.s.sessionBadge(rec) != "" {
+		t.Fatalf("a new local session must be quiet Local Only (empty badge): %+v, %+v, badge=%q", rec, sc, e.s.sessionBadge(rec))
 	}
-	if !shows(e.s.syncScopeLabel("")) {
-		t.Fatalf("no scope pill: %q", ct.Texts())
-	}
-
-	// ---- The user picks a mode before the first message ----
-	pick := func(label string) {
-		t.Helper()
-		pill := e.s.tr("会话位置：", "Where this session lives: ") + e.s.sessionScopeOf(e.s.sessionByID(id)).Label
-		for _, l := range []string{pill, label} {
-			if err := ct.Click(l); err != nil {
-				t.Fatalf("click %q: %v; texts %q", l, err, ct.Texts())
-			}
-			settle(ct)
+	for _, forbidden := range []string{"仅本机", "本地 Runner", "云端 Runner"} {
+		if shows(forbidden) {
+			t.Fatalf("noisy runner/local text %q must NOT appear in sidebar or above composer: %q", forbidden, ct.Texts())
 		}
 	}
+
+	// ---- Programmatic scope selection before the first message still works, while composer stays quiet ----
 	for _, mode := range []string{control.SyncModeServer, control.SyncModeDevice, ""} {
-		if mode != "" {
-			pick(e.s.syncScopeLabel(mode))
-		} else if err := e.s.setSessionScope(id, ""); err != nil { // the badges in the session list have this text too
+		if err := e.s.setSessionScope(id, mode); err != nil {
 			t.Fatal(err)
 		}
 		home := ""
@@ -91,15 +81,17 @@ func TestComposerScopePill(t *testing.T) {
 		if got.Home != home || got.SyncMode != mode || got.ServerID != "" {
 			t.Fatalf("picked %q, record %+v", mode, got)
 		}
-		if !shows(e.s.syncScopeLabel(mode)) {
-			t.Fatalf("the pill does not show %q: %q", e.s.syncScopeLabel(mode), ct.Texts())
+		for _, forbidden := range []string{"仅本机", "本地 Runner", "云端 Runner"} {
+			if shows(forbidden) {
+				t.Fatalf("mode=%q: noisy label %q must NOT appear above composer or in tabs: %q", mode, forbidden, ct.Texts())
+			}
 		}
 	}
 
-	// ---- After the first message the place is fixed; Promote is offered ----
+	// ---- After the first message the place is fixed; Local NEVER promotes to Cloud ----
 	e.s.sessionByID(id).MsgCount = 2
-	if sc := e.s.sessionScopeOf(e.s.sessionByID(id)); sc.Choose || !sc.Promote {
-		t.Fatalf("scope after a turn: %+v", sc)
+	if sc := e.s.sessionScopeOf(e.s.sessionByID(id)); sc.Choose || sc.Promote {
+		t.Fatalf("scope after a turn must be locked without Promote: %+v", sc)
 	}
 	if err := e.s.setSessionScope(id, control.SyncModeServer); err == nil {
 		t.Fatal("the scope changed after the first turn")
@@ -113,9 +105,6 @@ func TestComposerScopePill(t *testing.T) {
 	sc = e.s.sessionScopeOf(vault)
 	if !sc.Visible || sc.Choose || sc.Promote || sc.Mode != "" || sc.Hint == "" {
 		t.Fatalf("scope of a vault session: %+v", sc)
-	}
-	if !shows(sc.Hint) {
-		t.Fatalf("the pill does not say why it is locked: %q", ct.Texts())
 	}
 	if err := e.s.setSessionScope(vault.ID, control.SyncModeServer); err == nil || e.s.sessionByID(vault.ID).Home != "" {
 		t.Fatal("a vault session was synced")

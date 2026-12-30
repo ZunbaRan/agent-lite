@@ -492,12 +492,19 @@ func (s *Shell) reserveUserMedia(m *message, imgs []agent.ImageAttachment, files
 	if len(imgs)+len(files) == 0 {
 		return
 	}
-	for _, img := range imgs {
-		part := agent.MessagePart{Kind: artifact.DeliveryImage, Name: img.Label, MIME: img.MimeType, Size: int64(base64.StdEncoding.DecodedLen(len(img.Data)))}
+	for i, img := range imgs {
+		partID := fmt.Sprintf("uimg-%d-%d", m.id, i)
+		part := agent.MessagePart{ID: partID, Kind: artifact.DeliveryImage, Name: img.Label, MIME: img.MimeType, Size: int64(base64.StdEncoding.DecodedLen(len(img.Data)))}
 		// Reserve the aspect ratio at dispatch, never parse pixels in a view.
 		header := base64.NewDecoder(base64.StdEncoding, strings.NewReader(img.Data))
 		if cfg, _, err := image.DecodeConfig(io.LimitReader(header, 64<<10)); err == nil {
 			part.Width, part.Height = cfg.Width, cfg.Height
+		}
+		if img.Data != "" {
+			if m.pendingImgs == nil {
+				m.pendingImgs = make(map[string]string, len(imgs))
+			}
+			m.pendingImgs[partID] = img.Data
 		}
 		m.parts = append(m.parts, part)
 	}
@@ -516,7 +523,9 @@ func (s *Shell) archiveUserMedia(sid string, m *message, imgs []agent.ImageAttac
 	tooLarge := s.tr("仅发送路径，文件超过归档上限", "Path sent, file exceeds archive limit")
 	if !s.persistMedia(m, func() {
 		var parts []agent.MessagePart
-		for _, img := range imgs {
+		var archivedIDs []string
+		for i, img := range imgs {
+			partID := fmt.Sprintf("uimg-%d-%d", m.id, i)
 			data, err := base64.StdEncoding.DecodeString(img.Data)
 			if err != nil {
 				continue
@@ -528,6 +537,7 @@ func (s *Shell) archiveUserMedia(sid string, m *message, imgs []agent.ImageAttac
 			d, err := c.svc.RecordDelivery(artifact.DeliveryRecord{SessionID: sid, Role: "user", EntryID: entry, Kind: artifact.DeliveryImage, Name: img.Label, MIME: img.MimeType, AssetID: hash})
 			if err == nil {
 				parts = append(parts, deliveryPart(d))
+				archivedIDs = append(archivedIDs, partID)
 			}
 		}
 		for _, path := range files {
@@ -547,6 +557,12 @@ func (s *Shell) archiveUserMedia(sid string, m *message, imgs []agent.ImageAttac
 			parts = append(parts, part)
 		}
 		s.onMainNoInv(func() {
+			for _, id := range archivedIDs {
+				delete(m.pendingImgs, id)
+			}
+			if len(m.pendingImgs) == 0 {
+				m.pendingImgs = nil
+			}
 			m.parts = parts
 			m.partsChanged()
 			if entry == "" {

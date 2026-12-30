@@ -49,6 +49,49 @@ func GuardedCodingTools(cwd string, guard func(tool string, args map[string]any)
 	return out
 }
 
+// SandboxedBashFunc executes a bash command inside an OS-native server sandbox.
+type SandboxedBashFunc func(ctx context.Context, command string, timeoutSec int) (output string, isError bool, err error)
+
+// SandboxedCodingTools returns read, bash, edit and write with identical schemas
+// to DefaultCodingTools, checking guard on every call and executing bash strictly
+// through runBash inside the OS sandbox (never unsandboxed in-process exec).
+func SandboxedCodingTools(cwd string, guard func(tool string, args map[string]any) (block bool, reason string), runBash SandboxedBashFunc) []piagent.Tool {
+	out := GuardedCodingTools(cwd, guard)
+	if runBash == nil {
+		return out
+	}
+	for i := range out {
+		if out[i].Name != "bash" {
+			continue
+		}
+		prep := out[i].PrepareArguments
+		out[i].Execute = func(ctx context.Context, _ string, params map[string]any, _ piagent.ToolUpdateCallback, _ *piagent.ToolCallContext) (piagent.ToolResult, error) {
+			if prep != nil {
+				params = prep(params)
+			}
+			if guard != nil {
+				if block, reason := guard("bash", params); block {
+					return textResult(reason, true), nil
+				}
+			}
+			cmdStr, _ := params["command"].(string)
+			timeoutSec := 0
+			switch tv := params["timeout"].(type) {
+			case float64:
+				timeoutSec = int(tv)
+			case int:
+				timeoutSec = tv
+			}
+			content, isErr, err := runBash(ctx, cmdStr, timeoutSec)
+			if err != nil {
+				return textResult(err.Error(), true), nil
+			}
+			return textResult(content, isErr), nil
+		}
+	}
+	return out
+}
+
 func textResult(text string, isError bool) piagent.ToolResult {
 	return piagent.ToolResult{Content: []ai.ContentBlock{ai.TextBlock(text)}, IsError: isError}
 }

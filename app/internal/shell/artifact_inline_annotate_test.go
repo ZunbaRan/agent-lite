@@ -291,11 +291,11 @@ func TestArtifactInlineCellFloatingActions(t *testing.T) {
 		t.Fatalf("unexpected cell comment: %+v", c)
 	}
 
-	// Clicking another cell and choosing Quote inserts coordinate + cell value into draft.
+	// Clicking another cell and choosing Quote attaches coordinate + cell value to the inline quote token.
 	viewerClick(t, v, "Sheet1!B2")
 	viewerClick(t, v, s.tr("引用", "Quote"))
-	draft := s.DraftText(s.DraftSessionID())
-	if !strings.Contains(draft, "Sheet1!B2") || !strings.Contains(draft, "$124800") {
-		t.Fatalf("expected quoted cell coordinate and value in draft, got %q", draft)
+	quote := s.ensureDraftEntry(s.DraftSessionID()).ReplyQuoteText
+	if !strings.Contains(quote, "Sheet1!B2") || !strings.Contains(quote, "$124800") {
+		t.Fatalf("expected quoted cell coordinate and value in inline draft quote, got %q", quote)
 	}
 }

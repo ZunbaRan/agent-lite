@@ -3,12 +3,14 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agentlite/internal/artifact"
 	"agentlite/internal/modules/strictoffice"
 )
 
@@ -190,14 +192,46 @@ func (s *Server) addStrictOfficeTools() {
 				if oErr != nil {
 					return fail("%v", oErr)
 				}
-				s.strictOfficeMu.Lock()
-				cb := s.onStrictOfficeOpened
-				s.strictOfficeMu.Unlock()
-				if cb != nil && !isBGWorker(ctx) {
-					cb(inv.SessionID, res)
+				var delivID string
+				if !isBGWorker(ctx) {
+					if inv.SessionID != "" && strings.TrimSpace(res.Path) != "" {
+						var fSize int64
+						if fi, serr := os.Stat(res.Path); serr == nil && !fi.IsDir() {
+							fSize = fi.Size()
+						}
+						name := strings.TrimSpace(res.Name)
+						if name == "" {
+							name = filepath.Base(res.Path)
+						}
+						rec := artifact.DeliveryRecord{
+							SessionID:  inv.SessionID,
+							Role:       "assistant",
+							EntryID:    inv.TurnID,
+							ToolCallID: inv.ToolCallID,
+							Kind:       artifact.DeliveryArtifact,
+							ArtifactID: "office:" + strings.ToLower(string(res.Kind)) + ":" + filepath.Clean(res.Path),
+							Name:       name,
+							MIME:       artifact.DetectMIME(res.Path, nil),
+							Size:       fSize,
+						}
+						if s.artifactSvc != nil {
+							if saved, rerr := s.artifactSvc.RecordDelivery(rec); rerr == nil {
+								rec = saved
+							}
+						}
+						delivID = rec.ID
+						if s.deliveryHandler != nil {
+							s.deliveryHandler(rec)
+						}
+					}
+					s.strictOfficeMu.Lock()
+					cb := s.onStrictOfficeOpened
+					s.strictOfficeMu.Unlock()
+					if cb != nil {
+						cb(inv.SessionID, res)
+					}
 				}
-				b, _ := json.Marshal(res)
-				return textResult(string(b), res)
+				return textResult(marshalWithDeliveryID(res, delivID), res)
 
 			case "delta_check", "check":
 				if ref == "" {
@@ -296,6 +330,37 @@ func (s *Server) addStrictOfficeTools() {
 				if aErr != nil {
 					return fail("%v", aErr)
 				}
+				var delivID string
+				if inv.SessionID != "" && strings.TrimSpace(updatedRec.Path) != "" {
+					var fSize int64
+					if fi, serr := os.Stat(updatedRec.Path); serr == nil && !fi.IsDir() {
+						fSize = fi.Size()
+					}
+					name := strings.TrimSpace(updatedRec.Name)
+					if name == "" {
+						name = filepath.Base(updatedRec.Path)
+					}
+					rec := artifact.DeliveryRecord{
+						SessionID:  inv.SessionID,
+						Role:       "assistant",
+						EntryID:    inv.TurnID,
+						ToolCallID: inv.ToolCallID,
+						Kind:       artifact.DeliveryArtifact,
+						ArtifactID: "office:" + strings.ToLower(string(updatedRec.Kind)) + ":" + filepath.Clean(updatedRec.Path),
+						Name:       name,
+						MIME:       artifact.DetectMIME(updatedRec.Path, nil),
+						Size:       fSize,
+					}
+					if s.artifactSvc != nil {
+						if saved, rerr := s.artifactSvc.RecordDelivery(rec); rerr == nil {
+							rec = saved
+						}
+					}
+					delivID = rec.ID
+					if s.deliveryHandler != nil {
+						s.deliveryHandler(rec)
+					}
+				}
 				out := map[string]any{
 					"ok":                true,
 					"file_id":           updatedRec.ID,
@@ -303,8 +368,7 @@ func (s *Server) addStrictOfficeTools() {
 					"version":           updatedRec.Version,
 					"added_comment_ids": addedIDs,
 				}
-				b, _ := json.Marshal(out)
-				return textResult(string(b), out)
+				return textResult(marshalWithDeliveryID(out, delivID), out)
 
 			case "comments_read":
 				if ref == "" {

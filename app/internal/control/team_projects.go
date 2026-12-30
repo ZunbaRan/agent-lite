@@ -78,18 +78,31 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 	}
 	h.stopLink()
 	team.Connect(project.ServerConn{
-		URL: cfg.URL, Token: cfg.Token, ServerID: cfg.ServerID, ServerName: cfg.ServerName,
+		URL:        cfg.URL,
+		ResolveURL: func() string { return h.activeBaseURL(h.loadServerClient()) },
+		Token:      cfg.Token, ServerID: cfg.ServerID, ServerName: cfg.ServerName,
 		UID: cfg.UID, Handle: cfg.Handle, DisplayName: cfg.DisplayName,
 	})
 	// Stopping the link cancels a sync it started, so Stop never waits on
 	// the network.
 	base, stop := context.WithCancel(context.Background())
 	executor := h.Executor()
+	expectedServerID := cfg.ServerID
 	lnk := link.New(link.Options{
-		URL: cfg.URL, Token: cfg.Token, DeviceID: cfg.DeviceID,
+		URL: cfg.URL, URLs: cfg.CandidateURLs(), Token: cfg.Token, DeviceID: cfg.DeviceID,
 		AppVersion: AppVersion, DeviceName: cfg.DeviceName, Platform: runtime.GOOS,
 		Roles:    []string{wire.RoleClient, wire.RoleExecutor},
 		ToolHash: exec.ToolHash(), L1Hash: CanonicalL1Hash(),
+		VerifyURL: func(vCtx context.Context, baseURL string) bool {
+			if expectedServerID == "" {
+				return true
+			}
+			pr, _ := ProbeServerEndpoint(vCtx, baseURL, expectedServerID, 1500*time.Millisecond)
+			return pr.Reachable
+		},
+		OnActiveURL: func(active string) {
+			h.recordGoodURL(active)
+		},
 		OnWelcome: executor.HandleWelcome,
 		OnCall:    executor.HandleCall,
 		OnCancel:  executor.HandleCancel,

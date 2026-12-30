@@ -2,6 +2,7 @@ package readex
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 
 	"github.com/google/uuid"
@@ -45,10 +46,11 @@ func (s *Service) Close() error {
 }
 
 const (
-	workspaceCols = "id,title,project_id,doc_title,doc_markdown,doc_artifact_id,doc_revision_id,base_session_id,base_entry_id,layout_mode,active_lab_id,created,updated"
+	workspaceCols = "id,title,project_id,doc_title,doc_markdown,doc_artifact_id,doc_revision_id,base_session_id,base_entry_id,layout_mode,active_lab_id,version,created,updated"
 	labTabCols    = "id,workspace_id,title,source,artifact_id,revision_id,origin_entry_id,live_values_json,ord,updated"
 	snapshotCols  = "id,workspace_id,lab_id,lab_title,values_json,summary,section_heading,created"
-	cardCols      = "id,workspace_id,session_id,title,source_kind,quote_text,section_heading,snapshot_id,state,pinned,ord,created,updated"
+	cardCols      = "id,workspace_id,session_id,title,source_kind,quote_text,section_heading,snapshot_id,state,pinned,ord,placement,anchor_y,float_x,float_y,written_in,created,updated"
+	revisionCols  = "id,workspace_id,version,title,doc_title,doc_markdown,labs_json,note,created"
 )
 
 func scanWorkspace(row scanner) (Workspace, error) {
@@ -57,7 +59,7 @@ func scanWorkspace(row scanner) (Workspace, error) {
 	err := row.Scan(
 		&w.ID, &w.Title, &w.ProjectID, &w.DocTitle, &w.DocMarkdown,
 		&w.DocArtifactID, &w.DocRevisionID, &w.BaseSessionID, &w.BaseEntryID,
-		&w.LayoutMode, &w.ActiveLabID, &created, &updated,
+		&w.LayoutMode, &w.ActiveLabID, &w.Version, &created, &updated,
 	)
 	if err != nil {
 		return Workspace{}, found(err)
@@ -98,20 +100,37 @@ func scanSnapshot(row scanner) (Snapshot, error) {
 
 func scanCard(row scanner) (FollowUpCard, error) {
 	var c FollowUpCard
-	var pinnedInt int
+	var pinnedInt, writtenInt int
 	var created, updated int64
 	err := row.Scan(
 		&c.ID, &c.WorkspaceID, &c.SessionID, &c.Title,
 		&c.SourceKind, &c.QuoteText, &c.SectionHeading, &c.SnapshotID,
-		&c.State, &pinnedInt, &c.Order, &created, &updated,
+		&c.State, &pinnedInt, &c.Order,
+		&c.Placement, &c.AnchorY, &c.FloatX, &c.FloatY, &writtenInt,
+		&created, &updated,
 	)
 	if err != nil {
 		return FollowUpCard{}, found(err)
 	}
 	c.Pinned = pinnedInt != 0
+	c.WrittenIn = writtenInt != 0
 	c.CreatedAt = instant(created)
 	c.UpdatedAt = instant(updated)
 	return c, nil
+}
+
+func scanRevision(row scanner) (WorkspaceRevision, error) {
+	var r WorkspaceRevision
+	var created int64
+	err := row.Scan(
+		&r.ID, &r.WorkspaceID, &r.Version, &r.Title, &r.DocTitle,
+		&r.DocMarkdown, &r.LabsJSON, &r.Note, &created,
+	)
+	if err != nil {
+		return WorkspaceRevision{}, found(err)
+	}
+	r.CreatedAt = instant(created)
+	return r, nil
 }
 
 func getWorkspace(q querier, id string) (Workspace, error) {
@@ -151,16 +170,20 @@ func (s *Service) CreateWorkspace(w Workspace) (Workspace, error) {
 		w.Title = "Untitled Readex"
 	}
 
+	if w.Version < 1 {
+		w.Version = 1
+	}
+
 	t := now()
 	w.CreatedAt = t
 	w.UpdatedAt = t
 
 	err := s.store.write(func(tx *sql.Tx) error {
 		_, e := tx.Exec(
-			"INSERT INTO workspaces("+workspaceCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO workspaces("+workspaceCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			w.ID, w.Title, w.ProjectID, w.DocTitle, w.DocMarkdown,
 			w.DocArtifactID, w.DocRevisionID, w.BaseSessionID, w.BaseEntryID,
-			w.LayoutMode, w.ActiveLabID, w.CreatedAt.UnixNano(), w.UpdatedAt.UnixNano(),
+			w.LayoutMode, w.ActiveLabID, w.Version, w.CreatedAt.UnixNano(), w.UpdatedAt.UnixNano(),
 		)
 		return e
 	})
@@ -402,7 +425,7 @@ func (s *Service) ListLabTabs(workspaceID string) ([]LabTab, error) {
 	return collect(
 		s.store.db,
 		scanLabTab,
-		"SELECT "+labTabCols+" FROM lab_tabs WHERE workspace_id=? ORDER BY ord ASC, updated ASC, id ASC",
+		listLabTabsSQL,
 		workspaceID,
 	)
 }
@@ -464,6 +487,142 @@ func (s *Service) DeleteLabTab(labID string) error {
 		}
 		return nil
 	})
+}
+
+// --- Workspace revisions ---
+
+const (
+	listLabTabsSQL = "SELECT " + labTabCols + " FROM lab_tabs WHERE workspace_id=? ORDER BY ord ASC, updated ASC, id ASC"
+	revisionsSQL   = "SELECT " + revisionCols + " FROM workspace_revisions WHERE workspace_id=? ORDER BY version DESC, created DESC, rowid DESC"
+)
+
+// SaveRevisionSnapshot stores the current document and labs of workspaceID as a
+// revision, then increments the workspace's version. Call it before rewriting
+// the workspace, so that UndoWorkspaceRevision can bring this state back.
+func (s *Service) SaveRevisionSnapshot(workspaceID, note string) (WorkspaceRevision, error) {
+	if workspaceID == "" {
+		return WorkspaceRevision{}, ErrInvalid
+	}
+	var out WorkspaceRevision
+	err := s.store.write(func(tx *sql.Tx) error {
+		ws, e := getWorkspace(tx, workspaceID)
+		if e != nil {
+			return e
+		}
+		tabs, e := collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
+		if e != nil {
+			return e
+		}
+		if tabs == nil {
+			tabs = []LabTab{}
+		}
+		labsJSON, e := json.Marshal(tabs)
+		if e != nil {
+			return e
+		}
+		t := now()
+		rev := WorkspaceRevision{
+			ID:          uuid.NewString(),
+			WorkspaceID: workspaceID,
+			Version:     max(ws.Version, 1),
+			Title:       ws.Title,
+			DocTitle:    ws.DocTitle,
+			DocMarkdown: ws.DocMarkdown,
+			LabsJSON:    string(labsJSON),
+			Note:        note,
+			CreatedAt:   t,
+		}
+		_, e = tx.Exec(
+			"INSERT INTO workspace_revisions("+revisionCols+") VALUES(?,?,?,?,?,?,?,?,?)",
+			rev.ID, rev.WorkspaceID, rev.Version, rev.Title, rev.DocTitle,
+			rev.DocMarkdown, rev.LabsJSON, rev.Note, t.UnixNano(),
+		)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec("UPDATE workspaces SET version=?, updated=? WHERE id=?", rev.Version+1, t.UnixNano(), workspaceID)
+		if e != nil {
+			return e
+		}
+		out = rev
+		return nil
+	})
+	return out, err
+}
+
+// ListRevisions returns the saved revisions of workspaceID, newest first.
+func (s *Service) ListRevisions(workspaceID string) ([]WorkspaceRevision, error) {
+	if workspaceID == "" {
+		return nil, ErrInvalid
+	}
+	return collect(s.store.db, scanRevision, revisionsSQL, workspaceID)
+}
+
+// UndoWorkspaceRevision restores the newest revision of workspaceID (title,
+// document, version, and the full set of LabTabs under their original IDs) and
+// removes that revision. It returns ErrNotFound when there is nothing to undo.
+func (s *Service) UndoWorkspaceRevision(workspaceID string) (Workspace, []LabTab, error) {
+	if workspaceID == "" {
+		return Workspace{}, nil, ErrInvalid
+	}
+	var outWS Workspace
+	var outTabs []LabTab
+	err := s.store.write(func(tx *sql.Tx) error {
+		ws, e := getWorkspace(tx, workspaceID)
+		if e != nil {
+			return e
+		}
+		rev, e := scanRevision(tx.QueryRow(revisionsSQL+" LIMIT 1", workspaceID))
+		if e != nil {
+			return e
+		}
+		var tabs []LabTab
+		if strings.TrimSpace(rev.LabsJSON) != "" {
+			if e = json.Unmarshal([]byte(rev.LabsJSON), &tabs); e != nil {
+				return e
+			}
+		}
+
+		if _, e = tx.Exec("DELETE FROM lab_tabs WHERE workspace_id=?", workspaceID); e != nil {
+			return e
+		}
+		activeLabID := ""
+		for i, tab := range tabs {
+			_, e = tx.Exec(
+				"INSERT INTO lab_tabs("+labTabCols+") VALUES(?,?,?,?,?,?,?,?,?,?)",
+				tab.ID, workspaceID, tab.Title, tab.Source,
+				tab.ArtifactID, tab.RevisionID, tab.OriginEntryID,
+				tab.LiveValuesJSON, tab.Order, tab.UpdatedAt.UnixNano(),
+			)
+			if e != nil {
+				return e
+			}
+			// Keep the open tab when it still exists; otherwise open the first.
+			if i == 0 || tab.ID == ws.ActiveLabID {
+				activeLabID = tab.ID
+			}
+		}
+
+		_, e = tx.Exec(
+			"UPDATE workspaces SET title=?, doc_title=?, doc_markdown=?, version=?, active_lab_id=?, updated=? WHERE id=?",
+			rev.Title, rev.DocTitle, rev.DocMarkdown, max(rev.Version, 1), activeLabID, now().UnixNano(), workspaceID,
+		)
+		if e != nil {
+			return e
+		}
+		if _, e = tx.Exec("DELETE FROM workspace_revisions WHERE id=?", rev.ID); e != nil {
+			return e
+		}
+		if outWS, e = getWorkspace(tx, workspaceID); e != nil {
+			return e
+		}
+		outTabs, e = collect(tx, scanLabTab, listLabTabsSQL, workspaceID)
+		return e
+	})
+	if err != nil {
+		return Workspace{}, nil, err
+	}
+	return outWS, outTabs, nil
 }
 
 // --- Snapshots (Immutable) ---
@@ -549,6 +708,16 @@ func (s *Service) CreateCard(card FollowUpCard) (FollowUpCard, error) {
 	if !ValidCardState(card.State) {
 		return FollowUpCard{}, ErrInvalid
 	}
+	if strings.TrimSpace(card.Placement) == "" {
+		if card.SourceKind == SourceSelection || card.SourceKind == SourceFormula {
+			card.Placement = PlacementAnchored
+		} else {
+			card.Placement = PlacementDocked
+		}
+	}
+	if !ValidPlacement(card.Placement) || !finiteCoords(card.AnchorY, card.FloatX, card.FloatY) {
+		return FollowUpCard{}, ErrInvalid
+	}
 
 	var out FollowUpCard
 	err := s.store.write(func(tx *sql.Tx) error {
@@ -571,15 +740,13 @@ func (s *Service) CreateCard(card FollowUpCard) (FollowUpCard, error) {
 			ord = maxOrd + 1
 		}
 		t := now()
-		pinnedInt := 0
-		if card.Pinned {
-			pinnedInt = 1
-		}
 		_, e := tx.Exec(
-			"INSERT INTO follow_up_cards("+cardCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO follow_up_cards("+cardCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			card.ID, card.WorkspaceID, card.SessionID, card.Title,
 			card.SourceKind, card.QuoteText, card.SectionHeading, card.SnapshotID,
-			card.State, pinnedInt, ord, t.UnixNano(), t.UnixNano(),
+			card.State, boolInt(card.Pinned), ord,
+			card.Placement, card.AnchorY, card.FloatX, card.FloatY, boolInt(card.WrittenIn),
+			t.UnixNano(), t.UnixNano(),
 		)
 		if e != nil {
 			return e
@@ -651,15 +818,52 @@ func (s *Service) SetCardPinned(cardID string, pinned bool) (FollowUpCard, error
 	if cardID == "" {
 		return FollowUpCard{}, ErrInvalid
 	}
-	pinnedInt := 0
-	if pinned {
-		pinnedInt = 1
-	}
 	var out FollowUpCard
 	err := s.store.write(func(tx *sql.Tx) error {
 		res, e := tx.Exec(
 			"UPDATE follow_up_cards SET pinned=?, updated=? WHERE id=?",
-			pinnedInt, now().UnixNano(), cardID,
+			boolInt(pinned), now().UnixNano(), cardID,
+		)
+		if e = affected(res, e); e != nil {
+			return e
+		}
+		out, e = getCard(tx, cardID)
+		return e
+	})
+	return out, err
+}
+
+// SetCardPlacement moves a card between the anchored, docked, and floating
+// layers and stores its position there.
+func (s *Service) SetCardPlacement(cardID, placement string, floatX, floatY, anchorY float64) (FollowUpCard, error) {
+	if cardID == "" || !ValidPlacement(placement) || !finiteCoords(floatX, floatY, anchorY) {
+		return FollowUpCard{}, ErrInvalid
+	}
+	var out FollowUpCard
+	err := s.store.write(func(tx *sql.Tx) error {
+		res, e := tx.Exec(
+			"UPDATE follow_up_cards SET placement=?, float_x=?, float_y=?, anchor_y=?, updated=? WHERE id=?",
+			placement, floatX, floatY, anchorY, now().UnixNano(), cardID,
+		)
+		if e = affected(res, e); e != nil {
+			return e
+		}
+		out, e = getCard(tx, cardID)
+		return e
+	})
+	return out, err
+}
+
+// SetCardWrittenIn records whether the card's answer was written into the document.
+func (s *Service) SetCardWrittenIn(cardID string, writtenIn bool) (FollowUpCard, error) {
+	if cardID == "" {
+		return FollowUpCard{}, ErrInvalid
+	}
+	var out FollowUpCard
+	err := s.store.write(func(tx *sql.Tx) error {
+		res, e := tx.Exec(
+			"UPDATE follow_up_cards SET written_in=?, updated=? WHERE id=?",
+			boolInt(writtenIn), now().UnixNano(), cardID,
 		)
 		if e = affected(res, e); e != nil {
 			return e
@@ -691,7 +895,8 @@ func (s *Service) UpdateCardSession(cardID, sessionID string) (FollowUpCard, err
 }
 
 // FocusCard opens cardID inside workspaceID and optionally collapses other open
-// non-pinned cards (default: collapseOthers = true). If collapseOthers is explicitly
+// cards (default: collapseOthers = true). Pinned and floating cards are never
+// collapsed by another card's focus. If collapseOthers is explicitly
 // set to false and cardID is already open, it toggles cardID to collapsed.
 func (s *Service) FocusCard(workspaceID, cardID string, collapseOthers ...bool) (FollowUpCard, error) {
 	if workspaceID == "" || cardID == "" {
@@ -718,8 +923,8 @@ func (s *Service) FocusCard(workspaceID, cardID string, collapseOthers ...bool) 
 		}
 		if collapse {
 			_, e = tx.Exec(
-				"UPDATE follow_up_cards SET state='collapsed', updated=? WHERE workspace_id=? AND id!=? AND state='open' AND pinned=0",
-				t.UnixNano(), workspaceID, cardID,
+				"UPDATE follow_up_cards SET state='collapsed', updated=? WHERE workspace_id=? AND id!=? AND state='open' AND pinned=0 AND placement!=?",
+				t.UnixNano(), workspaceID, cardID, PlacementFloating,
 			)
 			if e != nil {
 				return e

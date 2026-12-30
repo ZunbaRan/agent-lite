@@ -138,11 +138,7 @@ func (s *Shell) selectionCommentActions(a *SelectionAnchor) {
 		}
 		quote := "> " + strings.ReplaceAll(quoteBody, "\n", "\n> ") + "\n\n"
 		action("selection-quote", s.tr("引用", "Quote"), lucide.Quote(), func() {
-			cur := s.DraftText(s.DraftSessionID())
-			if cur != "" && !strings.HasSuffix(cur, "\n") {
-				cur += "\n"
-			}
-			s.setConsoleDraft(cur + quote)
+			s.AppendDraftQuote(s.DraftSessionID(), quoteBody)
 			s.dismissSelectionComment(true)
 		})
 		if a.AllowSideQuestion {

@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/png"
 	"log"
-	"math"
 	"os"
 	"time"
 
@@ -18,7 +17,6 @@ import (
 	"agentlite/internal/apps"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
-	"agentlite/pkg/kit"
 )
 
 // The ball is 60 across, as the prototype's; its window leaves room
@@ -521,27 +519,43 @@ func (s *Shell) badgeCount() int {
 	return len(s.data.Reminders.Unseen()) + len(s.data.Todos.List(apps.FilterOverdue))
 }
 
-// trayIcon draws the four-dot mark, black on transparent for macOS to
-// tint (a template image).
+// trayIcon draws the brand mark's silhouette, black on transparent for
+// macOS to tint (a template image): 18pt at 2x, 4x4 samples a pixel. The
+// mark's sides lie on whole pixels, so its straight edges stay sharp.
 func trayIcon() []byte {
-	const size = 36
+	const (
+		size  = 36
+		inset = 2
+		sub   = 4
+	)
+	leaves := theme.MarkOutline(inset, inset, size-2*inset, 3)
+	// inside is the even-odd rule; the leaves never overlap.
+	inside := func(x, y float32) bool {
+		in := false
+		for _, leaf := range leaves {
+			q := leaf[len(leaf)-1]
+			for _, p := range leaf {
+				if (p[1] > y) != (q[1] > y) && x < p[0]+(q[0]-p[0])*(y-p[1])/(q[1]-p[1]) {
+					in = !in
+				}
+				q = p
+			}
+		}
+		return in
+	}
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	const r, c1, c2 = 6.5, 11.0, 25.0 // dot radius and centers
 	for y := range size {
 		for x := range size {
-			for _, cx := range []float64{c1, c2} {
-				for _, cy := range []float64{c1, c2} {
-					dx, dy := float64(x)+0.5-cx, float64(y)+0.5-cy
-					if d := math.Hypot(dx, dy); d <= r+0.5 {
-						a := uint8(255)
-						if d > r-0.5 {
-							a = uint8(255 * (r + 0.5 - d))
-						}
-						if a > img.NRGBAAt(x, y).A {
-							img.SetNRGBA(x, y, color.NRGBA{A: a})
-						}
+			hits := 0
+			for sy := range sub {
+				for sx := range sub {
+					if inside(float32(x)+(float32(sx)+0.5)/sub, float32(y)+(float32(sy)+0.5)/sub) {
+						hits++
 					}
 				}
+			}
+			if hits > 0 {
+				img.SetNRGBA(x, y, color.NRGBA{A: uint8(hits * 255 / (sub * sub))})
 			}
 		}
 	}
@@ -636,10 +650,12 @@ func (s *Shell) setBall(on bool) {
 	s.usage.log("ball_toggle", map[string]any{"on": on})
 }
 
-// ballView is the prototype's ball: an ink disc with the four-dot mark. It
-// swells and squares off when hovered, and its dots spread; it wobbles and
-// sends out two waves when a reminder fires; a running timer draws a sun
-// ring; the badge counts what is due.
+// ballView is the prototype's ball: an ink disc with the brand mark. It
+// swells and squares off when hovered, and the mark's leaves bloom; it
+// wobbles and sends out two waves when a reminder fires; the badge counts
+// what is due.
+// While an agent works the activity orb takes the mark's place, and a running
+// timer alone draws its countdown there.
 func (s *Shell) ballView() {
 	c := ui.Current()
 	s.attachView(c)
@@ -647,16 +663,30 @@ func (s *Shell) ballView() {
 	c.Root().Style(style.Background(style.Transparent))
 
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
+		sessRunMemo := ui.NewMemo(func() bool {
+			_ = s.revSig().Get()
+			_ = s.anyActivitySig().Get()
+			_, ok := s.anySessionActivelyRunning()
+			return ok
+		})
+		// The mark's gap, which opens as the disc swells. It lives outside the
+		// Dynamic, whose every run makes its elements anew, and only the mark
+		// follows it.
+		bloom := ui.AnimateTo(func() float32 {
+			_ = s.revSig().Get()
+			if s.ballIn {
+				return 7
+			}
+			return 3
+		}, curve(curveSpring, 550))
 		ui.Dynamic(func() {
 			_ = s.revSig().Get()
 			now := s.data.Now()
 			running := s.data.Timers.Running()
 			bgRun := s.runningBGCount()
-			activeCookie := s.chat.running || len(running) > 0 || bgRun > 0
-			cookieSeed := theme.Seed(theme.SeedIris)
-			if !s.chat.running && bgRun == 0 && len(running) > 0 {
-				cookieSeed = theme.Seed(theme.SeedTerracotta)
-			}
+			sessRun := sessRunMemo.Get()
+			agentRun := sessRun || bgRun > 0
+			activeCookie := agentRun || len(running) > 0
 			hov := s.ballIn
 			held := s.ballDragging
 			r := float32(ballSize) / 2
@@ -678,7 +708,7 @@ func (s *Shell) ballView() {
 				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Radius: true, Colors: true, Animation: curve(curveSpring, 550)}),
 			)
 			if activeCookie {
-				// Pure Material Design 3 Expressive organic blossom — no rigid ring border.
+				// The activity orb brings its own disc.
 				orbSt = style.Of(orbSt, style.Background(style.Transparent))
 			} else {
 				orbBg := theme.PureInk
@@ -770,16 +800,6 @@ func (s *Shell) ballView() {
 				}
 			})
 
-			if activeCookie {
-				orb.Draw(func(p *ui.Painter, r ui.Rect) {
-					angle := math.Mod(float64(p.Now().UnixMilli())/8000.0, 1.0) * 2 * math.Pi
-					p.RepaintAfter(33 * time.Millisecond)
-					cx, cy := r.X+r.W/2, r.Y+r.H/2
-					rad := min(r.W, r.H) / 2
-					p.FillPath(kit.SoftBlossomPath(cx, cy, rad, angle), cookieSeed.Primary)
-				})
-			}
-
 			run := s.pulseRun
 			orb.Children(func() {
 				if run > 0 && time.Now().Before(s.pulseUntil) {
@@ -796,13 +816,29 @@ func (s *Shell) ballView() {
 						).PassThrough(true)
 					}
 				}
-				gap := float32(3)
-				if hov {
-					gap = 7
+				if activeCookie {
+					const orbPx = 56
+					ui.Box().Key("activity").Style(
+						style.Position(style.Absolute), style.Left((ballSize-orbPx)/2), style.Top((ballSize-orbPx)/2),
+						style.Width(orbPx), style.Height(orbPx),
+					).PassThrough(true).Children(func() {
+						if agentRun {
+							s.renderAgentActivityOrb("activity-orb", "", orbPx)
+							return
+						}
+						timer := running[0]
+						s.renderTimerOrb("timer-orb", orbPx, func() float64 {
+							if timer.Length <= 0 {
+								return 0.5
+							}
+							return timer.Progress(s.data.Now())
+						})
+					})
+				} else {
+					ui.Box().Key("mark").Style(style.Margin(style.AutoMargin)).Children(func() {
+						ui.Dynamic(func() { theme.MarkGap(8, bloom.Get(), false, now) })
+					})
 				}
-				ui.Box().Key("mark").Style(style.Margin(style.AutoMargin)).Children(func() {
-					theme.MarkGap(8, gap, s.chat.running || bgRun > 0, now)
-				})
 				if bgRun > 0 {
 					slate := theme.Seed(theme.SeedSlate)
 					bgb := ui.Box().Key("bgbadge").Style(style.Position(style.Absolute), style.Top(-3), style.Left(-3), style.MinWidth(22), style.Height(22), style.Radius(11), style.Padding(0, 6), style.Background(slate.Primary), style.BorderWidth(2), style.BorderColor(theme.InvBg))

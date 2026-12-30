@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"agentlite/internal/artifact"
 )
 
 // ==================== AGENT LITE MODULE HARNESS CONTROL ====================
@@ -137,12 +139,47 @@ func (s *Server) addModuleTools() {
 						return fail("background workers may only invoke declared read-only module actions")
 					}
 				}
-				res, err := s.moduleCtrl.CallModuleAction(ctx, modID, op, in.Payload)
+				inv := s.invocation(ctx)
+				payload := in.Payload
+				if modID == "readex" && (op == "create" || op == "update") && inv.SessionID != "" {
+					nextPayload := make(map[string]any, len(payload)+1)
+					for k, v := range payload {
+						nextPayload[k] = v
+					}
+					if _, has := nextPayload["base_session_id"]; !has {
+						nextPayload["base_session_id"] = inv.SessionID
+					}
+					payload = nextPayload
+				}
+				res, err := s.moduleCtrl.CallModuleAction(ctx, modID, op, payload)
 				if err != nil {
 					return fail("%v", err)
 				}
-				b, _ := json.Marshal(res)
-				return textResult(string(b), res)
+				var delivID string
+				if !bgWorker && modID == "readex" && (op == "create" || op == "update" || op == "open") && inv.SessionID != "" {
+					if wsID, wsTitle := extractReadexWorkspaceMeta(res.Data); wsID != "" {
+						rec := artifact.DeliveryRecord{
+							SessionID:  inv.SessionID,
+							Role:       "assistant",
+							EntryID:    inv.TurnID,
+							ToolCallID: inv.ToolCallID,
+							Kind:       artifact.DeliveryArtifact,
+							ArtifactID: "readex:" + wsID,
+							Name:       wsTitle,
+							MIME:       "application/x-agentlite-readex",
+						}
+						if s.artifactSvc != nil {
+							if saved, rerr := s.artifactSvc.RecordDelivery(rec); rerr == nil {
+								rec = saved
+							}
+						}
+						delivID = rec.ID
+						if s.deliveryHandler != nil {
+							s.deliveryHandler(rec)
+						}
+					}
+				}
+				return textResult(marshalWithDeliveryID(res, delivID), res)
 
 			case "open_page", "page":
 				if bgWorker {
@@ -186,4 +223,26 @@ func (s *Server) addModuleTools() {
 				return fail("unknown action %q (use list|call|open_page|open_project)", in.Action)
 			}
 		})
+}
+
+func extractReadexWorkspaceMeta(data map[string]any) (id, title string) {
+	if len(data) == 0 {
+		return "", ""
+	}
+	rawWS, ok := data["workspace"]
+	if !ok || rawWS == nil {
+		return "", ""
+	}
+	b, err := json.Marshal(rawWS)
+	if err != nil {
+		return "", ""
+	}
+	var meta struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(b, &meta) != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(meta.ID), strings.TrimSpace(meta.Title)
 }

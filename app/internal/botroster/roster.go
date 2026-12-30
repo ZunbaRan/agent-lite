@@ -51,6 +51,7 @@ type CreateBotRequest struct {
 	Handle         string
 	AvatarSeed     string
 	Mascot         string // one of Mascots; "" picks by ID
+	Runner         string // "local" (default) | "cloud" (immutable after creation)
 	Role           string
 	SystemPrompt   string
 	Private        bool
@@ -465,12 +466,17 @@ func (r *Roster) Create(req CreateBotRequest) (BotProfile, error) {
 	if id == MainBotID {
 		activeSess = MainBotID
 	}
+	runner := NormalizeRunner(req.Runner)
+	if id == MainBotID || req.Private {
+		runner = RunnerLocal
+	}
 	bp := &BotProfile{
 		ID:             id,
 		Name:           name,
 		Handle:         handle,
 		AvatarSeed:     seed,
 		Mascot:         NormalizeMascot(req.Mascot),
+		Runner:         runner,
 		Role:           strings.TrimSpace(req.Role),
 		SystemPrompt:   strings.TrimSpace(req.SystemPrompt),
 		IsMain:         id == MainBotID,

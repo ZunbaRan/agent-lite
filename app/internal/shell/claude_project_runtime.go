@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1160,6 +1161,21 @@ func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) err
 	slug := memory.SanitizeSlug(projectID)
 	if slug == "" {
 		return fmt.Errorf("invalid project id")
+	}
+	if project.TeamProjectID(slug) {
+		var allowed bool
+		var msg string
+		s.runOnUI(func() {
+			allowed, msg = s.checkCloudSendAllowed(true)
+			if !allowed {
+				s.viewsSetNotice(msg)
+				s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))
+				s.invalidate()
+			}
+		})
+		if !allowed {
+			return errors.New(msg)
+		}
 	}
 
 	if handled, _ := s.TryHandleProjectCoordinatorCommand(slug, text); handled {

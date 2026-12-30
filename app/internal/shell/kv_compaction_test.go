@@ -328,7 +328,15 @@ func TestCompaction_EventsAndManualCompactAndWorkbench96kAutoCompact(t *testing.
 	e.s.startSideChat("长上下文工作台", "")
 	wbID := e.s.sess.activeID
 
-	// 1. Auto-compact on Workbench at >= 96k tokens on TurnDone.
+	// 1a. On a 1M-window model, 98k tokens MUST NOT prematurely auto-compact (budget is 800k)!
+	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
+	e.s.runQueued()
+	if len(wbBk.getCompactCalls()) != 0 {
+		t.Fatalf("98k tokens on a 1M-window model must NOT prematurely compact, calls=%v", wbBk.getCompactCalls())
+	}
+
+	// 1b. Reaching the 1M-window 800k budget triggers proactive auto-compaction on TurnDone.
+	wbBk.stats = agent.SessionUsage{ContextTokens: 805_000, ContextWindow: 1_000_000}
 	e.s.applyEvent(agent.Event{Kind: agent.TurnDone})
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -339,7 +347,7 @@ func TestCompaction_EventsAndManualCompactAndWorkbench96kAutoCompact(t *testing.
 		time.Sleep(10 * time.Millisecond)
 	}
 	if len(wbBk.getCompactCalls()) != 1 {
-		t.Fatalf("expected Workbench >=96k TurnDone to trigger auto-compact, calls=%v", wbBk.getCompactCalls())
+		t.Fatalf("expected Workbench >=800k TurnDone on 1M model to trigger auto-compact, calls=%v", wbBk.getCompactCalls())
 	}
 	if !e.s.isSessionPostCompaction(wbID) {
 		t.Fatalf("expected postCompaction flag set for Workbench %s", wbID)

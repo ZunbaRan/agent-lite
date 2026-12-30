@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -133,6 +134,15 @@ func insertDelivery(tx *sql.Tx, d DeliveryRecord) error {
 	return err
 }
 
+// IsExternalArtifactRef reports whether artifactID addresses an external module
+// workspace or live file ("studio:...", "readex:...", "office:...") rather than
+// a single-blob row in the artifacts table.
+func IsExternalArtifactRef(artifactID string) bool {
+	return strings.HasPrefix(artifactID, "studio:") ||
+		strings.HasPrefix(artifactID, "readex:") ||
+		strings.HasPrefix(artifactID, "office:")
+}
+
 // RecordDelivery pins an immutable blob, including for artifact references.
 // Deliveries in other sessions thus survive deletion of the source artifact.
 func (s *Service) RecordDelivery(d DeliveryRecord) (DeliveryRecord, error) {
@@ -144,6 +154,34 @@ func (s *Service) RecordDelivery(d DeliveryRecord) (DeliveryRecord, error) {
 	err := s.store.write(func(tx *sql.Tx) error {
 		switch d.Kind {
 		case DeliveryArtifact:
+			if IsExternalArtifactRef(d.ArtifactID) {
+				var existingID string
+				var existingRaw []byte
+				_ = tx.QueryRow("SELECT id, record FROM deliveries WHERE session=? AND hidden=0 ORDER BY rowid DESC LIMIT 1", d.SessionID).Scan(&existingID, &existingRaw)
+				if existingID != "" && len(existingRaw) > 0 {
+					var prev DeliveryRecord
+					if json.Unmarshal(existingRaw, &prev) == nil &&
+						prev.Role != "user" &&
+						prev.ArtifactID == d.ArtifactID {
+						sameTurn := (d.EntryID != "" && prev.EntryID == d.EntryID) ||
+							(d.EntryID == "" && prev.EntryID == "" && d.CreatedAt.Sub(prev.CreatedAt) < 45*time.Second)
+						if sameTurn {
+							d.ID = existingID
+							d.CreatedAt = prev.CreatedAt
+							if d.EntryID == "" {
+								d.EntryID = prev.EntryID
+							}
+							raw, merr := json.Marshal(d)
+							if merr != nil {
+								return merr
+							}
+							_, uerr := tx.Exec("UPDATE deliveries SET entry=?, record=? WHERE id=?", d.EntryID, raw, existingID)
+							return uerr
+						}
+					}
+				}
+				break
+			}
 			a, e := get(tx, d.ArtifactID)
 			if e != nil {
 				return e

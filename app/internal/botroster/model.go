@@ -33,6 +33,19 @@ func ParseCapabilityState(raw string) CapabilityState {
 	}
 }
 
+const (
+	RunnerLocal = "local"
+	RunnerCloud = "cloud"
+)
+
+// NormalizeRunner normalizes a Bot runner string ("local" default, or "cloud").
+func NormalizeRunner(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), RunnerCloud) {
+		return RunnerCloud
+	}
+	return RunnerLocal
+}
+
 // SegmentMeta records one archived historical Part of a logical thread after
 // Steward switch or user /new-part rollover.
 type SegmentMeta struct {
@@ -66,8 +79,14 @@ type BotProfile struct {
 	ScopeKey       string                     `json:"scope_key"`       // anti-contamination scope key (normalized WorkDir / tag)
 	Stopped        bool                       `json:"stopped,omitempty"`
 	Mascot         string                     `json:"mascot,omitempty"`
+	Runner         string                     `json:"runner,omitempty"` // "local" (default) | "cloud" (immutable after creation)
 	CreatedAt      time.Time                  `json:"created_at"`
 	UpdatedAt      time.Time                  `json:"updated_at"`
+}
+
+// IsCloudRunner reports whether this Bot executes on the Cloud Team Server.
+func (p BotProfile) IsCloudRunner() bool {
+	return !p.IsMain && !p.Private && NormalizeRunner(p.Runner) == RunnerCloud
 }
 
 // Clone returns a deep copy of p so callers cannot mutate internal Roster maps.

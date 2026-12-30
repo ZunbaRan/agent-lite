@@ -283,13 +283,20 @@ func TestAntigravitySignOutAndRefreshUseAccountConfigDir(t *testing.T) {
 		return acp.SignInStatus{BinaryFound: true, SignedIn: true, AccountHint: "work@example.com"}
 	}
 	resets := time.Now().Add(90 * time.Minute).UTC().Truncate(time.Second)
+	weeklyResets := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
+	expiredResets := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
 	bridge.acpQuota = func(_ context.Context, opts acp.AuthOptions) (acp.QuotaSnapshot, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		quotaDirs = append(quotaDirs, opts.ProfileDir)
 		return acp.QuotaSnapshot{
-			FiveHour: &acp.QuotaBucket{Window: acp.QuotaWindowFiveHour, UsedPercent: 72.4, RemainingPercent: 27.6, ResetsAt: &resets},
-			Weekly:   &acp.QuotaBucket{Window: acp.QuotaWindowWeekly, UsedPercent: 10, RemainingPercent: 90},
+			Buckets: []acp.QuotaBucket{
+				{Group: "Gemini Models", Window: acp.QuotaWindowWeekly, UsedPercent: 15, RemainingPercent: 85, ResetsAt: &weeklyResets},
+				{Group: "Gemini Models", Window: acp.QuotaWindowFiveHour, UsedPercent: 72.4, RemainingPercent: 27.6, ResetsAt: &resets},
+				{Group: "Claude and GPT models", Window: acp.QuotaWindowWeekly, UsedPercent: 0, RemainingPercent: 100},
+				{Group: "Claude and GPT models", Window: acp.QuotaWindowFiveHour, UsedPercent: 12, RemainingPercent: 88, ResetsAt: &resets},
+				{Group: "Stale Yesterday Group", Window: acp.QuotaWindowFiveHour, UsedPercent: 99, RemainingPercent: 1, ResetsAt: &expiredResets},
+			},
 		}, nil
 	}
 
@@ -301,15 +308,29 @@ func TestAntigravitySignOutAndRefreshUseAccountConfigDir(t *testing.T) {
 	if acc.State != "connected" || acc.Email != "work@example.com" {
 		t.Fatalf("refreshed account = %+v", acc)
 	}
-	if len(acc.Quota) != 2 {
-		t.Fatalf("expected 5-hour and weekly quota, got %+v", acc.Quota)
+	if len(acc.Quota) != 4 {
+		t.Fatalf("expected 4 live per-model-group buckets (expired dropped), got %+v", acc.Quota)
 	}
-	five := acc.Quota[0]
+	wantLabels := []string{
+		"Gemini Models · weekly",
+		"Gemini Models · 5h",
+		"Claude and GPT models · weekly",
+		"Claude and GPT models · 5h",
+	}
+	for i, want := range wantLabels {
+		if acc.Quota[i].Label != want {
+			t.Fatalf("Quota[%d].Label = %q, want %q", i, acc.Quota[i].Label, want)
+		}
+		if strings.Contains(acc.Quota[i].Label, "7d") {
+			t.Fatalf("Antigravity quota must never use Claude's 7d label: %+v", acc.Quota[i])
+		}
+	}
+	five := acc.Quota[1]
 	if five.UsedPct != 72 || five.RemainingPct != 28 || five.ResetsAt != resets.Format(time.RFC3339) {
-		t.Fatalf("5-hour bucket = %+v", five)
+		t.Fatalf("Gemini Models 5h bucket = %+v", five)
 	}
 	if acc.QuotaPct != 28 {
-		t.Fatalf("QuotaPct = %d, want the most constrained window's 28", acc.QuotaPct)
+		t.Fatalf("QuotaPct = %d, want the most constrained live window's 28", acc.QuotaPct)
 	}
 	if _, err := bridge.AntigravityRefresh("global"); err != nil {
 		t.Fatalf("AntigravityRefresh(global): %v", err)
@@ -974,5 +995,18 @@ func TestQuotaBucketAndTone(t *testing.T) {
 	}
 	if got := lowestRemainingPct([]ProviderQuotaBucket{{RemainingPct: 58}, {RemainingPct: 7}}); got != 7 {
 		t.Fatalf("lowestRemainingPct = %d, want 7", got)
+	}
+
+	now := time.Now()
+	past := now.Add(-15 * time.Minute).UTC().Format(time.RFC3339)
+	future := now.Add(45 * time.Minute).UTC().Format(time.RFC3339)
+	filtered := filterValidQuotaBuckets([]ProviderQuotaBucket{
+		quotaBucket("Gemini Models · 5h", 60, past),
+		quotaBucket("Gemini Models · weekly", 15, future),
+		quotaBucket("Claude and GPT models · weekly", 0, ""),
+		quotaBucket("Bogus Epoch · 5h", 50, "1970-01-01T00:00:00Z"),
+	}, now)
+	if len(filtered) != 2 || filtered[0].Label != "Gemini Models · weekly" || filtered[1].Label != "Claude and GPT models · weekly" {
+		t.Fatalf("filterValidQuotaBuckets failed to drop expired/epoch buckets: %+v", filtered)
 	}
 }

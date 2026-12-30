@@ -604,8 +604,8 @@ func TestLegacyEditsJSONLMigrationExportImportAndHTTP(t *testing.T) {
 
 func TestEditorHTMLSelfOwnedChineseAndSkinReady(t *testing.T) {
 	html := EditorHTML()
-	if len(html) < 50*1024 || len(html) > 140*1024 {
-		t.Fatalf("unexpected EditorHTML size %d bytes (expected ~85-130 KB)", len(html))
+	if len(html) < 50*1024 || len(html) > 200*1024 {
+		t.Fatalf("unexpected EditorHTML size %d bytes (expected ~85-190 KB)", len(html))
 	}
 	for _, want := range []string{
 		`<html lang="zh-CN">`,

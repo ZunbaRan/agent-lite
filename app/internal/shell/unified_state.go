@@ -565,6 +565,102 @@ func (s *Shell) ClearDraftReplyQuote(sessID string) {
 	s.SetDraftReplyQuote(sessID, "", "", 0)
 }
 
+const inlineQuoteFixedRunes = 18
+
+// formatInlineQuoteSnippet formats a composer quote as "❝ <fixed-length>..."
+// without raw markdown `> ` syntax.
+func formatInlineQuoteSnippet(raw string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if clean == "" {
+		return ""
+	}
+	r := []rune(clean)
+	if len(r) > inlineQuoteFixedRunes {
+		return "❝ " + string(r[:inlineQuoteFixedRunes]) + "..."
+	}
+	return "❝ " + clean
+}
+
+func inlineQuoteHighlightColor() style.Color {
+	if theme.IsDark() {
+		return style.RGB(108, 166, 226)
+	}
+	return theme.Blue
+}
+
+// AppendDraftQuote attaches or appends a text-selection quote onto sessID's
+// inline composer quote token and focuses the input.
+func (s *Shell) AppendDraftQuote(sessID, quote string) {
+	q := strings.TrimSpace(quote)
+	if q == "" {
+		return
+	}
+	id := sessID
+	if strings.TrimSpace(id) == "" {
+		id = s.DraftSessionID()
+	} else {
+		id = normalizeDraftSessionID(id)
+	}
+	d := s.ensureDraftEntry(id)
+	next := q
+	if prev := strings.TrimSpace(d.ReplyQuoteText); prev != "" {
+		next = prev + "\n" + q
+	}
+	s.SetDraftReplyQuote(id, "", next, 0)
+	s.focusInput = true
+	s.invalidate()
+}
+
+// consumeDraftQuoteMarkdown prepends any active composer quote as a clean
+// Markdown blockquote onto body and clears the composer quote state.
+func (s *Shell) consumeDraftQuoteMarkdown(body string) string {
+	q := strings.TrimSpace(s.console.replyQuoteText)
+	if q == "" {
+		return body
+	}
+	from := strings.TrimSpace(s.console.replyQuoteFrom)
+	quoted := strings.ReplaceAll(q, "\n", "\n> ")
+	var hdr string
+	if from != "" {
+		hdr = fmt.Sprintf("> 回复 %s：%s", from, quoted)
+	} else {
+		hdr = "> " + quoted
+	}
+	s.ClearDraftReplyQuote(s.DraftSessionID())
+	if strings.TrimSpace(body) == "" {
+		return hdr
+	}
+	return hdr + "\n\n" + body
+}
+
+// renderInlineComposerQuote renders the bold-blue "❝ <fixed-length>..." inline
+// quote span right inside the composer input line; clicking it or pressing
+// Backspace at caret index 0 removes the entire quote atomically.
+func (s *Shell) renderInlineComposerQuote(key string, focusFn func()) {
+	snippet := formatInlineQuoteSnippet(s.console.replyQuoteText)
+	if snippet == "" {
+		return
+	}
+	qCol := inlineQuoteHighlightColor()
+	ui.Row().Key(key).KeepFocus().Style(
+		style.Padding(3, 6), style.Radius(7), style.Align(style.Center),
+		style.Hover(style.Background(qCol.Alpha(0.12))),
+		style.Cursor(style.CursorPointer), style.NoShrink(true),
+	).Role(ui.RoleButton).
+		Label(s.tr("取消引用回复", "Clear reply quote")).
+		Tooltip(s.tr("点击或按退格键移除整段引用", "Click or press Backspace to remove quote")).
+		Children(func() {
+			ui.Text(snippet).Style(
+				style.FontSize(13), style.FontWeight(700), style.TextColor(qCol), style.SingleLine(true),
+			)
+		}).OnClick(func() {
+		s.ClearDraftReplyQuote(s.DraftSessionID())
+		if focusFn != nil {
+			focusFn()
+		}
+	})
+}
+
 // ClearDraft resets all draft fields (text, attachment, images, reply quote)
 // for sessID across all 3 surfaces.
 func (s *Shell) ClearDraft(sessID string) {

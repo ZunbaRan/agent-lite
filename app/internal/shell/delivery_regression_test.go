@@ -314,3 +314,78 @@ func TestDeliveryBackgroundCompactionRetry(t *testing.T) {
 		t.Fatal("incorrect background retry")
 	}
 }
+
+func TestUserAttachedImageNeverFailsThumbnailWhenSendFailsOrRetries(t *testing.T) {
+	s, b, raw := mediaEnv(t)
+	s.backend = &rejectFirstPrompt{b, errors.New("agent is offline")}
+
+	img := agent.ImageAttachment{
+		Data:     base64.StdEncoding.EncodeToString(raw),
+		MimeType: "image/png",
+		Label:    "readex-shot.png",
+	}
+	s.dispatchUserMessageWithImages("新建一个这个，讲讲什么是机器学习，什么是强化学习", "console", false, []agent.ImageAttachment{img})
+
+	// Wait for the rejected prompt error notice ("发送失败：agent is offline").
+	var userMsg, errNotice *message
+	mediaWait(t, s, func() bool {
+		for _, m := range s.chat.msgs {
+			if m.role == roleUser {
+				userMsg = m
+			}
+			if m.role == roleNotice && m.isErr && strings.Contains(m.text, "agent is offline") {
+				errNotice = m
+			}
+		}
+		return userMsg != nil && errNotice != nil && userMsg.mediaWrites == 0
+	})
+
+	// 1. Unaccepted prompt must NOT write durable blobs prematurely.
+	if ds, err := s.artifactSvc.ListDeliveries(s.activeSessID()); err != nil || len(ds) != 0 {
+		t.Fatalf("expected 0 durable deliveries on rejected send, got %v (err=%v)", ds, err)
+	}
+
+	// 2. The user's own bubble image must still decode its pending base64 draft cleanly (never "图片加载失败"!).
+	if len(userMsg.parts) != 1 {
+		t.Fatalf("expected 1 image part on user bubble, got %+v", userMsg.parts)
+	}
+	part := userMsg.parts[0]
+	pending := userMsg.pendingImage(part)
+	if pending == "" {
+		t.Fatal("expected user bubble to retain in-memory pending image for preview after failed send")
+	}
+	req := s.thumbnail(part, artifact.ThumbMessage, pending)
+	mediaWait(t, s, func() bool {
+		out := req.Peek()
+		return out.bitmap != nil || out.failed
+	})
+	if out := req.Peek(); out.failed || out.bitmap == nil {
+		t.Fatalf("user bubble image thumbnail failed after send error: failed=%v bitmap=%v", out.failed, out.bitmap)
+	}
+
+	// 3. Clicking Retry on the error notice succeeds once backend is online, archives the blob,
+	// clears pendingImgs, and hits the cached thumbnail bitmap with zero failure!
+	if errNotice.action == nil {
+		t.Fatal("expected Retry action on failed send notice")
+	}
+	errNotice.action()
+
+	var retriedUser *message
+	mediaWait(t, s, func() bool {
+		for i := len(s.chat.msgs) - 1; i >= 0; i-- {
+			if m := s.chat.msgs[i]; m.role == roleUser {
+				retriedUser = m
+				break
+			}
+		}
+		return retriedUser != nil && retriedUser != userMsg && !retriedUser.awaitingPrompt &&
+			len(retriedUser.parts) == 1 && retriedUser.parts[0].AssetID != ""
+	})
+	if len(retriedUser.pendingImgs) != 0 {
+		t.Fatalf("expected pendingImgs cleared after durable archive completed, got %d", len(retriedUser.pendingImgs))
+	}
+	archivedReq := s.thumbnail(retriedUser.parts[0], artifact.ThumbMessage, "")
+	if out := archivedReq.Peek(); out.failed || out.bitmap == nil {
+		t.Fatalf("expected archived user image to hit bitmap cache immediately, got failed=%v bitmap=%v", out.failed, out.bitmap)
+	}
+}

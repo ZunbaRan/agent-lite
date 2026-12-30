@@ -66,6 +66,7 @@ type LabInstance struct {
 	Elevation      float64
 	OrbitTouched   bool
 	LastCompiled   *CompiledLab
+	onJumpAnchor   func(anchor string)
 	seq            int64
 }
 
@@ -263,7 +264,10 @@ func (inst *LabInstance) ApplyPreset(preset PresetSpec) {
 	}
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
+	inst.applyPresetLocked(preset)
+}
 
+func (inst *LabInstance) applyPresetLocked(preset PresetSpec) {
 	if preset.Reset {
 		inst.Touched = make(map[string]bool)
 		if inst.LastCompiled != nil {
@@ -625,6 +629,9 @@ func (r *Registry) ReKeyMessage(sessionID, oldMsgKey, newMsgKey string) {
 				existing.Azimuth = inst.Azimuth
 				existing.Elevation = inst.Elevation
 				existing.OrbitTouched = true
+			}
+			if existing.onJumpAnchor == nil {
+				existing.onJumpAnchor = inst.onJumpAnchor
 			}
 			if existing.LastCompiled == nil && inst.LastCompiled != nil {
 				existing.reconcileLocked(inst.LastCompiled)

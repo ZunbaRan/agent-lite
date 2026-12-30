@@ -29,7 +29,7 @@ var embeddedSupportJS []byte
 
 // EditorHTML returns the self-owned Chinese Infinite Multi-Artboard & Prototype Studio HTML.
 func EditorHTML() string {
-	return embeddedEditorHTML
+	return composedEditorHTML
 }
 
 // SupportJS returns a fresh byte slice of the lightweight backward-compatible support.js shim.
@@ -1055,3 +1055,594 @@ func buildStarterMobileHTML(title string) string {
 </html>
 `
 }
+
+// ---------------------------------------------------------------------------
+// Compact phone shell (< 768px, `?al_compact=1`, or __AGENTLITE_SET_COMPACT).
+//
+// The editor page is an embedded file, so the shell is spliced in here: its CSS
+// goes right before <body> (after the injected theme CSS, so it wins on order)
+// and its script goes inside the editor's own closure. That lets the shell call
+// the editor's state, render and save functions directly, with no second copy.
+// ---------------------------------------------------------------------------
+
+var composedEditorHTML = composeCompactShell(embeddedEditorHTML)
+
+// composeCompactShell returns page unchanged when it no longer has the expected
+// shape, so a changed page loses the compact shell but keeps the desktop editor.
+func composeCompactShell(page string) string {
+	bodyAt := strings.Index(page, "<body>")
+	scriptEnd := strings.LastIndex(page, "</script>")
+	if bodyAt < 0 || scriptEnd < bodyAt {
+		return page
+	}
+	closureEnd := strings.LastIndex(page[:scriptEnd], "})();")
+	if closureEnd < bodyAt {
+		return page
+	}
+	return page[:bodyAt] +
+		"<style id=\"__al_compact_css__\">" + compactShellCSS + "</style>\n" +
+		page[bodyAt:closureEnd] + compactShellJS + "\n" + page[closureEnd:]
+}
+
+// Raw strings below must stay free of backticks.
+const compactShellCSS = `
+.alc-ui{display:none}
+html.al-compact .alc-ui{display:flex}
+html.al-compact .alc-ui[hidden]{display:none}
+html.al-compact .app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.alc-ui,.alc-ui *{box-sizing:border-box}
+.alc-bar{align-items:center;gap:6px;flex:none;min-height:46px;padding:6px 10px;background:var(--m3-surface);color:var(--m3-ink);z-index:30}
+.alc-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:32px;min-width:32px;padding:0 12px;border:0;border-radius:16px;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.alc-btn:hover:not(:disabled){background:var(--m3-high)}
+.alc-btn:active:not(:disabled){transform:scale(.97)}
+.alc-btn:focus-visible,.alc-in:focus-visible{outline:2px solid var(--m3-primary);outline-offset:1px}
+.alc-btn:disabled{opacity:.4;cursor:not-allowed}
+.alc-btn.pri,.alc-btn.pri:hover:not(:disabled){background:var(--m3-primary);color:var(--m3-on-primary)}
+.alc-btn.ton,.alc-btn.ton:hover:not(:disabled),.alc-btn[aria-pressed="true"],.alc-btn[aria-pressed="true"]:hover{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600}
+.alc-btn.bad{color:var(--reject)}
+.alc-btn.bad.arm{background:var(--reject-bg);font-weight:600}
+.alc-btn.ico{padding:0;width:32px}
+.alc-grow{flex:1 1 auto;min-width:0}
+.alc-trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-scrim{position:fixed;inset:0;z-index:940;flex-direction:column;justify-content:flex-end;background:rgba(16,18,24,.36)}
+.alc-scrim.clear{background:none;pointer-events:none}
+.alc-scrim.clear .alc-sheet{pointer-events:auto}
+.alc-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:78%;margin:0 auto;border-radius:22px 22px 0 0;background:var(--m3-low);color:var(--m3-ink);box-shadow:var(--m3-elev-3);animation:alcUp .22s var(--al-out,cubic-bezier(.16,1,.3,1)) both}
+.alc-sheet.tall{height:78%}
+.alc-head{display:flex;align-items:center;gap:8px;flex:none;padding:12px 12px 8px 18px}
+.alc-head strong{flex:1 1 auto;min-width:0;font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:14px;padding:4px 16px calc(18px + env(safe-area-inset-bottom,0px))}
+.alc-body>*{flex:none}
+.alc-foot{display:flex;align-items:center;gap:6px;flex:none;padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));background:var(--m3-low)}
+.alc-sec{display:flex;flex-direction:column;gap:8px}
+.alc-lab{font-size:11.5px;font-weight:600;color:var(--m3-ink-2)}
+.alc-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.alc-in{width:100%;min-width:0;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:14px;line-height:1.45;padding:8px 12px;outline:none;user-select:text;-webkit-user-select:text}
+.alc-in:focus{border-color:var(--m3-primary)}
+.alc-in:read-only{color:var(--m3-ink-2)}
+textarea.alc-in{display:block;resize:none;overflow:hidden}
+.alc-hint{font-size:12px;line-height:1.5;color:var(--m3-ink-2)}
+.alc-color{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:16px;background:var(--m3-container);font-size:12.5px;font-weight:500}
+.alc-color input{width:20px;height:20px;padding:0;border:0;border-radius:50%;background:transparent}
+@media (pointer:coarse){html.al-compact .alc-in{font-size:16px}}
+@keyframes alcUp{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.alc-sheet{animation:none}}
+html.al-compact aside.right-rail.lo-rail{position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;height:56%;z-index:930;border-left:0;border-radius:22px 22px 0 0;box-shadow:var(--m3-elev-3)}
+html.al-compact .lo-rail-resizer{display:none}
+html.al-compact .toast,html.al-compact .toast.show{pointer-events:none!important}
+html.al-compact header.topbar,html.al-compact .left-rail,html.al-compact .canvas-hud,html.al-compact .mode-hint-banner,html.al-compact #code-dock-toggle-btn{display:none!important}
+html.al-compact .workspace{display:flex;flex-direction:column;flex:1 1 0;min-height:0}
+html.al-compact .center-column{flex:1 1 0;flex-direction:column;margin:0;border-radius:0;border-top:1px solid var(--m3-line)}
+html.al-compact .bar2{padding-top:0;min-height:38px}
+html.al-compact .bar2 .alc-btn{flex:1 1 auto;padding:0 8px}
+.alc-board{flex:1 1 0;min-width:0;justify-content:flex-start}
+.alc-board b{font-weight:600;font-variant-numeric:tabular-nums}
+html.al-compact .source-drawer.open,html.al-compact .center-column.left-code-split .source-drawer.open{flex:0 0 56%;width:auto;height:auto;order:0;border-right:0;border-top:1px solid var(--m3-line)}
+html.al-compact .drawer-bar{flex-wrap:wrap;padding:6px 10px}
+html.al-compact .drawer-bar strong,html.al-compact #code-metrics-badge{display:none}
+html.al-compact #code-target-select{max-width:180px}
+html.al-compact .line-gutter{width:32px}
+html.al-compact .code-textarea{font-size:12px}
+html.al-compact .pin-popover{left:12px!important;right:12px;top:auto!important;bottom:12px;width:auto;max-height:60vh;overflow-y:auto}
+html.al-compact .redpen-subbar{position:fixed;top:94px;left:12px;right:12px;max-width:none;transform:none;z-index:40;overflow-x:auto}
+html.al-compact .modal-card,html.al-compact .modal-card.wide{width:100%}
+html.al-compact .form-grid,html.al-compact .history-layout{grid-template-columns:1fr}
+html.al-compact .history-layout{min-height:0;max-height:none}
+html.al-compact .play-top{height:auto;padding:8px 10px;flex-wrap:wrap}
+html.al-compact .toast{top:94px;bottom:auto}
+.alc-float{position:absolute;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:40;justify-content:center;gap:8px;pointer-events:none}
+.alc-float .alc-btn{pointer-events:auto;height:36px;border-radius:18px;padding:0 16px;box-shadow:var(--m3-elev-2);background:var(--m3-low)}
+/* one board on stage */
+html.alc-single .canvas-viewport{overflow:auto;scrollbar-width:none;touch-action:pan-x pan-y;overscroll-behavior:contain;background-image:none}
+html.alc-single .canvas-viewport::-webkit-scrollbar{display:none}
+html.alc-single .canvas-viewport.mode-redpen .board-hit-layer{touch-action:none}
+html.alc-single .artboard-header,html.alc-single .device-chrome-bar,html.alc-single .mobile-notch,html.alc-single .resize-handle,html.alc-single .canvas-note{display:none!important}
+html.alc-single .artboard-unit .artboard-bezel{padding:0;border:0;outline:0;border-radius:0;background:transparent}
+html.alc-single .artboard-unit .board-screen{border-radius:0;box-shadow:0 0 0 calc(1px*var(--alc-k,1)) var(--m3-outline)}
+/* Boards off stage keep their real size: their scripts and media queries must not see a zero-width page. */
+html.alc-single .artboard-unit:not(.selected),html.alc-missing .artboard-unit{left:var(--alc-x,0)!important;top:var(--alc-y,0)!important;transform:scale(.001);transform-origin:0 0;visibility:hidden;pointer-events:none}
+html.alc-single .comment-pin,html.alc-single .comment-pin:hover,html.alc-single .comment-pin.active{transform-origin:50% 100%;transform:translate(-50%,-100%) scale(var(--alc-k,1))}
+html.alc-single .inspect-box{border-width:calc(2px*var(--alc-k,1))}
+html.alc-single .inspect-tag{display:none}
+.alc-end{position:absolute;left:0;width:1px;height:1px;display:none}
+html.alc-single .alc-end{display:block}
+/* grid overview reuses the live board frames instead of loading them twice */
+html.alc-grid .canvas-viewport{overflow-y:auto;overflow-x:hidden;touch-action:pan-y;background-image:none}
+html.alc-grid .canvas-world{transform:none!important}
+html.alc-grid .canvas-note,html.alc-grid .artboard-header,html.alc-grid .device-chrome-bar,html.alc-grid .mobile-notch,html.alc-grid .resize-handle,html.alc-grid .board-pins-layer{display:none!important}
+html.alc-grid .artboard-unit{left:0!important;top:0!important;transform-origin:0 0;transform:translate(var(--gx),var(--gy)) scale(var(--gs))}
+html.alc-grid .artboard-unit .artboard-bezel{padding:0;border:0;outline:0;border-radius:0}
+.alc-tiles{position:absolute;inset:0 0 auto 0;z-index:30}
+html.al-compact .alc-tiles{display:block}
+.alc-tile{position:absolute;display:flex;align-items:flex-end;padding:0;border:1px solid var(--m3-outline);border-radius:12px;background:transparent;color:var(--m3-ink);cursor:pointer;font:inherit}
+.alc-tile[aria-current="true"]{border:2px solid var(--m3-primary)}
+.alc-tile span{width:100%;padding:0 8px;height:28px;line-height:28px;font-size:12px;font-weight:500;text-align:left;background:var(--m3-low);border-radius:0 0 11px 11px}
+.alc-tile:focus-visible{outline:2px solid var(--m3-primary);outline-offset:2px}
+/* ?al_artboard=<file>: nothing but the board */
+html.al-artboard .app>:not(.workspace),html.al-artboard .left-rail,html.al-artboard .right-rail,html.al-artboard .canvas-hud,html.al-artboard .mode-hint-banner,html.al-artboard .redpen-subbar,html.al-artboard .source-drawer,html.al-artboard .pin-popover,html.al-artboard .board-pins-layer,html.al-artboard .alc-ui{display:none!important}
+html.al-artboard .app{display:block;height:100vh;height:100dvh}
+html.al-artboard .workspace{display:flex;height:100%}
+html.al-artboard .center-column{flex:1 1 0;margin:0;border:0;border-radius:0}
+html.al-artboard .artboard-unit .board-screen{box-shadow:none}
+.alc-none{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:13px;color:var(--m3-ink-2)}
+html.alc-missing .alc-none{display:flex}
+html.alc-missing .canvas-note{display:none}
+.alc-item{display:flex;align-items:center;gap:8px;width:100%;min-height:44px;padding:6px 12px;border:0;border-radius:12px;background:transparent;color:var(--m3-ink);font:inherit;font-size:13.5px;text-align:left;cursor:pointer}
+.alc-item[aria-current="true"]{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600}
+.alc-item small{flex:none;font-size:11.5px;font-variant-numeric:tabular-nums;font-weight:400}
+.alc-note{display:flex;flex-direction:column;gap:6px}
+.alc-note .alc-row{justify-content:space-between}
+.alc-dot{width:24px;height:24px;padding:0;border-radius:50%;border:1px solid rgba(0,0,0,.2);cursor:pointer}
+.alc-dot[aria-pressed="true"]{outline:2px solid var(--m3-primary);outline-offset:2px}
+`
+
+const compactShellJS = `
+/* AgentLite compact phone shell. Lives inside the editor closure, so it drives the
+   editor's own state, render and save functions instead of keeping a second copy. */
+const alc = (() => {
+  const root = document.documentElement;
+  const listeners = [];
+  const hasWidth = () => window.innerWidth > 0;
+  let forced = /[?&]al_compact=1(?:&|$)/.test(location.search);
+  let seenNarrow = hasWidth() && window.innerWidth < 768;
+  let manual = null;
+  let on = null;
+  function apply() {
+    const next = manual !== null ? manual : (forced || window.innerWidth < 768);
+    if (next === on) return on;
+    on = next;
+    root.classList.toggle('al-compact', on);
+    if (on) document.body.dataset.compact = '1';
+    else delete document.body.dataset.compact;
+    listeners.forEach((fn) => fn(on));
+    return on;
+  }
+  window.addEventListener('resize', () => {
+    if (hasWidth()) {
+      if (window.innerWidth < 768) seenNarrow = true;
+      else if (seenNarrow) forced = false;
+    }
+    apply();
+  });
+  window.__AGENTLITE_SET_COMPACT = function (value) {
+    manual = value === null || value === undefined ? null : !!value;
+    return apply();
+  };
+  function h(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key === 'class') node.className = value;
+      else if (key in node && key !== 'list') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    if (tag === 'button') node.type = 'button';
+    node.append(...kids.flat().filter((kid) => kid !== null && kid !== undefined && kid !== false));
+    return node;
+  }
+  const btn = (label, onclick, cls, props) => h('button', { class: 'alc-btn ' + (cls || ''), onclick, ...(props || {}) }, label);
+  const section = (label, ...kids) => h('div', { class: 'alc-sec' }, h('div', { class: 'alc-lab' }, label), ...kids);
+  let openSheet = null;
+  function sheet(title, opts) {
+    const heading = h('strong', {}, title);
+    const actions = h('div', { class: 'alc-row' });
+    const body = h('div', { class: 'alc-body' });
+    const foot = h('div', { class: 'alc-foot', hidden: true });
+    foot.style.display = 'none';
+    const card = h('section', { class: 'alc-sheet ' + ((opts && opts.cls) || ''), role: 'dialog', 'aria-modal': opts && opts.modeless ? null : 'true', 'aria-label': title, tabIndex: -1 },
+      h('div', { class: 'alc-head' }, heading, actions, btn('完成', () => api.close())), body, foot);
+    const scrim = h('div', { class: 'alc-ui alc-scrim' + (opts && opts.modeless ? ' clear' : ''), hidden: true }, card);
+    let returnTo = null;
+    const api = {
+      modeless: !!(opts && opts.modeless),
+      heading, actions, body, foot, card,
+      get isOpen() { return !scrim.hidden; },
+      open() {
+        if (openSheet && openSheet !== api) openSheet.close();
+        if (!api.isOpen) returnTo = document.activeElement;
+        openSheet = api;
+        scrim.hidden = false;
+        card.focus({ preventScroll: true });
+        if (opts && opts.onOpen) opts.onOpen();
+      },
+      close() {
+        if (!api.isOpen) return;
+        if (scrim.contains(document.activeElement)) document.activeElement.blur();
+        scrim.hidden = true;
+        if (openSheet === api) openSheet = null;
+        if (opts && opts.onClose) opts.onClose();
+        if (returnTo && returnTo.isConnected) returnTo.focus({ preventScroll: true });
+        returnTo = null;
+      },
+      showFoot(...kids) { foot.hidden = false; foot.style.display = ''; foot.replaceChildren(...kids); }
+    };
+    scrim.addEventListener('pointerdown', (e) => { if (e.target === scrim) { e.preventDefault(); api.close(); } });
+    document.body.append(scrim);
+    return api;
+  }
+  /* Keys typed in the shell must not reach canvas-level shortcuts such as Delete or arrows. */
+  window.addEventListener('keydown', (e) => {
+    if (!on || !openSheet || e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); openSheet.close(); return; }
+    if (e.key === 'Tab' && !openSheet.modeless) {
+      const items = [...openSheet.card.querySelectorAll('button,input,textarea,select')].filter((n) => !n.disabled && n.offsetParent);
+      if (!items.length) return;
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement === edge || document.activeElement === openSheet.card && e.shiftKey) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+      }
+    }
+  }, true);
+  /* One accidental tap must not remove content: the first tap arms, the second runs. */
+  function confirmBtn(label, armed, run, cls) {
+    let timer = 0;
+    const node = btn(label, () => {
+      if (timer) { clearTimeout(timer); reset(); run(); return; }
+      node.classList.add('arm'); node.textContent = armed;
+      timer = setTimeout(reset, 2600);
+    }, 'bad ' + (cls || ''));
+    function reset() { timer = 0; node.classList.remove('arm'); node.textContent = label; }
+    return node;
+  }
+  function grow(area) {
+    area.style.height = 'auto';
+    area.style.height = Math.min(200, area.scrollHeight + 2) + 'px';
+    area.style.overflowY = area.scrollHeight > 200 ? 'auto' : 'hidden';
+  }
+  const tap = (id) => { const n = document.getElementById(id); if (n) n.click(); };
+  const hubBack = () => {
+    const link = document.getElementById('__lo_hub_back_btn__');
+    return link ? btn('返回工作台', () => link.click()) : null;
+  };
+  /* The rail may be open from a desktop visit; a phone card starts on the content instead.
+     Only the class changes, so the saved desktop preference stays as it was. */
+  function parkRail(rail, setOpen, isOpen, onPark) {
+    let wasOpen = false;
+    const sync = (compact) => {
+      if (compact) { wasOpen = isOpen(); if (onPark) onPark(); else rail.classList.add('collapsed'); }
+      else if (wasOpen) { wasOpen = false; setOpen(true); }
+    };
+    listeners.push(sync);
+    if (on) sync(true);
+  }
+  listeners.push((compact) => { if (!compact && openSheet) openSheet.close(); });
+  return { h, btn, section, sheet, confirmBtn, grow, tap, hubBack, parkRail, apply, onChange: (fn) => listeners.push(fn), get on() { return !!on; } };
+})();
+(() => {
+  const { h, btn, section } = alc;
+  const root = document.documentElement;
+  const vp = $('canvas-viewport');
+  const world = $('canvas-world');
+  const wanted = new URLSearchParams(location.search).get('al_artboard');
+  const cleanName = (s) => String(s || '').trim().replace(/^\.?\/+/, '').replace(/^project\//, '');
+  function lockedBoard() {
+    const name = cleanName(wanted);
+    const leaf = name.split('/').pop();
+    return state.boards.find((b) => [b.file, b.id, b.key].some((v) => cleanName(v) === name)) ||
+      state.boards.find((b) => cleanName(b.file) === name + '.html') ||
+      state.boards.find((b) => cleanName(b.file).split('/').pop() === leaf) || null;
+  }
+  let grid = false;
+  let zoomBy = 1;
+  let placed = '';
+  let desktopCamera = null;
+  const single = () => !!wanted || (alc.on && !grid);
+  const end = h('div', { class: 'alc-end' });
+  const tiles = h('div', { class: 'alc-ui alc-tiles', hidden: true });
+  vp.append(end, tiles, h('div', { class: 'alc-none', role: 'status' }, '没有找到画板 ' + cleanName(wanted)));
+  /* ---- stage: true board size, scaled by the editor's own camera, so hit tests and pins stay exact ---- */
+  function stageBoard() {
+    const b = getSelectedBoard();
+    if (!b) return;
+    const vw = vp.clientWidth;
+    const vh = vp.clientHeight;
+    if (!vw || !vh) return;
+    const key = [b.id, b.x, b.y, b.w, b.h, vw, vh, zoomBy].join('|');
+    if (key === placed) return;
+    const moved = placed.split('|')[0] !== b.id;
+    placed = key;
+    const edge = wanted ? 0 : 14;
+    const z = Math.min(1, (vw - edge * 2) / b.w) * zoomBy;
+    const foot = wanted ? 0 : 64;
+    const left = Math.max(edge, (vw - b.w * z) / 2);
+    const top = Math.max(wanted ? 0 : 10, (vh - foot - b.h * z) / 2);
+    state.zoom = z;
+    state.panX = left - b.x * z;
+    state.panY = top - b.y * z;
+    baseCamera();
+    if (state.zoom !== z) {
+      /* The desktop camera stops at 15%; very wide boards need less to fit a phone. */
+      state.zoom = z;
+      world.style.transform = 'translate3d(' + state.panX + 'px, ' + state.panY + 'px, 0) scale(' + z + ')';
+    }
+    world.style.setProperty('--alc-x', Math.round(b.x) + 'px');
+    world.style.setProperty('--alc-y', Math.round(b.y) + 'px');
+    world.style.setProperty('--alc-k', String(Math.max(1, 0.9 / z)));
+    end.style.top = Math.round(top + b.h * z + foot) + 'px';
+    if (moved) { vp.scrollTop = 0; vp.scrollLeft = 0; }
+  }
+  function layGrid() {
+    const gap = 12;
+    const cols = Math.max(2, Math.floor(vp.clientWidth / 220));
+    const cw = (vp.clientWidth - gap * (cols + 1)) / cols;
+    const ch = Math.round(cw * 0.68);
+    const nodes = state.boards.map((b, i) => {
+      const x = gap + (i % cols) * (cw + gap);
+      const y = gap + Math.floor(i / cols) * (ch + 28 + gap);
+      const s = Math.min(cw / b.w, ch / b.h);
+      const unit = world.querySelector('.artboard-unit[data-board-id="' + CSS.escape(b.id) + '"]');
+      if (unit) {
+        unit.style.setProperty('--gx', x + (cw - b.w * s) / 2 + 'px');
+        unit.style.setProperty('--gy', y + (ch - b.h * s) / 2 + 'px');
+        unit.style.setProperty('--gs', String(s));
+      }
+      return h('button', { class: 'alc-tile', 'aria-current': String(b.id === state.selectedBoardId), 'aria-label': '打开画板 ' + b.title,
+        style: 'left:' + x + 'px;top:' + y + 'px;width:' + cw + 'px;height:' + (ch + 28) + 'px', onclick: () => openBoard(b.id) },
+        h('span', { class: 'alc-trunc' }, b.title));
+    });
+    tiles.replaceChildren(...nodes);
+  }
+  function refresh() {
+    const missing = !!wanted && !!state.canvasDoc && !lockedBoard();
+    const over = alc.on && grid && !wanted;
+    root.classList.toggle('alc-single', single() && !missing);
+    root.classList.toggle('alc-missing', missing);
+    root.classList.toggle('alc-grid', over);
+    tiles.hidden = !over;
+    if (over) layGrid();
+    else if (single()) stageBoard();
+    if (alc.on) syncBars();
+  }
+  function setGrid(next) {
+    grid = next;
+    placed = '';
+    vp.scrollTop = 0;
+    if (grid && $('pin-popover').classList.contains('open')) closePinPopover();
+    refresh();
+  }
+  function openBoard(id) {
+    if (state.codeOpen && state.codeDirty && id !== state.selectedBoardId) {
+      showToast('源码还没保存，先保存或收起再切换画板');
+      return;
+    }
+    if ($('pin-popover').classList.contains('open')) closePinPopover();
+    grid = false;
+    zoomBy = 1;
+    placed = '';
+    focusArtboard(id, false);
+    const b = getSelectedBoard();
+    if (state.codeOpen && b && state.codeTargetFile !== b.file) openSourceDrawerFor(b.file);
+  }
+  function step(delta) {
+    const n = state.boards.length;
+    const at = state.boards.findIndex((b) => b.id === state.selectedBoardId);
+    if (n) openBoard(state.boards[(at + delta + n) % n].id);
+  }
+  /* ---- bars ---- */
+  const nameBtn = btn('', () => openBoards(), 'alc-board');
+  const prevBtn = btn('‹', () => step(-1), 'ico', { 'aria-label': '上一个画板' });
+  const nextBtn = btn('›', () => step(1), 'ico', { 'aria-label': '下一个画板' });
+  const gridBtn = btn('宫格总览', () => setGrid(!grid));
+  const playBtn = btn('交互试玩', () => pick('play'));
+  const markBtn = btn('点选批注', () => pick('inspect'));
+  const codeBtn = btn('源码速改', () => {
+    if (state.codeOpen) { closeCode(); return; }
+    if (grid) setGrid(false);
+    openSourceDrawerFor(getSelectedBoard()?.file);
+  });
+  document.querySelector('.app').prepend(
+    h('div', { class: 'alc-ui alc-bar' }, prevBtn, nameBtn, nextBtn, gridBtn),
+    h('div', { class: 'alc-ui alc-bar bar2' }, playBtn, markBtn, codeBtn, btn('更多', () => openMore())));
+  const railBtn = btn('批注抽屉', () => setRailOpen(true));
+  const notesBtn = btn('画布便签', () => openNotes());
+  $('center-column').append(h('div', { class: 'alc-ui alc-float' }, railBtn, notesBtn));
+  const closeCode = () => alc.tap('code-close-btn');
+  function pick(mode) {
+    if (state.codeOpen && !state.codeDirty) closeCode();
+    if (grid) setGrid(false);
+    setInteractionMode(mode);
+  }
+  function syncBars() {
+    const n = state.boards.length;
+    const at = state.boards.findIndex((b) => b.id === state.selectedBoardId);
+    const b = state.boards[at];
+    nameBtn.replaceChildren(h('b', {}, n ? (at + 1) + '/' + n : '0/0'), h('span', { class: 'alc-trunc' }, b ? '· ' + b.title : '· 暂无画板'));
+    nameBtn.setAttribute('aria-label', '切换画板，当前 ' + (b ? b.title : '无'));
+    prevBtn.disabled = nextBtn.disabled = n < 2;
+    gridBtn.setAttribute('aria-pressed', String(grid));
+    playBtn.setAttribute('aria-pressed', String(!state.codeOpen && state.mode === 'play'));
+    markBtn.setAttribute('aria-pressed', String(!state.codeOpen && state.mode === 'inspect'));
+    codeBtn.setAttribute('aria-pressed', String(!!state.codeOpen));
+    railBtn.textContent = '批注抽屉 (' + state.comments.filter((t) => t.status !== 'resolved').length + ')';
+    notesBtn.textContent = '画布便签 (' + state.notes.length + ')';
+    railBtn.parentNode.hidden = !!state.codeOpen;
+  }
+  /* ---- sheets ---- */
+  const boardsSheet = alc.sheet('切换画板');
+  function openBoards() {
+    const rows = state.boards.map((b) => h('button', { class: 'alc-item', 'aria-current': String(b.id === state.selectedBoardId), onclick: () => { boardsSheet.close(); openBoard(b.id); } },
+      h('span', { class: 'alc-grow alc-trunc' }, b.title), h('small', {}, Math.round(b.w) + '×' + Math.round(b.h))));
+    boardsSheet.body.replaceChildren(h('div', {}, ...(rows.length ? rows : [h('div', { class: 'alc-hint' }, '还没有画板。')])),
+      ...(canEdit() ? [section('新建画板', h('div', { class: 'alc-row' }, ...[['desktop-1440', '桌面 1440'], ['desktop-1280', '桌面 1280'], ['tablet-768', '平板 768'], ['mobile-390', '手机 390'], ['card-640', '卡片 640']].map(([id, label]) =>
+        btn(label, () => { boardsSheet.close(); grid = false; placed = ''; void quickCreatePresetBoard(id); })),
+        btn('自定义', () => { boardsSheet.close(); openBoardModalForCreate(); })))] : []));
+    boardsSheet.open();
+  }
+  const notesSheet = alc.sheet('画布便签');
+  const NOTE_COLORS = { yellow: ['柠檬黄', '#FFE675'], peach: ['珊瑚橙', '#FFC49B'], green: ['薄荷绿', '#AEEBBF'], blue: ['晴空蓝', '#B5D8FF'], pink: ['樱花粉', '#F7B7D3'] };
+  let noteKey = '';
+  const noteNode = (id) => world.querySelector('.canvas-note[data-note-id="' + CSS.escape(id) + '"]');
+  function drawNotes() {
+    if (!notesSheet.isOpen) return;
+    const key = canEdit() + '|' + state.notes.map((n) => n.id + n.color).join('|');
+    if (key !== noteKey) {
+      noteKey = key;
+      const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.alcNote : '';
+      notesSheet.body.replaceChildren(...(state.notes.length ? state.notes.map((n) => {
+        const area = h('textarea', { class: 'alc-in', rows: 2, readOnly: !canEdit(), placeholder: '记录评审结论或待办要点', 'aria-label': '便签内容' });
+        area.dataset.alcNote = n.id;
+        area.value = n.text || '';
+        area.addEventListener('input', () => alc.grow(area));
+        /* Same path as typing in the note on the canvas: its change handler updates the model and saves. */
+        area.addEventListener('change', () => { const ta = noteNode(n.id)?.querySelector('textarea'); if (ta) { ta.value = area.value; ta.dispatchEvent(new Event('change')); } });
+        return h('div', { class: 'alc-note' }, area, canEdit() ? h('div', { class: 'alc-row' },
+          h('div', { class: 'alc-row' }, ...Object.entries(NOTE_COLORS).map(([c, [label, hex]]) => h('button', { class: 'alc-dot', style: 'background:' + hex, 'aria-label': label, 'aria-pressed': String((n.color || 'yellow') === c),
+            onclick: () => noteNode(n.id)?.querySelector('[data-nc="' + c + '"]').click() }))),
+          alc.confirmBtn('删除', '确认删除', () => noteNode(n.id)?.querySelector('[data-del-note]').click())) : null);
+      }) : [h('div', { class: 'alc-hint' }, '还没有便签，记下的内容也会出现在桌面画布上。')]));
+      const again = active && notesSheet.body.querySelector('[data-alc-note="' + CSS.escape(active) + '"]');
+      if (again) again.focus();
+    }
+    state.notes.forEach((n) => {
+      const area = notesSheet.body.querySelector('[data-alc-note="' + CSS.escape(n.id) + '"]');
+      if (!area || area === document.activeElement) return;
+      if (area.value !== (n.text || '') || !area.style.height) { area.value = n.text || ''; alc.grow(area); }
+    });
+  }
+  function openNotes() {
+    noteKey = '';
+    notesSheet.actions.replaceChildren(...(canEdit() ? [btn('+ 便签', () => void addStickyNoteOnCanvas(), 'ton')] : []));
+    notesSheet.open();
+    drawNotes();
+  }
+  const more = alc.sheet('画布与更多');
+  function openMore() {
+    const edit = canEdit();
+    const b = getSelectedBoard();
+    const go = (fn) => () => { more.close(); fn(); };
+    const nav = (act) => () => document.querySelector('#board-nav-list [data-nav-act="' + act + '"][data-bid="' + CSS.escape(b.id) + '"]')?.click();
+    const title = h('input', { class: 'alc-in', value: $('canvas-title-input').value, readOnly: !edit, 'aria-label': '画布标题' });
+    title.addEventListener('change', () => { $('canvas-title-input').value = title.value; $('canvas-title-input').dispatchEvent(new Event('change')); });
+    more.body.replaceChildren(
+      ...(b ? [section('当前画板 ' + b.title, h('div', { class: 'alc-row' },
+        btn('全屏试玩', go(() => openFullscreenPlay(b.id))), btn('红笔圈画', go(() => pick('redpen')), '', { 'aria-pressed': String(state.mode === 'redpen') }),
+        edit ? btn('标题与尺寸', go(() => openBoardModalForEdit(b.id))) : null, edit ? btn('复制画板', go(nav('dup'))) : null,
+        edit && state.boards.length > 1 ? alc.confirmBtn('删除画板', '确认删除', go(nav('del'))) : null))] : []),
+      section('画布', title, h('div', { class: 'alc-row' }, btn('共享', go(() => alc.tap('share-btn'))), btn('历史版本', go(() => alc.tap('history-btn'))),
+        edit ? btn('上传素材', go(() => alc.tap('upload-asset-btn'))) : null,
+        btn('导出当前画板', go(() => document.querySelector('#export-menu [data-export="current"]').click())), btn('导出离线合集', go(() => document.querySelector('#export-menu [data-export="bundle"]').click())), alc.hubBack())));
+    more.open();
+  }
+  /* ---- hooks ---- */
+  const baseCamera = applyCameraTransform;
+  const baseFit = fitAllArtboards;
+  fitAllArtboards = function (animate) {
+    if (!alc.on && !wanted) { baseFit(animate); return; }
+    zoomBy = 1; placed = ''; refresh();
+  };
+  const baseFocus = focusArtboard;
+  focusArtboard = function (id, animate) {
+    if (!alc.on && !wanted) { baseFocus(id, animate); return; }
+    const b = state.boards.find((x) => x.id === id || x.file === id);
+    if (!b) return;
+    if (!wanted) { state.selectedBoardId = b.id; grid = false; }
+    syncSelectedBoardClasses();
+    renderLeftNavigator();
+  };
+  const baseSelected = syncSelectedBoardClasses;
+  syncSelectedBoardClasses = function () {
+    if (wanted) { const b = lockedBoard(); if (b) state.selectedBoardId = b.id; }
+    baseSelected();
+    if (alc.on || wanted) refresh();
+  };
+  const baseNav = renderLeftNavigator;
+  renderLeftNavigator = function () { baseNav(); if (alc.on) { refresh(); drawNotes(); } };
+  const baseMode = setInteractionMode;
+  setInteractionMode = function (mode) { baseMode(wanted ? 'play' : mode); if (alc.on) syncBars(); };
+  const baseCode = openSourceDrawerFor;
+  openSourceDrawerFor = function (file) { baseCode(file); if (alc.on) syncBars(); };
+  $('code-close-btn').addEventListener('click', () => { if (alc.on) syncBars(); });
+  const baseComments = syncComments;
+  syncComments = function () { baseComments(); if (alc.on) syncBars(); };
+  /* The desktop surface pans by hand; one fitted board scrolls natively, which also works from inside its frame. */
+  const stop = (e) => { if (alc.on || wanted) e.stopPropagation(); };
+  vp.addEventListener('wheel', (e) => {
+    if (!alc.on && !wanted) return;
+    e.stopImmediatePropagation();
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    if (!single()) return;
+    const box = vp.getBoundingClientRect();
+    const px = e.clientX - box.left;
+    const py = e.clientY - box.top;
+    const wx = (px + vp.scrollLeft - state.panX) / state.zoom;
+    const wy = (py + vp.scrollTop - state.panY) / state.zoom;
+    zoomBy = Math.max(1, Math.min(6, zoomBy * Math.exp(-e.deltaY * 0.0045)));
+    stageBoard();
+    vp.scrollLeft = wx * state.zoom + state.panX - px;
+    vp.scrollTop = wy * state.zoom + state.panY - py;
+  }, { capture: true, passive: false });
+  vp.addEventListener('pointerdown', (e) => {
+    if (!(e.button === 1 || state.spacePressed || e.target === vp || e.target === world || e.target === end)) return;
+    if ((alc.on || wanted) && $('pin-popover').classList.contains('open')) closePinPopover();
+    stop(e);
+  }, true);
+  /* Inspect opens its comment box on pointerdown. For a finger that would fire on every scroll,
+     so hold the press and replay it only when it turns out to be a tap. */
+  let press = null;
+  vp.addEventListener('pointerdown', (e) => {
+    press = null;
+    if (!alc.on || wanted || e.pointerType !== 'touch' || state.mode !== 'inspect' || !e.target.closest('.board-hit-layer')) return;
+    e.stopImmediatePropagation();
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target };
+  }, true);
+  vp.addEventListener('pointerup', (e) => {
+    const held = press;
+    press = null;
+    if (!held || held.id !== e.pointerId || Math.hypot(e.clientX - held.x, e.clientY - held.y) > 8) return;
+    held.target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', clientX: e.clientX, clientY: e.clientY }));
+  }, true);
+  vp.addEventListener('pointercancel', () => { press = null; }, true);
+  const baseLocate = locateAndHighlightThread;
+  locateAndHighlightThread = function (id) {
+    baseLocate(id);
+    const t = state.comments.find((x) => x.id === id);
+    const rect = alc.on && t && parseThreadBoardAndSelector(t).rect;
+    if (rect && Number.isFinite(Number(rect.y))) vp.scrollTop = Number(rect.y) * state.zoom + state.panY - 90;
+  };
+  new ResizeObserver(() => { if (alc.on || wanted) refresh(); }).observe(vp);
+  alc.parkRail($('right-rail'), setRailOpen, () => !$('workspace').classList.contains('hide-right'), () => $('workspace').classList.add('hide-right'));
+  alc.onChange((compact) => {
+    const el = document.activeElement;
+    if (el && world.contains(el)) el.blur();
+    placed = '';
+    zoomBy = 1;
+    if (compact) {
+      if (state.initialFitted && !wanted) desktopCamera = { panX: state.panX, panY: state.panY, zoom: state.zoom };
+      refresh();
+      return;
+    }
+    grid = false;
+    refresh();
+    if (wanted) return;
+    vp.scrollTop = 0;
+    vp.scrollLeft = 0;
+    if (desktopCamera) { Object.assign(state, desktopCamera); baseCamera(); }
+    else baseFit(false);
+  });
+  if (wanted) { root.classList.add('al-artboard'); setInteractionMode('play'); }
+  alc.apply();
+})();
+`

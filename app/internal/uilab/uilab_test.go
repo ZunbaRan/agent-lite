@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 const fullFresnelLabDoc = `<Lab id="fresnel-terrarium" title="菲涅尔流形与生态瓶折射">
@@ -787,5 +791,177 @@ func TestArbitraryFuzzInputsNeverPanic(t *testing.T) {
 			_ = FormatPlainText(ev)
 		}
 		_ = idx
+	}
+}
+
+const calloutLabDoc = `<Lab id="license" title="牌照">
+  <Slider name="Foreign" min="0" max="49" value="20" unit="%" />
+  <Number name="n" min="1" max="2.5" value="1.5" />
+  <Choice name="biz" options="pilot,Full Scale" value="pilot" />
+  <Toggle name="vpn" value="false" />
+  <Let name="over" value="Foreign > 40" />
+  <Preset id="hi" label="高外资" set="Foreign=45, biz=Full Scale" />
+  <Preset label="重置" reset />
+  <Callout anchor="## 总则" tone="info">始终可见</Callout>
+  <Tabs name="view" value="a"><Tab id="a" title="A">
+    <Callout when="over && biz == 'pilot'" anchor="外资比例" tone="warning">外资 {Foreign}% 超限</Callout>
+  </Tab></Tabs>
+  <Callout when="vpn" tone="danger" text="无锚点" />
+</Lab>`
+
+func newLinkedLab(t *testing.T) *LabInstance {
+	t.Helper()
+	compiled := Compile(calloutLabDoc, false)
+	if len(compiled.Diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", compiled.Diagnostics)
+	}
+	return NewRegistry().Sync("s", "m", "", compiled)
+}
+
+func TestCalloutFollowsLiveValues(t *testing.T) {
+	inst := newLinkedLab(t)
+	anchors := func() string { return strings.Join(inst.ActiveCalloutAnchors(), "|") }
+
+	if got := anchors(); got != "总则" {
+		t.Errorf("anchors at the defaults = %q", got)
+	}
+	inst.SetValue("Foreign", NumberValue(45))
+	inst.SetValue("vpn", BoolValue(true))
+	if got := anchors(); got != "总则|外资比例" {
+		t.Errorf("anchors with Foreign=45 = %q", got)
+	}
+	ev := inst.Evaluate()
+	if len(ev.Callouts) != 3 {
+		t.Fatalf("visible callouts = %+v", ev.Callouts)
+	}
+	if c := ev.Callouts[1]; c.Text != "外资 45% 超限" || c.Tone != "warning" {
+		t.Errorf("warning callout = %+v", c)
+	}
+	if c := ev.Callouts[2]; c.Text != "无锚点" || c.Tone != "danger" || c.Anchor != "" {
+		t.Errorf("self-closing callout = %+v", c)
+	}
+	if md := FormatPlainText(ev); !strings.Contains(md, "> 外资 45% 超限") {
+		t.Errorf("plain text lacks the callout:\n%s", md)
+	}
+	inst.SetValue("biz", StringValue("Full Scale"))
+	if got := anchors(); got != "总则" {
+		t.Errorf("anchors after the condition ends = %q", got)
+	}
+
+	// A condition that cannot be evaluated hides the callout and is reported.
+	bad := Compile(`<Lab><Callout when="missing > 1" anchor="x">t</Callout></Lab>`, false)
+	if len(bad.Diagnostics) == 0 || len(Evaluate(bad, nil).Callouts) != 0 {
+		t.Errorf("undeclared condition: diagnostics=%+v", bad.Diagnostics)
+	}
+}
+
+func TestCalloutClickJumpsToAnchor(t *testing.T) {
+	inst := newLinkedLab(t)
+	var jumped []string
+	inst.SetOnJumpAnchor(func(anchor string) { jumped = append(jumped, anchor) })
+
+	ct := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill)).Children(func() {
+			RenderCallout(inst, EvalCallout{Text: "外资 $x_1$ 超限", Anchor: "外资比例", Tone: "warning"})
+		})
+	}, 480, 200)
+	ct.Frame()
+	btn, ok := ct.AccessByRole(ui.RoleButton, CalloutJumpLabel+" 外资比例")
+	if !ok || btn.Bounds.Empty() {
+		t.Fatalf("callout button not found or empty: ok=%v bounds=%+v", ok, btn.Bounds)
+	}
+	ct.ClickAt(btn.Bounds.Center())
+	ct.Frame()
+	if len(jumped) != 1 || jumped[0] != "外资比例" {
+		t.Errorf("jumps = %q, want one to 外资比例", jumped)
+	}
+}
+
+func TestParseLabLink(t *testing.T) {
+	valid := map[string]ParsedLabLink{
+		"lab://set?theta=80&mode=AgX":                 {Values: map[string]string{"theta": "80", "mode": "AgX"}},
+		"LAB://license/set?foreign=100&biz=pilot":     {LabID: "license", Values: map[string]string{"foreign": "100", "biz": "pilot"}},
+		"lab://preset/%E9%AB%98%E5%A4%96%E8%B5%84":    {Preset: "高外资"},
+		"lab://license/preset/掠射 80°":                 {LabID: "license", Preset: "掠射 80°"},
+		"lab://tab/Thin-Film%20Coating":               {LabID: "Thin-Film Coating", TabOnly: true},
+		"lab://tab/A/B":                               {LabID: "A/B", TabOnly: true},
+		"lab://set?label=%E9%AB%98&rate=50%&ignored=": {Values: map[string]string{"label": "高", "rate": "50%", "ignored": ""}},
+	}
+	for raw, want := range valid {
+		got, ok := ParseLabLink(raw)
+		if !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("ParseLabLink(%q) = %+v, %v; want %+v", raw, got, ok, want)
+		}
+	}
+	for _, raw := range []string{
+		"", "https://set?theta=1", "lab://", "lab://set", "lab://set?", "lab://license",
+		"lab://preset/", "lab://tab", "lab://license/open", "lab://license/tab/x", "lab:/set?a=1",
+	} {
+		if got, ok := ParseLabLink(raw); ok {
+			t.Errorf("ParseLabLink(%q) = %+v, want a refusal", raw, got)
+		}
+	}
+}
+
+func TestApplyLinkValuesAndRestore(t *testing.T) {
+	inst := newLinkedLab(t)
+	num := func(name string) float64 { v, _ := inst.GetValue(name); return v.AsFloat() }
+	str := func(name string) string { v, _ := inst.GetValue(name); return v.AsString() }
+
+	// 100 is outside [0, 49]: it must be refused, not clamped.
+	prev, applied := inst.ApplyLinkValues(map[string]string{"foreign": "100", "n": "0.5", "biz": "nope", "vpn": "maybe", "ghost": "1"})
+	if applied != 0 || len(prev) != 0 || num("Foreign") != 20 || inst.IsDirty() {
+		t.Errorf("invalid values: applied=%d prev=%+v Foreign=%v", applied, prev, num("Foreign"))
+	}
+
+	prev, applied = inst.ApplyLinkValues(map[string]string{"foreign": "49", "N": "2", "BIZ": "full scale", "vpn": "1", "ghost": "1"})
+	if applied != 4 || len(prev) != 4 {
+		t.Fatalf("applied=%d prev=%+v", applied, prev)
+	}
+	if num("Foreign") != 49 || num("n") != 2 || str("biz") != "Full Scale" || str("vpn") != "true" || !inst.IsDirty() {
+		t.Errorf("values after the link = %+v", inst.ValuesCopy())
+	}
+	if prev["Foreign"].AsFloat() != 20 || prev["biz"].AsString() != "pilot" {
+		t.Errorf("previous values = %+v", prev)
+	}
+
+	inst.RestoreValues(prev)
+	if num("Foreign") != 20 || num("n") != 1.5 || str("biz") != "pilot" || str("vpn") != "false" {
+		t.Errorf("values after restore = %+v", inst.ValuesCopy())
+	}
+	if inst.IsTouched("Foreign") {
+		t.Error("a control restored to its default must follow the source again")
+	}
+}
+
+func TestApplyPresetByName(t *testing.T) {
+	inst := newLinkedLab(t)
+	for _, name := range []string{"高外资", "HI"} {
+		prev, ok := inst.ApplyPresetByName(name)
+		if v, _ := inst.GetValue("Foreign"); !ok || v.AsFloat() != 45 {
+			t.Fatalf("preset %q: ok=%v Foreign=%+v", name, ok, v)
+		}
+		if len(prev) != 2 || prev["Foreign"].AsFloat() != 20 || prev["biz"].AsString() != "pilot" {
+			t.Errorf("preset %q: previous values = %+v", name, prev)
+		}
+		inst.RestoreValues(prev)
+		if v, _ := inst.GetValue("Foreign"); v.AsFloat() != 20 {
+			t.Errorf("preset %q: Foreign after restore = %+v", name, v)
+		}
+	}
+
+	// A reset can be undone too, with the open tab.
+	inst.SetValue("Foreign", NumberValue(30))
+	prev, ok := inst.ApplyPresetByName("重置")
+	if v, _ := inst.GetValue("Foreign"); !ok || v.AsFloat() != 20 {
+		t.Errorf("reset preset: ok=%v Foreign=%+v", ok, v)
+	}
+	inst.RestoreValues(prev)
+	if v, _ := inst.GetValue("Foreign"); v.AsFloat() != 30 || !inst.IsTouched("Foreign") {
+		t.Errorf("Foreign after undoing the reset = %+v", v)
+	}
+
+	if _, ok := inst.ApplyPresetByName("missing"); ok {
+		t.Error("an unknown preset name was accepted")
 	}
 }

@@ -558,19 +558,21 @@ func fmtWindowShort(n int) string {
 
 // formatContextMeter formats the unified Context Occupancy pill and tooltip
 // shared across Panel and Workbench so the header percentage ALWAYS represents
-// Context Occupancy against the 96k compaction budget, while exposing KV Cache
-// Hit % and the active model's ContextWindow cleanly in the tooltip.
+// Context Occupancy against the model's effective compaction budget, while
+// exposing KV Cache Hit % and the active model's ContextWindow in the tooltip.
 func (s *Shell) formatContextMeter(ctxToks int, cachePct int, hasCache bool, u agent.SessionUsage, withPrefix bool) (lbl, tip string, ctxPct int, warn bool) {
-	ctxPct = min(100, (ctxToks*100)/max(1, sweetSpotCompactTokens))
-	warn = ctxToks >= sweetSpotCompactTokens*85/100
+	budget := effectiveCompactionBudget(u.ContextWindow)
+	budgetLbl := fmtWindowShort(budget)
+	ctxPct = min(100, (ctxToks*100)/max(1, budget))
+	warn = ctxToks >= budget*85/100
 	if withPrefix {
-		lbl = fmt.Sprintf("%s %d%% · %s/96k", s.tr("上下文", "Ctx"), ctxPct, fmtShortTokens(ctxToks))
+		lbl = fmt.Sprintf("%s %d%% · %s/%s", s.tr("上下文", "Ctx"), ctxPct, fmtShortTokens(ctxToks), budgetLbl)
 	} else {
-		lbl = fmt.Sprintf("%d%% · %s/96k", ctxPct, fmtShortTokens(ctxToks))
+		lbl = fmt.Sprintf("%d%% · %s/%s", ctxPct, fmtShortTokens(ctxToks), budgetLbl)
 	}
 	tip = fmt.Sprintf(
-		s.tr("上下文占用：%s / 96k 压缩预算 (%d%%)", "Context occupancy: %s / 96k compaction budget (%d%%)"),
-		fmtShortTokens(ctxToks), ctxPct,
+		s.tr("上下文占用：%s / %s 压缩预算 (%d%%)", "Context occupancy: %s / %s compaction budget (%d%%)"),
+		fmtShortTokens(ctxToks), budgetLbl, ctxPct,
 	)
 	if u.ContextWindow > 0 {
 		tip += fmt.Sprintf(s.tr(" · 模型窗口 %s", " · Model window %s"), fmtWindowShort(u.ContextWindow))
@@ -608,7 +610,11 @@ func (s *Shell) header() {
 					size: 24, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
 					on: theme.SecContainer, onFg: theme.OnSecContainer, isOn: wsOn,
 				}).OnClick(s.toggleWorkspaceCard)
-				theme.Mark(6, busy, c.Now())
+				if busy {
+					s.renderAgentActivityOrb("hdr-orb", s.activeSessID(), 20)
+				} else {
+					theme.Mark(6, false, c.Now())
+				}
 				ui.Text(s.settings.get().EffectiveAgentName()).Style(
 					style.Font(theme.Display), style.FontSize(14), style.FontWeight(600),
 					style.LetterSpacing(-0.2), style.LineHeight(1.05), style.SingleLine(true),
@@ -1819,20 +1825,6 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					})
 				})
 			}
-			if strings.TrimSpace(s.console.replyQuoteText) != "" {
-				accent := s.consoleAccent()
-				ui.Row().Key("p-reply-bar").Style(style.Gap(6), style.Padding(6, 8, 6, 10), style.Radius(10), style.Background(theme.SurfaceLow), style.Align(style.Center)).Children(func() {
-					ui.Icon(lucide.Reply()).Style(style.FontSize(12), style.TextColor(accent.Primary), style.NoShrink(true))
-					prefix := s.tr("回复：", "Replying: ")
-					if s.console.replyQuoteFrom != "" {
-						prefix = fmt.Sprintf(s.tr("回复 %s：", "Replying to %s: "), s.console.replyQuoteFrom)
-					}
-					ui.Text(prefix+s.console.replyQuoteText).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
-					iconBtn("p-reply-clear", s.tr("取消引用回复", "Clear reply quote"), iconClose, iconStyle{size: 22, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 11}).OnClick(func() {
-						s.ClearDraftReplyQuote(s.DraftSessionID())
-					})
-				})
-			}
 		})
 		lookDynamic(func() {
 			_ = s.revSig().Get()
@@ -1895,6 +1887,18 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					}
 				})
 				s.uploadPlusButton("panel-upload", 28).Style(style.Margin(0, 0, 4, 0))
+				lookDynamic(func() {
+					_ = s.revSig().Get()
+					if strings.TrimSpace(s.console.replyQuoteText) != "" {
+						ui.Box().Style(style.Margin(0, 0, 5, 0), style.NoShrink(true)).Children(func() {
+							s.renderInlineComposerQuote("p-inline-quote", func() {
+								if s.ps.inputArea != nil {
+									s.ps.inputArea.Focus()
+								}
+							})
+						})
+					}
+				})
 				ui.Box().Key("inwrap").Style(
 					style.Grow(1), style.MinWidth(0), style.Margin(2, 0),
 					style.Radius(12), style.Overflow(style.Clip),
@@ -1929,6 +1933,17 @@ func (s *Shell) composerMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool
 					}).OnPaste(func(text string) bool {
 						return s.TryPasteComposerAttachmentWithText(text)
 					}).OnTextKey(func(k ui.TextKey) bool {
+						if k.Key == ui.KeyBackspace && k.Mods == 0 && strings.TrimSpace(s.console.replyQuoteText) != "" {
+							atStart := k.Text() == ""
+							if !atStart && s.ps.inputArea != nil {
+								a, b := s.ps.inputArea.TextSelection()
+								atStart = a == 0 && b == 0
+							}
+							if atStart {
+								s.ClearDraftReplyQuote(s.DraftSessionID())
+								return true
+							}
+						}
 						if k.Key == ui.KeyTab && k.Mods == 0 {
 							s.SetDraftText(s.DraftSessionID(), k.Text())
 							_, ghost, _, _, _ := s.panelSugState()
@@ -2222,16 +2237,7 @@ func (s *Shell) submit(force bool) {
 		s.useAnswer()
 		return
 	}
-	text := strings.TrimSpace(s.chat.input)
-	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
-		from := strings.TrimSpace(s.console.replyQuoteFrom)
-		if from != "" {
-			text = fmt.Sprintf("> 回复 %s：%s\n\n%s", from, q, text)
-		} else {
-			text = fmt.Sprintf("> 回复：%s\n\n%s", q, text)
-		}
-		s.ClearDraftReplyQuote(s.DraftSessionID())
-	}
+	text := s.consumeDraftQuoteMarkdown(strings.TrimSpace(s.chat.input))
 	if s.chat.attached != "" {
 		if text == "" {
 			text = "Help me with this text"

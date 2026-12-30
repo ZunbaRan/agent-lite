@@ -23,7 +23,7 @@ var embeddedEditorHTML string
 
 // EditorHTML returns the self-contained zero-CDN 4-skin Velvet Canvas web editor HTML.
 func EditorHTML() string {
-	return embeddedEditorHTML
+	return composedEditorHTML
 }
 
 // Finding represents a validation diagnostic produced by Check.
@@ -876,3 +876,641 @@ func writeAlignedMultilineText(buf *bytes.Buffer, text string, x, y, fs float64,
 			x, startY+float64(i)*lh, fs, weight, html.EscapeString(fill), anchor, html.EscapeString(line))
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Compact phone shell (< 768px, `?al_compact=1`, or __AGENTLITE_SET_COMPACT).
+//
+// The editor page is an embedded, compiled React bundle, so the shell is
+// spliced in here. Two one-line hooks go into its App component (state bridge
+// and fit override); the CSS goes right before <body>, after the injected theme
+// CSS, and the shell script at the end of the body, where it runs before the
+// deferred module bundle.
+// ---------------------------------------------------------------------------
+
+var composedEditorHTML = composeCompactShell(embeddedEditorHTML)
+
+// composeCompactShell returns page unchanged unless every anchor is found
+// exactly once: after a bundle rebuild that renames them, the compact shell is
+// missing but the desktop editor keeps working.
+func composeCompactShell(page string) string {
+	if strings.Count(page, canvasBridgeAnchor) != 1 || strings.Count(page, canvasFitAnchor) != 1 {
+		return page
+	}
+	page = strings.Replace(page, canvasBridgeAnchor, canvasBridgeJS+canvasBridgeAnchor, 1)
+	page = strings.Replace(page, canvasFitAnchor, canvasFitAnchor+canvasFitJS, 1)
+	bodyAt := strings.LastIndex(page, "<body>")
+	bodyEnd := strings.LastIndex(page, "</body>")
+	if bodyAt < 0 || bodyEnd < bodyAt {
+		return embeddedEditorHTML
+	}
+	return page[:bodyAt] +
+		"<style id=\"__al_compact_css__\">" + compactShellCSS + "</style>\n" +
+		page[bodyAt:bodyEnd] +
+		"<script id=\"__al_compact_js__\">(() => {\n'use strict';" + compactShellJS + "})();</script>\n" +
+		page[bodyEnd:]
+}
+
+// Raw strings below must stay free of backticks.
+const canvasBridgeAnchor = `return s.jsxs("div",{className:"flex h-screen w-screen flex-col overflow-hidden",children:[s.jsx("input",{ref:kl,`
+
+const canvasBridgeJS = `R.useEffect(()=>{window.__AL_CANVAS_BRIDGE&&window.__AL_CANVAS_BRIDGE({shapes:Z,ref:Ae,selected:at,camera:pe,stage:wt,tool:Xe,canEdit:Gt&&!c,style:It,railOpen:nt,sizes:en,bounds:_n,measure:Ju,newId:De,setShapes:Pt,select:kt,setCamera:Ue,setTool:Se,setRail:zt,duplicate:je,remove:ue,fit:Tn,pickImage:()=>{kl.current&&kl.current.click()}})});`
+
+const canvasFitAnchor = `Tn=R.useCallback(T=>{var Ye,Pn;if(T.length===0)return;`
+
+const canvasFitJS = `if(window.__AL_CANVAS_FIT&&window.__AL_CANVAS_FIT())return;`
+
+const compactShellCSS = `
+.alc-ui{display:none}
+html.al-compact .alc-ui{display:flex}
+html.al-compact .alc-ui[hidden]{display:none}
+html.al-compact .app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.alc-ui,.alc-ui *{box-sizing:border-box}
+.alc-bar{align-items:center;gap:6px;flex:none;min-height:46px;padding:6px 10px;background:var(--m3-surface);color:var(--m3-ink);z-index:30}
+.alc-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:32px;min-width:32px;padding:0 12px;border:0;border-radius:16px;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.alc-btn:hover:not(:disabled){background:var(--m3-high)}
+.alc-btn:active:not(:disabled){transform:scale(.97)}
+.alc-btn:focus-visible,.alc-in:focus-visible{outline:2px solid var(--m3-primary);outline-offset:1px}
+.alc-btn:disabled{opacity:.4;cursor:not-allowed}
+.alc-btn.pri,.alc-btn.pri:hover:not(:disabled){background:var(--m3-primary);color:var(--m3-on-primary)}
+.alc-btn.ton,.alc-btn.ton:hover:not(:disabled),.alc-btn[aria-pressed="true"],.alc-btn[aria-pressed="true"]:hover{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600}
+.alc-btn.bad{color:var(--reject)}
+.alc-btn.bad.arm{background:var(--reject-bg);font-weight:600}
+.alc-btn.ico{padding:0;width:32px}
+.alc-grow{flex:1 1 auto;min-width:0}
+.alc-trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-scrim{position:fixed;inset:0;z-index:940;flex-direction:column;justify-content:flex-end;background:rgba(16,18,24,.36)}
+.alc-scrim.clear{background:none;pointer-events:none}
+.alc-scrim.clear .alc-sheet{pointer-events:auto}
+.alc-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:78%;margin:0 auto;border-radius:22px 22px 0 0;background:var(--m3-low);color:var(--m3-ink);box-shadow:var(--m3-elev-3);animation:alcUp .22s var(--al-out,cubic-bezier(.16,1,.3,1)) both}
+.alc-sheet.tall{height:78%}
+.alc-head{display:flex;align-items:center;gap:8px;flex:none;padding:12px 12px 8px 18px}
+.alc-head strong{flex:1 1 auto;min-width:0;font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:14px;padding:4px 16px calc(18px + env(safe-area-inset-bottom,0px))}
+.alc-body>*{flex:none}
+.alc-foot{display:flex;align-items:center;gap:6px;flex:none;padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));background:var(--m3-low)}
+.alc-sec{display:flex;flex-direction:column;gap:8px}
+.alc-lab{font-size:11.5px;font-weight:600;color:var(--m3-ink-2)}
+.alc-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.alc-in{width:100%;min-width:0;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:14px;line-height:1.45;padding:8px 12px;outline:none;user-select:text;-webkit-user-select:text}
+.alc-in:focus{border-color:var(--m3-primary)}
+.alc-in:read-only{color:var(--m3-ink-2)}
+textarea.alc-in{display:block;resize:none;overflow:hidden}
+.alc-hint{font-size:12px;line-height:1.5;color:var(--m3-ink-2)}
+.alc-color{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:16px;background:var(--m3-container);font-size:12.5px;font-weight:500}
+.alc-color input{width:20px;height:20px;padding:0;border:0;border-radius:50%;background:transparent}
+@media (pointer:coarse){html.al-compact .alc-in{font-size:16px}}
+@keyframes alcUp{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.alc-sheet{animation:none}}
+html.al-compact aside.right-rail.lo-rail{position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;height:56%;z-index:930;border-left:0;border-radius:22px 22px 0 0;box-shadow:var(--m3-elev-3)}
+html.al-compact .lo-rail-resizer{display:none}
+html.al-compact .toast,html.al-compact .toast.show{pointer-events:none!important}
+.alc-dock{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:60;align-items:center;gap:4px;max-width:calc(100vw - 16px);padding:5px;border-radius:22px;background:var(--m3-low);box-shadow:var(--m3-elev-2)}
+.alc-dock .alc-btn{height:34px;border-radius:17px;background:transparent}
+.alc-dock .alc-btn:hover:not(:disabled){background:var(--m3-high)}
+.alc-dock .alc-btn[aria-pressed="true"]{background:var(--m3-sec-container)}
+.alc-pick2{bottom:calc(62px + env(safe-area-inset-bottom,0px));z-index:59}
+.alc-pick2 .alc-btn{height:30px;font-size:12px}
+.alc-zoom{position:fixed;right:10px;top:58px;z-index:58;flex-direction:column;gap:2px;padding:3px;border-radius:18px;background:var(--m3-low);box-shadow:var(--m3-elev-1)}
+.alc-zoom .alc-btn{background:transparent;font-size:16px}
+.alc-list{height:52%;max-height:52%}
+.alc-list .alc-body{gap:2px;padding-left:10px;padding-right:10px}
+.alc-list .alc-find{margin:0 6px 6px;width:auto}
+.alc-jump{border-radius:14px}
+.alc-jump.on{background:var(--m3-container)}
+.alc-jumphead{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:6px 10px;border:0;border-radius:14px;background:transparent;color:var(--m3-ink);font:inherit;font-size:13.5px;text-align:left;cursor:pointer}
+.alc-jumphead:hover{background:var(--m3-container)}
+.alc-jumphead:focus-visible{outline:2px solid var(--m3-primary);outline-offset:-2px}
+.alc-jumphead i{flex:none;width:10px;height:10px;border-radius:3px;background:var(--m3-ink-3);box-shadow:0 0 0 1px var(--m3-outline)}
+.alc-jumphead small{flex:none;font-size:11.5px;color:var(--m3-ink-2)}
+.alc-edit{display:flex;flex-direction:column;gap:8px;padding:2px 10px 10px}
+.alc-add{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.alc-add .alc-btn{height:44px;border-radius:14px}
+html.al-compact header.topbar .lo-type-label,html.al-compact header.topbar .seed-dot,html.al-compact header.topbar .lo-tb-sep{display:none}
+html.al-compact header.topbar{padding:0 8px;gap:4px}
+html.al-compact header.topbar .lo-top-btn:has(svg)>span:not(.lo-cnt-badge){display:none}
+html[data-velvet-capture] .alc-ui{display:none!important}
+html.al-compact div.absolute.z-30.pointer-events-none[class*="bottom-"],html.al-compact .cv-panel.absolute.z-30[class*="w-[204px]"]{display:none}
+html.al-compact.alc-style .cv-panel.absolute.z-30[class*="w-[204px]"]{display:block;position:fixed;top:auto!important;right:8px!important;left:8px;bottom:calc(110px + env(safe-area-inset-bottom,0px));width:auto;max-height:44vh!important;z-index:59}
+html.al-compact header.topbar .lo-tb-center>.lo-top-btn{display:none}
+html.al-compact .cv-panel.absolute.bottom-16{bottom:auto;top:12px}
+`
+
+const compactShellJS = `
+/* AgentLite compact phone shell. Lives inside the editor closure, so it drives the
+   editor's own state, render and save functions instead of keeping a second copy. */
+const alc = (() => {
+  const root = document.documentElement;
+  const listeners = [];
+  const hasWidth = () => window.innerWidth > 0;
+  let forced = /[?&]al_compact=1(?:&|$)/.test(location.search);
+  let seenNarrow = hasWidth() && window.innerWidth < 768;
+  let manual = null;
+  let on = null;
+  function apply() {
+    const next = manual !== null ? manual : (forced || window.innerWidth < 768);
+    if (next === on) return on;
+    on = next;
+    root.classList.toggle('al-compact', on);
+    if (on) document.body.dataset.compact = '1';
+    else delete document.body.dataset.compact;
+    listeners.forEach((fn) => fn(on));
+    return on;
+  }
+  window.addEventListener('resize', () => {
+    if (hasWidth()) {
+      if (window.innerWidth < 768) seenNarrow = true;
+      else if (seenNarrow) forced = false;
+    }
+    apply();
+  });
+  window.__AGENTLITE_SET_COMPACT = function (value) {
+    manual = value === null || value === undefined ? null : !!value;
+    return apply();
+  };
+  function h(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key === 'class') node.className = value;
+      else if (key in node && key !== 'list') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    if (tag === 'button') node.type = 'button';
+    node.append(...kids.flat().filter((kid) => kid !== null && kid !== undefined && kid !== false));
+    return node;
+  }
+  const btn = (label, onclick, cls, props) => h('button', { class: 'alc-btn ' + (cls || ''), onclick, ...(props || {}) }, label);
+  const section = (label, ...kids) => h('div', { class: 'alc-sec' }, h('div', { class: 'alc-lab' }, label), ...kids);
+  let openSheet = null;
+  function sheet(title, opts) {
+    const heading = h('strong', {}, title);
+    const actions = h('div', { class: 'alc-row' });
+    const body = h('div', { class: 'alc-body' });
+    const foot = h('div', { class: 'alc-foot', hidden: true });
+    foot.style.display = 'none';
+    const card = h('section', { class: 'alc-sheet ' + ((opts && opts.cls) || ''), role: 'dialog', 'aria-modal': opts && opts.modeless ? null : 'true', 'aria-label': title, tabIndex: -1 },
+      h('div', { class: 'alc-head' }, heading, actions, btn('完成', () => api.close())), body, foot);
+    const scrim = h('div', { class: 'alc-ui alc-scrim' + (opts && opts.modeless ? ' clear' : ''), hidden: true }, card);
+    let returnTo = null;
+    const api = {
+      modeless: !!(opts && opts.modeless),
+      heading, actions, body, foot, card,
+      get isOpen() { return !scrim.hidden; },
+      open() {
+        if (openSheet && openSheet !== api) openSheet.close();
+        if (!api.isOpen) returnTo = document.activeElement;
+        openSheet = api;
+        scrim.hidden = false;
+        card.focus({ preventScroll: true });
+        if (opts && opts.onOpen) opts.onOpen();
+      },
+      close() {
+        if (!api.isOpen) return;
+        if (scrim.contains(document.activeElement)) document.activeElement.blur();
+        scrim.hidden = true;
+        if (openSheet === api) openSheet = null;
+        if (opts && opts.onClose) opts.onClose();
+        if (returnTo && returnTo.isConnected) returnTo.focus({ preventScroll: true });
+        returnTo = null;
+      },
+      showFoot(...kids) { foot.hidden = false; foot.style.display = ''; foot.replaceChildren(...kids); }
+    };
+    scrim.addEventListener('pointerdown', (e) => { if (e.target === scrim) { e.preventDefault(); api.close(); } });
+    document.body.append(scrim);
+    return api;
+  }
+  /* Keys typed in the shell must not reach canvas-level shortcuts such as Delete or arrows. */
+  window.addEventListener('keydown', (e) => {
+    if (!on || !openSheet || e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); openSheet.close(); return; }
+    if (e.key === 'Tab' && !openSheet.modeless) {
+      const items = [...openSheet.card.querySelectorAll('button,input,textarea,select')].filter((n) => !n.disabled && n.offsetParent);
+      if (!items.length) return;
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement === edge || document.activeElement === openSheet.card && e.shiftKey) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+      }
+    }
+  }, true);
+  /* One accidental tap must not remove content: the first tap arms, the second runs. */
+  function confirmBtn(label, armed, run, cls) {
+    let timer = 0;
+    const node = btn(label, () => {
+      if (timer) { clearTimeout(timer); reset(); run(); return; }
+      node.classList.add('arm'); node.textContent = armed;
+      timer = setTimeout(reset, 2600);
+    }, 'bad ' + (cls || ''));
+    function reset() { timer = 0; node.classList.remove('arm'); node.textContent = label; }
+    return node;
+  }
+  function grow(area) {
+    area.style.height = 'auto';
+    area.style.height = Math.min(200, area.scrollHeight + 2) + 'px';
+    area.style.overflowY = area.scrollHeight > 200 ? 'auto' : 'hidden';
+  }
+  const tap = (id) => { const n = document.getElementById(id); if (n) n.click(); };
+  const hubBack = () => {
+    const link = document.getElementById('__lo_hub_back_btn__');
+    return link ? btn('返回工作台', () => link.click()) : null;
+  };
+  /* The rail may be open from a desktop visit; a phone card starts on the content instead.
+     Only the class changes, so the saved desktop preference stays as it was. */
+  function parkRail(rail, setOpen, isOpen, onPark) {
+    let wasOpen = false;
+    const sync = (compact) => {
+      if (compact) { wasOpen = isOpen(); if (onPark) onPark(); else rail.classList.add('collapsed'); }
+      else if (wasOpen) { wasOpen = false; setOpen(true); }
+    };
+    listeners.push(sync);
+    if (on) sync(true);
+  }
+  listeners.push((compact) => { if (!compact && openSheet) openSheet.close(); });
+  return { h, btn, section, sheet, confirmBtn, grow, tap, hubBack, parkRail, apply, onChange: (fn) => listeners.push(fn), get on() { return !!on; } };
+})();
+/* Phone shell shared by the two infinite canvases. ad adapts one editor's model:
+   items(), box(item), camera(), setCamera(c), stage(), select(ids), selected(), canEdit(),
+   setText(id, text, firstInSession), add(kind), remove(ids), duplicate(ids), tool(), setTool(t). */
+function alcBoard(ad) {
+  const { h, btn } = alc;
+  const LIMIT = 300;
+  let anim = 0;
+  let query = '';
+  let listKey = '';
+  let size = null;
+  let hadDesktop = false;
+  let deskTool = 'select';
+  const root = document.documentElement;
+  const stageSize = () => { const s = ad.stage(); return { w: s ? s.clientWidth : 0, h: s ? s.clientHeight : 0 }; };
+  const stopAnim = () => { if (anim) cancelAnimationFrame(anim); anim = 0; };
+  /* ---- camera ---- */
+  function fly(to) {
+    stopAnim();
+    const from = ad.camera();
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { ad.setCamera(to); return; }
+    const start = performance.now();
+    const view = stageSize();
+    const mid = (c) => ({ x: (view.w / 2 - c.x) / c.z, y: (view.h / 2 - c.y) / c.z });
+    const a = mid(from);
+    const b = mid(to);
+    const frame = (now) => {
+      const t = Math.min(1, (now - start) / 280);
+      if (t >= 1) { anim = 0; ad.setCamera(to); return; }
+      const k = 1 - Math.pow(1 - t, 3);
+      const z = from.z * Math.pow(to.z / from.z, k);
+      ad.setCamera({ z, x: view.w / 2 - (a.x + (b.x - a.x) * k) * z, y: view.h / 2 - (a.y + (b.y - a.y) * k) * z });
+      anim = requestAnimationFrame(frame);
+    };
+    anim = requestAnimationFrame(frame);
+  }
+  function frameBox(box, cap) {
+    const view = stageSize();
+    if (!view.w || !view.h) return null;
+    /* Centre in the part of the canvas the list does not cover. */
+    const covered = list.isOpen ? list.card.offsetHeight : 64;
+    const room = Math.max(120, view.h - covered);
+    const pad = 28;
+    const z = Math.max(0.1, Math.min(cap, (view.w - pad * 2) / Math.max(1, box.w), (room - pad * 2) / Math.max(1, box.h)));
+    return { z, x: view.w / 2 - (box.x + box.w / 2) * z, y: room / 2 - (box.y + box.h / 2) * z };
+  }
+  function boundsOf(boxes) {
+    const x = Math.min(...boxes.map((b) => b.x));
+    const y = Math.min(...boxes.map((b) => b.y));
+    return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+  }
+  function fitAll(smooth) {
+    const boxes = ad.allBoxes();
+    const to = boxes.length ? frameBox(boundsOf(boxes), 1.25) : { x: 40, y: 40, z: 1 };
+    if (!to) return;
+    if (smooth) fly(to); else { stopAnim(); ad.setCamera(to); }
+  }
+  function zoomStep(k) {
+    const view = stageSize();
+    const c = ad.camera();
+    const z = Math.max(0.15, Math.min(3, c.z * k));
+    fly({ z, x: view.w / 2 - (view.w / 2 - c.x) * z / c.z, y: view.h / 2 - (view.h / 2 - c.y) * z / c.z });
+  }
+  /* ---- docks ---- */
+  const panBtn = btn('浏览', () => { ad.setTool(ad.tool() === ad.panTool ? 'select' : ad.panTool); refresh(); });
+  const addBtn = btn('+ 便签/节点', () => openAdd());
+  const listBtn = btn('节点列表', () => openList());
+  const dock = h('div', { class: 'alc-ui alc-dock', role: 'toolbar', 'aria-label': '画布操作' }, panBtn, addBtn, listBtn, btn('适应屏幕', () => fitAll(true)));
+  const styleBtn = btn('样式', () => { root.classList.toggle('alc-style'); refresh(); });
+  const pickBar = h('div', { class: 'alc-ui alc-dock alc-pick2', role: 'toolbar', 'aria-label': '选中节点', hidden: true },
+    btn('编辑文字', () => { const it = current(); if (it) openList(it.key, true); }), styleBtn,
+    btn('复制', () => ad.duplicate(ad.selected())), alc.confirmBtn('删除', '确认删除', () => ad.remove(ad.selected())));
+  document.body.append(dock, pickBar, h('div', { class: 'alc-ui alc-zoom' },
+    btn('+', () => zoomStep(1.3), 'ico', { 'aria-label': '放大' }), btn('−', () => zoomStep(1 / 1.3), 'ico', { 'aria-label': '缩小' })));
+  /* ---- add ---- */
+  const addSheet = alc.sheet('添加到画布');
+  function openAdd() {
+    addSheet.body.replaceChildren(h('div', { class: 'alc-add' }, ...ad.kinds.map(([kind, label]) => btn(label, () => {
+      addSheet.close();
+      const view = stageSize();
+      const c = ad.camera();
+      const id = ad.add(kind, { x: (view.w / 2 - c.x) / c.z, y: ((view.h - 64) / 2 - c.y) / c.z });
+      if (id) requestAnimationFrame(() => openList(id, true));
+    }))));
+    addSheet.open();
+  }
+  /* ---- jump list ---- */
+  const list = alc.sheet('节点跳转列表', { cls: 'alc-list', modeless: true, onClose: () => { flush(); reveal = null; query = ''; find.value = ''; refresh(); } });
+  const find = h('input', { class: 'alc-in alc-find', type: 'search', placeholder: '搜索节点文字', 'aria-label': '搜索节点文字' });
+  find.addEventListener('input', () => { query = find.value.trim().toLowerCase(); drawList(); });
+  const rowsBox = h('div', {});
+  list.body.append(find, rowsBox);
+  const current = () => { const ids = new Set(ad.selected()); return ids.size ? ad.items().find((it) => it.ids.some((id) => ids.has(id))) : null; };
+  const textOf = (it) => (it.label || '').replace(/\s+/g, ' ').trim();
+  /* ---- quick edit: live on the canvas, one undo step per visit to a field ---- */
+  let edit = null;
+  function flush() {
+    if (!edit) return;
+    clearTimeout(edit.timer);
+    const e = edit;
+    if (e.area.value === e.last) return;
+    if (!e.area.value.trim() && e.field.required) return;
+    e.last = e.area.value;
+    ad.setText(e.field.id, e.area.value, e.first);
+    e.first = false;
+  }
+  function fieldArea(field) {
+    const area = h('textarea', { class: 'alc-in', rows: 1, readOnly: !ad.canEdit(), placeholder: '输入文字', 'aria-label': '节点文字' });
+    area.dataset.alcField = field.id;
+    area.value = field.value;
+    area.addEventListener('focus', () => { edit = { area, field, first: true, last: area.value, timer: 0 }; });
+    area.addEventListener('input', () => {
+      alc.grow(area);
+      if (!edit || edit.area !== area) return;
+      clearTimeout(edit.timer);
+      edit.timer = setTimeout(flush, 260);
+    });
+    area.addEventListener('blur', () => { flush(); edit = null; refresh(); });
+    return area;
+  }
+  function jump(it) {
+    flush();
+    ad.select(it.ids);
+    const to = frameBox(ad.box(it), 1.4);
+    if (to) fly(to);
+    reveal = reveal || { key: it.key, typing: false };
+    refresh();
+  }
+  /* The new selection may land a render later, so remember which row to show or type in. */
+  let reveal = null;
+  function drawList() {
+    const all = ad.items();
+    const ids = new Set(ad.selected());
+    const hits = query ? all.filter((it) => (textOf(it) + ' ' + it.kind).toLowerCase().includes(query)) : all;
+    const now = current();
+    const shown = hits.slice(0, LIMIT);
+    if (now && !shown.some((it) => it.key === now.key)) shown.unshift(now);
+    find.style.display = all.length > 8 ? '' : 'none';
+    list.heading.textContent = '节点跳转列表 (' + all.length + ')';
+    const key = JSON.stringify([ad.canEdit(), query, now && now.key, now && now.fields.map((f) => f.id), hits.length, shown.map((it) => it.key)]);
+    if (key !== listKey) {
+      listKey = key;
+      const held = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.alcField : '';
+      const caret = held ? [document.activeElement.selectionStart, document.activeElement.selectionEnd, document.activeElement.value] : null;
+      const at = list.body.scrollTop;
+      rowsBox.replaceChildren(...shown.map((it) => {
+        const on = !!now && it.key === now.key;
+        const row = h('div', { class: 'alc-jump' + (on ? ' on' : '') }, h('button', { class: 'alc-jumphead', 'aria-current': String(on), onclick: () => jump(it) },
+          h('i', { style: 'background:' + (it.color || '') }), h('span', { class: 'alc-grow alc-trunc' }), h('small', {}, it.kind)));
+        row.dataset.key = it.key;
+        if (on) row.append(h('div', { class: 'alc-edit' }, ...it.fields.map(fieldArea),
+          ad.canEdit() ? h('div', { class: 'alc-row' }, btn('复制', () => ad.duplicate(it.ids)), alc.confirmBtn('删除', '确认删除', () => { edit = null; ad.remove(it.ids); })) : null));
+        return row;
+      }), ...(hits.length > shown.length ? [h('div', { class: 'alc-hint' }, '还有 ' + (hits.length - shown.length) + ' 个节点，搜索可缩小范围。')] : []),
+      ...(shown.length ? [] : [h('div', { class: 'alc-hint' }, query ? '没有匹配的节点。' : '画布还是空的，先加一张便签或一个节点。')]));
+      list.body.scrollTop = at;
+      if (held) {
+        const again = rowsBox.querySelector('[data-alc-field="' + CSS.escape(held) + '"]');
+        if (again) { again.value = caret[2]; again.focus({ preventScroll: true }); again.setSelectionRange(caret[0], caret[1]); alc.grow(again); }
+      }
+    }
+    shown.forEach((it) => {
+      const row = rowsBox.querySelector('[data-key="' + CSS.escape(it.key) + '"]');
+      if (!row) return;
+      const name = row.querySelector('.alc-trunc');
+      const text = textOf(it) || '未命名' + it.kind;
+      if (name.textContent !== text) name.textContent = text;
+      it.fields.forEach((f) => {
+        const area = row.querySelector('[data-alc-field="' + CSS.escape(f.id) + '"]');
+        if (!area) return;
+        if (area !== document.activeElement && area.value !== f.value) area.value = f.value;
+        if (!area.style.height || area !== document.activeElement) alc.grow(area);
+      });
+    });
+    if (!reveal || !now || now.key !== reveal.key) return;
+    const row = rowsBox.querySelector('.alc-jump.on');
+    const area = reveal.typing && ad.canEdit() && row.querySelector('textarea');
+    reveal = null;
+    row.scrollIntoView({ block: 'nearest' });
+    if (area) { area.focus({ preventScroll: true }); area.select(); }
+  }
+  function openList(key, typing) {
+    root.classList.remove('alc-style');
+    listKey = '';
+    list.open();
+    const it = key && ad.items().find((x) => x.key === key || x.ids.includes(key));
+    reveal = it ? { key: it.key, typing: !!typing } : null;
+    if (it) jump(it); else refresh();
+  }
+  /* ---- sync with the editor ---- */
+  let queued = false;
+  function refresh() {
+    if (!alc.on || queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (!alc.on) return;
+      const picked = ad.selected().length > 0;
+      if (!picked) root.classList.remove('alc-style');
+      panBtn.setAttribute('aria-pressed', String(ad.tool() === ad.panTool));
+      addBtn.disabled = !ad.canEdit();
+      listBtn.textContent = '节点列表 (' + ad.items().length + ')';
+      styleBtn.setAttribute('aria-pressed', String(root.classList.contains('alc-style')));
+      dock.hidden = list.isOpen;
+      pickBar.hidden = !picked || !ad.canEdit() || list.isOpen;
+      if (list.isOpen) drawList();
+    });
+  }
+  /* Browsing with one finger should still allow picking a node: a press that never moved is a tap. */
+  let press = null;
+  function watch(stage) {
+    stage.addEventListener('pointerdown', (e) => {
+      stopAnim();
+      press = alc.on && e.button === 0 && ad.tool() === ad.panTool && !e.target.closest('button,input,textarea,select,header,aside') ? { x: e.clientX, y: e.clientY } : null;
+    }, true);
+    stage.addEventListener('pointerup', (e) => {
+      const from = press;
+      press = null;
+      if (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > 6) return;
+      const box = stage.getBoundingClientRect();
+      const c = ad.camera();
+      const x = (e.clientX - box.left - c.x) / c.z;
+      const y = (e.clientY - box.top - c.y) / c.z;
+      const under = ad.items().map((it) => ({ it, b: ad.box(it) })).filter(({ it, b }) => !it.line && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+      under.sort((p, q) => p.b.w * p.b.h - q.b.w * q.b.h);
+      ad.select(under.length ? under[0].it.ids : []);
+      refresh();
+    }, true);
+    stage.addEventListener('wheel', stopAnim, { capture: true, passive: true });
+    new ResizeObserver(() => { size = stageSize(); }).observe(stage);
+    size = stageSize();
+  }
+  /* Crossing 768px keeps the same spot of the canvas in the middle of the new, differently sized view. */
+  alc.onChange((compact) => {
+    stopAnim();
+    const old = size;
+    const c = ad.ready() && ad.camera();
+    if (compact) { deskTool = ad.tool() || 'select'; if (ad.ready()) ad.setTool(ad.panTool); }
+    else { root.classList.remove('alc-style'); if (ad.ready()) ad.setTool(deskTool); }
+    const view = stageSize();
+    if (!compact && !hadDesktop) { if (ad.ready()) ad.desktopFit(); }
+    else if (c && old && old.w && view.w) ad.setCamera({ z: c.z, x: c.x + (view.w - old.w) / 2, y: c.y + (view.h - old.h) / 2 });
+    if (!compact) hadDesktop = true;
+    size = view;
+    refresh();
+  });
+  return { refresh, fitAll, watch, markDesktop: () => { hadDesktop = true; } };
+}
+/* The canvas editor is a compiled React bundle. canvasBridgeJS (spliced into its App component)
+   hands over the live state and the component's own setters after every commit. */
+let app = null;
+let seen = {};
+let waiting = null;
+const captured = () => document.documentElement.hasAttribute('data-velvet-capture');
+const shapes = () => app.ref.current;
+const byId = () => new Map(shapes().map((s) => [s.id, s]));
+const GEO = { rectangle: '矩形', ellipse: '椭圆', diamond: '判断', triangle: '三角形', hexagon: '六边形', cylinder: '数据库' };
+const KIND = { note: '便签', text: '文本', frame: '画框', image: '图片', arrow: '连线' };
+const TINT = { black: '#1c3247', grey: '#7a8594', 'light-violet': '#a77bff', violet: '#8b3dff', blue: '#335cbd', 'light-blue': '#4ba3e3', yellow: '#f2c138', orange: '#f29157', green: '#38b26f', 'light-green': '#7fce8f', 'light-red': '#ef8a8a', red: '#dc3c3d' };
+const NEW = {
+  note: { type: 'note', w: 210, h: 190, text: '' },
+  frame: { type: 'frame', w: 460, h: 300, label: '新画框' },
+  text: { type: 'text', w: 160, h: 34, text: '标题或说明' }
+};
+const wordsOf = (s) => (s.type === 'note' || s.type === 'text' ? s.text : s.type === 'image' ? s.alt : s.label) || '';
+const fieldOf = (s) => (s.type === 'image' ? null : { id: s.id, value: wordsOf(s), required: s.type === 'text' });
+let itemCache = { from: null, items: [] };
+function items() {
+  if (!app) return [];
+  if (itemCache.from === shapes()) return itemCache.items;
+  const groups = new Map();
+  const out = [];
+  for (const s of shapes()) {
+    if (s.type === 'draw') continue;
+    if (s.groupId) {
+      if (!groups.has(s.groupId)) {
+        const it = { key: 'group:' + s.groupId, ids: [], kind: '卡片', label: '', color: TINT[s.color] || '', fields: [], members: [] };
+        groups.set(s.groupId, it);
+        out.push(it);
+      }
+      const it = groups.get(s.groupId);
+      it.ids.push(s.id);
+      it.members.push(s);
+      continue;
+    }
+    if (s.type === 'arrow' && !wordsOf(s).trim()) continue;
+    if (s.type === 'geo' && s.lockedBackground && !wordsOf(s).trim()) continue;
+    out.push({ key: s.id, ids: [s.id], kind: KIND[s.type] || GEO[s.geo] || '图形', label: wordsOf(s), color: TINT[s.color] || '', line: s.type === 'arrow', fields: [fieldOf(s)].filter(Boolean) });
+  }
+  for (const it of groups.values()) {
+    const said = it.members.filter((s) => s.type === 'text' || wordsOf(s).trim());
+    const big = (s) => s.fontSizeOverride || app.sizes[s.size] || 0;
+    const lead = said.reduce((best, s) => (!best || big(s) > big(best) ? s : best), null);
+    it.label = lead ? wordsOf(lead) : '';
+    it.fields = said.map(fieldOf).filter(Boolean);
+    delete it.members;
+  }
+  /* Frames first, then the order people read a board in. */
+  const at = new Map(out.map((it) => [it.key, box(it)]));
+  out.sort((p, q) => (q.kind === '画框') - (p.kind === '画框') || Math.round((at.get(p.key).y - at.get(q.key).y) / 80) || at.get(p.key).x - at.get(q.key).x);
+  itemCache = { from: shapes(), items: out };
+  return out;
+}
+function box(it) {
+  const map = byId();
+  const list = it.ids.map((id) => map.get(id)).filter(Boolean);
+  const boxes = list.map((s) => app.bounds(s, map, shapes()));
+  if (!boxes.length) return { x: 0, y: 0, w: 1, h: 1 };
+  const x = Math.min(...boxes.map((b) => b.x));
+  const y = Math.min(...boxes.map((b) => b.y));
+  return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+}
+/* Duplicate and delete read the selection from React state, so select first and act once it has landed. */
+function withSelection(ids, act) {
+  const same = app.selected.length === ids.length && ids.every((id) => app.selected.includes(id));
+  if (same) { act(); return; }
+  waiting = { ids, act };
+  app.select(ids);
+}
+function retext(s, value) {
+  if (s.type === 'note') return { ...s, text: value };
+  if (s.type !== 'text') return { ...s, label: value };
+  if (s.groupId) return { ...s, text: value };
+  /* Same measuring rule as the inline editor on the canvas. */
+  const px = s.fontSizeOverride ?? app.sizes[s.size];
+  const m = app.measure(value || ' ', px, s.lineHeight ?? 1.34, s.fontWeight ?? 400);
+  const w = Math.max(80, m.w);
+  const x = s.align === 'center' ? s.x + s.w / 2 - w / 2 : s.align === 'right' ? s.x + s.w - w : s.x;
+  return { ...s, x, text: value, w, h: Math.max(Math.round(px * 1.4), m.h) };
+}
+const board = alcBoard({
+  panTool: 'hand',
+  kinds: [['note', '便签'], ['rectangle', '矩形'], ['ellipse', '椭圆'], ['diamond', '判断'], ['cylinder', '数据库'], ['text', '文本'], ['frame', '画框'], ['image', '图片']],
+  ready: () => !!app,
+  stage: () => app && app.stage.current,
+  tool: () => (app ? app.tool : ''),
+  setTool: (t) => app && app.setTool(t),
+  canEdit: () => !!app && app.canEdit,
+  camera: () => app.camera.current,
+  setCamera: (c) => { app.camera.current = c; app.setCamera(c); },
+  desktopFit: () => app.fit(shapes()),
+  allBoxes: () => { const map = byId(); return shapes().map((s) => app.bounds(s, map, shapes())); },
+  items, box,
+  selected: () => (app ? app.selected : []),
+  select: (ids) => app.select(ids),
+  setText: (id, value, first) => app.setShapes(shapes().map((s) => (s.id === id ? retext(s, value) : s)), first),
+  add: (kind, at) => {
+    if (kind === 'image') { app.pickImage(); return ''; }
+    const st = app.style;
+    const seed = NEW[kind] || { type: 'geo', geo: kind, w: 200, h: 100, fill: st.fill === 'none' ? 'semi' : st.fill, dash: st.dash, borderless: st.borderless, label: '新节点' };
+    const shift = shapes().length % 5 * 18;
+    const id = app.newId(kind === 'note' || kind === 'text' || kind === 'frame' ? kind : 'geo');
+    const made = { id, ...seed, x: Math.round(at.x - seed.w / 2 + shift), y: Math.round(at.y - seed.h / 2 + shift), rotation: 0, color: kind === 'note' && st.color === 'black' ? 'yellow' : st.color, size: st.size, opacity: 1 };
+    if (kind !== 'frame') made.font = st.font;
+    app.setShapes(kind === 'frame' ? [made, ...shapes()] : [...shapes(), made], true);
+    app.select([id]);
+    return id;
+  },
+  duplicate: (ids) => withSelection(ids, () => app.duplicate()),
+  remove: (ids) => withSelection(ids, () => app.remove())
+});
+/* Called for every fit the editor asks for; false means "use the desktop fit". */
+window.__AL_CANVAS_FIT = function () {
+  if (!app || captured()) return false;
+  if (!alc.on) { board.markDesktop(); return false; }
+  requestAnimationFrame(() => board.fitAll(false));
+  return true;
+};
+window.__AL_CANVAS_BRIDGE = function (next) {
+  const first = !app;
+  app = next;
+  if (first) {
+    board.watch(app.stage.current);
+    alc.parkRail(null, () => app.setRail(true), () => app.railOpen, () => app.setRail(false));
+    if (alc.on && !captured()) app.setTool('hand');
+  }
+  if (waiting && waiting.ids.length === app.selected.length && waiting.ids.every((id) => app.selected.includes(id))) {
+    const act = waiting.act;
+    waiting = null;
+    queueMicrotask(act);
+  }
+  const now = { shapes: app.shapes, selected: app.selected, tool: app.tool, canEdit: app.canEdit };
+  if (Object.keys(now).some((k) => now[k] !== seen[k])) { seen = now; board.refresh(); }
+};
+alc.apply();
+`

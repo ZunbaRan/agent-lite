@@ -345,6 +345,8 @@ func (s *Shell) syncedSpec(rec *SessionRecord, mode string) control.SyncedThread
 	}
 	if rec.Kind == "workbench" {
 		spec.Kind = "workbench"
+	} else if rec.Kind == "bot" {
+		spec.Kind = "bot"
 	}
 	spec.Model, spec.Thinking = s.EffectiveSessionModelThinking(rec.ID)
 	if mode == control.SyncModeDevice {
@@ -475,11 +477,11 @@ type sessionScope struct {
 func (s *Shell) syncScopeLabel(mode string) string {
 	switch mode {
 	case control.SyncModeServer:
-		return s.tr("同步（仅服务器）", "Synced (server only)")
+		return s.tr("云端（纯服务端）", "Cloud (server)")
 	case control.SyncModeDevice:
-		return s.tr("同步 + 此 Mac", "Synced + this Mac")
+		return s.tr("云端协同 + 此 Mac", "Cloud + this Mac")
 	}
-	return s.tr("仅本机", "Local Only")
+	return s.tr("本地（仅本机）", "Local (this Mac)")
 }
 
 func (s *Shell) boundDeviceName(rec *SessionRecord) string {
@@ -503,8 +505,19 @@ func (s *Shell) scopeDevice(rec *SessionRecord) *control.TeamDevice {
 	if rec == nil || rec.RelationKind == "side_task" || rec.RelationKind == "delegated" || isClaudeProjectInternalRelation(rec.RelationKind) {
 		return nil
 	}
+	if rec.Kind == "bot" {
+		if isSyncedRec(rec) {
+			dev, _ := s.teamCore()
+			return dev
+		}
+		return nil
+	}
 	if rec.ID != mainSessionID && rec.Kind != "side" && rec.Kind != "workbench" {
 		return nil
+	}
+	if isSyncedRec(rec) {
+		dev, _ := s.teamCore()
+		return dev
 	}
 	return s.connectedDevice()
 }
@@ -523,33 +536,40 @@ func (s *Shell) sessionScopeOf(rec *SessionRecord) sessionScope {
 	}
 	sc.Label = s.syncScopeLabel(sc.Mode)
 	switch {
+	case rec.Kind == "bot" && isSyncedRec(rec):
+		sc.Hint = s.tr("此 Bot 固定在云端运行", "This Bot always runs in the cloud")
 	case isSyncedRec(rec) && rec.ServerID != "":
 		if sc.Mode == control.SyncModeDevice {
-			sc.Label = s.tr("同步 + ", "Synced + ") + s.boundDeviceName(rec)
+			sc.Label = s.tr("云端协同 + ", "Cloud + ") + s.boundDeviceName(rec)
 			if rec.Kind == "workbench" {
 				sc.Hint = s.tr("工作台固定在其设备上", "A workbench stays on its device")
 			} else {
 				sc.Rebind = true
 			}
+		} else {
+			sc.Hint = s.tr("创建后已锁定为云端", "Fixed to Cloud")
 		}
-	case rec.PromptLayout == promptlayer.LayoutP2Vault || dev.CheckSyncable(control.SessionProjects(sessionSummaryFromRecord(*rec))) != nil:
+	case rec.PromptLayout == promptlayer.LayoutP2Vault || (dev != nil && dev.CheckSyncable(control.SessionProjects(sessionSummaryFromRecord(*rec))) != nil):
 		sc.Hint = s.tr("保密项目的会话只能留在本机", "Sessions of a confidential project stay on this Mac")
 	case s.sessionHasTurns(rec):
-		sc.Promote = !isSyncedRec(rec)
+		// Immutable runner rule: once started as Local or Cloud, a session NEVER converts!
+		sc.Promote = false
+		if isSyncedRec(rec) {
+			sc.Hint = s.tr("已锁定为云端", "Fixed to Cloud")
+		} else {
+			sc.Hint = s.tr("已锁定为本地（不可转为云端）", "Fixed to Local (cannot convert to Cloud)")
+		}
 	default:
 		sc.Choose = true
 	}
 	return sc
 }
 
-// sessionBadge is the session list's short form of the scope, "" while no
-// server is connected.
+// sessionBadge is the session list's short form of the scope: "" for all
+// local sessions (local is the quiet default and never needs a label).
 func (s *Shell) sessionBadge(rec *SessionRecord) string {
-	if s.scopeDevice(rec) == nil {
+	if s.scopeDevice(rec) == nil || !isSyncedRec(rec) {
 		return ""
-	}
-	if !isSyncedRec(rec) {
-		return s.tr("仅本机", "Local Only")
 	}
 	badge := s.tr("已同步", "Synced")
 	if rec.SyncMode == control.SyncModeDevice && rec.BoundDevice != "" {
@@ -705,101 +725,22 @@ func (s *Shell) toggleScopeMenu(rec *SessionRecord, sc sessionScope) {
 	})
 }
 
-// renderScopePill draws the scope pill above the composer, and its menu.
+// renderScopePill renders nothing at all for Local sessions, and renders a
+// single compact status-colored Cloud icon right above the composer input box
+// for Cloud sessions (plus the immediate unreachable banner if offline).
 func (s *Shell) renderScopePill() {
 	rec := s.activeSession()
-	sc := s.sessionScopeOf(rec)
-	if !sc.Visible {
+	if !s.isCloudSession(rec) {
 		return
 	}
-	id := rec.ID
-	canOpen := sc.Choose || sc.Promote || sc.Rebind
-	ui.Column().Key("c-scope").Style(style.Gap(6), style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-		ui.Row().Key("c-scope-row").Style(style.Gap(6), style.Align(style.Center), style.Padding(0, 2)).Children(func() {
-			switch {
-			case sc.Choose:
-				s.consoleQuietBtn("c-scope-pill", sc.Label, func() { s.toggleScopeMenu(s.sessionByID(id), sc) }).
-					Label(s.tr("会话位置：", "Where this session lives: ") + sc.Label)
-			default:
-				s.consolePill(sc.Label, theme.SurfaceContainer, theme.Ink2)
-			}
-			if sc.Promote {
-				s.consoleGhostBtn("c-scope-promote", s.tr("同步到服务器…", "Sync to server…"), func() { s.toggleScopeMenu(s.sessionByID(id), sc) })
-			}
-			if sc.Rebind {
-				s.consoleGhostBtn("c-scope-rebind", s.tr("换绑设备", "Change device"), func() { s.toggleScopeMenu(s.sessionByID(id), sc) })
-			}
-			if sc.Hint != "" {
-				ui.Text(sc.Hint).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true))
-			}
-		})
-		if s.synced.menuFor != id || !canOpen {
-			return
-		}
-		ui.Column().Key("c-scope-menu").Style(
-			style.Gap(8), style.Padding(10, 12), style.Radius(14), style.Background(theme.SurfaceLow),
-		).Children(func() {
-			switch {
-			case sc.Choose:
-				s.scopeText(s.tr("默认仅本机。同步的会话由团队服务器运行，只有你能看到。", "Local Only is the default. A synced session runs on the team server; only you can see it."))
-				ui.Row().Key("c-scope-opts").Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					for _, mode := range []string{"", control.SyncModeServer, control.SyncModeDevice} {
-						mode := mode
-						pick := func() {
-							if err := s.setSessionScope(id, mode); err != nil {
-								s.synced.err = err.Error()
-								s.invalidate()
-							}
-						}
-						if mode == sc.Mode {
-							s.consoleTintedBtn("c-scope-opt-"+mode, s.syncScopeLabel(mode), pick)
-						} else {
-							s.consoleQuietBtn("c-scope-opt-"+mode, s.syncScopeLabel(mode), pick)
-						}
-					}
-				})
-			case sc.Promote:
-				what := s.tr("将发送：交接摘要", "Will send: a handoff brief")
-				other := s.tr("改为发送完整对话", "Send the full transcript instead")
-				if s.synced.full {
-					what = s.tr("将发送：完整对话", "Will send: the full transcript")
-					other = s.tr("改为只发送交接摘要", "Send only a handoff brief")
-				}
-				s.scopeText(what)
-				ui.Row().Key("c-scope-opts").Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					for _, mode := range []string{control.SyncModeServer, control.SyncModeDevice} {
-						mode := mode
-						s.consoleQuietBtn("c-scope-up-"+mode, s.syncScopeLabel(mode), func() { s.promoteFromMenu(id, mode) })
-					}
-					s.consoleGhostBtn("c-scope-full", other, func() {
-						s.synced.full = !s.synced.full
-						s.invalidate()
-					})
-				})
-			case sc.Rebind:
-				s.scopeText(s.tr("选择运行此会话工具的设备：", "Choose the device that runs this session's tools:"))
-				thread, bound := rec.ServerID, rec.BoundDevice
-				ui.Row().Key("c-scope-opts").Style(style.Gap(6), style.Wrap(true)).Children(func() {
-					for _, d := range s.synced.devices {
-						d := d
-						name := d.Name
-						if d.Current {
-							name += s.tr("（此 Mac）", " (this Mac)")
-						}
-						if d.DeviceID == bound {
-							s.consoleTintedBtn("c-scope-dev-"+d.DeviceID, name, func() {})
-							continue
-						}
-						s.consoleQuietBtn("c-scope-dev-"+d.DeviceID, name, func() { s.rebindFromMenu(thread, d.DeviceID) })
-					}
-				})
-			}
-			if s.synced.busy {
-				s.scopeText(s.tr("请稍候…", "Working…"))
-			}
-			if s.synced.err != "" {
-				ui.Text(s.synced.err).Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
-			}
+	id := ""
+	if rec != nil {
+		id = rec.ID
+	}
+	ui.Column().Key("c-scope").Style(style.Gap(4), style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+		s.renderCloudUnreachableBanner("c-scope-offline-" + id)
+		ui.Row().Key("c-scope-row").Style(style.Align(style.Center), style.Padding(0, 6)).Children(func() {
+			s.renderCloudRunnerPill("c-scope-cloud-" + id)
 		})
 	})
 }
@@ -808,15 +749,12 @@ func (s *Shell) scopeText(t string) {
 	ui.Text(t).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 }
 
-// renderSessionBadge draws the badge of a session list row.
+// renderSessionBadge draws a compact status-colored Cloud icon on Cloud
+// session/workbench rows, and nothing at all on Local rows.
 func (s *Shell) renderSessionBadge(rec *SessionRecord) {
-	badge := s.sessionBadge(rec)
-	if badge == "" {
-		return
+	if s.isCloudSession(rec) {
+		s.renderCloudRunnerBadge("c-sync-badge-" + rec.ID)
 	}
-	ui.Text(strings.TrimSpace(badge)).Key("c-sync-badge-"+rec.ID).Style(
-		style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true), style.NoShrink(true), style.MaxWidth(110),
-	)
 }
 
 // ---------- control.TeamBackend ----------

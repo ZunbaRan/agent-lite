@@ -359,24 +359,24 @@ func TestUnifiedThemeModelAndContextPillConsistency(t *testing.T) {
 	}
 
 	// 4. Unified RenderUnifiedContextPill renders consistently in BOTH L2 Chat (Panel) and L3 Board (Console)
-	// and clicking triggers compactActiveSession when > 25%.
+	// against the 1M model's 800k compaction budget (48k/800k = 6%).
 	pt := ui.NewTester(e.s.PanelView, panelW, 640)
 	settle(pt)
-	if !pt.HasText("上下文 50% · 48.0k/96k") {
-		t.Fatalf("PanelView expected unified context pill '上下文 50%% · 48.0k/96k'; texts=%q", pt.Texts())
+	if !pt.HasText("上下文 6% · 48.0k/800k") {
+		t.Fatalf("PanelView expected unified context pill '上下文 6%% · 48.0k/800k'; texts=%q", pt.Texts())
 	}
 
 	_ = e.s.SwitchMode(ModeBoard, "test")
 	e.s.consoleSwitchView(cViewChat)
 	ct := ui.NewTester(e.s.ConsoleView, 1180, 760)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文 50% · 48.0k/96k") {
-		t.Fatalf("ConsoleView expected unified context pill '上下文 50%% · 48.0k/96k'; texts=%q", ct.Texts())
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文 6% · 48.0k/800k") {
+		t.Fatalf("ConsoleView expected unified context pill '上下文 6%% · 48.0k/800k'; texts=%q", ct.Texts())
 	}
 
 	// Clicking the context pill opens the Context & Steward Inspector Popover,
 	// and clicking "立即压缩" triggers compaction on the active backend.
-	if err := ct.Click("上下文 50% · 48.0k/96k"); err != nil {
+	if err := ct.Click("上下文 6% · 48.0k/800k"); err != nil {
 		t.Fatalf("click compact context pill: %v", err)
 	}
 	settle(ct)

@@ -22,6 +22,22 @@ const (
 	autoCompactCooldown    = 15 * time.Minute
 )
 
+// effectiveCompactionBudget scales the proactive context compaction budget to
+// the active model's ContextWindow (~80% of window for >=200k/1M models, 96k
+// for 128k or unknown models) so 1M-window models never prematurely compact at
+// 96k and destroy warm KV-Cache prefixes.
+func effectiveCompactionBudget(contextWindow int) int {
+	switch {
+	case contextWindow <= 0 || contextWindow <= 131_072:
+		return sweetSpotCompactTokens
+	case contextWindow >= 900_000:
+		return 800_000
+	default:
+		b := ((contextWindow * 80) / 100 / 1000) * 1000
+		return max(sweetSpotCompactTokens, b)
+	}
+}
+
 // SessionRecord tracks one conversation thread inside Agent Lite's single
 // personal workspace: one permanent Main Chat ("main") plus zero or more
 // isolated, disposable Side Chats ("side-*").
@@ -1094,6 +1110,7 @@ func (s *Shell) dispatchBackgroundCompactionPrompt(sessID string, item queuedPro
 	}
 	st.msgs = append(st.msgs, userMsg)
 	st.running = true
+	s.activityBegin(sessID)
 	s.recordSessionActivityFor(sessID, true, userMsg.text)
 	item.comments = queuedComments(item.text, item.imgs)
 	ctxPrefix, _ := s.assembleTurnContext(sessID, cleanDisplay)
@@ -1127,9 +1144,10 @@ func (s *Shell) maybeCompactSession(sessionID string) {
 		return
 	}
 	u := sp.SessionStats()
-	// Use TRUE live context window tokens (not cumulative multi-turn sum!) so
-	// we never prematurely compact on Turn 8 and bust DeepSeek's 50x KV-Cache.
-	if u.ContextTokens < sweetSpotCompactTokens {
+	// Use TRUE live context window tokens (not cumulative multi-turn sum!) scaled
+	// to the active model's ContextWindow so we never prematurely compact a 1M
+	// model at 96k and bust its warm KV-Cache prefix.
+	if u.ContextTokens < effectiveCompactionBudget(u.ContextWindow) {
 		return
 	}
 	s.ensureCompactionMaps()
@@ -1766,6 +1784,7 @@ func (s *Shell) abortActiveTurnForSwitch() {
 		}
 	}
 	s.chat.running, s.chat.tool = false, ""
+	s.activitySyncRun(s.activeSessID())
 	s.lite.bubbles = nil
 	s.resetLiteTurnFade()
 	s.clearSmartSuggestions(true)
@@ -1850,6 +1869,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 	s.saveSessions()
 
 	s.startLocalSession(id, title)
+	s.bumpAnyActivity() // the open session changed
 	s.focusInput = true
 	s.invalidate()
 	// Never trigger an unsolicited auto-greeting LLM turn on brand-new Console
@@ -2101,6 +2121,7 @@ func (s *Shell) switchSession(id string) {
 
 	s.rankChips()
 	s.syncSessionSuggestions()
+	s.bumpAnyActivity() // the open session changed
 	s.focusInput = true
 	s.invalidate()
 }
@@ -2229,6 +2250,7 @@ func (s *Shell) deleteSideChatResult(id string) (string, bool) {
 		s.sess.records = slices.Delete(s.sess.records, idx, idx+1)
 	}
 	delete(s.sess.cache, id)
+	s.activityForget(id)
 	delete(s.sess.compactingBySess, id)
 	delete(s.sess.postCompactionBySess, id)
 	delete(s.sess.lastCompactAtBySess, id)

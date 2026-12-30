@@ -530,6 +530,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		s.settleUnattendedRun(sessionID)
 		st.running = false
 		st.tool = ""
+		s.activitySyncRun(sessionID)
 		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
 		st.queuedCount = 0
 		effModel, _ := s.EffectiveSessionModelThinking(sessionID)
@@ -632,6 +633,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				}
 			}
 			delete(s.sess.cache, sessionID)
+			s.activityForget(sessionID)
 			primary := s.backend
 			go s.cleanupCronSession(sessionID, primary)
 			s.invalidate()
@@ -671,6 +673,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 	}
+	s.activityOnEvent(sessionID, e)
 	if s.isReadexCardSession(sessionID) {
 		switch e.Kind {
 		case agent.Error, agent.TurnDone:

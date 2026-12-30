@@ -3,6 +3,7 @@ package shell
 import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/theme"
 )
@@ -419,4 +420,177 @@ func sgTabStrip(key string, tabs []sgTab, active string, fill bool, onPick func(
 			}
 		}
 	})
+}
+
+// ---------- left-list / right-detail split ----------
+
+const sgSplitListW = 244
+
+// sgSplitLayout draws a Quiet-M3E Left-List (244px) / Right-Detail split pane,
+// matching the 模型服务商 layout across 连接器, MCP, Skill, 子代理 and 项目模板.
+// In a floating card narrower than two columns it is one column: the list,
+// then the detail of the row clicked, with a way back.
+func sgSplitLayout(key string, detailHL bool, leftFn, rightFn func()) ui.Element {
+	return sgResponsiveSplitLayout(activeSurfaceShell, key, "", nil, detailHL, leftFn, rightFn)
+}
+
+// splitDrills is the stack of split lists being built. A row built inside one
+// opens the detail screen of the split on top.
+var splitDrills []func()
+
+func withSplitDrill(open, fn func()) {
+	splitDrills = append(splitDrills, open)
+	defer func() { splitDrills = splitDrills[:len(splitDrills)-1] }()
+	fn()
+}
+
+// currentSplitDrill opens the detail screen of the split list being built. It
+// is nil outside a card. Take it while building; call it from the handler.
+func currentSplitDrill() func() {
+	if len(splitDrills) == 0 {
+		return nil
+	}
+	return splitDrills[len(splitDrills)-1]
+}
+
+// sgResponsiveSplitLayout is sgSplitLayout with the shell given. The narrow
+// layout's state is the card's own (fragment.fields "drill:"+key). selectedID
+// names the open item, so a new item is a new detail screen; onBack, when
+// set, runs as the card returns to its list.
+func sgResponsiveSplitLayout(s *Shell, key, selectedID string, onBack func(), detailHL bool, leftFn, rightFn func()) ui.Element {
+	var f *fragment
+	if s != nil {
+		f = s.currentSurfaceFragment()
+	}
+	var drill func()
+	if f != nil {
+		drill = func() { f.setDrill(key, "detail") }
+	}
+	list := func() {
+		withSplitDrill(drill, func() {
+			withContainerDepth(1, func() { sgOutsideGroup(leftFn) })
+		})
+	}
+	if f != nil && s.isCompactCardViewport() {
+		if f.fields["drill:"+key] != "detail" {
+			return ui.Column().Key(key+"-list").Style(
+				sgCardBoxStyle(false), style.Width(style.Fill), style.Padding(6), style.Gap(1),
+			).Children(list)
+		}
+		back := s.splitBack(key)
+		return ui.Column().Key(key+"-drill-"+selectedID).Style(style.Width(style.Fill), style.Gap(sgCardGap)).Children(func() {
+			ui.Row().Key(key+"-topbar").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				sgBackPill(key+"-back", s.tr("返回列表", "List"), func() {
+					if onBack != nil {
+						onBack()
+					}
+					back()
+				})
+			})
+			ui.Column().Key(key+"-detail").Style(
+				sgCardBoxStyle(detailHL), style.Width(style.Fill), style.MinWidth(0),
+				style.Padding(sgCardPadY, sgCardPadX), style.Gap(sgStackY),
+			).Children(func() {
+				withContainerDepth(1, func() { sgOutsideGroup(rightFn) })
+			})
+		})
+	}
+	return ui.Row().Key(key).Style(
+		style.Width(style.Fill), style.Align(style.Start), style.Gap(sgCardGap),
+	).Children(func() {
+		ui.Column().Key(key+"-list").Style(
+			sgCardBoxStyle(false), style.Width(sgSplitListW), style.NoShrink(true),
+			style.Padding(6), style.Gap(1),
+		).Children(func() {
+			list()
+		})
+		ui.Column().Key(key+"-detail").Style(
+			sgCardBoxStyle(detailHL), style.Grow(1), style.MinWidth(0),
+			style.Padding(sgCardPadY, sgCardPadX), style.Gap(sgStackY),
+		).Children(func() {
+			withContainerDepth(1, func() { sgOutsideGroup(rightFn) })
+		})
+	})
+}
+
+// sgBackPill is the "← label" capsule at the top of a card's detail screen.
+func sgBackPill(key, label string, onClick func()) ui.Element {
+	lk := curLook()
+	return ui.Row().Key(key).Style(
+		style.Height(mgBtnH), style.Padding(0, 12, 0, 9), style.Radius(999), style.Gap(5),
+		style.Align(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer),
+		style.Background(lk.TonalBg), style.Hover(style.Background(theme.SurfaceHigh)),
+	).Role(ui.RoleButton).Label("← " + label).Children(func() {
+		ui.Icon(lucide.ArrowLeft()).Style(style.FontSize(13), style.TextColor(lk.TonalFg), style.NoShrink(true))
+		ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(lk.TonalFg), style.SingleLine(true))
+	}).OnClick(onClick)
+}
+
+// sgSplitGroupLabel renders a quiet section caption inside a 244px split list card.
+func sgSplitGroupLabel(key, title string) {
+	if title == "" {
+		return
+	}
+	ui.Text(title).Key(key).Style(
+		style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3),
+		style.Padding(8, 10, 3, 10), style.SingleLine(true),
+	)
+}
+
+// sgSplitCompactRow renders one capsule item row in a 244px split list card.
+func sgSplitCompactRow(key, monogram, title, tip string, active, dotOn bool, dotCol style.Color, dotLabel string, onClick func()) ui.Element {
+	if drill := currentSplitDrill(); drill != nil {
+		pick := onClick
+		onClick = func() {
+			drill()
+			if pick != nil {
+				pick()
+			}
+		}
+	}
+	lk := curLook()
+	bg, hover := style.Transparent, theme.SurfaceHigh
+	fg, fw := theme.Ink2, style.Weight(500)
+	monoBg, monoFg := lk.TonalBg, lk.TonalFg
+	if active {
+		bg, hover = theme.SecContainer, theme.SecContainer
+		fg, fw = theme.OnSecContainer, style.Weight(600)
+		monoBg, monoFg = theme.SurfaceLowest.Alpha(0.82), theme.OnSecContainer
+	}
+	row := ui.Row().Key(key).Style(
+		style.Width(style.Fill), style.Height(sgNavRowH), style.Padding(0, 10), style.Radius(999), style.Gap(8),
+		style.Align(style.Center), style.Background(bg), style.Hover(style.Background(hover)), style.Cursor(style.CursorPointer),
+	).Role(ui.RoleButton).Label(title).Children(func() {
+		if monogram != "" {
+			ui.Box().Style(
+				style.Width(22), style.Height(22), style.Radius(7), style.Background(monoBg),
+				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+			).Children(func() {
+				fs := float32(9.5)
+				if len([]rune(monogram)) == 1 && len(monogram) > 1 {
+					fs = 10.5
+				}
+				ui.Text(monogram).Style(style.FontSize(fs), style.FontWeight(700), style.TextColor(monoFg), style.SingleLine(true))
+			})
+		}
+		ui.Text(title).Style(
+			style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg),
+			style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+		)
+		if dotOn {
+			d := ui.Row().Key(key + "-dot").Style(style.NoShrink(true)).Children(func() {
+				sgDot(dotCol, 6)
+			})
+			if dotLabel != "" {
+				d.Label(dotLabel)
+			}
+		}
+	})
+	if tip != "" {
+		row.Tooltip(tip)
+	}
+	if onClick != nil {
+		row.OnClick(onClick)
+	}
+	return row
 }

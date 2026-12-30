@@ -22,6 +22,7 @@ import (
 	"agentlite/internal/botpool"
 	"agentlite/internal/botroom"
 	"agentlite/internal/botroster"
+	"agentlite/internal/control"
 	"agentlite/internal/mcpserver"
 	"agentlite/internal/sandbox"
 	"agentlite/internal/theme"
@@ -37,13 +38,15 @@ type botUIState struct {
 	botsExpanded bool
 
 	// Creation dialog: one tab for a Bot, one for a group
-	createBotOpen   bool
-	newBotName      string
-	newBotHandle    string
-	newBotRole      string
-	newBotPrompt    string
-	newBotPrivate   bool
-	newBotMascot    string // "" picks one by the new Bot's ID
+	createBotOpen bool
+	newBotName    string
+	newBotHandle  string
+	newBotRole    string
+	newBotPrompt  string
+	newBotPrivate bool
+	newBotMascot  string // "" picks one by the new Bot's ID
+	newBotSeed    string // palette seed, "" follows the new Bot's ID
+	newBotRunner  string // "local" | "cloud"
 
 	createGroupOpen bool
 	newGroupName    string
@@ -56,13 +59,17 @@ type botUIState struct {
 	settingsCapQuery  string
 	settingsNewOpen   bool
 
+	// Mascot stages and pickers, by the key of the field they are in
+	mascotStages map[string]*mascotStage
+	mascotHovers map[string]*mascotHover
+
 	// Right-drawer Bot Config draft state
-	cfgBotID      string
-	cfgName       string
-	cfgHandle     string
-	cfgRole       string
-	cfgPrompt     string
-	cfgWorkDir    string
+	cfgBotID   string
+	cfgName    string
+	cfgHandle  string
+	cfgRole    string
+	cfgPrompt  string
+	cfgWorkDir string
 
 	// Group collapsible trace strip expansion & spilled result_ref preview
 	expandedTraceSeq map[string]bool // "<groupId>:<seq>" -> expanded
@@ -704,7 +711,7 @@ func (s *Shell) syncBotSessionsFromService() {
 		}
 		sid := botSessionID(b.ID)
 		if existing := s.sessionByID(sid); existing == nil {
-			s.sess.records = append(s.sess.records, SessionRecord{
+			rec := SessionRecord{
 				ID:             sid,
 				Kind:           "bot",
 				BotID:          b.ID,
@@ -715,16 +722,28 @@ func (s *Shell) syncBotSessionsFromService() {
 				PermissionMode: b.PermissionMode,
 				CreatedAt:      now,
 				UpdatedAt:      b.UpdatedAt,
-			})
+			}
+			if b.IsCloudRunner() {
+				rec.Home = control.HomeServer
+				rec.SyncMode = control.SyncModeServer
+				rec.WorkDir = ""
+			}
+			s.sess.records = append(s.sess.records, rec)
 			changed = true
 		} else {
 			existing.Kind = "bot"
 			existing.BotID = b.ID
 			existing.Title = b.Name
-			existing.WorkDir = b.WorkDir
 			existing.Model = b.Model
 			existing.Thinking = b.Thinking
 			existing.PermissionMode = b.PermissionMode
+			if b.IsCloudRunner() {
+				existing.Home = control.HomeServer
+				existing.SyncMode = control.SyncModeServer
+				existing.WorkDir = ""
+			} else {
+				existing.WorkDir = b.WorkDir
+			}
 		}
 	}
 	for _, g := range s.botSvc.Rooms.ListGroups() {
@@ -775,6 +794,11 @@ func (s *Shell) CreateSpecialistBotSession(req botroster.CreateBotRequest) (botr
 		PermissionMode: bp.PermissionMode,
 		CreatedAt:      now,
 		UpdatedAt:      now,
+	}
+	if bp.IsCloudRunner() {
+		rec.Home = control.HomeServer
+		rec.SyncMode = control.SyncModeServer
+		rec.WorkDir = ""
 	}
 	s.sess.records = append(s.sess.records, rec)
 	s.saveSessions()
@@ -923,9 +947,11 @@ func (s *Shell) activeCoordBadgeCount() int {
 	return inFlight + snap.PausedWorks
 }
 
+// botAvatarPalette is the palette a seed names, or for any other seed, such as
+// a Bot's ID, always the same one of the theme's.
 func botAvatarPalette(seed string) theme.SeedPalette {
-	if strings.TrimSpace(seed) == "" || seed == "chief-main" {
-		return theme.Seed(theme.SeedSlate)
+	if pal, ok := botNamedPalette(seed); ok {
+		return pal
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(seed))
@@ -1346,6 +1372,9 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) bool {
 						}
 						ui.Text(sub).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.SingleLine(true))
 					})
+					if bp.IsCloudRunner() {
+						s.renderCloudRunnerBadge("c-bot-cloud-" + bp.ID)
+					}
 					if running || s.isSessionActivelyRunning(sid) {
 						s.renderRowLiveDot(sid)
 					} else if rec != nil && rec.Unread {
@@ -1593,7 +1622,7 @@ func (s *Shell) renderBotGroupConversation(activeRec *SessionRecord, springMount
 							badge = s.tr("协同回执", "Receipt")
 						}
 						s.consolePill(badge, accent.Container, accent.OnContainer)
-						ui.Text(e.SenderName + ": " + oneLine(e.Text, 68)).Style(
+						ui.Text(e.SenderName+": "+oneLine(e.Text, 68)).Style(
 							style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink),
 							style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 						)
@@ -1731,7 +1760,7 @@ func (s *Shell) renderAttachBotMentions() {
 				style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(lbl).Children(func() {
 				s.mascotAvatar(b, 18, mascotStill)
-				ui.Text(b.Name + " (" + lbl + ")").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+				ui.Text(b.Name+" ("+lbl+")").Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
 			}).OnClick(func() {
 				s.consoleInsertMention("@"+b.Handle, fmt.Sprintf(s.tr("已提及 %s", "Mentioned %s"), b.Name))
 			})
@@ -1970,7 +1999,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 			s.setStr("bot:new:handle", &bu.newBotHandle, "")
 			s.setStr("bot:new:role", &bu.newBotRole, "")
 			s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
-			bu.newBotMascot = ""
+			bu.newBotMascot, bu.newBotSeed = "", ""
 		}
 		s.invalidate()
 	}
@@ -1992,18 +2021,6 @@ func (s *Shell) consoleSettingsBotsTab() {
 		return handlePart + " · " + mod
 	}
 
-	// A click saves at once, like the model choice next to it.
-	mascotField := func(key string, b botroster.BotProfile) {
-		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
-			ui.Text(s.tr("形象", "Mascot")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
-			s.mascotPicker(key, b, b.MascotKind(), func(kind string) {
-				if _, err := s.UpdateBotProfileAndSession(b.ID, botroster.UpdateBotPatch{Mascot: &kind}); err != nil {
-					s.viewsSetNotice(err.Error())
-				}
-			})
-		})
-	}
-
 	renderNewBotCard := func() {
 		submitNew := func() {
 			name := strings.TrimSpace(s.strSig("bot:new:name", &bu.newBotName).Peek())
@@ -2020,6 +2037,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 				Role:         role,
 				SystemPrompt: prompt,
 				Mascot:       bu.newBotMascot,
+				AvatarSeed:   bu.newBotSeed,
 			})
 			if err != nil {
 				s.viewsSetNotice(err.Error())
@@ -2061,7 +2079,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 						OnSubmit(submitNew).Key("cset-nb-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 				})
 			})
-			s.newBotMascotField("cset-nb-mascot")
+			s.newBotMascotField("cset-nb-mascot", false)
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(s.tr("一句话职责", "Specialist Role")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
 				s.bindInput("bot:new:role", &bu.newBotRole, nil).
@@ -2142,7 +2160,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 							OnSubmit(saveMain).Key("cset-main-handle").Style(style.Width(style.Fill), style.MinWidth(0), s.consoleInputStyle())
 					})
 				})
-				mascotField("cset-main-mascot", bp)
+				s.botMascotField("cset-main-mascot", bp)
 				ui.Row().Key("cset-main-prompt-lock").Style(
 					style.Width(style.Fill), style.MinWidth(0),
 					style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(8), style.Align(style.Center),
@@ -2217,7 +2235,7 @@ func (s *Shell) consoleSettingsBotsTab() {
 				})
 			})
 
-			mascotField("cset-bot-mascot", bp)
+			s.botMascotField("cset-bot-mascot", bp)
 
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
 				ui.Text(s.tr("一句话职责（供团队 list_bots 自动发现）", "Role (for list_bots discovery)")).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink3))
@@ -2609,7 +2627,7 @@ func (s *Shell) renderRightDrawerGroupConfig(groupID string) {
 				style.Background(theme.SurfaceLow), style.Cursor(style.CursorPointer),
 			).Role(ui.RoleButton).Label(b.Name).Children(func() {
 				s.mascotAvatar(b, 20, mascotStill)
-				ui.Text(b.Name + " (@" + b.Handle + ")").Style(style.FontSize(12), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+				ui.Text(b.Name+" (@"+b.Handle+")").Style(style.FontSize(12), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 				tag := s.tr("移出", "Remove")
 				if !inGroup {
 					tag = s.tr("邀请", "Invite")

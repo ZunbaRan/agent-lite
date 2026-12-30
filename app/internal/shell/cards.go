@@ -75,6 +75,11 @@ func defaultGroup(cardID string) string {
 		return "tools"
 	case "builtin:trace", "builtin:tools", "builtin:detail", "builtin:diff", "builtin:tasks", "builtin:ideas", "builtin:rules", "builtin:connectors", "builtin:artifacts", "builtin:inbox", "builtin:a2a":
 		return "agent"
+	case "surface:tasks", "surface:automations", "surface:hooks", "surface:skills":
+		return "agent"
+	}
+	if strings.HasPrefix(cardID, "surface:settings:") || strings.HasPrefix(cardID, "surface:setting:") {
+		return "agent"
 	}
 	return "personal"
 }

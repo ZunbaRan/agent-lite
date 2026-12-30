@@ -92,7 +92,7 @@ func TestModuleWebViewConsoleAndSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	settle(ct)
-	if s.console.view != cViewSettings || viewsExt(s).settingsTab != "developer" || !s.IsSurfaceTornOut(sid) {
+	if s.console.view != cViewSettings || viewsExt(s).settingsTab != "modules" || !s.IsSurfaceTornOut(sid) {
 		t.Fatal("back should leave the separate surface open")
 	}
 	if err := s.DockSurfaceToBoard(sid); err != nil {

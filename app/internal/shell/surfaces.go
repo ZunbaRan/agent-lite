@@ -37,6 +37,8 @@ const (
 	SurfaceKindSettingsCat SurfaceKind = "settings-category"
 	SurfaceKindSettingItem SurfaceKind = "setting-item"
 	SurfaceKindBuiltinApp  SurfaceKind = "builtin-app"
+	SurfaceKindNote        SurfaceKind = "note"    // note:<noteID>, one sticky note
+	SurfaceKindSession     SurfaceKind = "session" // session:<sessID>, one conversation
 )
 
 type SurfaceSpec struct {
@@ -65,6 +67,10 @@ type SurfaceStatus struct {
 
 type surfaceExtState struct {
 	renderHost SurfaceHost
+	fragment   *fragment                 // the floating card being built; nil on the Board
+	depth      int                       // nesting of surface builds; 0 between builds
+	panes      map[*ui.Context]*cardPane // card windows, for event handlers
+	skillBase  map[string]string         // by skill ID: the file text its draft started from
 }
 
 var (
@@ -108,15 +114,8 @@ func (s *Shell) renderWithSurfaceHost(host SurfaceHost, fn func()) {
 }
 
 func (s *Shell) renderWithSurfaceHostSeed(host SurfaceHost, seed string, fn func()) {
-	st := surfaceExt(s)
-	prev := st.renderHost
-	if host == "" {
-		host = HostBoard
-	}
-	st.renderHost = host
-	defer func() { st.renderHost = prev }()
-	ctx := s.resolveLookCtx(host, seed)
-	withLookCtx(ctx, 0, fn)
+	// Inside a card, nested surfaces belong to the same card.
+	s.renderWithSurfaceFragment(host, seed, surfaceExt(s).fragment, fn)
 }
 
 // ==================== PURE SURFACE ID NORMALIZATION ====================
@@ -232,14 +231,43 @@ func normalizeSettingItemID(raw string) string {
 	return k
 }
 
-// NormalizeSurfaceID normalizes any surface or fragment ID into its canonical
-// lowercase surface ID form (stripping optional "surface:" prefix and mapping
-// ergonomic setting aliases).
-func NormalizeSurfaceID(raw string) string {
-	id := strings.ToLower(strings.TrimSpace(raw))
-	for strings.HasPrefix(id, "surface:") {
-		id = strings.TrimSpace(strings.TrimPrefix(id, "surface:"))
+// casedSurfaceSchemes are the schemes whose payload is an opaque ID: only the
+// scheme is lowercased, the ID keeps its case.
+var casedSurfaceSchemes = []string{
+	"artifact:", "note:", "session:", "microapp:",
+	"studio:", "studio-artboard:", "readex-lab:", "readex-qa:",
+}
+
+// cutSchemeFold is strings.CutPrefix that ignores the prefix's case.
+func cutSchemeFold(id, scheme string) (string, bool) {
+	if len(id) < len(scheme) || !strings.EqualFold(id[:len(scheme)], scheme) {
+		return id, false
 	}
+	return strings.TrimSpace(id[len(scheme):]), true
+}
+
+// NormalizeSurfaceID normalizes any surface or fragment ID into its canonical
+// surface ID form (stripping optional "surface:" prefix and mapping ergonomic
+// setting aliases). IDs are lowercase, except the payload of a
+// casedSurfaceSchemes ID.
+func NormalizeSurfaceID(raw string) string {
+	id := strings.TrimSpace(raw)
+	for {
+		rest, ok := cutSchemeFold(id, "surface:")
+		if !ok {
+			break
+		}
+		id = rest
+	}
+	for _, scheme := range casedSurfaceSchemes {
+		if payload, ok := cutSchemeFold(id, scheme); ok {
+			if payload == "" {
+				return ""
+			}
+			return scheme + payload
+		}
+	}
+	id = strings.ToLower(id)
 	if id == "" {
 		return ""
 	}
@@ -250,6 +278,9 @@ func NormalizeSurfaceID(raw string) string {
 		cat := strings.TrimSpace(strings.TrimPrefix(id, "settings:"))
 		if cat == "" {
 			return "settings:models"
+		}
+		if tab := canonSettingsTabOrEmpty(cat); tab != "" {
+			cat = tab // today's name of an old tab; unknown tabs stay unknown
 		}
 		return "settings:" + cat
 	}
@@ -339,15 +370,36 @@ func surfaceDefaultSize(normID string) (int, int) {
 	case strings.HasPrefix(normID, "app:"):
 		return cardSize(strings.TrimPrefix(normID, "app:"))
 	case strings.HasPrefix(normID, "module:"):
+		if normID == "module:"+readexModuleID+"/"+readexPageID {
+			return 1180, 780
+		}
 		return 540, 520
 	case strings.HasPrefix(normID, "settings:"):
-		return 520, 580
+		return 400, 640
+	case strings.HasPrefix(normID, "note:"):
+		return 360, 380
+	case strings.HasPrefix(normID, "session:"):
+		return 400, 540
+	case strings.HasPrefix(normID, "microapp:"):
+		return 480, 640
+	case strings.HasPrefix(normID, "studio:"):
+		return 400, 640
+	case strings.HasPrefix(normID, "studio-artboard:"):
+		return 420, 640
+	case strings.HasPrefix(normID, "readex-lab:"):
+		return 480, 560
+	case strings.HasPrefix(normID, "readex-qa:"):
+		return 400, 520
 	case strings.HasPrefix(normID, "project:"),
-		normID == "overview", normID == "files", normID == "calendar":
+		normID == "overview", normID == "calendar":
 		return 640, 600
-	default:
-		return 560, 580
 	}
+	switch normID {
+	case "inbox", "attention", "tasks", "automations", "ideas", "hooks",
+		"skills", "resources", "feed", "projects", "files":
+		return 420, 640
+	}
+	return 560, 580
 }
 
 // surfaceCardSize is used by cardSize(id) for "surface:*" fragments.
@@ -362,17 +414,27 @@ func surfaceCardSize(fragID string) (int, int, bool) {
 
 // ==================== SURFACE CATALOG & LOOKUP ====================
 
+// canonicalSettingsCategories are all 19 Settings pages, in sidebar order.
 var canonicalSettingsCategories = []string{
-	"models",
 	"appearance",
+	"models",
 	"shortcuts",
-	"connectors",
 	"privacy",
 	"bots",
-	"domains",
 	"channels",
-	"team",
+	"connectors",
+	"mcp",
+	"skills",
 	"rules",
+	"briefings",
+	"hooks",
+	"memory",
+	"plugins",
+	"agents",
+	"apps",
+	"modules",
+	"team",
+	"developer",
 }
 
 func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
@@ -385,27 +447,27 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		{
 			ID: "attention", Kind: SurfaceKindModule,
 			Title: s.tr("需要我", "My Attention"), Subtitle: s.tr("待确认动作、收件箱与未读任务", "Pending approvals, inbox & unread items"),
-			BoardView: cViewAttention, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewAttention),
+			BoardView: cViewAttention, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewAttention),
 		},
 		{
 			ID: "inbox", Kind: SurfaceKindModule,
 			Title: s.tr("待办", "Todos"), Subtitle: s.tr("审批请求、协作提醒与个人待办", "Approvals, collaboration & todos"),
-			BoardView: cViewInbox, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewInbox),
+			BoardView: cViewInbox, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewInbox),
 		},
 		{
 			ID: "files", Kind: SurfaceKindModule,
 			Title: s.tr("文件", "Files"), Subtitle: s.tr("团队共享资料与个人私有云盘", "Team shared docs & personal files"),
-			BoardView: cViewFiles, DefaultW: 640, DefaultH: 600, Tone: "agent", Seed: consoleViewSeed(cViewFiles),
+			BoardView: cViewFiles, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewFiles),
 		},
 		{
 			ID: "projects", Kind: SurfaceKindModule,
 			Title: s.tr("项目", "Projects"), Subtitle: s.tr("统一项目工作区与专属模块", "Unified project workspaces"),
-			BoardView: cViewProjects, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewProjects),
+			BoardView: cViewProjects, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewProjects),
 		},
 		{
 			ID: "tasks", Kind: SurfaceKindModule,
 			Title: s.tr("后台任务", "Background Tasks"), Subtitle: s.tr("后台运行中的任务与执行队列", "Background tasks & queue"),
-			BoardView: cViewTasks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewTasks),
+			BoardView: cViewTasks, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewTasks),
 		},
 		{
 			ID: "calendar", Kind: SurfaceKindModule,
@@ -415,12 +477,12 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		{
 			ID: "ideas", Kind: SurfaceKindModule,
 			Title: s.tr("点子", "Ideas"), Subtitle: s.tr("主动扫描生成的行动建议", "Proactive workspace suggestions"),
-			BoardView: cViewIdeas, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewIdeas),
+			BoardView: cViewIdeas, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewIdeas),
 		},
 		{
 			ID: "automations", Kind: SurfaceKindModule,
 			Title: s.tr("任务", "Tasks"), Subtitle: s.tr("一次性任务与周期任务", "One-shot & recurring tasks"),
-			BoardView: cViewAutomations, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewAutomations),
+			BoardView: cViewAutomations, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewAutomations),
 		},
 		{
 			ID: "extensions", Kind: SurfaceKindModule,
@@ -430,23 +492,28 @@ func (s *Shell) moduleSurfaceSpecs() []SurfaceSpec {
 		{
 			ID: "hooks", Kind: SurfaceKindModule,
 			Title: s.tr("Hooks", "Hooks"), Subtitle: s.tr("会话与工具调用前后的本地钩子", "Local shell hooks"),
-			BoardView: cViewHooks, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewHooks),
+			BoardView: cViewHooks, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewHooks),
 		},
 		{
 			ID: "skills", Kind: SurfaceKindModule,
 			Title: s.tr("技能", "Skills"), Subtitle: s.tr("内置与团队共享的工作流技能", "Built-in & team workflow skills"),
-			BoardView: cViewSkills, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewSkills),
+			BoardView: cViewSkills, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewSkills),
 		},
 		{
 			ID: "resources", Kind: SurfaceKindModule,
 			Title: s.tr("成果库", "Artifacts"), Subtitle: s.tr("正式文档、表格、卡片与内置应用", "Docs, tables, cards & built-in apps"),
-			BoardView: cViewResources, DefaultW: 560, DefaultH: 580, Tone: "agent", Seed: consoleViewSeed(cViewResources),
+			BoardView: cViewResources, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewResources),
+		},
+		{
+			ID: "feed", Kind: SurfaceKindModule,
+			Title: s.tr("动态", "Feed"), Subtitle: s.tr("简报与订阅来源的更新", "Briefings & updates from your sources"),
+			BoardView: cViewFeed, DefaultW: 420, DefaultH: 640, Tone: "agent", Seed: consoleViewSeed(cViewFeed),
 		},
 	}
 }
 
-// SurfaceCatalog returns every tear-outable Board surface: all 13 modules,
-// active projects (project:<id>), all 9 settings categories (settings:<cat>),
+// SurfaceCatalog returns every tear-outable Board surface: all modules,
+// active projects (project:<id>), all 19 settings categories (settings:<cat>),
 // and every individual setting item (setting:<itemID>, including dynamic mcp-*).
 func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 	out := s.moduleSurfaceSpecs()
@@ -553,6 +620,7 @@ func (s *Shell) builtinAppSurfaceSpecs() []SurfaceSpec {
 		subEn  string
 		seed   string
 	}{
+		{"today:brief", "今日概览", "Today Brief", "每日摘要、逾期提醒与晚间收尾回顾", "Daily focus, overdue items & evening wrap-up", theme.SeedTeal},
 		{"todo:list", "待办", "Todos", "每日待办、优先级与快速勾选", "Tasks, priorities & quick toggles", theme.SeedIris},
 		{"note:list", "笔记", "Notes", "随时记录灵感、摘录与草稿", "Quick notes, drafts & excerpts", theme.SeedOchre},
 		{"reminder:list", "提醒", "Reminders", "一次性与周期桌面提醒", "One-shot & recurring reminders", theme.SeedTerracotta},
@@ -616,8 +684,6 @@ func (s *Shell) builtinFragmentToSurface(fragID string) (string, bool) {
 		return "ideas", true
 	case "builtin:skills":
 		return "skills", true
-	case "today:brief":
-		return "inbox", true
 	case "builtin:workspace":
 		return "files", true
 	case "builtin:settings":
@@ -632,7 +698,7 @@ func (s *Shell) builtinFragmentToSurface(fragID string) (string, bool) {
 		return "settings:rules", true
 	case "builtin:a2a":
 		return "setting:a2a-name", true
-	case "todo:list", "note:list", "reminder:list", "timer:list",
+	case "today:brief", "todo:list", "note:list", "reminder:list", "timer:list",
 		"clip:history", "snippet:list", "disk:analyzer":
 		return "app:" + fragID, true
 	case "builtin:catalog", "builtin:apps":
@@ -694,6 +760,7 @@ func (s *Shell) DockFragmentToBoard(f *fragment) error {
 	if f.id == "builtin:catalog" || f.id == "builtin:apps" {
 		extUI(s).tab = "apps"
 	}
+	s.saveNoteCard(f)
 	s.closeFragment(f, "dock")
 	return s.DockSurfaceToBoard(sid)
 }
@@ -710,11 +777,34 @@ func (s *Shell) LookupSurface(id string) (SurfaceSpec, bool) {
 			return SurfaceSpec{}, false
 		}
 		a, err := s.artifactSvc.Get(key)
-		if err != nil || a.SessionID != "" && a.SessionID != s.activeSessID() {
+		if err != nil {
 			return SurfaceSpec{}, false
 		}
 		w, h := surfaceDefaultSize(norm)
 		return SurfaceSpec{ID: norm, Kind: SurfaceKindArtifact, TargetParam: key, Title: a.Title, BoardView: cViewChat, DefaultW: w, DefaultH: h, Seed: theme.SeedMoss}, true
+	}
+	if key, ok := strings.CutPrefix(norm, "note:"); ok {
+		if s.data == nil {
+			return SurfaceSpec{}, false
+		}
+		n, found := s.data.Notes.Get(key)
+		if !found {
+			return SurfaceSpec{}, false
+		}
+		w, h := surfaceDefaultSize(norm)
+		return SurfaceSpec{ID: norm, Kind: SurfaceKindNote, TargetParam: key, Title: n.Title(), Subtitle: s.tr("笔记", "Note"), BoardView: cViewBuiltinApp, DefaultW: w, DefaultH: h, Tone: "agent", Seed: theme.SeedOchre}, true
+	}
+	if key, ok := strings.CutPrefix(norm, "session:"); ok {
+		rec := s.sessionByID(key)
+		if rec == nil {
+			return SurfaceSpec{}, false
+		}
+		title := strings.TrimSpace(rec.Title)
+		if title == "" {
+			title = s.tr("对话", "Chat")
+		}
+		w, h := surfaceDefaultSize(norm)
+		return SurfaceSpec{ID: norm, Kind: SurfaceKindSession, TargetParam: key, Title: title, Subtitle: s.tr("会话", "Session"), BoardView: cViewChat, DefaultW: w, DefaultH: h, Tone: "agent", Seed: consoleViewSeed(cViewChat)}, true
 	}
 	// A project that was published to a team server was re-keyed to the
 	// server's ID; project_aliases.json keeps "project:<old-id>" resolving.
@@ -727,6 +817,9 @@ func (s *Shell) LookupSurface(id string) (SurfaceSpec, bool) {
 		if strings.EqualFold(spec.ID, norm) {
 			return spec, true
 		}
+	}
+	if spec, ok := s.lookupSpatialDynamicSurface(norm, id); ok {
+		return spec, true
 	}
 	return SurfaceSpec{}, false
 }
@@ -792,18 +885,12 @@ func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 		return f, nil
 	}
 	if spec.Kind == SurfaceKindArtifact {
-		c := s.artifacts()
-		d := c.document(spec.TargetParam)
-		if d == nil || d.session != s.activeSessID() {
-			fresh, err := loadArtifact(s.artifactSvc, OpenArtifactIntent{ArtifactID: spec.TargetParam, SessionID: s.activeSessID()}, s.artifactRoots())
-			if err != nil {
-				return nil, err
-			}
-			d = c.adopt(fresh)
+		if _, err := s.mountSurfaceArtifact(spec.TargetParam); err != nil {
+			return nil, err
 		}
-		if d.host == nil || d.host.where != HostFloatingCard || s.frags.byID(SurfaceFragmentID(spec.ID)) == nil {
-			c.mount(d, HostFloatingCard)
-		}
+	}
+	if spec.Kind == SurfaceKindSession {
+		s.prepareSessionCard(spec.TargetParam, false)
 	}
 	fragID := SurfaceFragmentID(spec.ID)
 	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, "user")
@@ -819,8 +906,19 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 	if !ok {
 		return fmt.Errorf("unknown surface %q", id)
 	}
+	artifactSession := ""
+	if spec.Kind == SurfaceKindArtifact && s.artifactSvc != nil {
+		if a, err := s.artifactSvc.Get(spec.TargetParam); err == nil && a.SessionID != "" && a.SessionID != s.activeSessID() {
+			// The Board shows an artifact beside its own session.
+			if s.sessionByID(a.SessionID) == nil {
+				return fmt.Errorf("the session of artifact %q no longer exists", spec.TargetParam)
+			}
+			artifactSession = a.SessionID
+		}
+	}
 	applog.Info("ui", "surface_dock", "surface", spec.ID, "view", spec.BoardView)
 	if f := s.frags.byID(SurfaceFragmentID(spec.ID)); f != nil {
+		s.saveNoteCard(f)
 		s.closeFragment(f, "dock")
 	}
 	if spec.Kind == SurfaceKindBuiltinApp {
@@ -837,8 +935,12 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 		}
 	}
 	s.ShowConsole("dock")
+	prevFrame := s.currentConsoleNavFrame()
 	switch spec.Kind {
 	case SurfaceKindArtifact:
+		if artifactSession != "" {
+			s.switchSession(artifactSession)
+		}
 		c := s.artifacts()
 		if d := c.document(spec.TargetParam); d != nil && d.session == s.activeSessID() {
 			c.mount(d, HostBoard)
@@ -846,30 +948,64 @@ func (s *Shell) DockSurfaceToBoard(id string) error {
 		} else {
 			return c.Open(OpenArtifactIntent{ArtifactID: spec.TargetParam, Host: HostBoard})
 		}
+	case SurfaceKindNote:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
+		s.console.activeBuiltinAppID = "note:list"
+		iaExt(s).navRestoring = true
+		s.consoleSwitchView(cViewBuiltinApp)
+		iaExt(s).navRestoring = false
+	case SurfaceKindSession:
+		s.switchSession(spec.TargetParam)
+		s.consoleSwitchView(cViewChat)
 	case SurfaceKindModule:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
 		if spec.BoardView == cViewModulePage {
 			if modID, pageID, ok := strings.Cut(spec.TargetParam, "/"); ok {
 				s.console.activeModuleID = modID
 				s.console.activeModulePageID = pageID
 			}
 		}
+		iaExt(s).navRestoring = true
 		s.consoleSwitchView(spec.BoardView)
+		iaExt(s).navRestoring = false
 	case SurfaceKindBuiltinApp:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
 		s.console.activeBuiltinAppID = spec.TargetParam
+		iaExt(s).navRestoring = true
 		s.consoleSwitchView(cViewBuiltinApp)
+		iaExt(s).navRestoring = false
 	case SurfaceKindProject:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
 		s.console.activeProjectID = spec.TargetParam
+		iaExt(s).navRestoring = true
 		s.consoleSwitchView(cViewProjectDetail)
+		iaExt(s).navRestoring = false
 	case SurfaceKindSettingsCat:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
 		ve := viewsExt(s)
 		ia := iaExt(s)
-		ve.settingsTab = spec.TargetParam
+		ve.settingsTab = canonSettingsTab(spec.TargetParam)
 		ia.highlightSettingID = ""
 		ia.lastBreadcrumbItem = ""
 		ia.settingsQuery = ""
 		s.setStr("console:set:query", &ia.settingsQuery, "")
+		ia.navRestoring = true
 		s.consoleSwitchView(cViewSettings)
+		ia.navRestoring = false
 	case SurfaceKindSettingItem:
+		if s.console.view != "" {
+			s.pushConsoleNavFrame(prevFrame)
+		}
 		s.NavigateToConsoleSetting(spec.Category, spec.TargetParam, "")
 	default:
 		s.consoleSwitchView(cViewChat)
@@ -891,6 +1027,12 @@ func (s *Shell) surfaceIcon(spec SurfaceSpec) *ui.SVG {
 		return lucide.Settings()
 	case SurfaceKindProject:
 		return lucide.Folder()
+	case SurfaceKindArtifact:
+		return lucide.FileText()
+	case SurfaceKindNote:
+		return lucide.Pencil()
+	case SurfaceKindSession:
+		return lucide.MessageSquare()
 	}
 	switch spec.ID {
 	case "overview":
@@ -919,6 +1061,8 @@ func (s *Shell) surfaceIcon(spec SurfaceSpec) *ui.SVG {
 		return lucide.Sparkles()
 	case "resources":
 		return lucide.Layers()
+	case "feed":
+		return lucide.Rss()
 	default:
 		return lucide.Layers()
 	}
@@ -930,6 +1074,8 @@ func (s *Shell) surfaceGlyph(spec SurfaceSpec) string {
 		return "⚙"
 	case SurfaceKindProject:
 		return "▤"
+	case SurfaceKindNote:
+		return "✎"
 	}
 	switch spec.ID {
 	case "overview":
@@ -951,17 +1097,62 @@ func (s *Shell) surfaceGlyph(spec SurfaceSpec) string {
 // whether mounted inside L3 Board (HostBoard) or torn out into a floating card
 // (HostFloatingCard).
 func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragment) {
+	if s.renderSpatialDynamicSurface(spec, host, f) {
+		return
+	}
+	// render builds content for this host and card. It runs inside every
+	// reactive scope below, because a scope builds again on its own.
+	render := func(fn func()) { s.renderWithSurfaceFragment(host, spec.Seed, f, fn) }
 	switch spec.Kind {
 	case SurfaceKindArtifact:
 		lookDynamic(func() {
 			_ = s.revSig().Get()
-			d := s.artifacts().document(spec.TargetParam)
-			if d == nil || d.session != s.activeSessID() || d.host == nil || d.host.where != host {
-				fine(s.tr("请切回原会话", "Return to the original session"))
+			if host != HostFloatingCard {
+				d := s.artifacts().document(spec.TargetParam)
+				if d == nil || d.session != s.activeSessID() || d.host == nil || d.host.where != host {
+					fine(s.tr("请切回原会话", "Return to the original session"))
+					return
+				}
+				d.host.win = s.moduleSurfaceContext(host, f).Window
+				render(func() { s.renderArtifactViewer(d.host) })
+				return
+			}
+			// A card keeps its artifact whichever session is active.
+			d := s.surfaceArtifactDoc(spec.TargetParam)
+			if d == nil || d.host == nil || d.host.where != HostFloatingCard {
+				render(func() {
+					fine(s.tr("文档尚未载入。", "This document is not loaded."))
+					mini("surf-art-load", s.tr("载入文档", "Load document")).OnClick(func() {
+						if _, err := s.mountSurfaceArtifact(spec.TargetParam); err != nil {
+							s.toast(err.Error())
+						}
+						s.invalidate()
+					})
+				})
 				return
 			}
 			d.host.win = s.moduleSurfaceContext(host, f).Window
-			s.renderWithSurfaceHostSeed(host, spec.Seed, func() { s.renderArtifactViewer(d.host) })
+			render(func() { s.renderArtifactViewer(d.host) })
+		})
+	case SurfaceKindNote, SurfaceKindSession:
+		body := func() {
+			render(func() {
+				if spec.Kind == SurfaceKindNote {
+					s.renderNoteCardBody(spec.TargetParam, f)
+				} else {
+					s.renderSessionCardBody(spec.TargetParam, f)
+				}
+			})
+		}
+		if host != HostFloatingCard {
+			body()
+			return
+		}
+		lookDynamic(func() {
+			_ = s.revSig().Get()
+			_ = s.themeSig().Get()
+			_ = s.trackSurfaceCardResize(f)
+			body()
 		})
 	case SurfaceKindSettingItem:
 		if host == HostFloatingCard {
@@ -973,10 +1164,8 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
-					if f != nil {
-						_ = f.liveSizeSig().Get()
-					}
-					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+					_ = s.trackSurfaceCardResize(f)
+					render(func() {
 						ui.Column().Key("surf-set-item-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 							if !s.renderSettingItem(spec.TargetParam, host) {
 								fine(s.tr("该设置项暂不可用。", "This setting is unavailable."))
@@ -987,7 +1176,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			})
 			return
 		}
-		s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+		render(func() {
 			s.renderSettingItem(spec.TargetParam, host)
 		})
 
@@ -1001,14 +1190,9 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
-					if f != nil {
-						_ = f.liveSizeSig().Get()
-					}
-					s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+					_ = s.trackSurfaceCardResize(f)
+					render(func() {
 						ui.Column().Key("surf-set-cat-"+spec.TargetParam).Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-							if f != nil {
-								mini("browse-items", s.tr("查看单项设置", "Browse individual settings")).OnClick(func() { f.togglePageMenu("pages") })
-							}
 							s.renderSettingsCategoryTab(spec.TargetParam)
 						})
 					})
@@ -1016,13 +1200,13 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			})
 			return
 		}
-		s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+		render(func() {
 			s.renderSettingsCategoryTab(spec.TargetParam)
 		})
 
 	case SurfaceKindProject:
 		renderProj := func() {
-			s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+			render(func() {
 				s.consoleProjectDetailIn(spec.TargetParam, s.moduleSurfaceContext(host, f))
 			})
 		}
@@ -1030,9 +1214,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
-				if f != nil {
-					_ = f.liveSizeSig().Get()
-				}
+				_ = s.trackSurfaceCardResize(f)
 				renderProj()
 			})
 			return
@@ -1056,7 +1238,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			wbFocusSig = s.console.wbFocusSig
 		}
 		renderMod := func() {
-			s.renderWithSurfaceHostSeed(host, spec.Seed, func() {
+			render(func() {
 				switch spec.BoardView {
 				case cViewOverview:
 					s.consoleOverviewView()
@@ -1084,6 +1266,8 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 					s.consoleSettingsView()
 				case cViewHooks:
 					s.consoleHooksView()
+				case cViewFeed:
+					s.consoleFeedView()
 				case cViewModulePage:
 					if modID, pageID, ok := strings.Cut(spec.TargetParam, "/"); ok {
 						if mod, found := s.moduleRegistry().Lookup(modID); found {
@@ -1129,9 +1313,7 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 			lookDynamic(func() {
 				_ = s.revSig().Get()
 				_ = s.themeSig().Get()
-				if f != nil {
-					_ = f.liveSizeSig().Get()
-				}
+				_ = s.trackSurfaceCardResize(f)
 				renderMod()
 			})
 			return
@@ -1141,7 +1323,6 @@ func (s *Shell) renderSurfaceBody(spec SurfaceSpec, host SurfaceHost, f *fragmen
 	default:
 		fine(s.tr("未知面板类型。", "Unknown surface kind."))
 	}
-	_ = f
 }
 
 // renderSettingsCategoryTab renders the canonical body of a single Settings category.
@@ -1277,11 +1458,33 @@ func (s *Shell) consoleBuiltinAppView() {
 			subtitle = spec.Subtitle
 		}
 	}
+	backLbl := s.tr("← 返回上一页", "← Back")
+	switch s.topConsoleNavView() {
+	case cViewSettings:
+		backLbl = s.tr("← 返回设置", "← Settings")
+	case cViewResources, "":
+		backLbl = s.tr("← 返回成果库", "← Artifacts")
+	}
 	f := s.boardAppFrag(fragID)
 	s.consolePage("c-builtin-app", title, subtitle,
 		func() {
-			s.consoleQuietBtn("c-bapp-back", s.tr("← 返回成果库", "← Artifacts"), func() {
-				s.consoleSwitchView(cViewResources)
+			if s.currentSurfaceHost() != HostFloatingCard {
+				if s.IsSurfaceTornOut(sid) {
+					s.consoleTintedBtn("c-bapp-tear", s.tr("↙ 收回看板", "↙ Dock to Board"), func() {
+						_ = s.DockSurfaceToBoard(sid)
+					})
+				} else {
+					s.consoleTintedBtn("c-bapp-tear", s.tr("↗ 弹出小卡片", "↗ Pop out Card"), func() {
+						torn, err := s.TearOutSurface(sid)
+						if err == nil && torn != nil && torn.win != nil {
+							torn.win.Show()
+							torn.win.Focus()
+						}
+					})
+				}
+			}
+			s.consoleQuietBtn("c-bapp-back", backLbl, func() {
+				s.leaveConsoleBack()
 			})
 		},
 		func() {

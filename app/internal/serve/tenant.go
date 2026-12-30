@@ -11,8 +11,12 @@ import (
 	"sync"
 	"time"
 
+	piagent "pi-go/pkg/agent"
+
 	"agentlite/internal/control"
+	"agentlite/internal/exec"
 	"agentlite/internal/project"
+	"agentlite/internal/sandboxrun"
 )
 
 // DefaultIdleUnload is how long a tenant with no request and no running turn
@@ -71,18 +75,45 @@ func (ts *tenantSet) open(uid string) (*Tenant, error) {
 	}
 	dir := filepath.Join(ts.s.dataDir, "users", uid)
 	workspace := control.ResolveWorkspaceDir(dir, true)
-	guard := tenantToolGuard(workspace, ts.s.opts.ServerShell)
+	envsRoot := filepath.Join(dir, "envs")
+	shellReady := ts.s.opts.ServerShell && ts.s.sandbox.Active()
+	guard := tenantToolGuardWithRoots([]string{workspace, envsRoot}, shellReady)
+	fullGuard := func(sessionID, cwd, tool string, input map[string]any) (bool, string) {
+		block, reason := guard(sessionID, cwd, tool, input)
+		if block && ts.s.mayReadShared(uid, cwd, tool, input) {
+			return false, ""
+		}
+		return block, reason
+	}
 	h, err := control.NewHeadless(control.HeadlessOptions{
 		DataDir:     dir,
 		Isolated:    true,
 		FakeAgent:   ts.s.opts.FakeAgent,
 		ConfineRoot: workspace,
-		ToolGuard: func(sessionID, cwd, tool string, input map[string]any) (bool, string) {
-			block, reason := guard(sessionID, cwd, tool, input)
-			if block && ts.s.mayReadShared(uid, cwd, tool, input) {
-				return false, ""
+		ToolGuard:   fullGuard,
+		ExtraAllowedRoots: func(sessionID string) []string {
+			if ts.s.sandbox == nil {
+				return nil
 			}
-			return block, reason
+			w, _, err := ts.s.sandbox.EnsureDir(uid, "session:"+sessionID)
+			if err != nil || w == "" {
+				return nil
+			}
+			return []string{w}
+		},
+		CodingTools: func(sessionID, cwd string) []piagent.Tool {
+			g := func(tool string, args map[string]any) (bool, string) {
+				return fullGuard(sessionID, cwd, tool, args)
+			}
+			return exec.SandboxedCodingTools(cwd, g, func(ctx context.Context, command string, timeoutSec int) (string, bool, error) {
+				return ts.s.sandbox.RunBash(ctx, sandboxrun.RunRequest{
+					UID:            uid,
+					Scope:          "session:" + sessionID,
+					Command:        command,
+					CwdOverride:    cwd,
+					TimeoutSeconds: timeoutSec,
+				})
+			})
 		},
 		ThreadAnchor: func(threadID string) (string, bool) {
 			t, err := ts.s.threads.Get(uid, threadID)
@@ -284,26 +315,29 @@ func (s *Server) handleV1(w http.ResponseWriter, r *http.Request) {
 
 // Deterministic tool errors of a server-side tenant.
 const (
-	errShellDisabled  = `{"error":"shell_disabled_on_server"}`
-	errPathOutsideDir = `{"error":"path_outside_server_workspace"}`
+	errShellDisabled   = `{"error":"shell_disabled_on_server"}`
+	errBgProcDisabled  = `{"error":"bg_proc_disabled_on_server","hint":"use synchronous bash inside the server sandbox"}`
+	errPathOutsideDir  = `{"error":"path_outside_server_workspace"}`
 )
 
-// tenantToolGuard confines the agent of a server-side tenant. Every user's
-// directory belongs to the same OS user, so the file tools are held to the
-// tenant's workspace and the shell is refused unless the server was started
-// with --server-shell on. Tools that take no path are not its business: the
-// MCP tools check their own allowed roots.
+// tenantToolGuard confines the agent of a server-side tenant.
 func tenantToolGuard(workspace string, serverShell bool) func(sessionID, cwd, toolName string, input map[string]any) (bool, string) {
+	return tenantToolGuardWithRoots([]string{workspace}, serverShell)
+}
+
+func tenantToolGuardWithRoots(roots []string, serverShell bool) func(sessionID, cwd, toolName string, input map[string]any) (bool, string) {
 	return func(_ string, cwd, toolName string, input map[string]any) (bool, string) {
 		switch strings.ToLower(strings.TrimSpace(toolName)) {
-		case "bash", "powershell", "shell", "exec", "run_command", "terminal", "bg_proc_start":
+		case "bg_proc_start":
+			return true, errBgProcDisabled
+		case "bash", "powershell", "shell", "exec", "run_command", "terminal":
 			if !serverShell {
 				return true, errShellDisabled
 			}
 			return false, ""
 		case "read", "write", "edit", "ls", "find", "grep",
 			"read_file", "write_file", "edit_file", "list_dir", "glob", "search", "multi_edit", "patch":
-			if !toolPathInside(workspace, cwd, input) {
+			if !toolPathInsideAny(roots, cwd, input) {
 				return true, errPathOutsideDir
 			}
 		}
@@ -311,12 +345,21 @@ func tenantToolGuard(workspace string, serverShell bool) func(sessionID, cwd, to
 	}
 }
 
-// toolPathInside resolves a file tool's path the way the tools do (a leading
-// "@" is dropped, a relative path is relative to cwd, no path means cwd) and
-// reports whether it stays inside workspace.
 func toolPathInside(workspace, cwd string, input map[string]any) bool {
+	return toolPathInsideAny([]string{workspace}, cwd, input)
+}
+
+func toolPathInsideAny(roots []string, cwd string, input map[string]any) bool {
 	p, ok := toolPath(cwd, input)
-	return ok && control.PathWithin(workspace, p)
+	if !ok {
+		return false
+	}
+	for _, r := range roots {
+		if strings.TrimSpace(r) != "" && control.PathWithin(r, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func toolPath(cwd string, input map[string]any) (p string, ok bool) {

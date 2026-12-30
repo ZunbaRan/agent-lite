@@ -334,6 +334,24 @@ func lookupAccent(cmd string) (AccentKind, bool) {
 	return a, ok
 }
 
+// lookupBrace reports whether cmd draws a horizontal brace, and on which side.
+func lookupBrace(cmd string) (over, ok bool) {
+	switch cmd {
+	case "overbrace":
+		return true, true
+	case "underbrace":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+// isPartialBraceCommand reports whether cmd is the start of a brace command
+// that is still streaming in, such as "underbra".
+func isPartialBraceCommand(cmd string) bool {
+	return len(cmd) >= 5 && (strings.HasPrefix("underbrace", cmd) || strings.HasPrefix("overbrace", cmd))
+}
+
 func lookupFontCommand(cmd string) (FontVariant, bool) {
 	f, ok := fontCommands[cmd]
 	return f, ok

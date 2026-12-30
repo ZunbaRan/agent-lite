@@ -138,10 +138,18 @@ func (s *Shell) providerGroupLabel(providerID string) string {
 }
 
 func (s *Shell) groupedCatalogModels(models []string) []catalogModelGroup {
+	hideUnauthedDeepSeek := false
+	if s != nil && s.settings != nil {
+		st := s.settings.get()
+		hideUnauthedDeepSeek = !hasDeepSeekAuth(st) && HasConfiguredModelAuth(st, s.agentDir)
+	}
 	var groups []catalogModelGroup
 	idxByProv := map[string]int{}
 	for _, m := range models {
 		prov, _ := catalogModelDisplayMeta(m)
+		if hideUnauthedDeepSeek && prov == "deepseek" {
+			continue
+		}
 		if idx, ok := idxByProv[prov]; ok {
 			groups[idx].models = append(groups[idx].models, m)
 			continue

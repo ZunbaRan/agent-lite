@@ -30,22 +30,25 @@ import (
 const (
 	teamStaleAfter = 10 * time.Second
 
-	teamKeyConnURL    = "team:conn:url"
-	teamKeyConnCode   = "team:conn:code"
-	teamKeyConnName   = "team:conn:display"
-	teamKeyConnHandle = "team:conn:handle"
-	teamKeyConnPass   = "team:conn:password"
+	teamKeyConnURL     = "team:conn:url"
+	teamKeyConnAltURLs = "team:conn:alt_urls"
+	teamKeyConnCode    = "team:conn:code"
+	teamKeyConnName    = "team:conn:display"
+	teamKeyConnHandle  = "team:conn:handle"
+	teamKeyConnPass    = "team:conn:password"
 )
 
 // teamUIState is what the card draws. Only the UI thread touches it.
 type teamUIState struct {
-	loaded     bool
-	loadedAt   time.Time
-	refreshing bool
-	epoch      uint64 // bumps with every action; a refresh older than it is dropped
-	busy       string // the action in flight, or ""
-	err        string // what the last action failed with
-	errCard    string // "client"
+	loaded       bool
+	loadedAt     time.Time
+	refreshing   bool
+	fastProbing  bool
+	fastProbedAt time.Time
+	epoch        uint64 // bumps with every action; a refresh older than it is dropped
+	busy         string // the action in flight, or ""
+	err          string // what the last action failed with
+	errCard      string // "client"
 
 	conn        control.ServerStatusResponse
 	connChecked bool // conn.Reachable comes from a live check
@@ -57,6 +60,8 @@ type teamUIState struct {
 
 	inviteRole     string // "member" | "admin"
 	urlDraft       string
+	altURLsDraft   string
+	altURLsSynced  string
 	codeDraft      string
 	displayDraft   string
 	handleDraft    string
@@ -88,18 +93,24 @@ func (s *Shell) teamGather(ctx context.Context, remote bool) teamSnapshot {
 	cfg := control.LoadServerClient(dir)
 	snap.deviceID, snap.deviceName = cfg.DeviceID, cfg.DeviceName
 	if !cfg.Connected() {
+		snap.conn = control.ServerStatusResponse{
+			LocalTailscaleIPs: dev.ProbeReachability(ctx).LocalTailscaleIPs,
+			AlternateURLs:     cfg.AlternateURLs,
+		}
 		return snap
 	}
 	snap.conn = control.ServerStatusResponse{
-		Connected:   true,
-		URL:         cfg.URL,
-		ServerID:    cfg.ServerID,
-		ServerName:  cfg.ServerName,
-		UID:         cfg.UID,
-		Handle:      cfg.Handle,
-		DisplayName: cfg.DisplayName,
-		Role:        cfg.Role,
-		DeviceID:    cfg.DeviceID,
+		Connected:     true,
+		URL:           cfg.URL,
+		ActiveURL:     cfg.URL,
+		AlternateURLs: cfg.AlternateURLs,
+		ServerID:      cfg.ServerID,
+		ServerName:    cfg.ServerName,
+		UID:           cfg.UID,
+		Handle:        cfg.Handle,
+		DisplayName:   cfg.DisplayName,
+		Role:          cfg.Role,
+		DeviceID:      cfg.DeviceID,
 	}
 	if !remote {
 		return snap
@@ -137,9 +148,17 @@ func (s *Shell) teamApply(snap teamSnapshot) {
 	}
 	u.conn = snap.conn
 	u.connChecked = snap.remote || !snap.conn.Connected
+	if snap.remote {
+		u.fastProbedAt = time.Now()
+	}
 	u.deviceID, u.deviceName = snap.deviceID, snap.deviceName
 	u.connUsers, u.connDevices, u.connErr = snap.connUsers, snap.connDevices, snap.connErr
 	u.loaded, u.loadedAt = true, time.Now()
+	joinedAlts := strings.Join(u.conn.AlternateURLs, ", ")
+	if u.altURLsSynced != joinedAlts {
+		u.altURLsSynced = joinedAlts
+		s.setStr(teamKeyConnAltURLs, &u.altURLsDraft, joinedAlts)
+	}
 	if !u.conn.Connected {
 		u.connInvite = nil
 		u.accounts.forget("client")
@@ -259,12 +278,18 @@ func (s *Shell) teamOpenURL(u string) {
 
 func (s *Shell) teamActConnect() {
 	u := &s.team.ui
+	rawAlts := s.teamDraft(teamKeyConnAltURLs, &u.altURLsDraft)
+	var altList []string
+	if rawAlts != "" {
+		altList = []string{rawAlts}
+	}
 	req := control.ServerJoinRequest{
-		URL:         s.teamDraft(teamKeyConnURL, &u.urlDraft),
-		Code:        s.teamDraft(teamKeyConnCode, &u.codeDraft),
-		DisplayName: s.teamDraft(teamKeyConnName, &u.displayDraft),
-		Handle:      strings.TrimPrefix(s.teamDraft(teamKeyConnHandle, &u.handleDraft), "@"),
-		Password:    s.strSig(teamKeyConnPass, &u.passDraft).Peek(),
+		URL:           s.teamDraft(teamKeyConnURL, &u.urlDraft),
+		AlternateURLs: altList,
+		Code:          s.teamDraft(teamKeyConnCode, &u.codeDraft),
+		DisplayName:   s.teamDraft(teamKeyConnName, &u.displayDraft),
+		Handle:        strings.TrimPrefix(s.teamDraft(teamKeyConnHandle, &u.handleDraft), "@"),
+		Password:      s.strSig(teamKeyConnPass, &u.passDraft).Peek(),
 	}
 	if u.connLogin {
 		req.Code, req.DisplayName = "", ""
@@ -293,6 +318,41 @@ func (s *Shell) teamActConnect() {
 			s.setStr(teamKeyConnPass, &u.passDraft, "")
 			s.viewsSetNotice(s.tr("已加入团队服务端：", "Joined team server: ") + st.ServerName)
 		}, nil
+	})
+}
+
+func (s *Shell) teamActSaveAlternateURLs() {
+	u := &s.team.ui
+	raw := s.teamDraft(teamKeyConnAltURLs, &u.altURLsDraft)
+	var list []string
+	if raw != "" {
+		list = []string{raw}
+	}
+	s.teamAct("save-alts", "client", func(ctx context.Context) (func(), error) {
+		dev, _ := s.teamCore()
+		if _, err := dev.SetAlternateURLs(list); err != nil {
+			return nil, err
+		}
+		return func() {
+			s.viewsSetNotice(s.tr("已保存备用 / Tailscale 地址并完成连通性检测", "Saved backup / Tailscale URLs and probed reachability"))
+		}, nil
+	})
+}
+
+func (s *Shell) renderTeamTailscaleStatusRow(conn control.ServerStatusResponse) {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		ui.Text("Tailscale").Style(style.Width(92), style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
+		if len(conn.LocalTailscaleIPs) > 0 {
+			s.consolePill(
+				s.tr("本机已就绪 · ", "Local ready · ")+strings.Join(conn.LocalTailscaleIPs, ", "),
+				theme.OkBg, theme.OkFg,
+			)
+		} else {
+			s.consolePill(s.tr("未检测到本机 Tailscale 网卡", "No local Tailscale tunnel detected"), theme.Paper3, theme.Ink3)
+		}
+		ui.Text(s.tr("支持配置 Tailscale 100.x.y.z 或 MagicDNS (*.ts.net)，主地址不可达时自动秒级切换。",
+			"Supports Tailscale 100.x.y.z and MagicDNS (*.ts.net) with automatic failover.")).
+			Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
 	})
 }
 
@@ -520,6 +580,8 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 					s.invalidate()
 				})
 			s.teamFieldRow(teamKeyConnURL, s.tr("服务器地址", "Server address"), "http://10.10.10.44:19880", &u.urlDraft, s.teamActConnect)
+			s.teamFieldRow(teamKeyConnAltURLs, s.tr("备用 / Tailscale", "Backup / Tailscale"), s.tr("可选，如 http://100.88.1.2:19880（多个用逗号分隔）", "Optional, e.g. http://100.88.1.2:19880 (comma-separated)"), &u.altURLsDraft, s.teamActConnect)
+			s.renderTeamTailscaleStatusRow(conn)
 			if u.connLogin {
 				s.teamFieldRow(teamKeyConnHandle, "@handle", s.tr("你的团队账号", "Your team account"), &u.handleDraft, s.teamActConnect)
 				s.teamPasswordRow(teamKeyConnPass, s.tr("密码", "Password"), "", &u.passDraft, s.teamActConnect)
@@ -550,7 +612,43 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			name = conn.URL
 		}
 		s.teamInfoRow(s.tr("服务器", "Server"), name, false)
-		s.teamInfoRow(s.tr("地址", "Address"), conn.URL, true)
+		addrDisplay := conn.URL
+		if conn.ActiveURL != "" && conn.ActiveURL != conn.URL {
+			addrDisplay = fmt.Sprintf(s.tr("%s（当前生效：%s）", "%s (active: %s)"), conn.URL, conn.ActiveURL)
+		}
+		s.teamInfoRow(s.tr("主地址", "Primary URL"), addrDisplay, true)
+		s.renderTeamTailscaleStatusRow(conn)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(s.tr("备用 / Tailscale", "Backup / Tailscale")).Style(style.Width(92), style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
+			s.bindInput(teamKeyConnAltURLs, &u.altURLsDraft, nil).
+				Placeholder(s.tr("如 http://100.88.1.2:19880, https://team.tailnet.ts.net", "e.g. http://100.88.1.2:19880, https://team.tailnet.ts.net")).
+				OnSubmit(s.teamActSaveAlternateURLs).Key("in-" + teamKeyConnAltURLs).Label(s.tr("备用 / Tailscale 地址", "Backup / Tailscale URLs")).
+				Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+			s.consoleCardQuietBtn("team-save-alts", s.teamBusyLabel("save-alts", s.tr("保存并测速", "Save & Probe")), s.teamActSaveAlternateURLs)
+		})
+		if len(conn.Endpoints) > 0 {
+			ui.Column().Key("team-ep-probes").Style(style.Width(style.Fill), style.Gap(4), style.Padding(2, 0, 2, 100)).Children(func() {
+				for idx, ep := range conn.Endpoints {
+					ep := ep
+					ui.Row().Key(fmt.Sprintf("team-ep-%d", idx)).Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+						clsLbl := strings.ToUpper(ep.Class)
+						if ep.Class == "tailscale" {
+							clsLbl = "Tailscale"
+						}
+						s.consolePill(clsLbl, theme.Paper2, theme.Ink2)
+						ui.Text(ep.URL).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink))
+						switch {
+						case ep.Active && ep.Reachable:
+							s.consolePill(fmt.Sprintf(s.tr("当前生效 · %dms", "Active · %dms"), ep.LatencyMs), theme.OkBg, theme.OkFg)
+						case ep.Reachable:
+							s.consolePill(fmt.Sprintf(s.tr("备用可达 · %dms", "Standby OK · %dms"), ep.LatencyMs), theme.OkBg, theme.OkFg)
+						default:
+							s.consolePill(s.tr("不可达", "Unreachable"), theme.ErrBg, theme.ErrFg)
+						}
+					})
+				}
+			})
+		}
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(s.tr("我的身份", "Signed in as")).Style(style.Width(92), style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.NoShrink(true))
 			if conn.DisplayName != "" {

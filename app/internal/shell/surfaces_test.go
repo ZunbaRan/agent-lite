@@ -93,10 +93,13 @@ func TestSurfaceCatalogAndBoardModulesTearOutAndDock(t *testing.T) {
 	}
 	required := []string{
 		"chat", "attention", "inbox", "files", "projects", "tasks",
-		"calendar", "ideas", "automations", "hooks", "skills", "resources",
+		"calendar", "ideas", "automations", "hooks", "skills", "resources", "feed",
 		"project:" + proj.ID,
-		"settings:models", "settings:appearance", "settings:shortcuts", "settings:connectors",
-		"settings:privacy", "settings:domains", "settings:channels", "settings:team", "settings:rules",
+		"settings:appearance", "settings:models", "settings:shortcuts", "settings:privacy",
+		"settings:bots", "settings:channels", "settings:connectors", "settings:mcp",
+		"settings:skills", "settings:rules", "settings:briefings", "settings:hooks",
+		"settings:memory", "settings:plugins", "settings:agents", "settings:apps",
+		"settings:modules", "settings:team", "settings:developer",
 		"setting:default-model", "setting:api-key", "setting:smart-suggest",
 		"setting:theme-skin", "setting:language", "setting:make-room", "setting:floating-ball",
 		"setting:update-alerts", "setting:developer-mode", "setting:global-hotkeys",
@@ -104,6 +107,9 @@ func TestSurfaceCatalogAndBoardModulesTearOutAndDock(t *testing.T) {
 		"setting:auto-approve-local", "setting:perm-screen", "setting:clip-record",
 		"setting:domain-modules", "setting:channels-launchd", "setting:a2a-name", "setting:rules-optional",
 		"setting:mcp-figma-dev",
+	}
+	if got := NormalizeSurfaceID("settings:domains"); got != "settings:developer" {
+		t.Fatalf("NormalizeSurfaceID(settings:domains) = %q, want settings:developer", got)
 	}
 	for _, id := range required {
 		if _, ok := byID[id]; !ok {

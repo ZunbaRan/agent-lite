@@ -331,10 +331,12 @@ func (s *Server) addArtifactBuilderTools() {
 					return fail("%v", cerr)
 				}
 
+				var delivID string
 				if !bgWorker {
-					if s.deliveryHandler != nil && inv.SessionID != "" {
-						s.deliveryHandler(artifact.DeliveryRecord{
+					if inv.SessionID != "" {
+						rec := artifact.DeliveryRecord{
 							SessionID:  inv.SessionID,
+							Role:       "assistant",
 							EntryID:    inv.TurnID,
 							ToolCallID: inv.ToolCallID,
 							Kind:       artifact.DeliveryArtifact,
@@ -342,7 +344,16 @@ func (s *Server) addArtifactBuilderTools() {
 							RevisionID: res.RevisionID,
 							Name:       res.Title,
 							MIME:       appbuilder.BundleMIME,
-						})
+						}
+						if s.artifactSvc != nil {
+							if saved, rerr := s.artifactSvc.RecordDelivery(rec); rerr == nil {
+								rec = saved
+							}
+						}
+						delivID = rec.ID
+						if s.deliveryHandler != nil {
+							s.deliveryHandler(rec)
+						}
 					}
 					s.builderMu.Lock()
 					cb := s.onBuilderOpened
@@ -353,7 +364,7 @@ func (s *Server) addArtifactBuilderTools() {
 						s.artifactOpener(inv.SessionID, res.ArtifactID, res.RevisionID, "preview")
 					}
 				}
-				return respond(res)
+				return textResult(marshalWithDeliveryID(res, delivID), res)
 
 			case "open":
 				artID, rerr := s.resolveTargetBuilderArtifactID(srv, inv.SessionID, in.ArtifactID)
@@ -364,7 +375,30 @@ func (s *Server) addArtifactBuilderTools() {
 				if oerr != nil {
 					return fail("%v", oerr)
 				}
+				var delivID string
 				if !bgWorker {
+					if inv.SessionID != "" {
+						rec := artifact.DeliveryRecord{
+							SessionID:  inv.SessionID,
+							Role:       "assistant",
+							EntryID:    inv.TurnID,
+							ToolCallID: inv.ToolCallID,
+							Kind:       artifact.DeliveryArtifact,
+							ArtifactID: res.ArtifactID,
+							RevisionID: res.RevisionID,
+							Name:       res.Title,
+							MIME:       appbuilder.BundleMIME,
+						}
+						if s.artifactSvc != nil {
+							if saved, dErr := s.artifactSvc.RecordDelivery(rec); dErr == nil {
+								rec = saved
+							}
+						}
+						delivID = rec.ID
+						if s.deliveryHandler != nil {
+							s.deliveryHandler(rec)
+						}
+					}
 					s.builderMu.Lock()
 					cb := s.onBuilderOpened
 					s.builderMu.Unlock()
@@ -372,7 +406,7 @@ func (s *Server) addArtifactBuilderTools() {
 						cb(inv.SessionID, res)
 					}
 				}
-				return respond(res)
+				return textResult(marshalWithDeliveryID(res, delivID), res)
 
 			case "read":
 				artID, rerr := s.resolveTargetBuilderArtifactID(srv, inv.SessionID, in.ArtifactID)

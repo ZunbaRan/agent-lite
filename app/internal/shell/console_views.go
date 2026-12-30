@@ -400,7 +400,13 @@ func (s *Shell) consolePage(key, title, subtitle string, rightActions func(), bo
 func (s *Shell) consolePageScroll(key string, pad, gap style.Attr, floating bool, title, subtitle string, rightActions func(), body func()) {
 	ve := viewsExt(s)
 	lk := curLook()
-	ui.ScrollView().Key(key).TrackScroll(s.consoleScrollState("page:"+key)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
+	var scroll *ui.ScrollState
+	if f := s.currentSurfaceFragment(); f != nil {
+		scroll = f.pageScroll() // a card scrolls apart from the Board
+	} else {
+		scroll = s.consoleScrollState("page:" + key)
+	}
+	ui.ScrollView().Key(key).TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(lk.Canvas)).Children(func() {
 		ui.Column().Style(
 			style.MaxWidth(1140), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
 			pad, gap,
@@ -426,9 +432,18 @@ func (s *Shell) consolePageScroll(key string, pad, gap style.Attr, floating bool
 							ui.Text(subtitle).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 						}
 					})
-					if rightActions != nil {
+					tearID := ""
+					if key != "c-builtin-app" {
+						tearID = s.consolePageSurfaceID(key)
+					}
+					if rightActions != nil || tearID != "" {
 						ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-							rightActions()
+							if rightActions != nil {
+								rightActions()
+							}
+							if tearID != "" {
+								s.renderTearOutBtn(tearID, key+"-tear")
+							}
 						})
 					}
 				})
@@ -665,6 +680,25 @@ func (s *Shell) consoleInputStyle() style.Attr {
 func (s *Shell) consoleProjectsView() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
+	// In a card, a project opens inside that card; the Board stays put.
+	cardF := s.currentSurfaceFragment()
+	if cardF != nil && cardF.fields["card:proj_id"] != "" {
+		s.renderCardProjectDetail(cardF, cardF.fields["card:proj_id"])
+		return
+	}
+	openProject := func(id, tab string) {
+		ve.projDeleteConfirmID = ""
+		if cardF != nil {
+			cardF.setField("card:proj_id", id)
+			cardF.setField("proj:tab:"+id, tab)
+			cardF.pageScroll().ScrollTo(0, 0)
+			s.invalidate()
+			return
+		}
+		s.console.activeProjectID = id
+		s.console.projectDetailTab = tab
+		s.consoleSwitchView(cViewProjectDetail)
+	}
 	teamOn := s.teamConnected()
 	var allProjects []memory.ProjectMeta
 	if s.mem != nil {
@@ -741,44 +775,63 @@ func (s *Shell) consoleProjectsView() {
 						s.bindInput("console:newproj:desc", &s.console.newProjDesc, nil).
 							Placeholder(s.tr("一句话目标说明（可选）", "Short summary (optional)")).
 							Key("np-desc-in").Style(style.Width(style.Fill), s.consoleInputStyle())
-						// Scope selector: 我的项目 / 团队项目 (connected only) / 仅本机隔离
+						// Scope selector: 本地项目 / 云端项目 / 本机机密隔离
+						hasServer := teamOn || s.hasConfiguredTeamServer()
 						scopes := []string{"my", "isolated"}
-						if teamOn {
+						if hasServer {
 							scopes = []string{"my", "team", "isolated"}
 						}
 						if !slices.Contains(scopes, ve.newProjScope) {
 							ve.newProjScope = "my"
 						}
-						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-							ui.Text(s.tr("可见与隔离范围：", "Scope:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-							for _, id := range scopes {
-								id, lbl := id, s.bucketLabel(id)
-								active := ve.newProjScope == id
-								bg, fg := theme.Paper2, theme.Ink2
-								if active {
-									bg, fg = accent.Container, accent.OnContainer
+						ui.Column().Style(style.Gap(5)).Children(func() {
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								ui.Text(s.tr("运行环境：", "Environment:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+								for _, id := range scopes {
+									id := id
+									lbl := s.bucketLabel(id)
+									switch id {
+									case "my":
+										lbl = s.tr("💻 本地项目", "💻 Local Project")
+									case "team":
+										lbl = s.tr("☁️ 云端项目", "☁️ Cloud Project")
+									case "isolated":
+										lbl = s.tr("🔒 本机机密隔离", "🔒 Local Vault")
+									}
+									active := ve.newProjScope == id
+									bg, fg := theme.Paper2, theme.Ink2
+									if active {
+										bg, fg = accent.Container, accent.OnContainer
+									}
+									ui.Box().Key("npsc-"+id).Style(
+										style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(lbl).Children(func() {
+										ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+									}).OnClick(func() {
+										ve.newProjScope = id
+										s.invalidate()
+									})
 								}
-								ui.Box().Key("npsc-"+id).Style(
-									style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(lbl).Children(func() {
-									ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-								}).OnClick(func() {
-									ve.newProjScope = id
-									s.invalidate()
-								})
+							})
+							hintTxt := s.tr("创建后不可互转：本地项目始终在本机运行，云端项目始终在团队服务器运行。",
+								"Immutable after creation: Local projects stay on this Mac; Cloud projects run on the server.")
+							if !hasServer {
+								hintTxt = s.tr("连接服务器后可创建云端项目（创建后本地与云端不可互转）。",
+									"Connect a server in Settings to create Cloud projects.")
 							}
-							if !teamOn {
-								ui.Text(s.tr("连接服务器后可创建多人团队项目", "Connect a server to create team projects")).
-									Style(style.FontSize(11), style.TextColor(theme.Ink3))
-							}
+							ui.Text(hintTxt).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 						})
-						// Project Type Selector (fixed at creation; includes developer-installed Module categories)
+						// Project Type Selector (fixed at creation; includes custom Project Templates & Module categories)
 						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-							ui.Text(s.tr("项目类型：", "Type:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+							ui.Text(s.tr("项目模板：", "Template:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 							type typeOpt struct{ id, name string }
-							opts := make([]typeOpt, 0, len(consoleDomainModules)+4)
-							for _, dm := range consoleDomainModules {
+							effMods := s.effectiveDomainModules()
+							opts := make([]typeOpt, 0, len(effMods)+4)
+							for _, dm := range effMods {
+								if dm.ID != "general" && !ve.isDomainEnabled(dm.ID) {
+									continue
+								}
 								opts = append(opts, typeOpt{dm.ID, dm.Name})
 							}
 							for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
@@ -835,18 +888,20 @@ func (s *Shell) consoleProjectsView() {
 									}
 									ve.projectScopes[meta.ID] = scope
 									_ = s.bizSetProjectScope(meta.ID, scope)
+									if tpl, ok := s.findProjectTemplate(s.console.newProjKind); ok && strings.TrimSpace(tpl.Instructions) != "" {
+										if strings.TrimSpace(s.mem.ReadProjectRules(meta.ID)) == "" {
+											_, _ = s.mem.SetProjectRules(meta.ID, tpl.Instructions)
+										}
+									}
 								}
 								s.setStr("console:newproj:name", &s.console.newProjName, "")
 								s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
 								s.console.newProjOpen = false
-								s.console.activeProjectID = meta.ID
+								tab := "business"
 								if s.console.newProjKind == "" || s.console.newProjKind == "general" {
-									s.console.projectDetailTab = "cockpit"
-								} else {
-									s.console.projectDetailTab = "business"
+									tab = "cockpit"
 								}
-								ve.projDeleteConfirmID = ""
-								s.consoleSwitchView(cViewProjectDetail)
+								openProject(meta.ID, tab)
 							})
 						})
 					})
@@ -919,6 +974,9 @@ func (s *Shell) consoleProjectsView() {
 										s.consolePill(badgeLabel, theme.SurfaceContainer, theme.Ink2)
 									}
 									ui.Spacer()
+									if project.TeamProjectID(p.ID) {
+										s.renderCloudRunnerBadge("pcard-cloud-" + p.ID)
+									}
 									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), p.SourceCount)).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
 								})
 
@@ -955,11 +1013,7 @@ func (s *Shell) consoleProjectsView() {
 									ui.Spacer()
 									s.consoleAvatarStack(members)
 								})
-							}).OnClick(func() {
-								s.console.activeProjectID = p.ID
-								s.console.projectDetailTab = "cockpit"
-								s.consoleSwitchView(cViewProjectDetail)
-							})
+							}).OnClick(func() { openProject(p.ID, "cockpit") })
 						},
 					})
 				}
@@ -1023,6 +1077,36 @@ func (s *Shell) consoleProjectsView() {
 
 // ==================== VIEW 2: PROJECT DETAIL ====================
 
+// renderCardProjectDetail is a project opened inside the torn-out 项目 card,
+// under a bar that leads back to the card's own list.
+func (s *Shell) renderCardProjectDetail(f *fragment, projectID string) {
+	lk := curLook()
+	ui.Column().Key("card-proj-"+projectID).Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(0),
+	).Children(func() {
+		ui.Row().Key("card-proj-bar").Style(
+			style.Width(style.Fill), style.Align(style.Center), style.NoShrink(true),
+			style.Padding(8, lk.PadPageH, 4, lk.PadPageH),
+		).Children(func() {
+			sgBackPill("card-proj-back", s.tr("返回项目", "Projects"), func() {
+				viewsExt(s).projDeleteConfirmID = ""
+				f.setField("card:proj_id", "")
+				f.pageScroll().ScrollTo(0, 0)
+				s.invalidate()
+			})
+		})
+		ui.Column().Key("card-proj-body").Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+			s.consoleProjectDetailIn(projectID, s.moduleSurfaceContext(HostFloatingCard, f))
+		})
+	})
+}
+
+// projectTabSetter is the handler that shows a tab of project pid, on the
+// card being built or on the Board.
+func (s *Shell) projectTabSetter(pid string) func(string) {
+	return s.cardFieldSetter("proj:tab:"+pid, func(tab string) { s.console.projectDetailTab = tab })
+}
+
 func (s *Shell) consoleProjectDetailView() {
 	s.consoleProjectDetailFor(s.console.activeProjectID)
 }
@@ -1065,17 +1149,37 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 	if projLabel != "" && (dm.ID != "general" || projLabel != dm.Badge) {
 		projSub = fmt.Sprintf("%s · %s", projSub, projLabel)
 	}
-	if (s.console.projectDetailTab == "" || s.console.projectDetailTab == "cockpit") && s.currentSurfaceHost() != HostFloatingCard {
+	cardF := s.currentSurfaceFragment()
+	inCard := s.currentSurfaceHost() == HostFloatingCard
+	curTab := s.cardLocalField("proj:tab:"+p.ID, s.console.projectDetailTab)
+	setTab := s.projectTabSetter(p.ID)
+	// leaveRemoved leaves a project that was just archived or deleted.
+	leaveRemoved := func() {
+		ve.projDeleteConfirmID = ""
+		if cardF != nil {
+			cardF.setField("card:proj_id", "")
+			if s.console.activeProjectID == p.ID {
+				s.console.activeProjectID = ""
+			}
+			s.invalidate()
+			return
+		}
+		s.console.activeProjectID = ""
+		s.consoleSwitchView(cViewProjects)
+	}
+	if (curTab == "" || curTab == "cockpit") && !inCard {
 		s.consoleClaudeProjectCockpit(p, dm, rc)
 		return
 	}
 	s.consolePage("c-proj-detail", p.Title,
 		projSub,
 		func() {
-			s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
-				ve.projDeleteConfirmID = ""
-				s.consoleSwitchView(cViewProjects)
-			})
+			if !inCard { // it moves the Board
+				s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
+					ve.projDeleteConfirmID = ""
+					s.consoleSwitchView(cViewProjects)
+				})
+			}
 			s.consoleQuietBtn("pd-proj-set", s.tr("项目设置", "Settings"), func() {
 				s.openClaudeProjectSettings(p)
 			})
@@ -1116,9 +1220,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 								return
 							}
 							s.UnmountProjectFromAllSessions(p.ID)
-							ve.projDeleteConfirmID = ""
-							s.console.activeProjectID = ""
-							s.consoleSwitchView(cViewProjects)
+							leaveRemoved()
 							s.viewsSetNotice(s.tr("已归档项目：", "Archived project: ") + p.Title)
 						})
 						ui.Row().Key("pd-del-ok").Style(
@@ -1139,9 +1241,7 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 							delete(ve.projectScopes, p.ID)
 							delete(ve.projectDomainOverride, p.ID)
 							delete(ve.projectMembers, p.ID)
-							ve.projDeleteConfirmID = ""
-							s.console.activeProjectID = ""
-							s.consoleSwitchView(cViewProjects)
+							leaveRemoved()
 							s.viewsSetNotice(s.tr("已永久删除项目：", "Deleted project: ") + p.Title)
 						})
 					})
@@ -1225,27 +1325,28 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 
 			// Inline 5-Tab Segmented Control (Cockpit + Overview + Threads + Files + Rules)
 			pdTabIDs := []string{"cockpit", "business", "collab", "files", "rules"}
+			pdTabLabels := []string{
+				s.tr("指挥舱", "Cockpit"),
+				s.tr("概览", "Overview"),
+				s.tr("会话", "Threads"),
+				s.tr("文件", "Files"),
+				s.tr("规则", "Rules"),
+			}
 			pdTabIdx := 1
+			if inCard { // the Cockpit is a Board page
+				pdTabIDs, pdTabLabels, pdTabIdx = pdTabIDs[1:], pdTabLabels[1:], 0
+			}
 			for i, id := range pdTabIDs {
-				if s.console.projectDetailTab == id {
+				if curTab == id {
 					pdTabIdx = i
 					break
 				}
 			}
 			ui.Row().Style(style.AlignSelf(style.Start)).Children(func() {
-				s.consoleSegmented("pd-tabs", []string{
-					s.tr("指挥舱", "Cockpit"),
-					s.tr("概览", "Overview"),
-					s.tr("会话", "Threads"),
-					s.tr("文件", "Files"),
-					s.tr("规则", "Rules"),
-				}, pdTabIdx, func(i int) {
-					s.console.projectDetailTab = pdTabIDs[i]
-					s.invalidate()
-				})
+				s.consoleSegmented("pd-tabs", pdTabLabels, pdTabIdx, func(i int) { setTab(pdTabIDs[i]) })
 			})
 
-			switch s.console.projectDetailTab {
+			switch curTab {
 			case "collab":
 				s.consoleProjectCollabTab(p, openProjectChat)
 			case "files":
@@ -1359,12 +1460,8 @@ func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat fu
 					style.Background(theme.Paper2), style.Hover(style.Background(theme.Paper3)), style.Cursor(style.CursorPointer),
 				).Role(ui.RoleButton).Label(r.Title).Children(func() {
 					s.consolePill(kindLbl, accent.Container, accent.OnContainer)
-					if isTeam {
-						badge := s.sessionBadge(&r)
-						if badge == "" {
-							badge = s.tr("仅本机", "Local Only")
-						}
-						s.consolePill(badge, theme.SurfaceContainer, theme.Ink2)
+					if s.isCloudSession(&r) {
+						s.renderCloudRunnerBadge("pdls-cloud-" + r.ID)
 					}
 					ui.Text(r.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 					ui.Text(r.UpdatedAt.Format("01-02 15:04")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
@@ -1672,6 +1769,7 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 	lk := curLook()
 	ve := viewsExt(s)
 	members := s.projectMembersFor(p)
+	setTab := s.projectTabSetter(p.ID)
 
 	// Clean Project Summary (from OVERVIEW.md when available)
 	overview := ""
@@ -1691,10 +1789,7 @@ func (s *Shell) consoleBizGeneral(p memory.ProjectMeta, projTodos []apps.Todo, o
 			Label: s.tr("挂载资料", "Source Files"),
 			Value: fmt.Sprint(p.SourceCount),
 			Meta:  s.tr("点击查看文件", "View files"),
-			OnClick: func() {
-				s.console.projectDetailTab = "files"
-				s.invalidate()
-			},
+			OnClick: func() { setTab("files") },
 		},
 		{
 			Label: s.tr("待办完成", "Todos Done"),
@@ -1816,6 +1911,8 @@ func (s *Shell) fileFolderOf(rel string) string {
 	return "base-common"
 }
 
+const filesSplitKey = "c-files-split"
+
 func (s *Shell) consoleFilesView() {
 	accent := s.consoleAccent()
 	ve := viewsExt(s)
@@ -1826,11 +1923,27 @@ func (s *Shell) consoleFilesView() {
 	if s.console.fileSpaceFolder == "" {
 		s.console.fileSpaceFolder = "all"
 	}
+	// A card has its own scope, folder and preview.
+	compact := s.isCompactCardViewport() && s.currentSurfaceFragment() != nil
+	scope := s.cardLocalField("fs:scope", s.console.fileSpaceScope)
+	if scope == "" {
+		scope = "team"
+	}
+	folder := s.cardLocalField("sel:"+filesSplitKey, s.console.fileSpaceFolder)
+	if folder == "" {
+		folder = "all"
+	}
+	previewPath := s.cardLocalField("fs:path", s.console.selectedFilePath)
+	previewBody := s.cardLocalField("fs:body", s.console.filePreviewBody)
+	setScope := s.cardFieldSetter("fs:scope", func(v string) { s.console.fileSpaceScope = v })
+	setPreviewPath := s.cardFieldSetter("fs:path", func(v string) { s.console.selectedFilePath = v })
+	setPreviewBody := s.cardFieldSetter("fs:body", func(v string) { s.console.filePreviewBody = v })
+	pickFolder := s.splitPicker(filesSplitKey, func(id string) { s.console.fileSpaceFolder = id })
 
-	// Build enabled business folders list respecting Settings -> domain.registry
+	// Build enabled business folders list respecting Settings -> domain.registry & Project Templates
 	var enabledFolders []consoleBusinessFolder
 	enabledFolderSet := map[string]bool{}
-	for _, bf := range consoleBusinessFolders {
+	for _, bf := range s.effectiveBusinessFolders() {
 		if ve.isDomainEnabled(bf.DomainID) {
 			enabledFolders = append(enabledFolders, bf)
 			enabledFolderSet[bf.ID] = true
@@ -1838,11 +1951,16 @@ func (s *Shell) consoleFilesView() {
 	}
 
 	var activeBiz *consoleBusinessFolder
-	if strings.HasPrefix(s.console.fileSpaceFolder, "bm-") && !enabledFolderSet[s.console.fileSpaceFolder] {
-		s.console.fileSpaceFolder = "all"
+	if strings.HasPrefix(folder, "bm-") && !enabledFolderSet[folder] {
+		folder = "all"
+		if s.currentSurfaceFragment() == nil {
+			s.console.fileSpaceFolder = "all"
+		} else {
+			s.splitItemGone(filesSplitKey)
+		}
 	}
 	for i := range enabledFolders {
-		if enabledFolders[i].ID == s.console.fileSpaceFolder {
+		if enabledFolders[i].ID == folder {
 			activeBiz = &enabledFolders[i]
 			break
 		}
@@ -1996,10 +2114,15 @@ func (s *Shell) consoleFilesView() {
 	}
 
 	renderSearchAndList := func(entries []wsFileEntry, listKey string) {
-		// Compact Search Toolbar (left 260px search box + right live count)
-		ui.Row().Key("fs-search-row").Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		// Compact Search Toolbar (left 260px search box + right live count).
+		// In a narrow card the box fills the row and the count goes under it.
+		searchW := style.Width(270)
+		if compact {
+			searchW = style.Width(style.Fill)
+		}
+		ui.Row().Key("fs-search-row").Style(style.Align(style.Center), style.Gap(10), style.Wrap(compact)).Children(func() {
 			ui.Row().Style(
-				style.Width(270), style.Height(34), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
+				searchW, style.MinWidth(0), style.Height(34), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
 				style.Background(theme.SurfaceContainer),
 			).Children(func() {
 				ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
@@ -2015,23 +2138,24 @@ func (s *Shell) consoleFilesView() {
 					})
 				}
 			})
-			ui.Spacer()
+			if !compact {
+				ui.Spacer()
+			}
 			ui.Text(fmt.Sprintf(s.tr("共 %d 份资料 · 已纳入 Agent 检索", "%d files indexed for Agent"), len(entries))).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 		})
 
 		// Show selected file preview right above the list so users see it immediately!
-		if s.console.selectedFilePath != "" {
+		if previewPath != "" {
 			s.consoleCard("fs-prev", func() {
 				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text(filepath.Base(s.console.selectedFilePath)).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(filepath.Base(previewPath)).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 					ui.Spacer()
 					s.consoleQuietBtn("fs-prev-close", s.tr("关闭预览", "Close"), func() {
-						s.console.selectedFilePath = ""
-						s.invalidate()
+						setPreviewPath("")
 					})
 				})
 				ui.Box().Style(style.Padding(12), style.Radius(10), style.Background(theme.Paper2)).Children(func() {
-					ui.Text(s.console.filePreviewBody).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+					ui.Text(previewBody).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 				})
 			})
 		}
@@ -2053,7 +2177,7 @@ func (s *Shell) consoleFilesView() {
 
 				ui.Row().Key("fsrow-"+ef.rel).Style(
 					style.Padding(9, 10), style.Radius(10), style.Gap(10), style.Align(style.Center),
-					style.Hover(style.Background(theme.Paper2)),
+					style.Hover(style.Background(theme.Paper2)), style.Wrap(compact),
 				).Children(func() {
 					ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(ef.rel), "."))
 					if ext == "" {
@@ -2063,7 +2187,11 @@ func (s *Shell) consoleFilesView() {
 					ui.Box().Style(style.MinWidth(40), style.Height(30), style.Padding(0, 6), style.Radius(8), style.Background(theme.Paper2), style.NoShrink(true)).Children(func() {
 						ui.Text(ext).Style(style.Font(mono), style.FontSize(9.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Margin(style.AutoMargin))
 					})
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					nameMinW := float32(0)
+					if compact { // the buttons go under the name
+						nameMinW = 200
+					}
+					ui.Column().Style(style.Grow(1), style.MinWidth(nameMinW), style.Gap(2)).Children(func() {
 						ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 							ui.Text(ef.rel).Style(style.Font(mono), style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 							if promoted {
@@ -2090,11 +2218,9 @@ func (s *Shell) consoleFilesView() {
 						s.consoleSwitchView(cViewChat)
 					})
 					s.consoleGhostBtn("fs-open-"+ef.rel, s.tr("预览", "Preview"), func() {
-						s.console.selectedFilePath = ef.abs
 						raw, _ := os.ReadFile(ef.abs)
-						txt := truncateRunes(string(raw), 1600, "\n…")
-						s.console.filePreviewBody = txt
-						s.invalidate()
+						setPreviewBody(truncateRunes(string(raw), 1600, "\n…"))
+						setPreviewPath(ef.abs)
 					})
 				})
 			}
@@ -2106,7 +2232,7 @@ func (s *Shell) consoleFilesView() {
 		func() {
 			// Team / Personal segmented switcher
 			fsIdx := 0
-			if s.console.fileSpaceScope == "personal" {
+			if scope == "personal" {
 				fsIdx = 1
 			}
 			s.consoleSegmented("fs-scope-seg", []string{
@@ -2114,20 +2240,19 @@ func (s *Shell) consoleFilesView() {
 				s.tr("个人空间", "Personal"),
 			}, fsIdx, func(i int) {
 				if i == 0 {
-					s.console.fileSpaceScope = "team"
+					setScope("team")
 				} else {
-					s.console.fileSpaceScope = "personal"
+					setScope("personal")
 				}
-				s.console.selectedFilePath = ""
-				s.invalidate()
+				setPreviewPath("")
 			})
 			s.consolePrimaryBtn("fs-up-btn", s.tr("+ 上传资料", "+ Upload"), func() {
-				openUploadFor(s.console.fileSpaceFolder)
+				openUploadFor(folder)
 			})
 		},
 		func() {
 			// PERSONAL SCOPE: Distinct single-column private drive
-			if s.console.fileSpaceScope == "personal" {
+			if scope == "personal" {
 				s.consoleFilledCard("fs-personal-banner", func() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
 						s.consolePill(s.tr("严格私有", "Strictly Private"), theme.WaitBg, theme.WaitFg)
@@ -2140,15 +2265,20 @@ func (s *Shell) consoleFilesView() {
 			}
 
 			// TEAM SCOPE: Left Directory Tree (Filled SurfaceLow sidebar) + Right Guide & List
-			ui.Row().Style(style.Gap(16), style.Width(style.Fill), style.Align(style.Start)).Children(func() {
+			// In a narrow card: the folders, then the files of the one picked.
+			sideW := style.Width(252)
+			if compact {
+				sideW = style.Width(style.Fill)
+			}
+			renderSide := func() {
 				ui.Column().Key("fs-side").Style(
-					style.Width(252), style.Padding(12), style.Radius(16), style.Gap(4),
+					sideW, style.Padding(12), style.Radius(16), style.Gap(4),
 					style.Background(theme.SurfaceLow),
 					style.NoShrink(true),
 				).Children(func() {
 					ui.Text(s.tr("通用底座目录", "Base Folders")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
 					folderBtn := func(id, label string, cnt int) {
-						active := s.console.fileSpaceFolder == id
+						active := folder == id && !s.splitListUnpicked(filesSplitKey)
 						bg, fg, fw := style.Transparent, theme.Ink2, style.Weight(500)
 						if active {
 							bg, fg, fw = theme.SecContainer, theme.OnSecContainer, style.Weight(600)
@@ -2165,10 +2295,7 @@ func (s *Shell) consoleFilesView() {
 							ui.Icon(lucide.Folder()).Style(style.FontSize(13), style.TextColor(fg), style.NoShrink(true))
 							ui.Text(label).Style(style.FontSize(12.5), style.FontWeight(fw), style.TextColor(fg), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 							ui.Text(fmt.Sprint(cnt)).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
-						}).OnClick(func() {
-							s.console.fileSpaceFolder = id
-							s.invalidate()
-						})
+						}).OnClick(func() { pickFolder(id) })
 					}
 					folderBtn("all", s.tr("全部文件", "All Files"), folderCounts["all"])
 					folderBtn("base-common", s.tr("通用资料目录", "General Docs"), folderCounts["base-common"])
@@ -2180,8 +2307,8 @@ func (s *Shell) consoleFilesView() {
 					}
 					ui.Text(bizDirHdr).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3), style.Padding(2, 6, 4, 6))
 
-					// Group enabled business folders by Domain Module (clean neutral headers, zero rainbow dots!)
-					for _, dm := range consoleDomainModules {
+					// Group enabled business folders by Project Template (clean neutral headers, zero rainbow dots!)
+					for _, dm := range s.effectiveDomainModules() {
 						if dm.ID == "general" || !ve.isDomainEnabled(dm.ID) {
 							continue
 						}
@@ -2221,7 +2348,10 @@ func (s *Shell) consoleFilesView() {
 					})
 				})
 
-				// Right Content: Filled Guide Card (SurfaceLow) + Upload + Search + Outlined File List
+			}
+
+			// Right Content: Filled Guide Card (SurfaceLow) + Upload + Search + Outlined File List
+			renderMain := func() {
 				ui.Column().Key("fs-main").Style(style.Grow(1), style.MinWidth(0), style.Gap(14)).Children(func() {
 					s.consoleFilledCard("fs-guide", func() {
 						if activeBiz != nil {
@@ -2234,7 +2364,7 @@ func (s *Shell) consoleFilesView() {
 									openUploadFor(activeBiz.ID)
 								})
 							})
-							ui.Row().Style(style.Gap(10), style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
+							guides := func() {
 								guideBox := func(k, hd, body string) {
 									ui.Column().Key(k).Style(
 										style.Grow(1), style.MinWidth(0), style.Padding(12, 14), style.Radius(12),
@@ -2246,7 +2376,12 @@ func (s *Shell) consoleFilesView() {
 								}
 								guideBox("gb-h", s.tr("给人看的上传指引", "Human Upload Guide"), activeBiz.UploadGuide)
 								guideBox("gb-a", s.tr("给 Agent 看的调用约束", "Agent Retrieval Policy"), activeBiz.AgentGuide)
-							})
+							}
+							if compact {
+								ui.Column().Style(style.Gap(10), style.Width(style.Fill)).Children(guides)
+							} else {
+								ui.Row().Style(style.Gap(10), style.Width(style.Fill), style.Align(style.Stretch)).Children(guides)
+							}
 						} else {
 							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 								ui.Text(s.tr("工作区文件索引", "Workspace File Index")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
@@ -2264,9 +2399,25 @@ func (s *Shell) consoleFilesView() {
 					})
 
 					renderUploadForm(false)
-					renderSearchAndList(filterEntries(teamEntries, s.console.fileSpaceFolder), "fs-list")
+					renderSearchAndList(filterEntries(teamEntries, folder), "fs-list")
 				})
-			})
+			}
+
+			switch {
+			case !compact:
+				ui.Row().Style(style.Gap(16), style.Width(style.Fill), style.Align(style.Start)).Children(func() {
+					renderSide()
+					renderMain()
+				})
+			case s.splitDetailOpen(filesSplitKey):
+				ui.Row().Key("fs-topbar").Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					sgBackPill("fs-back", s.tr("返回列表", "List"), s.splitBack(filesSplitKey))
+				})
+				renderMain()
+			default:
+				renderSide()
+				renderUploadForm(false)
+			}
 		},
 	)
 }
@@ -3048,45 +3199,71 @@ func friendlySkillDesc(s *Shell, sk sysmgr.Skill) string {
 	return s.tr("自定义工作流技能。", "Custom workflow skill.")
 }
 
+func skillMonogram(sk sysmgr.Skill) string {
+	clean := strings.TrimSpace(sk.Name)
+	if clean == "" {
+		clean = sk.ID
+	}
+	rs := []rune(clean)
+	if len(rs) >= 2 && rs[0] < 128 && rs[1] < 128 {
+		return strings.ToUpper(string(rs[:2]))
+	}
+	if len(rs) >= 1 {
+		return strings.ToUpper(string(rs[0]))
+	}
+	return "SK"
+}
+
+const skillSplitKey = "c-skills-split"
+
 func (s *Shell) consoleSkillsView() {
 	ve := viewsExt(s)
-	s.consolePage("c-skills", s.tr("技能", "Skills"),
-		s.tr("平台内置与团队共享的专业工作流技能，随业务模块自动装配。", "Built-in and team workflow skills assembled automatically across modules."),
-		nil,
-		func() {
-			if s.skStore == nil {
-				return
+	ia := iaExt(s)
+	cardF := s.currentSurfaceFragment()
+	compact := s.isCompactCardViewport()
+	pick := s.splitPicker(skillSplitKey, func(id string) { ia.skillSelectedID = id })
+	removed := s.splitResetter(skillSplitKey, func() { ia.skillSelectedID = "" })
+
+	body := func() {
+		if s.skStore == nil {
+			return
+		}
+		allSkills, _ := s.skStore.List()
+		disabled := map[string]bool{}
+		if s.settings != nil {
+			for _, id := range s.settings.get().DisabledSkills {
+				disabled[id] = true
 			}
-			allSkills, _ := s.skStore.List()
-			disabled := map[string]bool{}
-			if s.settings != nil {
-				for _, id := range s.settings.get().DisabledSkills {
-					disabled[id] = true
+		}
+
+		q := strings.ToLower(strings.TrimSpace(s.strSig("console:sk:q", &ve.skillQuery).Peek()))
+		var skills []sysmgr.Skill
+		for _, sk := range allSkills {
+			if q != "" {
+				hay := strings.ToLower(sk.ID + " " + sk.Name + " " + sk.Description + " " + friendlySkillDesc(s, sk))
+				if !strings.Contains(hay, q) {
+					continue
 				}
 			}
+			skills = append(skills, sk)
+		}
 
-			q := strings.ToLower(strings.TrimSpace(s.strSig("console:sk:q", &ve.skillQuery).Peek()))
-			var skills []sysmgr.Skill
-			for _, sk := range allSkills {
-				if q != "" {
-					hay := strings.ToLower(sk.ID + " " + sk.Name + " " + sk.Description)
-					if !strings.Contains(hay, q) {
-						continue
-					}
-				}
-				skills = append(skills, sk)
-			}
-
-			// Compact Search Bar + live counter (SurfaceContainer pill)
-			ui.Row().Key("c-sk-search").Style(style.Align(style.Center), style.Gap(10)).Children(func() {
+		// Toolbar: Search + enabled counter + "+ 新建 Skill"
+		searchBox := style.Of(style.Grow(1), style.MinWidth(180), style.MaxWidth(320))
+		if compact {
+			searchBox = style.Of(style.Width(style.Fill), style.MinWidth(0))
+		}
+		if !s.splitDetailOpen(skillSplitKey) {
+			ui.Row().Key("c-sk-search").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 				ui.Row().Style(
-					style.Width(280), style.Height(34), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
-					style.Background(theme.SurfaceContainer),
+					searchBox, style.Height(sgInputH), style.Padding(0, 12), style.Radius(999), style.Gap(7), style.Align(style.Center),
+					style.Background(curLook().Field), style.BorderWidth(1), style.BorderColor(style.Transparent),
+					style.FocusWithin(style.Background(theme.SurfaceLowest), style.BorderColor(curLook().Accent.Primary.Alpha(0.45))),
 				).Children(func() {
-					ui.Icon(iconSearch).Style(style.FontSize(13), style.TextColor(theme.Ink3), style.NoShrink(true))
+					ui.Icon(iconSearch).Style(style.FontSize(13.5), style.TextColor(theme.Ink3), style.NoShrink(true))
 					s.bindInput("console:sk:q", &ve.skillQuery, func(string) { s.invalidate() }).
-						Placeholder(s.tr("搜索技能名称或说明…", "Search skills…")).
-						Key("sk-q-in").Style(style.Grow(1), style.MinWidth(0), style.FontSize(12), style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0))
+						Placeholder(s.tr("搜索 Skill…", "Search skills…")).Label(s.tr("搜索 Skill", "Search skills")).
+						Key("sk-q-in").Style(style.Grow(1), style.MinWidth(0), style.FontSize(12.5), style.TextColor(theme.Ink), style.Background(style.Transparent), style.BorderWidth(0), style.Padding(0))
 				})
 				enabledCount := 0
 				for _, sk := range allSkills {
@@ -3094,59 +3271,231 @@ func (s *Shell) consoleSkillsView() {
 						enabledCount++
 					}
 				}
-				cntLbl := fmt.Sprintf(s.tr("已启用 %d / %d 项技能", "%d / %d enabled"), enabledCount, len(allSkills))
-				if q != "" {
-					cntLbl += fmt.Sprintf(s.tr(" · 匹配 %d", " · %d matched"), len(skills))
-				}
+				cntLbl := fmt.Sprintf(s.tr("已启用 %d / %d", "%d / %d enabled"), enabledCount, len(allSkills))
 				ui.Spacer()
 				ui.Text(cntLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				mgBtn("csk-new-btn", s.tr("+ 新建 Skill", "+ New Skill"), mgPrimary, true, func() {
+					ia.skillAddOpen = true
+					ia.skillAddErr = ""
+					if strings.TrimSpace(ia.skillAddDraft) == "" {
+						defDraft := "---\nname: my-workflow\ndescription: 一句话描述何时触发此 Skill\n---\n\n# 工作流步骤\n\n1. 先检查上下文与输入材料\n2. 按步骤执行并输出结构化结果\n"
+						s.setStr("console:sk:newbody", &ia.skillAddDraft, defDraft)
+					}
+					s.invalidate()
+				})
+			})
+		}
+
+		if ia.skillAddOpen {
+			closeAdd := func() {
+				ia.skillAddOpen = false
+				ia.skillAddErr = ""
+				s.invalidate()
+			}
+			s.consoleModalDialog("csk-add-modal", s.tr("新建个人 Skill", "New Personal Skill"),
+				s.tr("保存为 <agentDir>/skills/<id>/SKILL.md，助理按需自动按目录检索加载。", "Saved as <agentDir>/skills/<id>/SKILL.md and loaded on demand."),
+				520, closeAdd, func() {
+					if ia.skillAddErr != "" {
+						ui.Text(ia.skillAddErr).Style(style.FontSize(sgTextDesc), style.TextColor(theme.TomatoD))
+					}
+					s.bindInput("console:sk:newid", &ia.skillAddID, nil).
+						Placeholder(s.tr("Skill 标识（英文/短横线，如 weekly-report）", "Skill ID, e.g. weekly-report")).
+						Key("csk-add-id").Style(style.Width(style.Fill), sgInputStyle())
+					s.bindArea("console:sk:newbody", &ia.skillAddDraft, nil).Lines(7, 12).
+						Placeholder(s.tr("编写 SKILL.md 内容…", "Write SKILL.md instructions…")).
+						Key("csk-add-body").Style(modalAreaStyle(), style.Font(mono), style.FontSize(11.5))
+					modalFooter(func() {
+						mgBtn("csk-add-cancel", s.tr("取消", "Cancel"), mgOutline, false, closeAdd)
+						mgBtn("csk-add-save", s.tr("保存 Skill", "Save Skill"), mgPrimary, false, func() {
+							id := strings.TrimSpace(s.strSig("console:sk:newid", &ia.skillAddID).Peek())
+							rawBody := strings.TrimSpace(s.strSig("console:sk:newbody", &ia.skillAddDraft).Peek())
+							saved, err := s.skStore.Save(id, rawBody)
+							if err != nil {
+								ia.skillAddErr = err.Error()
+								s.invalidate()
+								return
+							}
+							ia.skillAddOpen = false
+							ia.skillAddErr = ""
+							pick(saved.ID)
+							s.setStr("console:sk:newid", &ia.skillAddID, "")
+							s.setStr("console:sk:newbody", &ia.skillAddDraft, "")
+							s.savedSkillDraft(saved.ID, saved.Content)
+							s.reloadAgentAsync(s.tr("已创建个人 Skill：", "Created Skill: ") + saved.Name)
+						})
+					})
+				})
+		}
+
+		if len(skills) == 0 {
+			s.splitItemGone(skillSplitKey)
+			sgCard("c-sk-empty", func() {
+				ui.Text(s.tr("未找到匹配的 Skill", "No matching skills")).Style(style.FontSize(sgTextTitle), style.TextColor(theme.Ink3))
+			})
+			return
+		}
+
+		selID := s.cardLocalField("sel:"+skillSplitKey, ia.skillSelectedID)
+		var sel *sysmgr.Skill
+		for i := range skills {
+			if skills[i].ID == selID {
+				sel = &skills[i]
+				break
+			}
+		}
+		if sel == nil {
+			sel = &skills[0]
+			if cardF == nil {
+				ia.skillSelectedID = sel.ID
+			} else {
+				s.splitItemGone(skillSplitKey)
+			}
+		}
+		if !sel.Builtin {
+			s.ensureSkillDraft(sel.ID, sel.Content)
+		}
+
+		lk := curLook()
+		sgResponsiveSplitLayout(s, skillSplitKey, sel.ID, nil, false, func() {
+			unpicked := s.splitListUnpicked(skillSplitKey)
+			hasBuiltin, hasUser := false, false
+			for _, sk := range skills {
+				if sk.Builtin {
+					hasBuiltin = true
+				} else {
+					hasUser = true
+				}
+			}
+			if hasBuiltin {
+				sgSplitGroupLabel("csk-cap-bi", s.tr("内置", "Built-in"))
+				for _, sk := range skills {
+					if !sk.Builtin {
+						continue
+					}
+					sk := sk
+					on := !disabled[sk.ID]
+					sgSplitCompactRow(
+						"csk-nav-"+sk.ID,
+						skillMonogram(sk),
+						sk.Name,
+						friendlySkillDesc(s, sk),
+						sel.ID == sk.ID && !unpicked,
+						on, theme.OkFg, s.tr("已启用", "Enabled"),
+						func() { pick(sk.ID) },
+					)
+				}
+			}
+			if hasUser {
+				sgSplitGroupLabel("csk-cap-usr", s.tr("个人 Skill", "Personal"))
+				for _, sk := range skills {
+					if sk.Builtin {
+						continue
+					}
+					sk := sk
+					on := !disabled[sk.ID]
+					sgSplitCompactRow(
+						"csk-nav-"+sk.ID,
+						skillMonogram(sk),
+						sk.Name,
+						friendlySkillDesc(s, sk),
+						sel.ID == sk.ID && !unpicked,
+						on, theme.OkFg, s.tr("已启用", "Enabled"),
+						func() { pick(sk.ID) },
+					)
+				}
+			}
+		}, func() {
+			sk := *sel
+			on := !disabled[sk.ID]
+			dm := inferSkillDomain(sk)
+
+			ui.Row().Key("csk-det-hd-"+sk.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(180), style.Gap(4)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+						ui.Text(sk.Name).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+						sgChip(dm.Badge, lk.TonalBg, theme.Ink2)
+						if sk.Builtin {
+							sgChip(s.tr("内置 · 只读", "Built-in · Read-only"), theme.SurfaceContainer, theme.Ink3)
+						} else {
+							sgChip(s.tr("个人 Skill", "Personal"), lk.Accent.Container, lk.Accent.OnContainer)
+						}
+					})
+					ui.Text(friendlySkillDesc(s, sk)).Style(style.FontSize(sgTextDesc), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+				})
+				sgSwitch("csk-tog-"+sk.ID, s.tr("启用 ", "Enable ")+sk.Name, on, func() {
+					if s.settings != nil {
+						s.settings.update(func(x *Settings) {
+							if idx := slices.Index(x.DisabledSkills, sk.ID); idx >= 0 {
+								x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
+							} else {
+								x.DisabledSkills = append(x.DisabledSkills, sk.ID)
+							}
+						})
+					}
+					s.reloadAgentAsync(s.tr("已更新 Skill：", "Updated Skill: ") + sk.Name)
+					s.invalidate()
+				})
 			})
 
-			if len(skills) == 0 {
-				s.consoleFilledCard("c-sk-empty", func() {
-					ui.Text(s.tr("未找到匹配的技能", "No matching skills")).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
+			sgRuleLine()
+
+			if sk.Builtin {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Text("SKILL.md · " + sk.ID).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2))
+					ui.Spacer()
+					ui.Text(s.tr("内置内容不可修改，可通过右上角开关控制启停", "Built-in content is read-only; toggle switch above to enable/disable")).
+						Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				})
+				ui.Column().Key("csk-prev-"+sk.ID).Style(
+					style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.RInner),
+					style.Background(lk.TonalBg),
+				).Children(func() {
+					ui.Text(strings.TrimSpace(sk.Content)).Style(
+						style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2),
+					)
 				})
 				return
 			}
 
-			// Flat adaptive Skill List inside ONE container card
-			lk := curLook()
-			s.consoleCard("c-skills-card", func() {
-				s.consoleList("c-skills-list", len(skills), func(i int) {
-					sk := skills[i]
-					on := !disabled[sk.ID]
-					dm := inferSkillDomain(sk)
-					s.consoleRow("csk-"+sk.ID, nil, func() {
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
-								ui.Text(sk.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
-								s.consolePill(dm.Badge, lk.TonalBg, theme.Ink2)
-								srcLbl := s.tr("用户自定义", "User")
-								if sk.Builtin {
-									srcLbl = s.tr("内置技能", "Built-in")
-								}
-								s.consolePill(srcLbl, lk.TonalBg, theme.Ink3)
-							})
-							ui.Text(friendlySkillDesc(s, sk)).Style(style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink2))
-						})
-						s.consoleToggleSwitch("csk-tog-"+sk.ID, sk.Name, on, func() {
-							if s.settings != nil {
-								s.settings.update(func(x *Settings) {
-									if idx := slices.Index(x.DisabledSkills, sk.ID); idx >= 0 {
-										x.DisabledSkills = append(x.DisabledSkills[:idx], x.DisabledSkills[idx+1:]...)
-									} else {
-										x.DisabledSkills = append(x.DisabledSkills, sk.ID)
-									}
-								})
-							}
-							s.reloadAgentAsync(s.tr("已更新技能配置：", "Updated skill: ") + sk.Name)
-							s.invalidate()
-						})
-					})
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+				ui.Text("SKILL.md · " + sk.ID).Style(style.Font(mono), style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1))
+				mgBtn("csk-del-"+sk.ID, s.tr("删除", "Delete"), mgDanger, true, func() {
+					if err := s.skStore.Delete(sk.ID); err != nil {
+						s.viewsSetNotice(err.Error())
+						return
+					}
+					s.dropSkillDraft(sk.ID)
+					removed()
+					s.reloadAgentAsync(s.tr("已删除个人 Skill：", "Deleted Skill: ") + sk.Name)
+				})
+				mgBtn("csk-save-"+sk.ID, s.tr("保存修改", "Save"), mgPrimary, true, func() {
+					draft := strings.TrimSpace(s.strSig(skillDraftKey(sk.ID), nil).Peek())
+					saved, err := s.skStore.Save(sk.ID, draft)
+					if err != nil {
+						s.viewsSetNotice(err.Error())
+						return
+					}
+					s.savedSkillDraft(saved.ID, saved.Content)
+					s.reloadAgentAsync(s.tr("已保存 Skill：", "Saved Skill: ") + saved.Name)
 				})
 			})
-		},
-	)
+			s.bindArea(skillDraftKey(sk.ID), nil, nil).Lines(10, 18).
+				Placeholder(s.tr("编辑 SKILL.md 内容…", "Edit SKILL.md…")).
+				Key("csk-edit-"+sk.ID).Style(
+				style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RField),
+				style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider),
+				style.Font(mono), style.FontSize(11.5),
+			)
+		})
+	}
+
+	if inSettingsKit() {
+		s.settingsInlinePage("c-skills", "", nil, body)
+		return
+	}
+	s.consolePage("c-skills", "Skill",
+		s.tr("内置与个人可复用的工作流 Skill（SKILL.md）。", "Built-in and personal workflow skills (SKILL.md)."),
+		nil, body)
 }
 
 // isExcludedArtifactFile returns true for transient process-state files such as
@@ -3940,7 +4289,6 @@ func deletePersonalRuleLine(raw string, lineIdx int) string {
 }
 
 func (s *Shell) consoleSettingsRulesTab() {
-	accent := s.consoleAccent()
 	ve := viewsExt(s)
 	lk := curLook()
 	host := s.currentSurfaceHost()
@@ -3953,61 +4301,22 @@ func (s *Shell) consoleSettingsRulesTab() {
 	}
 	snap := s.mem.ListRules()
 
-	// Pinned inline Add / Edit Rule form at top so opening it never scrolls Save off-screen
+	// Add Personal Rule modal dialog (writes directly to USER.md)
 	if ve.addRuleOpen {
-		formTitle := s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)")
-		if ve.addRuleTier == "optional" {
-			if ve.rulesEditOptSlug != "" {
-				formTitle = s.tr("编辑 L2 团队可选规则", "Edit L2 Optional Rule")
-			} else {
-				formTitle = s.tr("新增 L2 团队可选规则", "Add L2 Optional Rule")
-			}
-		}
 		closeRuleForm := func() {
 			ve.addRuleOpen = false
 			ve.rulesEditOptSlug = ""
 			s.invalidate()
 		}
-		s.consoleModalDialog("set-rule-form", formTitle, "", 500, closeRuleForm, func() {
-			if ve.addRuleTier == "optional" {
-				s.bindInput("console:rule:title", &ve.addRuleTitle, nil).
-					Placeholder(s.tr("规则名称（如：对外邮件口径规范）", "Rule title")).
-					Key("rule-in-t").Style(style.Width(style.Fill), s.consoleInputStyle())
-			}
-			s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(2, 4).
-				Placeholder(s.tr("输入规则条目（服从 L1 强制红线）…", "Rule content…")).
+		s.consoleModalDialog("set-rule-form", s.tr("新增个人规则（追加至 USER.md）", "Add Personal Rule (USER.md)"), "", 580, closeRuleForm, func() {
+			s.bindArea("console:rule:body", &ve.addRuleBody, nil).Lines(8, 14).
+				Placeholder(s.tr("输入个人规则或长期偏好（如：回复保持简洁直接、默认使用中文）…", "Enter personal rule or preference…")).
 				Key("rule-in-b").Style(modalAreaStyle())
 			modalFooter(func() {
 				s.consoleQuietBtn("rule-cancel", s.tr("取消", "Cancel"), closeRuleForm)
 				s.consolePrimaryBtn("rule-save-btn", s.tr("保存规则", "Save Rule"), func() {
 					content := strings.TrimSpace(s.strSig("console:rule:body", &ve.addRuleBody).Peek())
 					if content == "" {
-						return
-					}
-					if ve.addRuleTier == "optional" {
-						t := strings.TrimSpace(s.strSig("console:rule:title", &ve.addRuleTitle).Peek())
-						if t == "" {
-							return
-						}
-						enabled := true
-						if ve.rulesEditOptSlug != "" {
-							enabled = ve.rulesEditOptEnabled
-						}
-						if _, err := s.mem.SetOptionalRule(ve.rulesEditOptSlug, t, content, enabled); err != nil {
-							s.viewsSetNotice(err.Error())
-							return
-						}
-						wasEdit := ve.rulesEditOptSlug != ""
-						s.setStr("console:rule:title", &ve.addRuleTitle, "")
-						s.setStr("console:rule:body", &ve.addRuleBody, "")
-						ve.addRuleOpen = false
-						ve.rulesEditOptSlug = ""
-						s.sess.scopeSent = false
-						if wasEdit {
-							s.viewsSetNotice(s.tr("已更新 L2 规则：", "Updated optional rule: ") + t)
-						} else {
-							s.viewsSetNotice(s.tr("已新增并启用 L2 规则：", "Added optional rule: ") + t)
-						}
 						return
 					}
 					if conflicts := memory.CheckRuleConflict(content); len(conflicts) > 0 {
@@ -4028,93 +4337,103 @@ func (s *Shell) consoleSettingsRulesTab() {
 					s.setStr("console:rule:body", &ve.addRuleBody, "")
 					ve.addRuleOpen = false
 					s.sess.scopeSent = false
+					s.recordSettingTouch("rules-optional")
 					s.viewsSetNotice(s.tr("已保存个人规则至 USER.md", "Saved personal rule to USER.md"))
 				})
 			})
 		})
 	}
 
-	// ==================== LAYER 1: GLOBAL MANDATORY RULES (LOCKED CARD GRID) ====================
-	l1Cards := parseMandatoryRules(snap.Mandatory.Content, s.uiChinese)
-	ui.Column().Key("c-set-rules-l1").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
-		ui.Row().Key("c-set-rules-l1-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Wrap(true)).Children(func() {
-					ui.Icon(lucide.Lock()).Style(style.FontSize(14), style.TextColor(accent.Primary), style.NoShrink(true))
-					ui.Text(s.tr("L1 · 全局强制规则（锁定不可绕过）", "L1 · Global Mandatory Rules (Locked)")).Style(
-						style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink),
-					)
-					s.consolePill(s.tr("锁定", "Locked"), accent.Container.Over(lk.Tile), accent.OnContainer)
-				})
-				ui.Text(s.tr("最高优先级安全与合规红线（org/AGENTS.md），任何下层规则或单轮指令均无法覆盖。",
-					"Highest-priority safety & compliance redlines (org/AGENTS.md), enforced above all lower tiers.")).
-					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-			})
-			rawLbl := s.tr("查看原文", "View Raw")
-			if ve.rulesL1RawOpen {
-				rawLbl = s.tr("隐藏原文", "Hide Raw")
+	// ==================== PERSONAL RULES (USER.md CARD GRID) ====================
+	persCards := parsePersonalRules(snap.Personal.Content)
+
+	// Spacious popup modal dialog for editing an existing personal rule card
+	if ve.rulesEditPersLine >= 0 {
+		var editingRule *parsedPersonalRule
+		for i := range persCards {
+			if persCards[i].LineIdx == ve.rulesEditPersLine {
+				editingRule = &persCards[i]
+				break
 			}
-			s.consoleGhostBtn("rules-l1-raw-tog", rawLbl, func() {
-				ve.rulesL1RawOpen = !ve.rulesL1RawOpen
+		}
+		if editingRule == nil {
+			ve.rulesEditPersLine = -1
+		} else {
+			editLine := editingRule.LineIdx
+			editSub := editingRule.Section
+			closeEditRule := func() {
+				ve.rulesEditPersLine = -1
 				s.invalidate()
-			})
-		})
-
-		s.renderSettingsCardGrid("rules-l1-grid", host, 560, len(l1Cards), func(i int) {
-			rc := l1Cards[i]
-			cardLook := curLook()
-			seed := theme.Seed(rc.Seed)
-			tagBg, tagFg := theme.SurfaceContainer, theme.Ink2
-
-			ui.Column().Key(fmt.Sprintf("rule-l1-card-%d", i)).Style(settingsGridCardStyle(cardLook, false)).Children(func() {
-				withContainerDepth(1, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(7)).Children(func() {
-						ui.Box().Style(
-							style.Width(28), style.Height(28), style.Radius(8),
-							style.Background(seed.Container.Over(cardLook.Tile)), style.NoShrink(true),
-						).Children(func() {
-							ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(14), style.TextColor(seed.OnContainer), style.Margin(style.AutoMargin))
-						})
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(rc.Title).Style(
-								style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true),
-							)
-							ui.Text(rc.Code).Style(
-								style.Font(mono), style.FontSize(10.5), style.FontWeight(500), style.TextColor(seed.Primary), style.SingleLine(true),
-							)
-						})
-						s.consolePill(consoleExcerpt(rc.Tag, 12), tagBg, tagFg)
+			}
+			s.consoleModalDialog("set-rule-edit-modal", s.tr("编辑个人规则（USER.md）", "Edit Personal Rule (USER.md)"), editSub, 580, closeEditRule, func() {
+				s.bindArea("console:rule:persedit", &ve.rulesEditPersDraft, nil).Lines(8, 16).
+					Placeholder(s.tr("编辑个人规则内容…", "Edit personal rule…")).
+					Key(fmt.Sprintf("spers-in-%d", editLine)).Style(modalAreaStyle())
+				modalFooter(func() {
+					s.consoleQuietBtn(fmt.Sprintf("spers-cancel-%d", editLine), s.tr("取消", "Cancel"), closeEditRule)
+					s.consolePrimaryBtn(fmt.Sprintf("spers-save-%d", editLine), s.tr("保存修改", "Save"), func() {
+						updated := strings.TrimSpace(s.strSig("console:rule:persedit", &ve.rulesEditPersDraft).Peek())
+						if updated == "" {
+							return
+						}
+						if conflicts := memory.CheckRuleConflict(updated); len(conflicts) > 0 {
+							s.viewsSetNotice(strings.Join(conflicts, "; "))
+							return
+						}
+						nextBody := updatePersonalRuleLine(snap.Personal.Content, editLine, updated)
+						if _, err := s.mem.Write("user", "", nextBody); err != nil {
+							s.viewsSetNotice(err.Error())
+							return
+						}
+						ve.rulesEditPersLine = -1
+						s.sess.scopeSent = false
+						s.viewsSetNotice(s.tr("已更新个人规则至 USER.md", "Updated personal rule in USER.md"))
 					})
-					ui.Text(rc.Summary).Style(
-						style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2),
-					)
-					ui.Spacer()
 				})
-			})
-		}, nil)
-
-		if ve.rulesL1RawOpen && strings.TrimSpace(snap.Mandatory.Content) != "" {
-			ui.Column().Key("rules-l1-raw-box").Style(
-				style.Width(style.Fill), style.Padding(12, 14), style.Radius(lk.RInner), style.Gap(6),
-				style.Background(theme.CodeBlockBg), style.BorderWidth(1), style.BorderColor(theme.CodeBlockEdge),
-			).Children(func() {
-				ui.Text("org/AGENTS.md").Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(theme.Ink3))
-				ui.Text(snap.Mandatory.Content).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
 			})
 		}
-	})
+	}
 
-	// ==================== LAYER 2: OPTIONAL TOGGLEABLE RULES (CARD GRID) ====================
-	s.renderSettingItem("rules-optional", host)
+	if ve.rulesL3RawOpen {
+		closeRawModal := func() {
+			ve.rulesL3RawOpen = false
+			s.invalidate()
+		}
+		s.consoleModalDialog("set-rule-raw-modal", "USER.md · "+s.tr("完整 Markdown 编辑", "Full Markdown Editor"), "", 640, closeRawModal, func() {
+			s.bindArea("console:rule:l3raw", &ve.rulesL3RawDraft, nil).Lines(14, 22).
+				Placeholder(s.tr("直接编辑 USER.md 内容…", "Edit raw USER.md…")).
+				Key("rules-l3-raw-in").Style(modalAreaStyle(), style.Font(mono), style.FontSize(12))
+			modalFooter(func() {
+				s.consoleQuietBtn("rules-l3-raw-cancel", s.tr("取消", "Cancel"), closeRawModal)
+				s.consolePrimaryBtn("rules-l3-raw-save", s.tr("保存 USER.md", "Save USER.md"), func() {
+					body := strings.TrimSpace(s.strSig("console:rule:l3raw", &ve.rulesL3RawDraft).Peek())
+					if body != "" {
+						if conflicts := memory.CheckRuleConflict(body); len(conflicts) > 0 {
+							s.viewsSetNotice(strings.Join(conflicts, "; "))
+							return
+						}
+						body += "\n"
+					}
+					if _, err := s.mem.Write("user", "", body); err != nil {
+						s.viewsSetNotice(err.Error())
+						return
+					}
+					ve.rulesL3RawOpen = false
+					ve.rulesEditPersLine = -1
+					s.sess.scopeSent = false
+					s.viewsSetNotice(s.tr("已保存 USER.md 全文", "Saved USER.md"))
+				})
+			})
+		})
+	}
 
-	// ==================== LAYER 3: PERSONAL RULES (USER.md CARD GRID) ====================
-	persCards := parsePersonalRules(snap.Personal.Content)
-	ui.Column().Key("c-set-rules-l3").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+	ui.Column().Key("c-set-rules-personal").Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		s.renderSettingHighlightBanner("rules-optional", "c-set-rules-hl")
 		ui.Row().Key("c-set-rules-l3-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(7), style.Wrap(true)).Children(func() {
 					ui.Icon(lucide.Sparkles()).Style(style.FontSize(14), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
-					ui.Text(s.tr("L3 · 个人规则（USER.md）", "L3 · Personal Rules (USER.md)")).Style(
+					ui.Text(s.tr("个人规则（USER.md）", "Personal Rules (USER.md)")).Style(
 						style.FontSize(14.5), style.FontWeight(600), style.TextColor(theme.Ink),
 					)
 					if len(persCards) > 0 {
@@ -4125,20 +4444,15 @@ func (s *Shell) consoleSettingsRulesTab() {
 						s.consolePill(fmt.Sprintf(s.tr("%d 条偏好", "%d rules"), len(persCards)), theme.SurfaceContainer, cntFg)
 					}
 				})
-				ui.Text(s.tr("个人写作风格、输出偏好与长期工作约束，点击卡片可直接编辑或删改，完整同步至 USER.md。",
-					"Personal preferences and standing constraints synced directly with USER.md. Click any card to edit.")).
+				ui.Text(s.tr("个人写作风格、输出偏好与长期工作约束，点击卡片可在弹出窗口中编辑，完整同步至 USER.md。",
+					"Personal preferences and standing constraints synced directly with USER.md. Click any card to edit in a dialog.")).
 					Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 			})
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				rawBtnLbl := s.tr("编辑全文", "Edit Raw")
-				if ve.rulesL3RawOpen {
-					rawBtnLbl = s.tr("收起全文", "Close Raw")
-				}
-				s.consoleQuietBtn("set-edit-user-raw", rawBtnLbl, func() {
-					ve.rulesL3RawOpen = !ve.rulesL3RawOpen
-					if ve.rulesL3RawOpen {
-						s.setStr("console:rule:l3raw", &ve.rulesL3RawDraft, snap.Personal.Content)
-					}
+				s.consoleQuietBtn("set-edit-user-raw", s.tr("编辑全文", "Edit Raw"), func() {
+					ve.rulesL3RawOpen = true
+					ve.rulesEditPersLine = -1
+					s.setStr("console:rule:l3raw", &ve.rulesL3RawDraft, snap.Personal.Content)
 					s.invalidate()
 				})
 				s.consolePrimaryBtn("set-add-pers", s.tr("+ 添加个人规则", "+ Add Personal Rule"), func() {
@@ -4151,43 +4465,6 @@ func (s *Shell) consoleSettingsRulesTab() {
 				})
 			})
 		})
-
-		if ve.rulesL3RawOpen {
-			ui.Column().Key("rules-l3-raw-editor").Style(
-				style.Width(style.Fill), style.Padding(14, 16), style.Radius(lk.ROuter), style.Gap(10),
-				style.Background(lk.Tile), style.BorderWidth(1), style.BorderColor(lk.Accent.Primary.Alpha(0.35)),
-			).Children(func() {
-				ui.Row().Style(style.Align(style.Center)).Children(func() {
-					ui.Text("USER.md · "+s.tr("完整 Markdown 编辑", "Full Markdown Editor")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-					ui.Spacer()
-					s.consolePrimaryBtn("rules-l3-raw-save", s.tr("保存 USER.md", "Save USER.md"), func() {
-						body := strings.TrimSpace(s.strSig("console:rule:l3raw", &ve.rulesL3RawDraft).Peek())
-						if body != "" {
-							if conflicts := memory.CheckRuleConflict(body); len(conflicts) > 0 {
-								s.viewsSetNotice(strings.Join(conflicts, "; "))
-								return
-							}
-							body += "\n"
-						}
-						if _, err := s.mem.Write("user", "", body); err != nil {
-							s.viewsSetNotice(err.Error())
-							return
-						}
-						ve.rulesL3RawOpen = false
-						ve.rulesEditPersLine = -1
-						s.sess.scopeSent = false
-						s.viewsSetNotice(s.tr("已保存 USER.md 全文", "Saved USER.md"))
-					})
-				})
-				s.bindArea("console:rule:l3raw", &ve.rulesL3RawDraft, nil).Lines(5, 10).
-					Placeholder(s.tr("直接编辑 USER.md 内容…", "Edit raw USER.md…")).
-					Key("rules-l3-raw-in").Style(
-					style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RField),
-					style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider),
-					style.Font(mono), style.FontSize(11.5),
-				)
-			})
-		}
 
 		if len(persCards) == 0 {
 			ui.Row().Key("spers-empty").Style(
@@ -4226,88 +4503,48 @@ func (s *Shell) consoleSettingsRulesTab() {
 			if secLbl == "" {
 				secLbl = fmt.Sprintf(s.tr("偏好 #%d", "Rule #%d"), i+1)
 			}
+			openEdit := func() {
+				ve.rulesEditPersLine = pr.LineIdx
+				s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
+				s.invalidate()
+			}
 
 			ui.Column().Key(fmt.Sprintf("spers-card-%d", pr.LineIdx)).Style(settingsGridCardStyle(cardLook, isEditing)).Children(func() {
 				withContainerDepth(1, func() {
-					// Top row: category badge + compact edit/delete actions
 					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6), style.Wrap(true)).Children(func() {
 						s.consolePill(consoleExcerpt(secLbl, 14), seed.Container.Over(cardLook.Tile), seed.OnContainer)
-						if !isEditing {
-							ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-								s.consoleCardGhostBtn(fmt.Sprintf("spers-edit-%d", pr.LineIdx), s.tr("编辑", "Edit"), func() {
-									ve.rulesEditPersLine = pr.LineIdx
-									s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
-									s.invalidate()
-								}).Label(fmt.Sprintf(s.tr("编辑个人规则 %d", "Edit Personal Rule %d"), i+1))
-								s.consoleCardMutedGhostBtn(fmt.Sprintf("spers-del-%d", pr.LineIdx), s.tr("删除", "Delete"), true, func() {
-									nextBody := deletePersonalRuleLine(snap.Personal.Content, pr.LineIdx)
-									if _, err := s.mem.Write("user", "", nextBody); err != nil {
-										s.viewsSetNotice(err.Error())
-										return
-									}
-									if ve.rulesEditPersLine == pr.LineIdx {
-										ve.rulesEditPersLine = -1
-									}
-									s.sess.scopeSent = false
-									s.viewsSetNotice(s.tr("已从 USER.md 移除该个人规则", "Removed personal rule from USER.md"))
-								}).Label(fmt.Sprintf(s.tr("删除个人规则 %d", "Delete Personal Rule %d"), i+1))
-							})
-						}
-					})
-
-					if isEditing {
-						s.bindArea("console:rule:persedit", &ve.rulesEditPersDraft, nil).Lines(2, 4).
-							Placeholder(s.tr("编辑个人规则内容…", "Edit personal rule…")).
-							Key(fmt.Sprintf("spers-in-%d", pr.LineIdx)).Style(
-							style.Width(style.Fill), style.Padding(8, 10), style.Radius(cardLook.RField),
-							style.Background(cardLook.Field), style.BorderWidth(1), style.BorderColor(cardLook.Divider),
-							style.FontSize(12),
-						)
-						ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Justify(style.End)).Children(func() {
-							s.consoleQuietBtn(fmt.Sprintf("spers-cancel-%d", pr.LineIdx), s.tr("取消", "Cancel"), func() {
-								ve.rulesEditPersLine = -1
-								s.invalidate()
-							})
-							s.consolePrimaryBtn(fmt.Sprintf("spers-save-%d", pr.LineIdx), s.tr("保存修改", "Save"), func() {
-								updated := strings.TrimSpace(s.strSig("console:rule:persedit", &ve.rulesEditPersDraft).Peek())
-								if updated == "" {
-									return
-								}
-								if conflicts := memory.CheckRuleConflict(updated); len(conflicts) > 0 {
-									s.viewsSetNotice(strings.Join(conflicts, "; "))
-									return
-								}
-								nextBody := updatePersonalRuleLine(snap.Personal.Content, pr.LineIdx, updated)
+						ui.Row().Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+							s.consoleCardGhostBtn(fmt.Sprintf("spers-edit-%d", pr.LineIdx), s.tr("编辑", "Edit"), openEdit).
+								Label(fmt.Sprintf(s.tr("编辑个人规则 %d", "Edit Personal Rule %d"), i+1))
+							s.consoleCardMutedGhostBtn(fmt.Sprintf("spers-del-%d", pr.LineIdx), s.tr("删除", "Delete"), true, func() {
+								nextBody := deletePersonalRuleLine(snap.Personal.Content, pr.LineIdx)
 								if _, err := s.mem.Write("user", "", nextBody); err != nil {
 									s.viewsSetNotice(err.Error())
 									return
 								}
-								ve.rulesEditPersLine = -1
-								s.sess.scopeSent = false
-								s.viewsSetNotice(s.tr("已更新个人规则至 USER.md", "Updated personal rule in USER.md"))
-							})
-						})
-					} else {
-						// Clickable body for quick inline editing
-						ui.Column().Key(fmt.Sprintf("spers-body-%d", pr.LineIdx)).Style(
-							style.Width(style.Fill), style.Gap(4), style.Cursor(style.CursorPointer),
-						).Children(func() {
-							if pr.Title != "" {
-								ui.Text(pr.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-								if pr.Body != "" {
-									ui.Text(pr.Body).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
-								} else {
-									ui.Text(s.tr("点击补充具体约束内容…", "Click to add details…")).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+								if ve.rulesEditPersLine == pr.LineIdx {
+									ve.rulesEditPersLine = -1
 								}
-							} else {
-								ui.Text(pr.Body).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink))
-							}
-						}).OnClick(func() {
-							ve.rulesEditPersLine = pr.LineIdx
-							s.setStr("console:rule:persedit", &ve.rulesEditPersDraft, pr.CleanText)
-							s.invalidate()
+								s.sess.scopeSent = false
+								s.viewsSetNotice(s.tr("已从 USER.md 移除该个人规则", "Removed personal rule from USER.md"))
+							}).Label(fmt.Sprintf(s.tr("删除个人规则 %d", "Delete Personal Rule %d"), i+1))
 						})
-					}
+					})
+
+					ui.Column().Key(fmt.Sprintf("spers-body-%d", pr.LineIdx)).Style(
+						style.Width(style.Fill), style.Gap(4), style.Cursor(style.CursorPointer),
+					).Children(func() {
+						if pr.Title != "" {
+							ui.Text(pr.Title).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
+							if pr.Body != "" {
+								ui.Text(pr.Body).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
+							} else {
+								ui.Text(s.tr("点击补充具体约束内容…", "Click to add details…")).Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink3))
+							}
+						} else {
+							ui.Text(pr.Body).Style(style.FontSize(12.5), style.LineHeight(1.5), style.TextColor(theme.Ink))
+						}
+					}).OnClick(openEdit)
 					ui.Spacer()
 				})
 			})

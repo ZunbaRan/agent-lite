@@ -214,9 +214,9 @@ func (s *Server) createThread(id identity, req control.CreateThreadRequest, c th
 	switch kind {
 	case "":
 		kind = "side"
-	case "main", "side", "workbench":
+	case "main", "side", "workbench", "bot":
 	default:
-		return none, control.ErrInvalidArg("kind must be main, side or workbench")
+		return none, control.ErrInvalidArg("kind must be main, side, workbench or bot")
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.SyncMode))
 	device := strings.TrimSpace(req.BoundDevice)

@@ -17,6 +17,8 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
+	"agentlite/internal/modules/oabridge"
+	"agentlite/internal/modules/strictoffice"
 	"agentlite/internal/theme"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -210,7 +212,9 @@ func (s *Shell) requestThumbnail(key thumbRequestKey, initial thumbResult, load 
 			}
 			req.loading = true
 			delete(c.failed, key)
-			req.Set(initial)
+			if req.Peek().failed {
+				req.Set(initial)
+			}
 			if !c.submit(func() {
 				out := load()
 				s.onMainNoInv(func() {
@@ -247,9 +251,22 @@ func (s *Shell) requestThumbnail(key thumbRequestKey, initial thumbResult, load 
 	return req
 }
 
+func compactPendingThumbKey(partID, pending string) string {
+	if pending == "" {
+		return ""
+	}
+	if partID != "" {
+		return partID
+	}
+	n := len(pending)
+	head := pending[:min(32, n)]
+	tail := pending[max(0, n-32):]
+	return fmt.Sprintf("p:%d:%s:%s", n, head, tail)
+}
+
 func (s *Shell) thumbnail(p agent.MessagePart, size int, pending string) *thumbRequest {
 	c := s.thumbs
-	key := thumbRequestKey{sid: s.activeSessID(), asset: p.AssetID, artifactID: p.ArtifactID, revision: p.RevisionID, size: size, pending: pending}
+	key := thumbRequestKey{sid: s.activeSessID(), asset: p.AssetID, artifactID: p.ArtifactID, revision: p.RevisionID, size: size, pending: compactPendingThumbKey(p.ID, pending)}
 	initial := thumbResult{width: p.Width, height: p.Height, bytes: p.Size}
 	if c != nil && p.AssetID != "" {
 		initial.bitmap = c.lookup(thumbKey{p.AssetID, size})
@@ -629,8 +646,9 @@ func (s *Shell) mergeDelivery(msgs *[]*message, d artifact.DeliveryRecord, histo
 		}
 		for j, p := range m.parts {
 			if d.ID != "" && (p.DeliveryID == d.ID || p.ID == d.ID) {
-				if p.AssetID == "" && d.AssetID != "" {
-					m.parts[j] = deliveryPart(d)
+				nextPart := deliveryPart(d)
+				if p.AssetID != nextPart.AssetID || p.Name != nextPart.Name || p.MIME != nextPart.MIME || p.RevisionID != nextPart.RevisionID || p.Size != nextPart.Size {
+					m.parts[j] = nextPart
 					m.partsChanged()
 				}
 				return false
@@ -689,6 +707,11 @@ func (s *Shell) mergeDelivery(msgs *[]*message, d artifact.DeliveryRecord, histo
 		target.needsReceipt = true
 	}
 	for i, old := range target.parts {
+		if p.ArtifactID != "" && old.ArtifactID == p.ArtifactID {
+			target.parts[i] = p
+			target.partsChanged()
+			return false
+		}
 		if old.DeliveryID == "" && old.Kind == p.Kind && (old.AssetID != "" && old.AssetID == p.AssetID || old.AssetID == "" && (old.Name == "" || old.Name == p.Name) && (old.Width == 0 || old.Width == p.Width && old.Height == p.Height)) {
 			target.parts[i] = p
 			target.partsChanged()
@@ -704,6 +727,15 @@ func (s *Shell) mergeDelivery(msgs *[]*message, d artifact.DeliveryRecord, histo
 // server-issued receipt with the persisted step and the final assistant leaf.
 type receiptBinding struct{ entry, tool string }
 
+func isDeliveryReceiptTool(name string) bool {
+	switch name {
+	case "send_media", "send_file", "send_widget", "artifact_studio", "artifact_builder", "module_action", "strict_office":
+		return true
+	default:
+		return false
+	}
+}
+
 func deliveryReceipts(entries []agent.SessionMessage) map[string]receiptBinding {
 	out := map[string]receiptBinding{}
 	for _, e := range entries {
@@ -712,7 +744,7 @@ func deliveryReceipts(entries []agent.SessionMessage) map[string]receiptBinding 
 		}
 		for _, step := range e.Steps {
 			name := normalizedToolName(step.Tool)
-			if step.IsError || (name != "send_media" && name != "send_file") {
+			if step.IsError || !isDeliveryReceiptTool(name) {
 				continue
 			}
 			var receipt struct {
@@ -798,7 +830,7 @@ func galleryImage(p agent.MessagePart) bool {
 	return isImagePart(p) && p.MIME != "image/svg+xml" && !strings.EqualFold(filepath.Ext(p.Name), ".svg")
 }
 
-func (s *Shell) messageGallery(sid string, images []agent.MessagePart, compact bool) {
+func (s *Shell) messageGallery(sid string, m *message, images []agent.MessagePart, compact bool) {
 	maxW, maxH := float32(390), float32(300)
 	if compact {
 		maxW, maxH = 264, 192
@@ -810,6 +842,10 @@ func (s *Shell) messageGallery(sid string, images []agent.MessagePart, compact b
 			ui.Row().Key(start).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Align(style.Start)).Children(func() {
 				for i := start; i < start+count; i++ {
 					p := images[i]
+					pending := ""
+					if p.AssetID == "" && p.ArtifactID == "" {
+						pending = m.pendingImage(p)
+					}
 					tile := ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4),
 						style.Cursor(style.CursorPointer)).Role(ui.RoleButton).Label(p.Name).Tooltip(p.Name)
 					tile.Children(func() {
@@ -832,7 +868,7 @@ func (s *Shell) messageGallery(sid string, images []agent.MessagePart, compact b
 								return max(80, (w-6)*0.39)
 							}))
 						frame.Children(func() {
-							s.thumbView(s.thumbnail(p, artifact.ThumbMessage, ""), 0, 0)
+							s.thumbView(s.thumbnail(p, artifact.ThumbMessage, pending), 0, 0)
 							if i == 3 && len(images) > 4 {
 								ui.Box().Style(style.Position(style.Absolute), style.Bottom(8), style.Right(8),
 									style.Background(theme.Ink.Alpha(0.86)), style.Radius(999), style.Padding(4, 9)).PassThrough(true).Children(func() {
@@ -844,9 +880,14 @@ func (s *Shell) messageGallery(sid string, images []agent.MessagePart, compact b
 							ui.Text(p.Caption).Style(style.SingleLine(true), style.MinWidth(0), style.FontSize(11.5), style.TextColor(theme.Ink2)).Tooltip(p.Caption)
 						}
 					}).OnClick(func() {
-						if s.activeSessID() == sid {
-							s.openLightbox(images, i)
+						if s.activeSessID() != sid {
+							return
 						}
+						if p.AssetID == "" && p.ArtifactID == "" && pending != "" {
+							s.presentLightbox([]agent.MessagePart{p}, 0, pending)
+							return
+						}
+						s.openLightbox(images, i)
 					})
 				}
 			})
@@ -866,11 +907,230 @@ func (s *Shell) messageGallery(sid string, images []agent.MessagePart, compact b
 	})
 }
 
+type partVisualMeta struct {
+	icon      *ui.SVG
+	fg        style.Color
+	bg        style.Color
+	border    style.Color
+	typeLabel string
+	hideBytes bool
+	canReveal bool
+}
+
+func makePartPalette(lightHex, darkHex uint32, icon *ui.SVG, label string, hideBytes, canReveal bool) partVisualMeta {
+	rgb := func(hex uint32) style.Color {
+		return style.RGB(uint8(hex>>16), uint8((hex>>8)&0xFF), uint8(hex&0xFF))
+	}
+	fg := rgb(lightHex)
+	bgAlpha := float32(0.12)
+	borderAlpha := float32(0.22)
+	if theme.IsDark() {
+		fg = rgb(darkHex)
+		bgAlpha = 0.18
+		borderAlpha = 0.28
+	}
+	return partVisualMeta{
+		icon:      icon,
+		fg:        fg,
+		bg:        fg.Alpha(bgAlpha),
+		border:    fg.Alpha(borderAlpha),
+		typeLabel: label,
+		hideBytes: hideBytes,
+		canReveal: canReveal,
+	}
+}
+
+func (s *Shell) classifyMessagePartVisual(p agent.MessagePart) partVisualMeta {
+	aid := strings.TrimSpace(p.ArtifactID)
+	mime := strings.ToLower(strings.TrimSpace(p.MIME))
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(strings.TrimSpace(p.Name)), "."))
+
+	// 1. Intelligent UI (Readex workspace)
+	if strings.HasPrefix(aid, "readex:") || mime == "application/x-agentlite-readex" {
+		return makePartPalette(0x2563EB, 0x60A5FA, lucide.BookOpen(), s.tr("精读空间 · Intelligent UI", "Intelligent UI"), true, false)
+	}
+
+	// 2. Artifacts Builder micro-app
+	if mime == "application/x-agentlite-app" {
+		return makePartPalette(0x7C3AED, 0xA78BFA, lucide.Blocks(), s.tr("微应用 · Artifacts Builder", "Micro-App · Artifacts Builder"), true, false)
+	}
+
+	// 3. Artifacts Studio projects (8 distinct studio editors)
+	studioType := ""
+	if strings.HasPrefix(aid, "studio:") {
+		rest := strings.TrimPrefix(aid, "studio:")
+		if typ, _, ok := strings.Cut(rest, ":"); ok {
+			studioType = strings.ToLower(strings.TrimSpace(typ))
+		}
+	} else if strings.HasPrefix(mime, "application/x-agentlite-studio+") {
+		studioType = strings.TrimPrefix(mime, "application/x-agentlite-studio+")
+	}
+	if studioType != "" {
+		switch studioType {
+		case "design":
+			return makePartPalette(0xDB2777, 0xF472B6, lucide.Palette(), s.tr("设计画布 · Artifacts Studio", "Design · Artifacts Studio"), true, true)
+		case "docs":
+			return makePartPalette(0x1D4ED8, 0x60A5FA, lucide.FileText(), s.tr("协作文档 · Artifacts Studio", "Docs · Artifacts Studio"), true, true)
+		case "sheets":
+			return makePartPalette(0x15803D, 0x4ADE80, lucide.Table2(), s.tr("公式工作簿 · Artifacts Studio", "Sheets · Artifacts Studio"), true, true)
+		case "slides":
+			return makePartPalette(0xEA580C, 0xFB923C, lucide.Presentation(), s.tr("演示文稿 · Artifacts Studio", "Slides · Artifacts Studio"), true, true)
+		case "canvas":
+			return makePartPalette(0x0D9488, 0x2DD4BF, lucide.Workflow(), s.tr("自由画布 · Artifacts Studio", "Canvas · Artifacts Studio"), true, true)
+		case "whiteboard":
+			return makePartPalette(0xD97706, 0xFBBF24, lucide.PenTool(), s.tr("无限白板 · Artifacts Studio", "Whiteboard · Artifacts Studio"), true, true)
+		case "design-system":
+			return makePartPalette(0x9333EA, 0xC084FC, lucide.Layers(), s.tr("设计系统 · Artifacts Studio", "Design System · Artifacts Studio"), true, true)
+		case "verify":
+			return makePartPalette(0x0284C7, 0x38BDF8, lucide.Columns2(), s.tr("双栏验收 · Artifacts Studio", "Verify · Artifacts Studio"), true, true)
+		default:
+			return makePartPalette(0x4F46E5, 0x818CF8, lucide.Sparkles(), "Artifacts Studio", true, true)
+		}
+	}
+
+	// 4. Strict Office live documents & standard Office / PDF / Web / Code / Docs deliverables
+	officeKind := ""
+	if strings.HasPrefix(aid, "office:") {
+		rest := strings.TrimPrefix(aid, "office:")
+		if k, _, ok := strings.Cut(rest, ":"); ok {
+			officeKind = strings.ToLower(strings.TrimSpace(k))
+		}
+	}
+	hasRevealTarget := strings.HasPrefix(aid, "office:") || p.AssetID != "" || (aid != "" && !artifact.IsExternalArtifactRef(aid))
+
+	switch {
+	case officeKind == "docs" || ext == "docx" || ext == "doc" || strings.Contains(mime, "wordprocessingml") || mime == "application/msword":
+		return makePartPalette(0x2563EB, 0x60A5FA, lucide.FileText(), s.tr("Word 文档", "Word Document"), false, hasRevealTarget)
+	case officeKind == "sheets" || ext == "xlsx" || ext == "xls" || ext == "csv" || ext == "tsv" || strings.Contains(mime, "spreadsheetml") || mime == "text/csv":
+		return makePartPalette(0x16A34A, 0x4ADE80, lucide.Sheet(), s.tr("电子表格", "Spreadsheet"), false, hasRevealTarget)
+	case officeKind == "slides" || ext == "pptx" || ext == "ppt" || strings.Contains(mime, "presentationml"):
+		return makePartPalette(0xEA580C, 0xFB923C, lucide.Presentation(), s.tr("PPT 演示文稿", "Presentation"), false, hasRevealTarget)
+	case officeKind == "pdf" || ext == "pdf" || mime == "application/pdf":
+		return makePartPalette(0xDC2626, 0xF87171, lucide.FileBadge(), s.tr("PDF 文档", "PDF Document"), false, hasRevealTarget)
+	case ext == "html" || ext == "htm" || strings.HasPrefix(mime, "text/html"):
+		return makePartPalette(0x0D9488, 0x2DD4BF, lucide.LayoutTemplate(), s.tr("HTML 交互组件", "HTML Component"), false, hasRevealTarget)
+	case ext == "svg" || ext == "mmd" || ext == "mermaid" || mime == "image/svg+xml" || strings.Contains(mime, "mermaid"):
+		return makePartPalette(0x0284C7, 0x38BDF8, lucide.GitBranch(), s.tr("矢量图表", "Diagram"), false, hasRevealTarget)
+	case ext == "md" || ext == "mdx" || strings.Contains(mime, "markdown"):
+		return makePartPalette(0x4F46E5, 0x818CF8, lucide.FileText(), s.tr("Markdown 文档", "Markdown"), false, hasRevealTarget)
+	case slices.Contains([]string{"go", "ts", "tsx", "js", "jsx", "py", "rs", "java", "c", "cpp", "h", "cs", "swift", "kt", "rb", "php", "sh", "zsh", "sql", "json", "yaml", "yml", "toml", "xml", "css", "scss"}, ext) ||
+		strings.Contains(mime, "json") || strings.Contains(mime, "javascript") || strings.HasPrefix(mime, "text/x-"):
+		lbl := s.tr("代码文件", "Code File")
+		if ext != "" {
+			lbl += " · " + strings.ToUpper(ext)
+		}
+		return makePartPalette(0x6366F1, 0xA5B4FC, lucide.FileCode(), lbl, false, hasRevealTarget)
+	case slices.Contains([]string{"zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg"}, ext):
+		return makePartPalette(0xB45309, 0xFBBF24, lucide.FileArchive(), s.tr("归档压缩包", "Archive"), false, hasRevealTarget)
+	default:
+		lbl := s.tr("文件", "File")
+		if ext != "" && len(ext) <= 8 {
+			lbl = strings.ToUpper(ext) + " " + lbl
+		}
+		return makePartPalette(0x475569, 0x94A3B8, lucide.File(), lbl, false, hasRevealTarget)
+	}
+}
+
+func parseColonPrefixedArtifactRef(raw, prefix string) (kind, target string, ok bool) {
+	if !strings.HasPrefix(raw, prefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(raw, prefix)
+	k, t, found := strings.Cut(rest, ":")
+	if !found || strings.TrimSpace(t) == "" {
+		return "", "", false
+	}
+	return strings.ToLower(strings.TrimSpace(k)), strings.TrimSpace(t), true
+}
+
+func (s *Shell) openMessagePartFromChat(sid string, p agent.MessagePart) {
+	aid := strings.TrimSpace(p.ArtifactID)
+	if strings.HasPrefix(aid, "readex:") {
+		wsID := strings.TrimSpace(strings.TrimPrefix(aid, "readex:"))
+		if wsID == "" {
+			return
+		}
+		s.ShowConsole("artifact")
+		if s.console.view != cViewModulePage || s.console.activeModuleID != readexModuleID {
+			s.pushConsoleNavFrame(s.currentConsoleNavFrame())
+		}
+		st := s.readexState()
+		st.activeWorkspaceID = wsID
+		st.boardDetailOpen = true
+		st.boardGalleryForced = false
+		st.bumpWorkspaceRev()
+		iaExt(s).navRestoring = true
+		s.openModuleBoardPage(readexModuleID, readexPageID)
+		iaExt(s).navRestoring = false
+		return
+	}
+	if studioType, studioRoot, ok := parseColonPrefixedArtifactRef(aid, "studio:"); ok {
+		srv := s.ArtifactStudioServer()
+		if srv == nil {
+			return
+		}
+		res, err := srv.Open(oabridge.OpenRequest{
+			Root:      studioRoot,
+			Type:      studioType,
+			Title:     p.Name,
+			SessionID: sid,
+		})
+		if err != nil {
+			s.consoleToast(err.Error())
+			return
+		}
+		s.OnStudioArtifactOpened(sid, res)
+		s.ShowConsole("artifact")
+		s.consoleSwitchView(cViewChat)
+		s.console.wbRightOpen = true
+		s.console.wbRightTab = "preview"
+		s.console.sideTaskPaneOpen = false
+		s.console.rightDrawerOpen = false
+		s.invalidateRight()
+		s.invalidate()
+		return
+	}
+	if officeKind, officePath, ok := parseColonPrefixedArtifactRef(aid, "office:"); ok {
+		srv := s.StrictOfficeServer()
+		if srv == nil {
+			return
+		}
+		res, err := srv.OpenFile(strictoffice.OpenFileRequest{
+			Path:      officePath,
+			Kind:      strictoffice.Kind(officeKind),
+			Title:     p.Name,
+			SessionID: sid,
+		})
+		if err != nil {
+			s.consoleToast(err.Error())
+			return
+		}
+		s.OnStrictOfficeOpened(sid, res)
+		s.ShowConsole("artifact")
+		s.consoleSwitchView(cViewChat)
+		s.console.wbRightOpen = true
+		s.console.wbRightTab = "preview"
+		s.console.sideTaskPaneOpen = false
+		s.console.rightDrawerOpen = false
+		s.invalidateRight()
+		s.invalidate()
+		return
+	}
+
+	in := OpenArtifactIntent{SessionID: sid, Origin: "chat"}
+	if p.ArtifactID != "" {
+		in.ArtifactID, in.RevisionID = p.ArtifactID, p.RevisionID
+	} else {
+		in.DeliveryID, in.AssetID = p.DeliveryID, p.AssetID
+	}
+	_ = s.artifacts().Open(in)
+}
+
 func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
 	sid := s.activeSessID()
-	fileWidth := float32(350)
+	fileWidth := float32(360)
 	if compact {
-		fileWidth = 264
+		fileWidth = 268
 	}
 	sig := m.partsSignal()
 	ui.Dynamic(func() {
@@ -882,42 +1142,60 @@ func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
 				for i < len(m.parts) && galleryImage(m.parts[i]) {
 					i++
 				}
-				s.messageGallery(sid, m.parts[start:i], compact)
+				s.messageGallery(sid, m, m.parts[start:i], compact)
 				continue
 			}
 			i++
-			badge := strings.ToUpper(strings.TrimPrefix(filepath.Ext(p.Name), "."))
-			if badge == "" || len(badge) > 8 {
-				badge = "FILE"
-			}
-			if p.Kind == artifact.DeliveryArtifact {
-				badge = s.tr("成果", "Artifact")
-			}
+			vis := s.classifyMessagePartVisual(p)
 			ready := p.ArtifactID != "" || p.DeliveryID != "" || p.AssetID != ""
-			ui.Row().Style(style.Gap(4), style.MaxWidth(fileWidth), style.Align(style.Center), style.Background(theme.SurfaceLow), style.Radius(12)).Children(func() {
-				ui.Row().Role(ui.RoleButton).Label(p.Name).Disabled(!ready).Style(style.Gap(10), style.MinWidth(0), style.Grow(1), style.Align(style.Center), style.Padding(9, 12), style.Radius(12), style.Cursor(style.CursorPointer), style.Hover(style.Background(theme.SurfaceHigh))).Children(func() {
-					ui.Text(badge).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Blue))
-					ui.Column().Style(style.Gap(3), style.MinWidth(0)).Children(func() {
-						ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(500), style.SingleLine(true), style.TextColor(theme.Ink))
-						detail := strings.TrimSpace(humanFileSizeCompact(p.Size) + "  " + p.Caption)
-						if !ready {
-							detail = p.Caption
-							if detail == "" {
-								detail = s.tr("正在归档…", "Archiving…")
-							}
-						}
-						ui.Text(detail).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+			var metaParts []string
+			if vis.typeLabel != "" {
+				metaParts = append(metaParts, vis.typeLabel)
+			}
+			if !vis.hideBytes && p.Size > 0 {
+				metaParts = append(metaParts, humanFileSizeCompact(p.Size))
+			}
+			if capTxt := strings.TrimSpace(p.Caption); capTxt != "" {
+				metaParts = append(metaParts, capTxt)
+			}
+			detail := strings.Join(metaParts, " · ")
+			if !ready {
+				detail = strings.TrimSpace(p.Caption)
+				if detail == "" {
+					detail = s.tr("正在归档…", "Archiving…")
+				}
+			}
+
+			ui.Row().Style(
+				style.Gap(4), style.MaxWidth(fileWidth), style.Align(style.Center),
+				style.Background(theme.SurfaceLow), style.Radius(14),
+				style.BorderWidth(1), style.BorderColor(vis.border),
+			).Children(func() {
+				ui.Row().Role(ui.RoleButton).Label(p.Name).Disabled(!ready).Style(
+					style.Gap(11), style.MinWidth(0), style.Grow(1), style.Align(style.Center),
+					style.Padding(9, 12), style.Radius(13), style.Cursor(style.CursorPointer),
+					style.Hover(style.Background(theme.SurfaceHigh)),
+				).Children(func() {
+					ui.Box().Style(
+						style.Width(36), style.Height(36), style.Radius(10),
+						style.Background(vis.bg), style.Align(style.Center), style.Justify(style.Center),
+						style.NoShrink(true),
+					).Children(func() {
+						ui.Icon(vis.icon).Style(style.FontSize(17), style.TextColor(vis.fg))
 					})
-				}).OnClick(func() {
-					in := OpenArtifactIntent{SessionID: sid, Origin: "chat"}
-					if p.ArtifactID != "" {
-						in.ArtifactID, in.RevisionID = p.ArtifactID, p.RevisionID
-					} else {
-						in.DeliveryID, in.AssetID = p.DeliveryID, p.AssetID
+					ui.Column().Style(style.Gap(2), style.MinWidth(0), style.Grow(1)).Children(func() {
+						ui.Text(p.Name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.TextColor(theme.Ink))
+						if detail != "" {
+							ui.Text(detail).Style(style.FontSize(11.5), style.SingleLine(true), style.TextColor(theme.Ink3))
+						}
+					})
+					if ready && !vis.canReveal {
+						ui.Icon(lucide.ArrowUpRight()).Style(style.FontSize(14), style.TextColor(theme.Ink3), style.NoShrink(true))
 					}
-					_ = s.artifacts().Open(in)
+				}).OnClick(func() {
+					s.openMessagePartFromChat(sid, p)
 				})
-				if ready {
+				if ready && vis.canReveal {
 					iconBtn("reveal-"+p.ID, s.tr("在 Finder 中显示", "Show in Finder"), lucide.FolderOpen(), iconStyle{size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14}).Style(style.NoShrink(true), style.Margin(0, 5, 0, 0)).OnClick(func() {
 						if sid == s.activeSessID() {
 							s.revealPart(p)
@@ -950,6 +1228,26 @@ func (s *Shell) showArtifactImage(d *artifactDocState, mode string) {
 // Reveal a private named copy. Never hand the original content-addressed
 // file to an editor, or execute an untrusted attachment.
 func (s *Shell) revealPart(p agent.MessagePart) {
+	if _, studioRoot, ok := parseColonPrefixedArtifactRef(p.ArtifactID, "studio:"); ok {
+		if s.panel != nil {
+			if _, err := os.Stat(studioRoot); err == nil {
+				mygo.Shell.ShowItemInFolder(studioRoot)
+				return
+			}
+			s.consoleToast(s.tr("无法定位文件", "Cannot reveal file"))
+		}
+		return
+	}
+	if _, officePath, ok := parseColonPrefixedArtifactRef(p.ArtifactID, "office:"); ok {
+		if s.panel != nil {
+			if _, err := os.Stat(officePath); err == nil {
+				mygo.Shell.ShowItemInFolder(officePath)
+				return
+			}
+			s.consoleToast(s.tr("无法定位文件", "Cannot reveal file"))
+		}
+		return
+	}
 	c, sid := s.thumbs, s.activeSessID()
 	if c == nil || s.panel == nil {
 		return

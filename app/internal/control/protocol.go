@@ -233,14 +233,31 @@ type SettingItemSnapshot struct {
 
 // NormalizeSurfaceID normalizes user/CLI surface IDs and canonical setting aliases.
 func NormalizeSurfaceID(raw string) string {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	s = strings.TrimPrefix(s, "surface:")
-	s = strings.TrimSpace(s)
-	if s == "" {
+	trimmed := strings.TrimSpace(raw)
+	for len(trimmed) >= len("surface:") && strings.EqualFold(trimmed[:len("surface:")], "surface:") {
+		trimmed = strings.TrimSpace(trimmed[len("surface:"):])
+	}
+	if trimmed == "" {
 		return ""
 	}
+	for _, scheme := range []string{"artifact:", "note:", "session:", "microapp:", "studio:", "studio-artboard:", "readex-lab:", "readex-qa:"} {
+		if len(trimmed) >= len(scheme) && strings.EqualFold(trimmed[:len(scheme)], scheme) {
+			payload := strings.TrimSpace(trimmed[len(scheme):])
+			if payload == "" {
+				return ""
+			}
+			return scheme + payload
+		}
+	}
+	s := strings.ToLower(trimmed)
 	if s == "settings" {
 		return "settings:models"
+	}
+	if s == "settings:domains" {
+		return "settings:developer"
+	}
+	if s == "settings:general" {
+		return "settings:appearance"
 	}
 	aliases := map[string]string{
 		"setting:model":              "setting:default-model",
@@ -1312,26 +1329,44 @@ type ServerInvite struct {
 	JoinCommand string    `json:"join_command,omitempty"`
 }
 
+// EndpointProbeResult describes the reachability of one configured server URL
+// (primary, backup LAN, or Tailscale).
+type EndpointProbeResult struct {
+	URL       string `json:"url"`
+	Class     string `json:"class,omitempty"` // "loopback" | "lan" | "tailscale" | "public"
+	Reachable bool   `json:"reachable"`
+	Active    bool   `json:"active,omitempty"`
+	LatencyMs int64  `json:"latency_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 // ServerInfo is the public description of a team server (GET /v2/info).
 type ServerInfo struct {
 	ServerID       string   `json:"server_id"`
 	Name           string   `json:"name"`
 	Version        string   `json:"version"`
 	LANURLs        []string `json:"lan_urls,omitempty"`
+	TailscaleURLs  []string `json:"tailscale_urls,omitempty"`
+	SandboxDriver  string   `json:"sandbox_driver,omitempty"`
+	SandboxActive  bool     `json:"sandbox_active,omitempty"`
 	NeedsBootstrap bool     `json:"needs_bootstrap"` // no admin has joined yet
 }
 
 // ServerStatusResponse is this device's connection to a team server.
 type ServerStatusResponse struct {
-	Connected   bool   `json:"connected"`
-	URL         string `json:"url,omitempty"`
-	ServerID    string `json:"server_id,omitempty"`
-	ServerName  string `json:"server_name,omitempty"`
-	UID         string `json:"uid,omitempty"`
-	Handle      string `json:"handle,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
-	Role        string `json:"role,omitempty"`
-	DeviceID    string `json:"device_id,omitempty"`
+	Connected         bool                  `json:"connected"`
+	URL               string                `json:"url,omitempty"`
+	ActiveURL         string                `json:"active_url,omitempty"`
+	AlternateURLs     []string              `json:"alternate_urls,omitempty"`
+	Endpoints         []EndpointProbeResult `json:"endpoints,omitempty"`
+	LocalTailscaleIPs []string              `json:"local_tailscale_ips,omitempty"`
+	ServerID          string                `json:"server_id,omitempty"`
+	ServerName        string                `json:"server_name,omitempty"`
+	UID               string                `json:"uid,omitempty"`
+	Handle            string                `json:"handle,omitempty"`
+	DisplayName       string                `json:"display_name,omitempty"`
+	Role              string                `json:"role,omitempty"`
+	DeviceID          string                `json:"device_id,omitempty"`
 	// Reachable and Error describe the live check. They are empty when no
 	// server is configured.
 	Reachable bool   `json:"reachable"`
@@ -1342,12 +1377,13 @@ type ServerStatusResponse struct {
 // redeems an invite, and Password becomes the new account's password. Without
 // one it signs in to an existing account with Handle and Password.
 type ServerJoinRequest struct {
-	URL         string `json:"url"`
-	Code        string `json:"code,omitempty"`
-	Password    string `json:"password,omitempty"`
-	DisplayName string `json:"display_name,omitempty"`
-	Handle      string `json:"handle,omitempty"`
-	DeviceName  string `json:"device_name,omitempty"`
+	URL           string   `json:"url"`
+	AlternateURLs []string `json:"alternate_urls,omitempty"`
+	Code          string   `json:"code,omitempty"`
+	Password      string   `json:"password,omitempty"`
+	DisplayName   string   `json:"display_name,omitempty"`
+	Handle        string   `json:"handle,omitempty"`
+	DeviceName    string   `json:"device_name,omitempty"`
 }
 
 // ServerLeaveRequest is the optional body of POST /v1/server/leave.
@@ -1384,6 +1420,9 @@ type HostServerStatusResponse struct {
 	IdleUnload    string   `json:"idle_unload,omitempty"`
 	LocalURL      string   `json:"local_url,omitempty"`
 	LANURLs       []string `json:"lan_urls,omitempty"`
+	TailscaleURLs []string `json:"tailscale_urls,omitempty"`
+	SandboxDriver string   `json:"sandbox_driver,omitempty"`
+	SandboxActive bool     `json:"sandbox_active,omitempty"`
 	BootstrapCode string   `json:"bootstrap_code,omitempty"`
 	Users         int      `json:"users"`
 	Devices       int      `json:"devices"`

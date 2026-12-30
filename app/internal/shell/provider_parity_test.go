@@ -91,10 +91,16 @@ func TestKeylessSetupUnblocksOnOpenAIOAuthAndAntigravityACP(t *testing.T) {
 	bridge.acpProbe = func(acp.AuthOptions) acp.SignInStatus {
 		return acp.SignInStatus{BinaryFound: true, SignedIn: true, AccountHint: "leo@google.com"}
 	}
+	fiveReset := time.Now().Add(141 * time.Minute).UTC().Truncate(time.Second)
+	weekReset := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
 	bridge.acpQuota = func(context.Context, acp.AuthOptions) (acp.QuotaSnapshot, error) {
 		return acp.QuotaSnapshot{
-			FiveHour: &acp.QuotaBucket{UsedPercent: 12},
-			Weekly:   &acp.QuotaBucket{UsedPercent: 25},
+			Buckets: []acp.QuotaBucket{
+				{Group: "Gemini Models", Window: acp.QuotaWindowWeekly, UsedPercent: 15, RemainingPercent: 85, ResetsAt: &weekReset},
+				{Group: "Gemini Models", Window: acp.QuotaWindowFiveHour, UsedPercent: 12, RemainingPercent: 88, ResetsAt: &fiveReset},
+				{Group: "Claude and GPT models", Window: acp.QuotaWindowWeekly, UsedPercent: 0, RemainingPercent: 100},
+				{Group: "Claude and GPT models", Window: acp.QuotaWindowFiveHour, UsedPercent: 20, RemainingPercent: 80, ResetsAt: &fiveReset},
+			},
 		}, nil
 	}
 	bridge.acpDiscover = func(context.Context, acp.DiscoverOptions) ([]ai.Model, error) {
@@ -236,6 +242,25 @@ func TestKeylessSetupUnblocksOnOpenAIOAuthAndAntigravityACP(t *testing.T) {
 	}
 	settle(ct)
 
+	// Verify per-model-group uncollapsed Antigravity labels ("· 5 小时" / "· 每周", never Claude's "7 天")
+	// and updated ACP protocol vs `agy usage` copy.
+	acpPageTxt := collectText(ct)
+	for _, want := range []string{
+		"Gemini Models · 每周",
+		"Gemini Models · 5 小时",
+		"Claude and GPT models · 每周",
+		"Claude and GPT models · 5 小时",
+		"剩余 88%",
+		"agy usage",
+	} {
+		if !strings.Contains(acpPageTxt, want) {
+			t.Fatalf("Antigravity ACP page missing %q, got:\n%s", want, acpPageTxt)
+		}
+	}
+	if strings.Contains(acpPageTxt, "7 天") {
+		t.Fatalf("Antigravity ACP page must never label weekly buckets as 7 天:\n%s", acpPageTxt)
+	}
+
 	if err := ct.Click("设为当前"); err != nil {
 		t.Fatalf("click 设为当前 on Work account: %v", err)
 	}
@@ -249,6 +274,161 @@ func TestKeylessSetupUnblocksOnOpenAIOAuthAndAntigravityACP(t *testing.T) {
 		t.Fatalf("backend did not receive hot-updated ProfileDir=%q: ok=%v cfg=%+v", workDir, ok, lastACP)
 	}
 
+	// 6. Stale setting.json quota is cleared on Workspace / no-percentage refresh (never carried forward),
+	// expired buckets are stripped on read, and the calm Workspace/PAYG note renders cleanly.
+	yesterday := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	s.settings.update(func(x *Settings) {
+		for i := range x.AntigravityACP.Accounts {
+			if x.AntigravityACP.Accounts[i].ID == "global" {
+				x.AntigravityACP.Accounts[i].Quota = []ProviderQuotaBucket{
+					quotaBucket("Gemini Models · 5h", 65, yesterday),
+				}
+				x.AntigravityACP.Accounts[i].QuotaPct = 35
+			}
+		}
+	})
+	if eff := effectiveACPAccounts(s.settings.get(), s); len(eff[0].Quota) != 0 || eff[0].QuotaPct != 0 {
+		t.Fatalf("effectiveACPAccounts must strip expired buckets and zero stale QuotaPct, got %+v", eff[0])
+	}
+
+	bridge.acpQuota = func(context.Context, acp.AuthOptions) (acp.QuotaSnapshot, error) {
+		return acp.QuotaSnapshot{
+			Buckets: []acp.QuotaBucket{},
+			Summary: "Gemini Teams Quota · Workspace AI Credits",
+		}, nil
+	}
+	wsAcc, err := bridge.AntigravityRefresh("global")
+	if err != nil {
+		t.Fatalf("AntigravityRefresh(global workspace): %v", err)
+	}
+	providerUI(s).acpQuotaSummary["global"] = bridge.AntigravityQuotaSummary("global")
+	providerUI(s).acpRefreshedAt["global"] = time.Now()
+	providerUI(s).acpRefreshedAt["work"] = time.Now()
+	s.mergeACPAccount(wsAcc)
+	if saved := s.settings.get().AntigravityACP.Accounts[0]; len(saved.Quota) != 0 || saved.QuotaPct != 0 {
+		t.Fatalf("mergeACPAccount carried forward stale quota after Workspace refresh: %+v", saved)
+	}
+	s.invalidate()
+	settle(ct)
+	wsTxt := collectText(ct)
+	for _, want := range []string{"Gemini Teams Quota", "Google Workspace Team"} {
+		if !strings.Contains(wsTxt, want) {
+			t.Fatalf("Workspace / no-percentage calm note missing %q, got:\n%s", want, wsTxt)
+		}
+	}
+
 	// Wait briefly for any async SetModel goroutine before assertions complete.
 	time.Sleep(20 * time.Millisecond)
+}
+
+func TestOfflinePiGoBackendWakesAndSwitchesModelOnAntigravitySignIn(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	defer theme.SetSkin(theme.SkinPaper)
+	defer func() { Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"} }()
+
+	root := t.TempDir()
+	dir, err := store.Open(root + "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := apps.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := pigo.New(pigo.Config{
+		AgentDir:   root + "/pi-agent",
+		Cwd:        root,
+		SessionDir: root + "/sessions",
+		NoSession:  true,
+		Provider:   "deepseek",
+		Model:      "deepseek-v4-flash",
+		Thinking:   "low",
+	})
+	defer pg.Close()
+
+	if pg.Status() != agent.Offline {
+		t.Fatalf("expected initial pigo.Backend status Offline, got %s", pg.Status())
+	}
+
+	settingPath := root + "/setting.json"
+	s, err := New(Options{
+		Data:         data,
+		Registry:     capability.New(),
+		Bus:          bus.New(),
+		Backend:      pg,
+		Dir:          dir,
+		SettingsPath: settingPath,
+		AgentDir:     root + "/pi-agent",
+		HasKey:       false,
+		PiOK:         true,
+		UIChinese:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate user having touched main session model capsule ("deepseek-v4-flash") before connecting ACP.
+	if mainRec := s.mainSession(); mainRec != nil {
+		mainRec.Model = "deepseek-v4-flash"
+	}
+
+	s.mergeACPAccount(AntigravityACPAccount{
+		ID:       "global",
+		Label:    "默认全局账号",
+		State:    "connected",
+		IsGlobal: true,
+		Models: []string{
+			"antigravity/gemini-4-neon",
+			"antigravity/gemini-3.8-flash",
+		},
+		ModelNames: map[string]string{
+			"antigravity/gemini-4-neon":    "Gemini Neon",
+			"antigravity/gemini-3.8-flash": "Gemini 3.8 Flash",
+		},
+		ModelEfforts: map[string][]string{
+			"antigravity/gemini-4-neon":    {"low", "medium", "high", "xhigh"},
+			"antigravity/gemini-3.8-flash": {"low", "medium", "high"},
+		},
+	})
+
+	// 1. Offline pigo.Backend must wake automatically to Ready without restarting the app!
+	if pg.Status() != agent.Ready {
+		t.Fatalf("expected pigo.Backend to wake from Offline to Ready after ACP sign-in, got %s", pg.Status())
+	}
+
+	// 2. Global settings, main session effective model, and live pigo runtime must all switch to antigravity/gemini-4-neon.
+	if got := s.settings.get().Model; got != "antigravity/gemini-4-neon" {
+		t.Fatalf("Settings.Model = %q, want antigravity/gemini-4-neon", got)
+	}
+	effModel, _ := s.EffectiveSessionModelThinking(mainSessionID)
+	if effModel != "antigravity/gemini-4-neon" {
+		t.Fatalf("EffectiveSessionModelThinking(main) = %q, want antigravity/gemini-4-neon", effModel)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		prov, mod, _ := pg.CurrentProviderModelThinking()
+		if prov == "antigravity" && mod == "gemini-4-neon" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	prov, mod, _ := pg.CurrentProviderModelThinking()
+	if prov != "antigravity" || mod != "gemini-4-neon" {
+		t.Fatalf("live pigo runtime provider/model = %q/%q, want antigravity/gemini-4-neon", prov, mod)
+	}
+
+	// 3. UI model switcher groups must hide unauthenticated DeepSeek pills when no DeepSeek key exists.
+	for _, grp := range s.groupedCatalogModels(Models) {
+		if grp.providerID == "deepseek" {
+			t.Fatalf("groupedCatalogModels exposed unauthenticated deepseek group when only ACP is connected: %+v", grp)
+		}
+	}
+
+	// 4. Reloading setting.json on next launch must preserve antigravity/gemini-4-neon (no normalizeSettings clobber!).
+	Models = []string{"deepseek-v4-flash", "deepseek-v4-pro"}
+	reloaded := LoadSettingsFile(settingPath, dir)
+	if reloaded.Model != "antigravity/gemini-4-neon" {
+		t.Fatalf("LoadSettingsFile clobbered saved ACP model to %q, want antigravity/gemini-4-neon", reloaded.Model)
+	}
 }

@@ -6,6 +6,7 @@ package readex
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
@@ -29,6 +30,10 @@ const (
 	CardOpen      = "open"
 	CardCollapsed = "collapsed"
 	CardArchived  = "archived"
+
+	PlacementAnchored = "anchored"
+	PlacementDocked   = "docked"
+	PlacementFloating = "floating"
 )
 
 // Workspace represents a Readex dual-pane reading + interactive lab workspace.
@@ -44,6 +49,7 @@ type Workspace struct {
 	BaseEntryID   string    `json:"base_entry_id,omitempty"`
 	LayoutMode    string    `json:"layout_mode"`
 	ActiveLabID   string    `json:"active_lab_id,omitempty"`
+	Version       int       `json:"version"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
@@ -98,8 +104,27 @@ type FollowUpCard struct {
 	State          string    `json:"state"`
 	Pinned         bool      `json:"pinned"`
 	Order          int       `json:"order"`
+	Placement      string    `json:"placement"`
+	AnchorY        float64   `json:"anchor_y"`
+	FloatX         float64   `json:"float_x"`
+	FloatY         float64   `json:"float_y"`
+	WrittenIn      bool      `json:"written_in"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// WorkspaceRevision is a saved copy of a Workspace's document and all of its
+// LabTabs, taken before an iteration rewrites them.
+type WorkspaceRevision struct {
+	ID          string    `json:"id"`
+	WorkspaceID string    `json:"workspace_id"`
+	Version     int       `json:"version"`
+	Title       string    `json:"title"`
+	DocTitle    string    `json:"doc_title,omitempty"`
+	DocMarkdown string    `json:"doc_markdown,omitempty"`
+	LabsJSON    string    `json:"labs_json,omitempty"`
+	Note        string    `json:"note,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // ValidLayoutMode reports whether m is one of "split", "reading", or "lab".
@@ -130,6 +155,33 @@ func ValidCardState(s string) bool {
 	default:
 		return false
 	}
+}
+
+// ValidPlacement reports whether p is one of "anchored", "docked", or "floating".
+func ValidPlacement(p string) bool {
+	switch p {
+	case PlacementAnchored, PlacementDocked, PlacementFloating:
+		return true
+	default:
+		return false
+	}
+}
+
+// finiteCoords reports whether every coordinate can be stored (no NaN or Inf).
+func finiteCoords(vals ...float64) bool {
+	for _, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func normalizeJSONMap(raw string) (string, error) {

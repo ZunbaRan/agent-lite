@@ -26,6 +26,7 @@ const (
 	opDelim
 	opCircle
 	opTilde
+	opHBrace
 )
 
 type drawOp struct {
@@ -54,6 +55,10 @@ type drawOp struct {
 	// Circle / tilde accent parameters.
 	r   float32
 	amp float32
+
+	// Horizontal brace: top edge at dy, spanning width, amp tall. The beak
+	// points up when over is set, and down otherwise.
+	over bool
 }
 
 // Box is a positioned mathematical bounding box measured in DIPs.
@@ -106,7 +111,7 @@ func (b *Box) appendBox(child *Box, dx, dy float32) {
 		case opCircle:
 			shifted.x0 += dx
 			shifted.y0 += dy
-		case opTilde:
+		case opTilde, opHBrace:
 			shifted.dx += dx
 			shifted.dy += dy
 		}
@@ -245,6 +250,8 @@ func layoutNode(n *Node, ctx layoutCtx) *Box {
 		return &Box{Width: inner.Width, Height: inner.Height, Depth: inner.Depth, class: inner.class}
 	case NodeStack:
 		return layoutStack(n, ctx)
+	case NodeBrace:
+		return layoutBrace(n, ctx)
 	case NodeStyleSwitch:
 		return &Box{class: AtomNone}
 	default:
@@ -715,8 +722,10 @@ func layoutScripts(n *Node, ctx layoutCtx) *Box {
 		supBox = layoutNode(n.Sup, sCtx)
 	}
 
+	// A brace's label is always centered on the brace, also in inline math.
+	onBrace := n.Base != nil && n.Base.Kind == NodeBrace
 	useLimits := n.Limits == LimitAboveBelow ||
-		(n.Limits == LimitAuto && ctx.display && baseBox.limitsDisp)
+		(n.Limits == LimitAuto && (onBrace || ctx.display && baseBox.limitsDisp))
 
 	if useLimits {
 		maxW := baseBox.Width
@@ -853,6 +862,42 @@ func layoutStack(n *Node, ctx layoutCtx) *Box {
 		out.appendBox(subBox, (maxW-subBox.Width)*0.5, dy)
 		out.Depth = dy + subBox.Depth
 	}
+	return out
+}
+
+// layoutBrace draws a horizontal curly brace along the full width of the base,
+// below it (\underbrace) or above it (\overbrace).
+func layoutBrace(n *Node, ctx layoutCtx) *Box {
+	baseBox := layoutNode(n.Base, ctx)
+	strokeW := ctx.strokeWidth()
+	w := max32(baseBox.Width, 0.90*ctx.fontSize)
+	gap := 0.10 * ctx.fontSize
+	braceH := 0.34 * ctx.fontSize
+
+	out := &Box{
+		Width:  w,
+		Height: baseBox.Height,
+		Depth:  baseBox.Depth,
+		class:  n.Class,
+	}
+	out.appendBox(baseBox, (w-baseBox.Width)*0.5, 0)
+
+	y := baseBox.Depth + gap
+	if n.BraceOver {
+		y = -(baseBox.Height + gap + braceH)
+		out.Height = -y + strokeW*0.5
+	} else {
+		out.Depth = y + braceH + strokeW*0.5
+	}
+	out.ops = append(out.ops, drawOp{
+		kind:    opHBrace,
+		dx:      0,
+		dy:      y,
+		width:   w,
+		amp:     braceH,
+		strokeW: strokeW,
+		over:    n.BraceOver,
+	})
 	return out
 }
 

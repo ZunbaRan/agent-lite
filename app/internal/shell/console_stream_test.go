@@ -563,7 +563,8 @@ func TestConsoleStreamOnMainNoInvAndSessionEventsZeroRebuilds(t *testing.T) {
 	if strings.Contains(finalJoined, "正在输入…") {
 		t.Fatalf("expected IM typing cue cleared after TurnDone, got: %s", finalJoined)
 	}
-	if ct.Timers() != 0 || ct.FrameRequested() {
+	// At rest, zero continuous animation frames are requested (at most 1 sleeping Bot mascot blink wake-up timer).
+	if ct.Timers() > 1 || ct.FrameRequested() {
 		t.Fatalf("expected clean settle: timers=%d frameReq=%v", ct.Timers(), ct.FrameRequested())
 	}
 }

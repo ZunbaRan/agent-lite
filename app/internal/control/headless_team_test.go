@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"testing"
 	"time"
@@ -97,14 +98,17 @@ func TestServerClientConfigRoundTrip(t *testing.T) {
 	}
 	in := ServerClientConfig{
 		DeviceID: NewDeviceID(), DeviceName: "Leo-MBP",
-		URL: "http://10.0.0.5:19880", Token: "secret", UID: "u-abcdefghij", Handle: "leo", Role: "admin",
+		URL:           "http://10.0.0.5:19880",
+		AlternateURLs: []string{"http://100.88.1.2:19880", "https://studio.tail1234.ts.net"},
+		LastGoodURL:   "http://100.88.1.2:19880",
+		Token:         "secret", UID: "u-abcdefghij", Handle: "leo", Role: "admin",
 		ServerID: "01J", ServerName: "Studio",
 		Host: ServerHostPrefs{Enabled: true, Listen: ":19880", Name: "Studio", IdleUnload: "30m"},
 	}
 	if err := SaveServerClient(dir, in); err != nil {
 		t.Fatalf("SaveServerClient: %v", err)
 	}
-	if out := LoadServerClient(dir); out != in || !out.Connected() {
+	if out := LoadServerClient(dir); !reflect.DeepEqual(out, in) || !out.Connected() {
 		t.Fatalf("round trip: %+v", out)
 	}
 

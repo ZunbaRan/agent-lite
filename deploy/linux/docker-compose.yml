@@ -1,0 +1,48 @@
+services:
+  agent-lite-serve:
+    build:
+      context: ../..
+      dockerfile: deploy/linux/Dockerfile
+    container_name: agent-lite-serve
+    restart: unless-stopped
+    ports:
+      - "${AGENT_LITE_PORT:-19880}:19880"
+    volumes:
+      - agentlite-data:/data
+    # Allow unprivileged Bubblewrap (`bwrap --unshare-user --unshare-net --proc /proc`)
+    # and `apply-seccomp` BPF inside the container without falling back to weaker mounts.
+    cap_add:
+      - SYS_ADMIN
+      - SETFCAP
+    security_opt:
+      - seccomp:unconfined
+      - apparmor:unconfined
+    command:
+      - "--listen"
+      - ":19880"
+      - "--name"
+      - "${AGENT_LITE_SERVER_NAME:-Agent Lite Linux Cloud}"
+      - "--server-shell"
+      - "on"
+      - "--sandbox-driver"
+      - "srt"
+
+  # Optional Tailscale sidecar (`TS_AUTHKEY=tskey-... docker compose --profile tailscale up -d`)
+  # so desktop clients automatically fail over between LAN and Tailscale IPs.
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: agent-lite-tailscale
+    profiles: ["tailscale"]
+    restart: unless-stopped
+    hostname: "${TS_HOSTNAME:-agent-lite-cloud}"
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY:-}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    network_mode: "service:agent-lite-serve"
+
+volumes:
+  agentlite-data:
+  tailscale-state:

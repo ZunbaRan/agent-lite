@@ -322,6 +322,7 @@ const (
 	NodePlot
 	NodeDiagram
 	NodeScene3D
+	NodeCallout
 )
 
 // Node is one declarative element in a <Lab> AST.
@@ -338,6 +339,7 @@ type Node struct {
 	Plot    *PlotSpec
 	Diagram *DiagramSpec
 	Scene3D *Scene3DSpec
+	Callout *CalloutSpec
 }
 
 // LabSpec is the parsed AST of a <Lab> block.
@@ -357,6 +359,7 @@ type LabSpec struct {
 	Plots         []PlotSpec
 	Diagrams      []DiagramSpec
 	Scenes3D      []Scene3DSpec
+	Callouts      []CalloutSpec
 	Diagnostics   []Diagnostic
 }
 
@@ -589,6 +592,15 @@ type TextSpec struct {
 	Segments []TextSegment
 	Pending  bool // true when trailing {expr is unclosed while streaming
 	Offset   int
+}
+
+// CalloutSpec describes <Callout when="expr" anchor="heading-or-slug" tone="warning">text</Callout>.
+type CalloutSpec struct {
+	When   string // visibility expression; empty means always visible
+	Anchor string // document heading or slug to jump to; may be empty
+	Tone   string // "info" | "primary" | "success" | "warning" | "danger"
+	Text   TextSpec
+	Offset int
 }
 
 // PlotSpec describes <Plot ...> containing <Curve>, <Point>, and <Bars>.

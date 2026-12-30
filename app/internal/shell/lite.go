@@ -13,7 +13,6 @@ import (
 
 	"agentlite/internal/capability"
 	"agentlite/internal/theme"
-	"agentlite/pkg/kit"
 )
 
 // Lite mode (PROTOTYPE_V3_DESIGN §3 + V6 bubble stream): one capsule input next
@@ -366,15 +365,6 @@ func (s *Shell) litePruneBubbles(now time.Time) {
 		kept = append(kept, b)
 	}
 	s.lite.bubbles = kept
-}
-
-func (s *Shell) liteActivePhase() *liteBubble {
-	for i := len(s.lite.bubbles) - 1; i >= 0; i-- {
-		if s.lite.bubbles[i].doneAt.IsZero() {
-			return s.lite.bubbles[i]
-		}
-	}
-	return nil
 }
 
 func liteBubbleVisual(b *liteBubble, now time.Time) (opacity, dy, scale float32) {
@@ -1777,15 +1767,11 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 			bar.Children(func() {
 				ui.Dynamic(func() {
 					_ = s.revSig().Get()
-					_ = busySig.Get()
 					_ = runSig.Get()
-					live := s.chat.running
-					active := s.liteActivePhase()
-					if live && active != nil {
-						seed, icon, _ := litePhaseMeta(active.phase)
-						kit.CloverIcon("lmark", seed, icon, 24)
+					if s.chat.running {
+						s.renderAgentActivityOrb("lmark", s.activeSessID(), 24)
 					} else {
-						theme.Mark(5, live && s.panel != nil, c.Now())
+						theme.Mark(5, false, c.Now())
 					}
 				})
 				s.uploadPlusButton("lite-upload", 28)

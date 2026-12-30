@@ -565,7 +565,7 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 					ui.Icon(lucide.Sparkles()).Style(style.FontSize(14.5), style.TextColor(accent.Primary), style.NoShrink(true))
-					ui.Text(s.tr("Safe Memory Dreams · 记忆整理审阅", "Safe Memory Dreams")).Style(
+					ui.Text(s.tr("长期记忆去重与整理", "Memory Cleanup & Consolidation")).Style(
 						style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink),
 					)
 					if len(pending) > 0 {
@@ -574,8 +574,8 @@ func (s *Shell) consoleMemoryDreamsCard(cd *channelsDreamsState) {
 						s.consolePill(fmt.Sprintf(s.tr("已应用 %d 份", "%d Applied"), appliedCnt), theme.OkBg, theme.OkFg)
 					}
 				})
-				ui.Text(s.tr("先克隆分析 USER.md、近期日记与知识库，生成零破坏提案供你审阅；确认应用前自动备份原文件。", "Clone-first consolidation preview across USER.md, daily notes & wiki; automatically backs up before applying.")).Style(
-					style.FontSize(lk.Type.Meta), style.LineHeight(1.45), style.TextColor(theme.Ink3),
+				ui.Text(s.tr("日常聊天时间久了，个人偏好（USER.md）、近期日记与知识库里会积累重复或过时记录。点击下方按钮会先扫描并生成一份修改预览草稿，只有你点确认后才会自动备份原文件并更新。", "Scans USER.md, recent daily notes, and wiki pages for duplicate or outdated entries, drafting a safe preview that only writes after your confirmation (with automatic backup).")).Style(
+					style.FontSize(lk.Type.Meta), style.LineHeight(1.5), style.TextColor(theme.Ink3),
 				)
 			})
 			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {

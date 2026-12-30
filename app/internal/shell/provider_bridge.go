@@ -27,6 +27,7 @@ import (
 	"pi-go/pkg/ai/oauth"
 	piopenai "pi-go/pkg/ai/openai"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/sandbox"
 )
@@ -72,8 +73,9 @@ type PiGoProviderBridge struct {
 
 	// acpCancels holds one handle per account. The sequence number tells a sign-in that is
 	// finishing apart from the one that replaced it, so it never removes the newer handle.
-	acpCancels map[string]acpCancelHandle
-	acpSeq     uint64
+	acpCancels        map[string]acpCancelHandle
+	acpQuotaSummaries map[string]string
+	acpSeq            uint64
 
 	claudeCancel        context.CancelFunc
 	claudeManualCh      chan string
@@ -138,16 +140,19 @@ func newProviderHTTPClient() *http.Client {
 func NewPiGoProviderBridge(agentDir string) *PiGoProviderBridge {
 	oauth.RegisterRefreshers()
 	return &PiGoProviderBridge{
-		agentDir:   strings.TrimSpace(agentDir),
-		openAIMode: openAIAuthModeCodex,
-		acpCancels: make(map[string]acpCancelHandle),
-		HTTPClient: newProviderHTTPClient(),
+		agentDir:          strings.TrimSpace(agentDir),
+		openAIMode:        openAIAuthModeCodex,
+		acpCancels:        make(map[string]acpCancelHandle),
+		acpQuotaSummaries: make(map[string]string),
+		HTTPClient:        newProviderHTTPClient(),
 
-		acpLogin:     acp.Login,
-		acpLogout:    acp.Logout,
-		acpProbe:     acp.ProbeSignIn,
-		acpQuota:     acp.QueryQuota,
-		acpDiscover:  func(ctx context.Context, opts acp.DiscoverOptions) ([]ai.Model, error) { return acp.DiscoverModels(ctx, opts) },
+		acpLogin:  acp.Login,
+		acpLogout: acp.Logout,
+		acpProbe:  acp.ProbeSignIn,
+		acpQuota:  acp.QueryQuota,
+		acpDiscover: func(ctx context.Context, opts acp.DiscoverOptions) ([]ai.Model, error) {
+			return acp.DiscoverModels(ctx, opts)
+		},
 		codexCatalog: modelcaps.LoadCodexCatalog,
 	}
 }
@@ -511,14 +516,14 @@ func (b *PiGoProviderBridge) OpenAISignIn(consentPlanUsage bool) (ProviderOAuthS
 			msg = "请在浏览器中完成 OpenAI 登录授权；完成后将自动回传并同步订阅模型。"
 		}
 		return ProviderOAuthState{
-				State:     "signing-in",
-				PlanUsage: true,
-			}, AuthChallenge{
-				State:     "waiting",
-				AuthURL:   safeURL,
-				ExpiresAt: time.Now().Add(10 * time.Minute),
-				Message:   msg,
-			}, nil
+			State:     "signing-in",
+			PlanUsage: true,
+		}, AuthChallenge{
+			State:     "waiting",
+			AuthURL:   safeURL,
+			ExpiresAt: time.Now().Add(10 * time.Minute),
+			Message:   msg,
+		}, nil
 
 	case err := <-earlyErrCh:
 		return ProviderOAuthState{State: "signed-out"}, AuthChallenge{}, err
@@ -1210,9 +1215,12 @@ func (b *PiGoProviderBridge) AntigravitySignIn(accountID, configDir string) (Ant
 				acc := account("connected")
 				acc.Email = st.AccountHint
 				acc.Models, acc.ModelNames, acc.ModelEfforts = b.discoverAntigravityAccountModels(opts)
-				if quota, qerr := b.antigravityQuota(opts); qerr == nil {
+				if quota, summary, qerr := b.antigravityQuotaSnapshot(opts); qerr == nil {
+					b.setACPQuotaSummary(accountID, summary)
 					acc.Quota = quota
 					acc.QuotaPct = lowestRemainingPct(quota)
+				} else {
+					b.setACPQuotaSummary(accountID, "")
 				}
 				res = loginResult{acc: acc}
 			}
@@ -1294,8 +1302,9 @@ func (b *PiGoProviderBridge) AntigravitySignOut(accountID string) (AntigravityAC
 }
 
 // AntigravityRefresh re-reads accountID's sign-in from its own profile and, when signed
-// in, its 5-hour and weekly quota. A quota that cannot be read leaves the account connected
-// with no bars.
+// in, its per-model-group 5-hour and weekly quota via `agy usage` (or ACP `/usage` for
+// isolated profiles). An account without consumer percentage buckets stays connected with
+// empty Quota so stale cached bars are cleared.
 func (b *PiGoProviderBridge) AntigravityRefresh(accountID string) (AntigravityACPAccount, error) {
 	configDir := b.acpAccountConfigDir(accountID)
 	opts := b.acpAuthOptions(configDir)
@@ -1310,14 +1319,18 @@ func (b *PiGoProviderBridge) AntigravityRefresh(accountID string) (AntigravityAC
 		return AntigravityACPAccount{}, errors.New("未找到 Antigravity CLI (`agy`)，请先安装或配置路径")
 	}
 	if !st.SignedIn {
+		b.setACPQuotaSummary(accountID, "")
 		return acc, nil
 	}
 	acc.State = "connected"
 	acc.Email = st.AccountHint
 	acc.Models, acc.ModelNames, acc.ModelEfforts = b.discoverAntigravityAccountModels(opts)
-	if quota, err := b.antigravityQuota(opts); err == nil {
+	if quota, summary, err := b.antigravityQuotaSnapshot(opts); err == nil {
+		b.setACPQuotaSummary(accountID, summary)
 		acc.Quota = quota
 		acc.QuotaPct = lowestRemainingPct(quota)
+	} else {
+		b.setACPQuotaSummary(accountID, "")
 	}
 	return acc, nil
 }
@@ -1389,33 +1402,105 @@ func extractACPModelCatalogMeta(models []ai.Model) (ids []string, names map[stri
 	return ids, names, efforts
 }
 
-// AntigravityQuota runs `agy usage` for accountID's profile.
+func (b *PiGoProviderBridge) setACPQuotaSummary(accountID, summary string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.acpQuotaSummaries == nil {
+		b.acpQuotaSummaries = make(map[string]string)
+	}
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		delete(b.acpQuotaSummaries, accountID)
+		return
+	}
+	b.acpQuotaSummaries[accountID] = summary
+}
+
+// AntigravityQuotaSummary returns any non-percentage plan/quota summary reported by
+// `agy usage` (e.g. Google Workspace "Gemini Teams Quota" / "Workspace AI Credits").
+func (b *PiGoProviderBridge) AntigravityQuotaSummary(accountID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.acpQuotaSummaries[accountID]
+}
+
+// AntigravityQuota runs `agy usage` (or ACP `/usage` for isolated profiles) for accountID.
 func (b *PiGoProviderBridge) AntigravityQuota(accountID string) ([]ProviderQuotaBucket, error) {
-	return b.antigravityQuota(b.acpAuthOptions(b.acpAccountConfigDir(accountID)))
+	buckets, summary, err := b.antigravityQuotaSnapshot(b.acpAuthOptions(b.acpAccountConfigDir(accountID)))
+	if err == nil {
+		b.setACPQuotaSummary(accountID, summary)
+	}
+	return buckets, err
+}
+
+func acpBucketStorageLabel(qb acp.QuotaBucket) string {
+	win := strings.TrimSpace(qb.Window)
+	switch win {
+	case acp.QuotaWindowFiveHour, "5h":
+		win = quotaLabelFiveHour
+	case acp.QuotaWindowWeekly:
+		win = quotaLabelAgyWeekly
+	case "":
+		win = strings.TrimSpace(qb.Label)
+	}
+	grp := strings.TrimSpace(qb.Group)
+	switch {
+	case grp != "" && win != "":
+		return grp + " · " + win
+	case grp != "":
+		return grp
+	default:
+		return win
+	}
 }
 
 func (b *PiGoProviderBridge) antigravityQuota(opts acp.AuthOptions) ([]ProviderQuotaBucket, error) {
+	buckets, _, err := b.antigravityQuotaSnapshot(opts)
+	return buckets, err
+}
+
+func (b *PiGoProviderBridge) antigravityQuotaSnapshot(opts acp.AuthOptions) ([]ProviderQuotaBucket, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	snap, err := b.acpQuota(ctx, opts)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	src := snap.Buckets
+	if len(src) == 0 {
+		// Compatibility fallback for synthetic unit-test snapshots that only set FiveHour/Weekly.
+		if snap.FiveHour != nil {
+			fh := *snap.FiveHour
+			if fh.Window == "" {
+				fh.Window = acp.QuotaWindowFiveHour
+			}
+			src = append(src, fh)
+		}
+		if snap.Weekly != nil {
+			wk := *snap.Weekly
+			if wk.Window == "" {
+				wk.Window = acp.QuotaWindowWeekly
+			}
+			src = append(src, wk)
+		}
+	}
+	now := time.Now()
 	var out []ProviderQuotaBucket
-	for _, w := range []struct {
-		label  string
-		bucket *acp.QuotaBucket
-	}{{quotaLabelFiveHour, snap.FiveHour}, {quotaLabelWeekly, snap.Weekly}} {
-		if w.bucket == nil {
+	for _, qb := range src {
+		resetsAt := ""
+		if qb.ResetsAt != nil && qb.ResetsAt.UTC().Year() > 1971 {
+			if !qb.ResetsAt.After(now) {
+				continue // skip already-expired bucket
+			}
+			resetsAt = qb.ResetsAt.UTC().Format(time.RFC3339)
+		}
+		lbl := acpBucketStorageLabel(qb)
+		if lbl == "" {
 			continue
 		}
-		resetsAt := ""
-		if w.bucket.ResetsAt != nil {
-			resetsAt = w.bucket.ResetsAt.UTC().Format(time.RFC3339)
-		}
-		out = append(out, quotaBucket(w.label, w.bucket.UsedPercent, resetsAt))
+		out = append(out, quotaBucket(lbl, qb.UsedPercent, resetsAt))
 	}
-	return out, nil
+	return out, strings.TrimSpace(snap.Summary), nil
 }
 
 // ==================== HELPERS (SAFE METADATA & URL VALIDATION) ====================
@@ -2279,9 +2364,19 @@ func mapsEqualSlice(a, b map[string][]string) bool {
 	return true
 }
 
+func hasDeepSeekAuth(st Settings) bool {
+	return strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != ""
+}
+
+func isUnqualifiedOrDeepSeekModel(model string) bool {
+	cur := strings.TrimSpace(model)
+	return cur == "" || !strings.Contains(cur, "/") || strings.HasPrefix(strings.ToLower(cur), "deepseek/")
+}
+
 // refreshSetupAuthState clears the first-run DeepSeek setup lock as soon as ANY
 // OAuth, Antigravity ACP, built-in API key, or Custom provider is connected,
-// and switches away from an unauthenticated bare `deepseek-*` default model.
+// switches away from an unauthenticated `deepseek-*` default model, and wakes
+// the main backend if the app booted while no provider was configured.
 func (s *Shell) refreshSetupAuthState() {
 	if s.settings == nil {
 		return
@@ -2293,13 +2388,60 @@ func (s *Shell) refreshSetupAuthState() {
 	if !s.hasKey {
 		s.markSetupDoneMain(true, false)
 	}
-	hasDS := strings.TrimSpace(st.DeepSeekAPIKey) != "" || strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != ""
+	s.SyncBackendsACPConfig()
+	s.reloadBackendsAuth()
+
+	hasDS := hasDeepSeekAuth(st)
 	cur := strings.TrimSpace(st.Model)
-	if !hasDS && (cur == "" || !strings.Contains(cur, "/")) {
+	if !hasDS && isUnqualifiedOrDeepSeekModel(cur) {
 		nextModel := ResolveAuthenticatedDefaultModel(st, s.agentDir)
 		if nextModel != "" && nextModel != cur {
 			s.applyDefaultModelThinking(nextModel, st.Thinking)
 		}
+	}
+	if !hasDS {
+		if mainRec := s.mainSession(); mainRec != nil && strings.TrimSpace(mainRec.Model) != "" && isUnqualifiedOrDeepSeekModel(mainRec.Model) {
+			mainRec.Model = ""
+			s.saveSessions()
+		}
+	}
+	s.ensureMainBackendOnline()
+}
+
+// ensureMainBackendOnline starts/restarts s.backend when it was left Offline at
+// boot because no provider was configured yet, then syncs ACP/auth, model, and
+// persisted Main Chat history.
+func (s *Shell) ensureMainBackendOnline() {
+	b := s.backend
+	if b == nil || !s.piOK || b.Status() != agent.Offline {
+		return
+	}
+	if !s.mainBackendWaking.CompareAndSwap(false, true) {
+		return
+	}
+	wake := func() {
+		defer s.mainBackendWaking.Store(false)
+		if b.Status() != agent.Offline {
+			return
+		}
+		if err := b.Restart(); err != nil {
+			return
+		}
+		s.onMain(func() {
+			s.SyncBackendsACPConfig()
+			s.reloadBackendsAuth()
+			effModel, effThink := s.EffectiveSessionModelThinking(mainSessionID)
+			if effModel != "" {
+				go func(m, t string) { _ = b.SetModel(m, t) }(effModel, effThink)
+			}
+			s.RestoreMainSession()
+			s.invalidate()
+		})
+	}
+	if s.panel == nil {
+		wake()
+	} else {
+		go wake()
 	}
 }
 

@@ -326,33 +326,6 @@ func (s *Shell) attentionPing(sessID string, dot ui.Element, col style.Color) ui
 	return dot
 }
 
-// liveStatusDot is a working session's status dot: a still, neutral dot
-// whose halo breathes as a shadow spreading out and back (2s, on the
-// shared 30fps grid). Its geometry never changes, so the row's text does
-// not shimmer beside it; unfocused it holds its frame.
-func (s *Shell) liveStatusDot(key any, size float32) ui.Element {
-	col := theme.Ink2
-	dot := ui.Box().Key(key).Style(
-		style.Width(size), style.Height(size), style.Radius(size/2),
-		style.Background(col), style.NoShrink(true),
-	)
-	if s.panel == nil {
-		return dot
-	}
-	dot.Draw(func(p *ui.Painter, r ui.Rect) {
-		if p.ReduceMotion() {
-			return
-		}
-		now := p.Now()
-		t := float32(theme.MotionRan(now)%theme.BreathePeriod) / float32(theme.BreathePeriod)
-		k, alpha := theme.BreatheAt(t)
-		p.Shadow(r, min(r.W, r.H)/2, 0, 0, 0, max(2, size*0.6)*k, col.Alpha(alpha))
-		s.requestLoopTick(p)
-	})
-	theme.RepaintOnMotionChange(dot)
-	return dot
-}
-
 // holdCmdIcon draws a sidebar row's leading icon. The ⌘1..⌘9 jump still
 // works (registerQuickSidebarTarget + mountConsoleSessionShortcuts), but the
 // sidebar no longer draws any shortcut number: the icon is always the icon.
@@ -406,7 +379,16 @@ func (s *Shell) mountConsoleSessionShortcuts(root ui.Element) {
 	}
 	// Type anywhere, ⌘V anywhere: a key no field took (the focus is in the
 	// messages, on a row, on a button) goes to the open chat's composer.
-	root.OnKey(s.gemStrayKey)
+	// Guard with FocusTakesText() because TextInput / TextArea leave typing keys
+	// unhandled on KeyPressed so the OS input method (macOS NSTextInputClient /
+	// Chinese IME interpretKeyEvents:) receives them without being short-circuited.
+	winCtx := ui.Current()
+	root.OnKey(func(ev ui.KeyEvent) bool {
+		if winCtx != nil && winCtx.FocusTakesText() {
+			return false
+		}
+		return s.gemStrayKey(ev)
+	})
 }
 
 // ==================== 4. EMERGENT "WORKING N" SIDEBAR LIVE SECTION ====================
@@ -432,18 +414,31 @@ func (s *Shell) runningCountAmong(ids []string) int {
 	return n
 }
 
-// renderRowLiveDot draws the breathing live dot in a session row's trailing
+// renderRowLiveDot draws the live activity orb in a session row's trailing
 // status slot while that session is working, and nothing otherwise. It is
 // the row's own running signal now that the pinned "运行中 N" card is gone.
+// It follows the session's activity without building the sidebar again.
 func (s *Shell) renderRowLiveDot(sessID string) bool {
 	if !s.isSessionActivelyRunning(sessID) || s.gemSessionGone(sessID) {
 		return false
 	}
-	s.liveStatusDot("c-live-"+sessID, 6).Label(s.tr("正在运行", "Running")).Tooltip(s.tr("运行中…", "Running…"))
+	ui.DynamicOn(func() bool {
+		_ = s.activitySig(sessID).Get()
+		return !s.gemSessionGone(sessID) && s.isSessionActivelyRunning(sessID)
+	}, func(on bool) {
+		if on {
+			orb := s.renderAgentActivityOrb("c-live-"+sessID, sessID, 18).
+				Label(s.tr("正在运行", "Running"))
+			orb.Tooltip(func() string {
+				_ = s.activitySig(sessID).Get()
+				return s.sessionActivityTooltip(sessID)
+			})
+		}
+	})
 	return true
 }
 
-// renderCollapsedRunningBadge draws "● N" on a collapsed sidebar group header
+// renderCollapsedRunningBadge draws a live orb and N on a collapsed sidebar group header
 // (Bots, a workbench folder) while n sessions inside it are running: the one
 // case a row's own live dot cannot cover, because the row is not on screen.
 // It draws nothing for n == 0.
@@ -453,7 +448,7 @@ func (s *Shell) renderCollapsedRunningBadge(key string, n int) {
 	}
 	lbl := fmt.Sprintf(s.tr("%d 个运行中", "%d running"), n)
 	ui.Row().Key(key).Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Label(lbl).Tooltip(lbl).Children(func() {
-		s.liveStatusDot(key+"-dot", 6)
+		s.renderAgentActivityOrb(key+"-orb", "", 15)
 		ui.Text(fmt.Sprint(n)).Style(
 			style.FontSize(10.5), style.FontWeight(500), style.FontFeatures("tnum"),
 			style.TextColor(theme.Ink3), style.SingleLine(true),
@@ -482,7 +477,7 @@ func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, u
 		y := scrollSt.Y()
 		return maxY > 24 && (maxY-y) > 36
 	}, func() {
-		ui.Row().Key(key + "-wrap").PassThrough(true).Style(
+		ui.Row().Key(key+"-wrap").PassThrough(true).Style(
 			style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(14),
 			style.Justify(style.Center), style.ZIndex(28),
 		).Children(func() {
@@ -510,8 +505,8 @@ func (s *Shell) renderFloatingScrollPill(key string, scrollSt *ui.ScrollState, u
 					style.Enter(style.Opacity(0), style.Pose(style.Transform{Y: 8, Scale: 0.92})),
 					style.Exit(style.Opacity(0), style.Pose(style.Transform{Y: 6, Scale: 0.94})),
 					ui.Animate(&ui.Transition{
-						Opacity:   true,
-						Pose:      true,
+						Opacity:      true,
+						Pose:         true,
 						Animation:    ui.Animation{Duration: menuEnterDur, Ease: curveCalm},
 						ExitDuration: menuExitDur,
 					}),

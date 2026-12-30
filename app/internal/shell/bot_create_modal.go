@@ -38,7 +38,8 @@ func (s *Shell) openBotCreateModal(group bool) {
 	s.setStr("bot:new:role", &bu.newBotRole, "")
 	s.setStr("bot:new:prompt", &bu.newBotPrompt, "")
 	bu.newBotPrivate = false
-	bu.newBotMascot = ""
+	bu.newBotMascot, bu.newBotSeed = "", ""
+	bu.newBotRunner = botroster.RunnerLocal
 	s.setStr("grp:new:name", &bu.newGroupName, "")
 	bu.newGroupMode = string(botroom.ModeAdmin)
 	bu.newGroupMembers = map[string]bool{botroster.MainBotID: true}
@@ -123,6 +124,8 @@ func (s *Shell) renderCreateBotForm() {
 			Role:         role,
 			SystemPrompt: prompt,
 			Mascot:       bu.newBotMascot,
+			AvatarSeed:   bu.newBotSeed,
+			Runner:       bu.newBotRunner,
 		})
 		if err != nil {
 			s.consoleToast(err.Error())
@@ -151,7 +154,11 @@ func (s *Shell) renderCreateBotForm() {
 			Placeholder(s.tr("一句话职责定位", "One-line role summary")).
 			OnSubmit(submit).Key("c-newbot-role").Label(s.tr("职责定位", "Bot role")).
 			Style(s.consoleInputStyle(), style.Width(style.Fill))
-		s.newBotMascotField("c-newbot-mascot")
+		s.renderRunnerPickerRow("c-newbot-runner", bu.newBotRunner, func(r string) {
+			bu.newBotRunner = r
+			s.invalidate()
+		})
+		s.newBotMascotField("c-newbot-mascot", true)
 		ui.Row().Style(style.Gap(6), style.Justify(style.End)).Children(func() {
 			s.consoleQuietBtn("c-newbot-cancel", s.tr("取消", "Cancel"), func() {
 				s.closeBotCreateModal()

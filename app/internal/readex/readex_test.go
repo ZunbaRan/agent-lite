@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -363,5 +365,288 @@ func TestConcurrentReadsAndWritesRaceFree(t *testing.T) {
 	cards, err := svc.ListCards(ws.ID, true)
 	if err != nil || len(cards) != workers*iters {
 		t.Fatalf("expected %d cards, got %d (err=%v)", workers*iters, len(cards), err)
+	}
+}
+
+// legacySchema is the schema of builds before placements and revisions.
+const legacySchema = `
+CREATE TABLE workspaces (
+	id TEXT PRIMARY KEY, title TEXT NOT NULL,
+	project_id TEXT NOT NULL DEFAULT '', doc_title TEXT NOT NULL DEFAULT '',
+	doc_markdown TEXT NOT NULL DEFAULT '', doc_artifact_id TEXT NOT NULL DEFAULT '',
+	doc_revision_id TEXT NOT NULL DEFAULT '', base_session_id TEXT NOT NULL DEFAULT '',
+	base_entry_id TEXT NOT NULL DEFAULT '', layout_mode TEXT NOT NULL,
+	active_lab_id TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+CREATE TABLE follow_up_cards (
+	id TEXT PRIMARY KEY,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	session_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, source_kind TEXT NOT NULL,
+	quote_text TEXT NOT NULL DEFAULT '', section_heading TEXT NOT NULL DEFAULT '',
+	snapshot_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL,
+	pinned INTEGER NOT NULL DEFAULT 0, ord INTEGER NOT NULL DEFAULT 0,
+	created INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+INSERT INTO workspaces(id,title,doc_markdown,layout_mode,created,updated) VALUES('ws','Old','# Old doc','split',1,1);
+INSERT INTO follow_up_cards(id,workspace_id,title,source_kind,state,pinned,created,updated) VALUES('card','ws','Old card','general','open',1,1,1);
+`
+
+func TestLegacyDatabaseGetsNewColumns(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "readex.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err = db.Exec(legacySchema); err != nil {
+		t.Fatalf("legacy schema: %v", err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// The second pass proves that the migration can run again.
+	for pass := 1; pass <= 2; pass++ {
+		svc, err := Open(dbPath)
+		if err != nil {
+			t.Fatalf("pass %d: Open: %v", pass, err)
+		}
+		ws, err := svc.GetWorkspace("ws")
+		if err != nil || ws.Version != 1 || ws.DocMarkdown != "# Old doc" {
+			t.Fatalf("pass %d: workspace = %+v err=%v", pass, ws, err)
+		}
+		card, err := svc.GetCard("card")
+		if err != nil || !ValidPlacement(card.Placement) || !card.Pinned || card.Title != "Old card" {
+			t.Fatalf("pass %d: card = %+v err=%v", pass, card, err)
+		}
+		if pass == 1 {
+			_, err = svc.SetCardPlacement("card", PlacementFloating, 12.5, 40, 0)
+		} else if card.Placement != PlacementFloating || card.FloatX != 12.5 {
+			t.Errorf("placement lost on reopen: %+v", card)
+		} else {
+			_, err = svc.SaveRevisionSnapshot("ws", "after upgrade")
+		}
+		if err != nil {
+			t.Fatalf("pass %d: write: %v", pass, err)
+		}
+		if err = svc.Close(); err != nil {
+			t.Fatalf("pass %d: Close: %v", pass, err)
+		}
+	}
+}
+
+func openWithWorkspace(t *testing.T, w Workspace) (*Service, Workspace) {
+	t.Helper()
+	svc, err := Open(filepath.Join(t.TempDir(), "readex.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	ws, err := svc.CreateWorkspace(w)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	return svc, ws
+}
+
+func TestCardPlacementAndWrittenIn(t *testing.T) {
+	svc, ws := openWithWorkspace(t, Workspace{Title: "Placement"})
+
+	defaults := map[string]string{
+		SourceSelection: PlacementAnchored,
+		SourceFormula:   PlacementAnchored,
+		SourceParams:    PlacementDocked,
+		SourceGeneral:   PlacementDocked,
+	}
+	var card FollowUpCard
+	for kind, want := range defaults {
+		c, err := svc.CreateCard(FollowUpCard{WorkspaceID: ws.ID, SourceKind: kind})
+		if err != nil || c.Placement != want {
+			t.Errorf("CreateCard(%s): placement = %q err=%v, want %q", kind, c.Placement, err, want)
+		}
+		card = c
+	}
+	if _, err := svc.CreateCard(FollowUpCard{WorkspaceID: ws.ID, Placement: "sideways"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("CreateCard with a bad placement: err = %v", err)
+	}
+
+	if _, err := svc.SetCardPlacement(card.ID, PlacementFloating, 120.5, 64, 310.25); err != nil {
+		t.Fatalf("SetCardPlacement: %v", err)
+	}
+	if _, err := svc.SetCardWrittenIn(card.ID, true); err != nil {
+		t.Fatalf("SetCardWrittenIn: %v", err)
+	}
+	got, err := svc.GetCard(card.ID)
+	if err != nil || got.Placement != PlacementFloating || got.FloatX != 120.5 || got.FloatY != 64 || got.AnchorY != 310.25 || !got.WrittenIn {
+		t.Errorf("stored card = %+v err=%v", got, err)
+	}
+
+	if _, err := svc.SetCardPlacement(card.ID, "sideways", 0, 0, 0); !errors.Is(err, ErrInvalid) {
+		t.Errorf("SetCardPlacement with a bad placement: err = %v", err)
+	}
+	if _, err := svc.SetCardPlacement(card.ID, PlacementDocked, math.NaN(), 0, 0); !errors.Is(err, ErrInvalid) {
+		t.Errorf("SetCardPlacement with NaN: err = %v", err)
+	}
+	if _, err := svc.SetCardWrittenIn("missing", true); !errors.Is(err, ErrNotFound) {
+		t.Errorf("SetCardWrittenIn on a missing card: err = %v", err)
+	}
+}
+
+func TestFocusCardKeepsFloatingAndPinnedOpen(t *testing.T) {
+	svc, ws := openWithWorkspace(t, Workspace{Title: "Focus"})
+	create := func(c FollowUpCard) string {
+		t.Helper()
+		c.WorkspaceID = ws.ID
+		out, err := svc.CreateCard(c)
+		if err != nil {
+			t.Fatalf("CreateCard: %v", err)
+		}
+		return out.ID
+	}
+	floating := create(FollowUpCard{Placement: PlacementFloating})
+	pinned := create(FollowUpCard{Pinned: true})
+	docked := create(FollowUpCard{})
+	anchored := create(FollowUpCard{SourceKind: SourceSelection})
+	target := create(FollowUpCard{})
+
+	if _, err := svc.FocusCard(ws.ID, target); err != nil {
+		t.Fatalf("FocusCard: %v", err)
+	}
+	for id, want := range map[string]string{
+		floating: CardOpen, pinned: CardOpen, target: CardOpen,
+		docked: CardCollapsed, anchored: CardCollapsed,
+	} {
+		if c, err := svc.GetCard(id); err != nil || c.State != want {
+			t.Errorf("card %+v: state want %q (err=%v)", c, want, err)
+		}
+	}
+}
+
+func TestRevisionSnapshotAndUndo(t *testing.T) {
+	svc, ws := openWithWorkspace(t, Workspace{Title: "V1", DocTitle: "Doc 1", DocMarkdown: "# One"})
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lab1, err := svc.UpsertLabTab(LabTab{WorkspaceID: ws.ID, Title: "Lab 1", Source: "<Lab>1</Lab>", LiveValuesJSON: `{"theta":67}`})
+	must(err)
+	lab2, err := svc.UpsertLabTab(LabTab{WorkspaceID: ws.ID, Title: "Lab 2", Source: "<Lab>2</Lab>"})
+	must(err)
+
+	rev1, err := svc.SaveRevisionSnapshot(ws.ID, "first")
+	must(err)
+	if rev1.Version != 1 || rev1.Note != "first" || rev1.DocMarkdown != "# One" {
+		t.Errorf("first revision = %+v", rev1)
+	}
+
+	// Rewrite everything: the document, one lab, remove a lab, add a lab.
+	_, err = svc.UpdateWorkspaceTitle(ws.ID, "V2")
+	must(err)
+	_, err = svc.UpdateWorkspaceDoc(ws.ID, "Doc 2", "# Two", "", "")
+	must(err)
+	lab1.Source, lab1.LiveValuesJSON = "<Lab>changed</Lab>", `{"theta":5}`
+	_, err = svc.UpsertLabTab(lab1)
+	must(err)
+	must(svc.DeleteLabTab(lab2.ID))
+	lab3, err := svc.UpsertLabTab(LabTab{WorkspaceID: ws.ID, Title: "Lab 3"})
+	must(err)
+	_, err = svc.SetWorkspaceLayout(ws.ID, "", lab3.ID)
+	must(err)
+
+	rev2, err := svc.SaveRevisionSnapshot(ws.ID, "second")
+	must(err)
+	_, err = svc.UpdateWorkspaceDoc(ws.ID, "Doc 3", "# Three", "", "")
+	must(err)
+	cur, err := svc.GetWorkspace(ws.ID)
+	must(err)
+	if cur.Version != 3 {
+		t.Errorf("version after two snapshots = %d, want 3", cur.Version)
+	}
+	revs, err := svc.ListRevisions(ws.ID)
+	must(err)
+	if len(revs) != 2 || revs[0].ID != rev2.ID || revs[1].ID != rev1.ID {
+		t.Fatalf("revisions are not newest first: %+v", revs)
+	}
+
+	got, tabs, err := svc.UndoWorkspaceRevision(ws.ID)
+	must(err)
+	if got.Version != 2 || got.Title != "V2" || got.DocMarkdown != "# Two" || got.ActiveLabID != lab3.ID {
+		t.Errorf("first undo = %+v", got)
+	}
+	if len(tabs) != 2 || tabs[0].ID != lab1.ID || tabs[1].ID != lab3.ID {
+		t.Errorf("tabs after first undo = %+v", tabs)
+	}
+
+	got, tabs, err = svc.UndoWorkspaceRevision(ws.ID)
+	must(err)
+	if got.Version != 1 || got.Title != "V1" || got.DocTitle != "Doc 1" || got.DocMarkdown != "# One" {
+		t.Errorf("second undo = %+v", got)
+	}
+	if len(tabs) != 2 || tabs[0].ID != lab1.ID || tabs[1].ID != lab2.ID ||
+		tabs[0].Source != "<Lab>1</Lab>" || tabs[0].LiveValuesJSON != `{"theta":67}` {
+		t.Errorf("tabs after second undo = %+v", tabs)
+	}
+	// Lab 3 is gone, so the workspace must open a tab that exists.
+	if got.ActiveLabID != lab1.ID {
+		t.Errorf("active lab = %q, want %q", got.ActiveLabID, lab1.ID)
+	}
+
+	if _, _, err = svc.UndoWorkspaceRevision(ws.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("undo with no revisions: err = %v", err)
+	}
+	if _, err = svc.SaveRevisionSnapshot("missing", ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("snapshot of a missing workspace: err = %v", err)
+	}
+}
+
+func TestExtractSectionContext(t *testing.T) {
+	short := "# Optics\n\nIntro.\n\n## Brewster **Angle** ##\n\nAt *this* angle\nR_p drops to zero.\n"
+	for _, quote := range []string{"R_p drops to zero.", "angle   R_p drops", "At this angle R_p drops to ZERO"} {
+		heading, excerpt := ExtractSectionContext(short, quote, 0)
+		if heading != "Brewster **Angle**" || excerpt != strings.TrimSpace(short) {
+			t.Errorf("quote %q: heading=%q excerpt=%q", quote, heading, excerpt)
+		}
+	}
+
+	filler := strings.Repeat("填充文字 filler. ", 300)
+	long := "# 总论\n\n" + filler +
+		"\n\n```sh\n# not a heading\n```\n\n## 牌照\n\n境内牌照由工信部发放。\n\n" +
+		"### 例外\n\n" + filler + "\n\n## 结论\n\n" + filler
+	const limit = 800
+	heading, excerpt := ExtractSectionContext(long, "境内牌照由工信部发放", limit)
+	if heading != "牌照" {
+		t.Errorf("heading = %q", heading)
+	}
+	if n := len([]rune(excerpt)); n > limit {
+		t.Errorf("excerpt has %d runes, limit %d", n, limit)
+	}
+	for _, want := range []string{"- 总论\n", "  - 牌照\n", "    - 例外\n", "  - 结论\n", "境内牌照由工信部发放。"} {
+		if !strings.Contains(excerpt, want) {
+			t.Errorf("excerpt lacks %q:\n%s", want, excerpt)
+		}
+	}
+	if strings.Contains(excerpt, "- not a heading") {
+		t.Errorf("a code comment is in the outline:\n%s", excerpt)
+	}
+
+	// A quote deep inside a section that is longer than the limit.
+	deep := "# A\n\n" + filler + "NEEDLE in the middle" + filler
+	if heading, excerpt = ExtractSectionContext(deep, "NEEDLE in the middle", limit); heading != "A" || !strings.Contains(excerpt, "NEEDLE in the middle") {
+		t.Errorf("deep quote: heading=%q excerpt=%q", heading, excerpt)
+	}
+	// Only the start of the quote is in the document.
+	if heading, _ = ExtractSectionContext(long, "境内牌照由工信部发放。 例外 填充文字 and then other words", limit); heading != "牌照" {
+		t.Errorf("prefix match: heading = %q", heading)
+	}
+
+	heading, excerpt = ExtractSectionContext(long, "nowhere to be found", limit)
+	if heading != "" || !strings.Contains(excerpt, "- 结论") || len([]rune(excerpt)) > limit {
+		t.Errorf("unmatched quote: heading=%q excerpt=%q", heading, excerpt)
+	}
+	for _, n := range []int{1, 5, 30} {
+		if _, excerpt = ExtractSectionContext(long, "境内牌照", n); len([]rune(excerpt)) > n {
+			t.Errorf("limit %d: excerpt %q is too long", n, excerpt)
+		}
 	}
 }

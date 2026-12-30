@@ -91,9 +91,10 @@ type message struct {
 	afterMedia     func()
 	needsReceipt   bool
 	retry          *queuedPrompt   // immutable payload until the turn settles
-	awaitingPrompt bool            // unaccepted prompts must never claim an entry
-	priorUsers     map[string]bool // Pi entries present before this dispatch
+	awaitingPrompt bool              // unaccepted prompts must never claim an entry
+	priorUsers     map[string]bool   // Pi entries present before this dispatch
 	parts          []agent.MessagePart
+	pendingImgs    map[string]string // in-memory base64 user image drafts until durable archiving completes
 	msgPartsSig    *ui.Signal[int]
 	id             int
 	role           role
@@ -120,6 +121,13 @@ type message struct {
 	model          string                // model ID that produced this assistant message
 	entryID        string                // pi-go session tree entry ID for true Fork & Rewind
 	hooks          []agent.HookExecution // lifecycle hooks executed during this assistant turn
+}
+
+func (m *message) pendingImage(p agent.MessagePart) string {
+	if m == nil || len(m.pendingImgs) == 0 || p.ID == "" {
+		return ""
+	}
+	return m.pendingImgs[p.ID]
 }
 
 // appendTextDelta shares paragraph boundaries between foreground and cached
@@ -374,11 +382,18 @@ func (s *Shell) assembleTurnContext(sessionID, cleanUserText string) (prefix str
 // SteeringController.FollowUp (queueing behind the running turn) cleanly.
 func (s *Shell) send(text, origin string) {
 	applog.Info("chat", "user_send", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)), "running", s.chat.running)
-	if curRec := s.activeSession(); curRec != nil && curRec.Kind == "bot_group" {
+	curRec := s.activeSession()
+	if ok, msg := s.checkCloudSendAllowed(s.isCloudSession(curRec)); !ok {
+		s.addMsg(&message{role: roleNotice, text: msg, isErr: true, done: true})
+		s.consoleToast(s.tr("云端服务器不可达，无法发送对话", "Cloud server unreachable — cannot send message"))
+		s.invalidate()
+		return
+	}
+	if curRec != nil && curRec.Kind == "bot_group" {
 		s.sendBotGroupUserMessage(curRec, text)
 		return
 	}
-	if s.handleBotNewPartCommand(s.activeSession(), text) {
+	if s.handleBotNewPartCommand(curRec, text) {
 		return
 	}
 	s.dispatchUserMessage(text, origin, false)
@@ -388,6 +403,12 @@ func (s *Shell) send(text, origin string) {
 // SteeringController.Steer (or dispatches normally if idle).
 func (s *Shell) sendSteer(text, origin string) {
 	applog.Info("chat", "user_steer", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)))
+	if ok, msg := s.checkCloudSendAllowed(s.isCloudSession(s.activeSession())); !ok {
+		s.addMsg(&message{role: roleNotice, text: msg, isErr: true, done: true})
+		s.consoleToast(s.tr("云端服务器不可达，无法发送对话", "Cloud server unreachable — cannot send message"))
+		s.invalidate()
+		return
+	}
 	s.dispatchUserMessage(text, origin, true)
 }
 
@@ -580,6 +601,7 @@ func (s *Shell) appendSessionError(req queuedPrompt, errText string, decQueue, c
 			s.liteFinishTurn()
 			s.notifyStreamTurnDone()
 			s.notifyStreamRunStateChange()
+			s.activitySyncRun(sessID)
 		}
 		if decQueue && s.chat.queuedCount > 0 {
 			s.chat.queuedCount--
@@ -601,6 +623,7 @@ func (s *Shell) appendSessionError(req queuedPrompt, errText string, decQueue, c
 	}
 	if clearRunning {
 		st.running = false
+		s.activitySyncRun(sessID)
 	}
 	if decQueue && st.queuedCount > 0 {
 		st.queuedCount--
@@ -682,7 +705,19 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		}
 	}
 	if s.needsSetup() {
-		s.notice("Finish setup first: the agent needs an API key and Pi.", true)
+		s.refreshSetupAuthState()
+	}
+	if s.needsSetup() {
+		n := s.notice(s.tr(
+			"尚未配置模型服务商或登录账号，请先前往「设置 → 模型」登录 Antigravity / OpenAI 或填写 API Key。",
+			"Finish setup first: sign in to Antigravity / OpenAI or enter an API key in Settings → Models.",
+		), true)
+		if n != nil {
+			n.actionL = s.tr("前往模型设置", "Open Model Settings")
+			n.action = func() {
+				s.NavigateToConsoleSetting(setTabModels, "providers", s.console.view)
+			}
+		}
 		return
 	}
 	// A user-initiated message is never an incoming A2A peer privacy turn.
@@ -784,6 +819,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
+	s.activityBegin(activeSessID)
 	s.litePushPhase(phaseThinking, s.tr("思考中…", "Thinking…"), "")
 	s.beginStreamTurn()
 	s.markPanelUserSend()
@@ -830,6 +866,7 @@ func (s *Shell) beginAutonomousTurn() {
 	s.turnStart = time.Now()
 	s.firstToken = 0
 	s.toolCalls, s.toolErrors = 0, 0
+	s.activityBegin(s.activeSessID())
 	s.beginStreamTurn()
 	s.markPanelUserSend()
 	s.notifyStreamRunStateChange()
@@ -849,6 +886,9 @@ func (s *Shell) applyEvent(e agent.Event) {
 	if !c.running && ((e.Kind == agent.StatusChg && e.Status == agent.Busy) ||
 		e.Kind == agent.TextDelta || e.Kind == agent.ThinkDelta || e.Kind == agent.ToolStart) {
 		s.beginAutonomousTurn()
+	}
+	if e.Kind != agent.TurnDone { // it clears running below, and is followed there
+		s.activityOnEvent(s.activeSessID(), e)
 	}
 	turnID := 0
 	if t := s.curTurn(); t != nil {
@@ -1031,6 +1071,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 		wasBGWakeup := s.bgWakeupTurn
 		s.bgWakeupTurn = false
 		c.running, c.tool = false, ""
+		s.activitySyncRun(turnSessID)
 		// pi-go drains all queued follow-ups before emitting EventAgentSettled -> TurnDone.
 		c.queuedCount = 0
 		c.activeAssistantID = 0
@@ -1097,9 +1138,14 @@ func (s *Shell) applyEvent(e agent.Event) {
 				}
 			}
 			if !e.Aborted && strings.TrimSpace(last.text) != "" {
-				s.markStreamTurnJelly(last.id)
+				if !s.isWorkbenchSessionActive() {
+					s.markStreamTurnJelly(last.id)
+				}
 				s.recordSessionActivity(false, last.text)
 				s.recordBotOwnChatTurn(s.activeSessID(), false, last.text)
+				if !turnErrored && !wasBGWakeup && s.toolCalls > 0 {
+					s.MaybeScheduleSkillSuggestion(turnSessID, last.id, s.toolCalls)
+				}
 			}
 		}
 		s.finishScheduledTurn(turnSessID, e.Aborted, turnErr, turnErrored, turnReply)
@@ -1817,6 +1863,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 			}
 			s.invalidate()
 		}
+		s.activitySyncConfirm()
 
 		body := strings.Join(req.Items, " · ")
 		if body == "" {
@@ -1844,6 +1891,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 			if cc.state == confirmPending {
 				cc.state = confirmExpired
 				cc.hook.finish(stErr, "no answer in 2 minutes")
+				s.activitySyncConfirm()
 				s.invalidate()
 			}
 		})
@@ -1863,6 +1911,7 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 		cc.hook.finish(stErr, "rejected by user")
 	}
 	cc.answer <- yes
+	s.activitySyncConfirm()
 	s.notifyStreamBusyChange()
 	s.invalidate()
 }

@@ -18,6 +18,7 @@ import (
 
 	"agentlite/internal/exec"
 	"agentlite/internal/hybrid/link"
+	"agentlite/internal/lanhub"
 	"agentlite/internal/project"
 	"agentlite/internal/store"
 )
@@ -55,16 +56,105 @@ type ServerClientConfig struct {
 	DeviceID   string `json:"device_id,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
 
-	URL         string `json:"server_url,omitempty"`
-	Token       string `json:"server_token,omitempty"`
-	UID         string `json:"server_uid,omitempty"`
-	Handle      string `json:"server_handle,omitempty"`
-	DisplayName string `json:"server_display_name,omitempty"`
-	Role        string `json:"server_role,omitempty"`
-	ServerID    string `json:"server_id,omitempty"`
-	ServerName  string `json:"server_name,omitempty"`
+	URL           string   `json:"server_url,omitempty"`
+	AlternateURLs []string `json:"server_alternate_urls,omitempty"`
+	LastGoodURL   string   `json:"server_last_good_url,omitempty"`
+	Token         string   `json:"server_token,omitempty"`
+	UID           string   `json:"server_uid,omitempty"`
+	Handle        string   `json:"server_handle,omitempty"`
+	DisplayName   string   `json:"server_display_name,omitempty"`
+	Role          string   `json:"server_role,omitempty"`
+	ServerID      string   `json:"server_id,omitempty"`
+	ServerName    string   `json:"server_name,omitempty"`
 
 	Host ServerHostPrefs `json:"host"`
+}
+
+// NormalizeAlternateURLs normalizes, deduplicates, and caps a list of backup /
+// Tailscale server URLs (excluding primaryURL if given).
+func NormalizeAlternateURLs(rawList []string, primaryURL string) ([]string, error) {
+	primaryNorm := ""
+	if strings.TrimSpace(primaryURL) != "" {
+		if n, err := NormalizeServerURL(primaryURL); err == nil {
+			primaryNorm = n
+		}
+	}
+	seen := map[string]bool{}
+	if primaryNorm != "" {
+		seen[primaryNorm] = true
+	}
+	var out []string
+	for _, raw := range rawList {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == '\n' || r == '\r' || r == ';'
+		}) {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			norm, err := NormalizeServerURL(part)
+			if err != nil {
+				return nil, err
+			}
+			if seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, norm)
+			if len(out) >= 8 {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+// ConfiguredURLs returns the primary URL followed by all deduplicated AlternateURLs.
+func (c ServerClientConfig) ConfiguredURLs() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		if n, err := NormalizeServerURL(raw); err == nil && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	add(c.URL)
+	for _, u := range c.AlternateURLs {
+		add(u)
+	}
+	return out
+}
+
+// CandidateURLs returns all configured server endpoints ordered with LastGoodURL
+// first (if still among the configured URLs), then primary URL, then alternates.
+func (c ServerClientConfig) CandidateURLs() []string {
+	configured := c.ConfiguredURLs()
+	if len(configured) <= 1 {
+		return configured
+	}
+	last, err := NormalizeServerURL(c.LastGoodURL)
+	if err != nil {
+		return configured
+	}
+	found := false
+	for _, u := range configured {
+		if u == last {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return configured
+	}
+	out := make([]string, 0, len(configured))
+	out = append(out, last)
+	for _, u := range configured {
+		if u != last {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // Connected reports whether a server URL and token are stored.
@@ -249,71 +339,223 @@ func (h *TeamDevice) updateServerClient(fn func(cfg *ServerClientConfig)) (Serve
 	return cfg, nil
 }
 
+func (h *TeamDevice) activeBaseURL(cfg ServerClientConfig) string {
+	if l := h.Link(); l != nil && l.Connected() {
+		if u := strings.TrimSpace(l.ActiveURL()); u != "" {
+			return u
+		}
+	}
+	cands := cfg.CandidateURLs()
+	if len(cands) > 0 {
+		return cands[0]
+	}
+	return cfg.URL
+}
+
+func (h *TeamDevice) recordGoodURL(goodURL string) {
+	norm, err := NormalizeServerURL(goodURL)
+	if err != nil {
+		return
+	}
+	cfg := h.loadServerClient()
+	if !cfg.Connected() || cfg.LastGoodURL == norm {
+		return
+	}
+	_, _ = h.updateServerClient(func(c *ServerClientConfig) {
+		if c.Connected() {
+			c.LastGoodURL = norm
+		}
+	})
+}
+
 func (h *TeamDevice) teamClient(cfg ServerClientConfig) (*Client, error) {
 	if !cfg.Connected() {
 		return nil, errNoTeamServer()
 	}
-	return NewHTTPClientWithToken(cfg.URL, cfg.Token)
+	cands := cfg.CandidateURLs()
+	if len(cands) <= 1 {
+		return NewHTTPClientWithToken(h.activeBaseURL(cfg), cfg.Token)
+	}
+	// If the WebSocket link is currently live on an endpoint, prefer it directly.
+	if l := h.Link(); l != nil && l.Connected() {
+		if active := strings.TrimSpace(l.ActiveURL()); active != "" {
+			return NewHTTPClientWithToken(active, cfg.Token)
+		}
+	}
+	// Fast parallel probe (1.4s cap) across primary + alternate/Tailscale URLs,
+	// verifying ServerID before handing over the bearer token.
+	chosen, probes, ok := probeCandidateEndpoints(context.Background(), cands, cfg.ServerID, 1400*time.Millisecond)
+	_ = probes
+	if ok && chosen != "" {
+		h.recordGoodURL(chosen)
+		return NewHTTPClientWithToken(chosen, cfg.Token)
+	}
+	return NewHTTPClientWithDialTimeout(h.activeBaseURL(cfg), cfg.Token, 1600*time.Millisecond)
+}
+
+func probeCandidateEndpoints(ctx context.Context, urls []string, expectedServerID string, timeout time.Duration) (bestURL string, results []EndpointProbeResult, anyReachable bool) {
+	if len(urls) == 0 {
+		return "", nil, false
+	}
+	results = make([]EndpointProbeResult, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		i, u := i, u
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pr, _ := ProbeServerEndpoint(ctx, u, expectedServerID, timeout)
+			results[i] = pr
+		}()
+	}
+	wg.Wait()
+	for i := range results {
+		if results[i].Reachable {
+			anyReachable = true
+			if bestURL == "" {
+				bestURL = results[i].URL
+				results[i].Active = true
+			}
+		}
+	}
+	return bestURL, results, anyReachable
 }
 
 func statusFromServerClient(cfg ServerClientConfig) ServerStatusResponse {
+	tsIPs := lanhub.DetectTailscaleIPv4s()
 	if !cfg.Connected() {
-		return ServerStatusResponse{}
+		return ServerStatusResponse{
+			LocalTailscaleIPs: tsIPs,
+			AlternateURLs:     cfg.AlternateURLs,
+		}
+	}
+	active := cfg.URL
+	if cands := cfg.CandidateURLs(); len(cands) > 0 {
+		active = cands[0]
 	}
 	return ServerStatusResponse{
-		Connected:   true,
-		URL:         cfg.URL,
-		ServerID:    cfg.ServerID,
-		ServerName:  cfg.ServerName,
-		UID:         cfg.UID,
-		Handle:      cfg.Handle,
-		DisplayName: cfg.DisplayName,
-		Role:        cfg.Role,
-		DeviceID:    cfg.DeviceID,
+		Connected:         true,
+		URL:               cfg.URL,
+		ActiveURL:         active,
+		AlternateURLs:     cfg.AlternateURLs,
+		LocalTailscaleIPs: tsIPs,
+		ServerID:          cfg.ServerID,
+		ServerName:        cfg.ServerName,
+		UID:               cfg.UID,
+		Handle:            cfg.Handle,
+		DisplayName:       cfg.DisplayName,
+		Role:              cfg.Role,
+		DeviceID:          cfg.DeviceID,
 	}
 }
 
-// ServerStatus reports the stored connection and checks it against the server.
-func (h *TeamDevice) ServerStatus(ctx context.Context) (ServerStatusResponse, error) {
+// ProbeReachability runs a fast (<=1.5s) multi-endpoint reachability check across
+// the primary URL and any configured backup / Tailscale URLs without blocking the UI.
+func (h *TeamDevice) ProbeReachability(ctx context.Context) ServerStatusResponse {
 	cfg := h.loadServerClient()
 	res := statusFromServerClient(cfg)
 	if !res.Connected {
-		return res, nil
+		return res
 	}
-	cli, err := h.teamClient(cfg)
+	cands := cfg.ConfiguredURLs()
+	ordered := cfg.CandidateURLs()
+	bestURL, probes, ok := probeCandidateEndpoints(ctx, ordered, cfg.ServerID, 1500*time.Millisecond)
+	// Order endpoints in UI order (Primary first, then AlternateURLs).
+	byURL := make(map[string]EndpointProbeResult, len(probes))
+	for _, p := range probes {
+		byURL[p.URL] = p
+	}
+	res.Endpoints = make([]EndpointProbeResult, 0, len(cands))
+	for _, u := range cands {
+		if p, exists := byURL[u]; exists {
+			res.Endpoints = append(res.Endpoints, p)
+		}
+	}
+	if !ok || bestURL == "" {
+		res.Reachable = false
+		if len(probes) > 0 && probes[0].Error != "" {
+			res.Error = probes[0].Error
+		} else {
+			res.Error = "team server " + cfg.URL + " unreachable"
+		}
+		return res
+	}
+	// Verify authenticated /v2/auth/whoami on the winning endpoint.
+	cli, err := NewHTTPClientWithDialTimeout(bestURL, cfg.Token, 1500*time.Millisecond)
 	if err != nil {
 		res.Error = err.Error()
-		return res, nil
+		return res
 	}
 	defer cli.Close()
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	wCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var who ServerWhoAmI
-	if _, err := cli.Do(checkCtx, http.MethodGet, "/v2/auth/whoami", nil, &who); err != nil {
+	if _, err := cli.Do(wCtx, http.MethodGet, "/v2/auth/whoami", nil, &who); err != nil {
 		res.Error = err.Error()
-		return res, nil
+		return res
 	}
+	h.recordGoodURL(bestURL)
 	res.Reachable = true
-	// The server is the authority on what can change after joining.
+	res.ActiveURL = bestURL
 	if who.DisplayName != cfg.DisplayName || who.Role != cfg.Role || who.ServerName != cfg.ServerName {
 		if updated, uerr := h.updateServerClient(func(c *ServerClientConfig) {
 			if c.Token != cfg.Token {
 				return
 			}
 			c.DisplayName, c.Role, c.ServerName = who.DisplayName, who.Role, who.ServerName
+			c.LastGoodURL = bestURL
 		}); uerr == nil {
-			fresh := statusFromServerClient(updated)
-			fresh.Reachable = true
-			return fresh, nil
+			res.DisplayName, res.Role, res.ServerName = updated.DisplayName, updated.Role, updated.ServerName
 		}
 	}
-	return res, nil
+	return res
+}
+
+// SetAlternateURLs updates the backup / Tailscale URLs for this device and
+// refreshes the background WebSocket link so failover takes effect immediately.
+func (h *TeamDevice) SetAlternateURLs(rawList []string) (ServerClientConfig, error) {
+	cfg := h.loadServerClient()
+	alts, err := NormalizeAlternateURLs(rawList, cfg.URL)
+	if err != nil {
+		return cfg, err
+	}
+	saved, err := h.updateServerClient(func(c *ServerClientConfig) {
+		c.AlternateURLs = alts
+		if c.LastGoodURL != "" && c.LastGoodURL != c.URL {
+			keep := false
+			for _, a := range alts {
+				if a == c.LastGoodURL {
+					keep = true
+					break
+				}
+			}
+			if !keep {
+				c.LastGoodURL = c.URL
+			}
+		}
+	})
+	if err != nil {
+		return saved, err
+	}
+	if saved.Connected() {
+		h.connectProjects(saved)
+	}
+	return saved, nil
+}
+
+// ServerStatus reports the stored connection and checks it against the server.
+func (h *TeamDevice) ServerStatus(ctx context.Context) (ServerStatusResponse, error) {
+	return h.ProbeReachability(ctx), nil
 }
 
 // ServerJoin redeems an invite code, or signs in with a handle and a password
 // when no code is given, and stores the device token.
 func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (ServerStatusResponse, error) {
 	base, err := NormalizeServerURL(req.URL)
+	if err != nil {
+		return ServerStatusResponse{}, err
+	}
+	alts, err := NormalizeAlternateURLs(req.AlternateURLs, base)
 	if err != nil {
 		return ServerStatusResponse{}, err
 	}
@@ -342,7 +584,22 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 		displayName = defaultDisplayName()
 	}
 
-	cli, err := NewHTTPClientWithToken(base, "")
+	// If primary URL is unreachable and alternate/Tailscale URLs were supplied,
+	// pick the first reachable candidate for the join handshake while keeping
+	// base as the stored primary URL and alts as AlternateURLs.
+	joinURL := base
+	var learnedTS []string
+	if len(alts) > 0 {
+		allJoin := append([]string{base}, alts...)
+		if best, _, ok := probeCandidateEndpoints(ctx, allJoin, "", 1800*time.Millisecond); ok && best != "" {
+			joinURL = best
+		}
+	}
+	if pr, info := ProbeServerEndpoint(ctx, joinURL, "", 1500*time.Millisecond); pr.Reachable {
+		learnedTS = info.TailscaleURLs
+	}
+
+	cli, err := NewHTTPClientWithToken(joinURL, "")
 	if err != nil {
 		return ServerStatusResponse{}, err
 	}
@@ -386,8 +643,11 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	if strings.TrimSpace(res.Token) == "" {
 		return ServerStatusResponse{}, ErrInternal("the server returned no token")
 	}
+	mergedAlts, _ := NormalizeAlternateURLs(append(append([]string{}, alts...), learnedTS...), base)
 	saved, err := h.updateServerClient(func(c *ServerClientConfig) {
 		applyRedeem(c, base, deviceName, res)
+		c.AlternateURLs = mergedAlts
+		c.LastGoodURL = joinURL
 	})
 	if err != nil {
 		return ServerStatusResponse{}, err
@@ -395,6 +655,7 @@ func (h *TeamDevice) ServerJoin(ctx context.Context, req ServerJoinRequest) (Ser
 	h.connectProjects(saved)
 	out := statusFromServerClient(saved)
 	out.Reachable = true
+	out.ActiveURL = joinURL
 	return out, nil
 }
 
@@ -432,6 +693,7 @@ func (h *TeamDevice) ServerLeave(ctx context.Context, deleteReplicas bool) (Serv
 	}
 	if _, err := h.updateServerClient(func(c *ServerClientConfig) {
 		c.URL, c.Token, c.UID, c.Handle, c.DisplayName, c.Role, c.ServerID, c.ServerName = "", "", "", "", "", "", "", ""
+		c.AlternateURLs, c.LastGoodURL = nil, ""
 	}); err != nil {
 		return ServerStatusResponse{}, err
 	}

@@ -22,6 +22,8 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
 	"agentlite/internal/artifact"
+	"agentlite/internal/botroster"
+	"agentlite/internal/control"
 	"agentlite/internal/memory"
 	"agentlite/internal/theme"
 )
@@ -142,6 +144,7 @@ type consoleState struct {
 	newWBOpen    bool
 	newWBName    string
 	newWBWorkDir string
+	newWBRunner  string // "local" | "cloud"
 	newWBErr     string
 
 	// Agent Lite Module Harness active page state
@@ -208,13 +211,28 @@ func (s *Shell) scheduleWidthSave() {
 	})
 }
 
+func (s *Shell) hasActivePreviewSurface() bool {
+	if s.artifactUI != nil && s.artifactUI.board != nil && s.artifactUI.board.doc.session == s.activeSessID() {
+		return true
+	}
+	if _, _, ok := s.activeBuilderAppForWorkbench(); ok {
+		return true
+	}
+	if _, _, ok := s.activeStrictOfficeForWorkbench(); ok {
+		return true
+	}
+	if _, _, ok := s.activeStudioArtifactForWorkbench(); ok {
+		return true
+	}
+	return false
+}
+
 func (s *Shell) consoleRightVisible(wb bool) bool {
 	if wb {
 		return s.console.sideTaskPaneOpen || s.console.wbRightOpen
 	}
 	return s.console.rightDrawerOpen || s.console.sideTaskPaneOpen ||
-		s.console.wbRightOpen && s.console.wbRightTab == "preview" && s.artifactUI != nil &&
-			s.artifactUI.board != nil && s.artifactUI.board.doc.session == s.activeSessID()
+		s.console.wbRightOpen && s.console.wbRightTab == "preview" && s.hasActivePreviewSurface()
 }
 
 func (s *Shell) consoleRightPanel(wb bool) {
@@ -227,10 +245,34 @@ func (s *Shell) consoleRightPanel(wb bool) {
 		s.consoleRightDrawer()
 	default:
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(theme.SurfaceLow)).Children(func() {
-			mini("av-close", s.tr("关闭预览", "Close preview")).OnClick(func() { s.console.wbRightOpen = false; s.invalidate() })
+			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+				if modID, pageID := s.activePreviewFullModuleTarget(); modID != "" {
+					mini("av-full-mod", s.tr("全屏打开 ↗", "Full Screen ↗")).OnClick(func() {
+						s.pushConsoleNavFrame(s.currentConsoleNavFrame())
+						iaExt(s).navRestoring = true
+						s.openModuleBoardPage(modID, pageID)
+						iaExt(s).navRestoring = false
+					})
+				}
+				ui.Spacer()
+				mini("av-close", s.tr("关闭预览", "Close preview")).OnClick(func() { s.console.wbRightOpen = false; s.invalidate() })
+			})
 			s.consoleWbPreviewSurface()
 		})
 	}
+}
+
+func (s *Shell) activePreviewFullModuleTarget() (moduleID, pageID string) {
+	if _, _, ok := s.activeBuilderAppForWorkbench(); ok {
+		return artifactBuilderModuleID, artifactBuilderPageID
+	}
+	if _, _, ok := s.activeStrictOfficeForWorkbench(); ok {
+		return strictOfficeModuleID, strictOfficePageID
+	}
+	if _, _, ok := s.activeStudioArtifactForWorkbench(); ok {
+		return artifactStudioModuleID, artifactStudioPageID
+	}
+	return "", ""
 }
 
 func (s *Shell) consoleRightSplit(center, right func()) {
@@ -600,6 +642,63 @@ func (s *Shell) consoleAccent() theme.SeedPalette {
 	return theme.Seed(theme.SeedSlate)
 }
 
+func (s *Shell) currentConsoleNavFrame() consoleNavFrame {
+	v := s.console.view
+	if v == "" || v == cViewOverview {
+		v = cViewChat
+	}
+	return consoleNavFrame{
+		view:         v,
+		settingsTab:  viewsExt(s).settingsTab,
+		builtinAppID: s.console.activeBuiltinAppID,
+		projectID:    s.console.activeProjectID,
+		moduleID:     s.console.activeModuleID,
+		modulePageID: s.console.activeModulePageID,
+	}
+}
+
+func (s *Shell) pushConsoleNavFrame(f consoleNavFrame) {
+	if f.view == "" {
+		return
+	}
+	ia := iaExt(s)
+	if n := len(ia.navStack); n > 0 {
+		top := ia.navStack[n-1]
+		if top == f {
+			return
+		}
+	}
+	ia.navStack = append(ia.navStack, f)
+	if len(ia.navStack) > 16 {
+		ia.navStack = ia.navStack[len(ia.navStack)-16:]
+	}
+}
+
+func (s *Shell) clearConsoleNavHistory() {
+	ia := iaExt(s)
+	ia.navStack = nil
+	ia.returnView = ""
+}
+
+func (s *Shell) canConsoleNavigateBack() bool {
+	if s.console.view == "" || s.console.view == cViewChat {
+		return false
+	}
+	ia := iaExt(s)
+	return len(ia.navStack) > 0 || s.console.view == cViewSettings || s.console.view == cViewBuiltinApp
+}
+
+func (s *Shell) topConsoleNavView() string {
+	ia := iaExt(s)
+	if n := len(ia.navStack); n > 0 {
+		return ia.navStack[n-1].view
+	}
+	if ia.returnView != "" {
+		return ia.returnView
+	}
+	return ""
+}
+
 func (s *Shell) consoleSwitchView(view string) {
 	s.ensureConsoleState()
 	if view == "" || view == cViewOverview {
@@ -610,12 +709,67 @@ func (s *Shell) consoleSwitchView(view string) {
 		s.openExtensionsTab("")
 		return
 	}
+	ia := iaExt(s)
+	if !ia.navRestoring && s.console.view != "" && s.console.view != view {
+		s.pushConsoleNavFrame(s.currentConsoleNavFrame())
+		if view == cViewSettings && s.console.view != cViewSettings {
+			ia.returnView = s.console.view
+		}
+	}
 	if s.console.view != view {
 		s.viewsClearNotice()
 	}
 	s.console.view = view
 	s.closeConsoleOverlays()
 	s.invalidate()
+}
+
+// leaveConsoleBack pops the Console navigation history stack and restores the
+// previous view (e.g. from 后台任务 or 剪贴板 back to 设置 / 应用, and then back to 对话).
+func (s *Shell) leaveConsoleBack() {
+	ia := iaExt(s)
+	leavingSettings := s.console.view == cViewSettings
+	var target consoleNavFrame
+	if n := len(ia.navStack); n > 0 {
+		target = ia.navStack[n-1]
+		ia.navStack = ia.navStack[:n-1]
+	} else if ia.returnView != "" && ia.returnView != s.console.view {
+		target = consoleNavFrame{view: ia.returnView}
+		ia.returnView = ""
+	} else if s.console.view == cViewBuiltinApp {
+		target = consoleNavFrame{view: cViewResources}
+	} else {
+		target = consoleNavFrame{view: cViewChat}
+	}
+	if target.view == "" {
+		target.view = cViewChat
+	}
+	if leavingSettings && target.view != cViewSettings {
+		ia.returnView = ""
+		ia.highlightSettingID = ""
+		s.clearConsoleSettingsQuery()
+	}
+	if target.settingsTab != "" {
+		viewsExt(s).settingsTab = canonSettingsTab(target.settingsTab)
+	}
+	if target.builtinAppID != "" {
+		s.console.activeBuiltinAppID = target.builtinAppID
+	}
+	if target.projectID != "" {
+		s.console.activeProjectID = target.projectID
+	}
+	if target.moduleID != "" {
+		s.console.activeModuleID = target.moduleID
+		s.console.activeModulePageID = target.modulePageID
+	}
+	ia.navRestoring = true
+	s.consoleSwitchView(target.view)
+	ia.navRestoring = false
+}
+
+// leaveConsoleSettings exits Settings back to whichever view opened it.
+func (s *Shell) leaveConsoleSettings() {
+	s.leaveConsoleBack()
 }
 
 // deleteWorkbenchSession deletes a workbench session with no dialog: it
@@ -1031,7 +1185,6 @@ func (s *Shell) ConsoleView() {
 func (s *Shell) consoleTopBar() {
 	c := ui.Current()
 	accent := s.consoleAccent()
-	busy := s.chat.running || s.chat.status == agent.Busy
 
 	topIconBtn := func(key, label string, ico *ui.SVG, active bool, turn float32, onClick func()) {
 		bg, fg := style.Transparent, theme.Ink2
@@ -1084,7 +1237,14 @@ func (s *Shell) consoleTopBar() {
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label("Agent Lite").Tooltip(s.tr("返回主聊天", "Back to Main Chat")).Children(func() {
 						ui.Box().Style(style.Margin(style.AutoMargin)).Children(func() {
-							theme.Mark(5.5, busy && s.panel != nil, c.Now())
+							ui.Dynamic(func() {
+								_ = streamExt(s).runningSig.Get()
+								if id := s.activeSessID(); s.isSessionActivelyRunning(id) {
+									s.renderAgentActivityOrb("c-brand-orb", id, 22)
+								} else {
+									theme.Mark(5.5, false, c.Now())
+								}
+							})
 						})
 					}).OnClick(func() {
 						s.switchSession(mainSessionID)
@@ -1102,6 +1262,22 @@ func (s *Shell) consoleTopBar() {
 						s.console.subrailOpen = !s.console.subrailOpen
 						s.invalidate()
 					})
+
+					// Always-visible icon-only Back button (<-) whenever navigated into Settings, Apps, Tasks, or sub-views
+					if s.canConsoleNavigateBack() {
+						ui.Box().Key("c-settings-back-btn").Style(
+							style.Width(28), style.Height(28), style.Radius(999),
+							style.Background(theme.SurfaceContainer),
+							style.Hover(style.Background(theme.SurfaceHigh)),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(s.tr("← 返回", "← Back")).Tooltip(s.tr("返回上一页", "Back to previous page")).Children(func() {
+							ui.Icon(lucide.ArrowLeft()).Style(
+								style.FontSize(15), style.TextColor(theme.Ink), style.Margin(style.AutoMargin),
+							)
+						}).OnClick(func() {
+							s.leaveConsoleBack()
+						})
+					}
 
 					// Subtle active session title (omitted in Workbench where Breadcrumb already displays it)
 					titleTxt := s.consoleHeaderTitle()
@@ -1263,11 +1439,31 @@ func (s *Shell) consoleTopBar() {
 								if dot {
 									ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary))
 								}
+								if id == "chat" {
+									ui.DynamicOn(func() string {
+										_ = s.anyActivitySig().Get()
+										runID, ok := s.anySessionActivelyRunning()
+										if !ok {
+											return ""
+										}
+										return runID
+									}, func(runID string) {
+										if runID != "" {
+											s.renderAgentActivityOrb("cnav-chat-orb", runID, 16)
+										}
+									})
+								}
 							}).OnClick(onClick)
 						}
 
-						navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() { s.consoleSwitchView(cViewChat) })
-						navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() { s.consoleSwitchView(cViewProjects) })
+						navPill("chat", s.tr("对话", "Chat"), s.console.view == cViewChat, false, func() {
+							s.clearConsoleNavHistory()
+							s.consoleSwitchView(cViewChat)
+						})
+						navPill("projects", s.tr("项目", "Projects"), s.console.view == cViewProjects || s.console.view == cViewProjectDetail, false, func() {
+							s.clearConsoleNavHistory()
+							s.consoleSwitchView(cViewProjects)
+						})
 
 						// Hub dropdown chevron button (待办 / 文件 / 点子 / 日程 / 定时任务 / Hooks / 技能 / 资源库)
 						hubActive := s.isConsoleHubView()
@@ -1512,6 +1708,7 @@ func (s *Shell) openNewWorkbenchModal(folder string) {
 	s.closeConsoleOverlays()
 	s.console.newWBOpen = true
 	s.console.newWBErr = ""
+	s.console.newWBRunner = botroster.RunnerLocal
 	s.setStr("console:newwb-name", &s.console.newWBName, "")
 	s.setStr("console:newwb-workdir", &s.console.newWBWorkDir, folder)
 	s.invalidate()
@@ -1546,11 +1743,22 @@ func (s *Shell) renderSubrailAddMenu() {
 				})
 			}).OnClick(fn)
 		}
-		addOpt("add-side", s.tr("新聊天", "New Chat"), s.tr("轻量对话与日常协作", "Lightweight chat thread"), lucide.MessageSquare(), func() {
+		addOpt("add-side", s.tr("新聊天", "New Chat"), s.tr("本地 · 轻量对话与日常协作", "Local · lightweight chat thread"), lucide.MessageSquare(), func() {
 			s.console.addMenuOpen = false
 			s.startSideChat("", "")
 			s.consoleSwitchView(cViewChat)
 		})
+		if s.hasConfiguredTeamServer() {
+			addOpt("add-cloud-side", s.tr("新云端聊天", "New Cloud Chat"), s.tr("云端 · 托管在团队服务端", "Cloud · hosted on Team Server"), lucide.Cloud(), func() {
+				s.console.addMenuOpen = false
+				s.startSideChat("", "")
+				if rec := s.activeSession(); rec != nil && rec.ID != mainSessionID {
+					s.resetScope(rec, control.SyncModeServer)
+					s.saveSessions()
+				}
+				s.consoleSwitchView(cViewChat)
+			})
+		}
 		if s.botSvc != nil {
 			addOpt("add-bots", s.tr("Bot & 群聊", "Bots & Groups"), s.tr("新建专职 Bot 或组建群聊", "New specialist Bot or Bot group"), lucide.Bot(), func() {
 				s.openCreateBotModal()
@@ -1758,6 +1966,7 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 							ui.Text(fmt.Sprint(mainUnread)).Style(style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(accent.OnContainer))
 						}), theme.Ink2)
 					}
+					s.renderRowLiveDot(mainSessionID)
 				}).OnClick(func() {
 					s.switchSession(mainSessionID)
 					s.consoleSwitchView(cViewChat)
@@ -1989,8 +2198,6 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 					}
 				})
 			})
-			// Foot: what is left of the signed-in plans' quotas, at a glance.
-			s.renderQuotaGlance()
 		})
 	})
 }
@@ -2006,7 +2213,6 @@ func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
 	if len(children) == 0 {
 		return
 	}
-	accent := s.consoleAccent()
 	leftPad := float32(10 + (depth-1)*14)
 	ui.Column().Key(fmt.Sprintf("c-chtree-%s-%d", parentID, depth)).Style(
 		style.Padding(1, 0, 2, leftPad), style.Gap(2), style.NoShrink(true),
@@ -2063,10 +2269,7 @@ func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
 						}()), style.TextColor(fg), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 					)
 					if running {
-						ui.Box().Key("c-child-run-"+ch.ID).Style(
-							style.Width(7), style.Height(7), style.Radius(4),
-							style.Background(accent.Primary), style.NoShrink(true),
-						).Tooltip(s.tr("子会话运行中…", "Child session running…"))
+						s.renderRowLiveDot(ch.ID)
 					} else if ch.Unread {
 						ui.Box().Key("c-child-unread-"+ch.ID).Style(
 							style.Width(6), style.Height(6), style.Radius(3),
@@ -2103,18 +2306,11 @@ func (s *Shell) consoleSendIM(raw string) {
 
 func (s *Shell) consoleSendIMWithMode(raw string, steer bool) {
 	txt := strings.TrimSpace(raw)
-	if txt == "" && s.chat.attached == "" && !s.hasPendingAttachments() {
+	hasQuote := strings.TrimSpace(s.console.replyQuoteText) != ""
+	if txt == "" && !hasQuote && s.chat.attached == "" && !s.hasPendingAttachments() {
 		return
 	}
-	if q := strings.TrimSpace(s.console.replyQuoteText); q != "" {
-		from := strings.TrimSpace(s.console.replyQuoteFrom)
-		if from != "" {
-			txt = fmt.Sprintf("> 回复 %s：%s\n\n%s", from, q, txt)
-		} else {
-			txt = fmt.Sprintf("> 回复：%s\n\n%s", q, txt)
-		}
-		s.ClearDraftReplyQuote(s.DraftSessionID())
-	}
+	txt = s.consumeDraftQuoteMarkdown(txt)
 	if s.chat.attached != "" {
 		if txt == "" {
 			txt = "Help me with this text"
@@ -2388,6 +2584,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						s.mascotAvatar(b, 24, s.botMotion(b))
 					}
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+					if s.isCloudSession(activeRec) {
+						s.renderCloudRunnerBadge("c-chat-hdr-cloud")
+					}
 					s.snapshotLineageChip("c-chat-lineage", activeRec)
 					s.RenderUnifiedModelCapsule("chat")
 					s.renderBotHeaderCapsules(activeRec)
@@ -2395,19 +2594,6 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 						s.shareSnapshotAction("c-chat-share-snap", activeRec)
 						if s.sessionHasUserTurn(s.activeSessID()) {
-							ui.Row().Key("c-chat-solidify-btn").Style(
-								style.Height(26), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center),
-								style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-								style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).
-								Label(s.tr("固化为技能", "Save as Skill")).
-								Tooltip(s.tr("将当前会话的指令与工具链提炼为可复用个人技能（SKILL.md）", "Distill this session's prompts & tool chain into a reusable SKILL.md")).
-								Children(func() {
-									ui.Icon(lucide.BookmarkPlus()).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
-									ui.Text(s.tr("固化技能", "Save Skill")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
-								}).OnClick(func() {
-								s.solidifyActiveSessionSkillFromUI()
-							})
 							iconBtn("c-chat-trace-btn", s.tr("导出当前会话脱敏诊断 Trace（自动抹除密钥）", "Export sanitized diagnostic trace (secrets scrubbed)"), lucide.FileCode(), iconStyle{
 								size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14,
 							}).OnClick(func() {
@@ -2432,7 +2618,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 				if ia.modelPopOpen && ia.modelPopAnchor == "chat" {
 					ui.Box().Key("c-chat-mpop-pos").Role(ui.RoleGroup).Label(s.tr("模型选择", "Model selection")).Style(
-						style.Position(style.Absolute), style.Top(44), style.Left(func() float32 { return min(140, max(10, chatSize.Get().Width-330)) }), style.ZIndex(50),
+						style.Position(style.Absolute), style.Top(44), style.Left(func() float32 { return min(140, max(6, chatSize.Get().Width-348)) }), style.ZIndex(50),
 					).Children(func() {
 						s.consoleModelPopover(cViewChat)
 					})
@@ -2522,79 +2708,79 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					},
 				})
 				chatSV.Children(func() {
-				chatInner = ui.Column().Style(
-					style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
-					style.Padding(20, 28, 36, 28), style.When(narrow.Get, style.Padding(16, 12, 28, 12)), style.Gap(14),
-				)
-				chatInner.Children(func() {
-					s.syncBotIMMotionState()
-					botPills := s.sessionBotPills(activeRec)
-					s.renderBotChatHeaderPill(activeRec, botPills)
-					if activeRec != nil && activeRec.Kind == "bot_group" {
-						s.renderBotGroupConversation(activeRec, springMount)
-					} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() && len(botPills) == 0 {
-						springCtrl.Reset(0)
-						s.consoleChatEmptyHero()
-					} else {
-						// Quiet centered time divider for active thread
-						tsLabel := s.tr("今天", "Today")
-						if activeRec != nil && !activeRec.UpdatedAt.IsZero() {
-							tsLabel = s.tr("今天", "Today") + " " + activeRec.UpdatedAt.Format("15:04")
-						}
-						s.consoleTimeDivider("c-time-top", tsLabel)
+					chatInner = ui.Column().Style(
+						style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
+						style.Padding(20, 28, 36, 28), style.When(narrow.Get, style.Padding(16, 12, 28, 12)), style.Gap(14),
+					)
+					chatInner.Children(func() {
+						s.syncBotIMMotionState()
+						botPills := s.sessionBotPills(activeRec)
+						s.renderBotChatHeaderPill(activeRec, botPills)
+						if activeRec != nil && activeRec.Kind == "bot_group" {
+							s.renderBotGroupConversation(activeRec, springMount)
+						} else if !s.hasVisibleBotIMMsgs() && !s.botIMShouldShowTyping() && len(botPills) == 0 {
+							springCtrl.Reset(0)
+							s.consoleChatEmptyHero()
+						} else {
+							// Quiet centered time divider for active thread
+							tsLabel := s.tr("今天", "Today")
+							if activeRec != nil && !activeRec.UpdatedAt.IsZero() {
+								tsLabel = s.tr("今天", "Today") + " " + activeRec.UpdatedAt.Format("15:04")
+							}
+							s.consoleTimeDivider("c-time-top", tsLabel)
 
-						// Find last substantive final agent message so only final replies display citation pill
-						lastAgentID := 0
-						for _, m := range s.chat.msgs {
-							if s.botIMMessageVisible(m) && m.role == roleAgent && !m.provisional {
-								lastAgentID = m.id
-							}
-						}
-						visMsgs, hiddenBefore, expandMore := s.windowedChatMessages(s.activeSessID(), s.chat.msgs)
-						s.renderLoadEarlierMessagesPill("c-chat-load-more", hiddenBefore, expandMore)
-						for _, item := range mergeBotPills(visMsgs, botPills, hiddenBefore > 0, s.botIMMessageVisible) {
-							if pill := item.pill; pill != nil {
-								springMount.WrapRow("c-im-spr-pill-"+pill.key, func() { s.renderBotPill(pill) })
-								continue
-							}
-							m := item.msg
-							if !s.botIMMessageVisible(m) {
-								if m != nil && m.role == roleAgent {
-									s.renderMessageParts(m)
+							// Find last substantive final agent message so only final replies display citation pill
+							lastAgentID := 0
+							for _, m := range s.chat.msgs {
+								if s.botIMMessageVisible(m) && m.role == roleAgent && !m.provisional {
+									lastAgentID = m.id
 								}
-								continue
 							}
-							springMount.WrapRow(fmt.Sprintf("c-im-spr-%d", m.id), func() {
-								s.consoleRenderMessage(m, m.id == lastAgentID)
-							})
+							visMsgs, hiddenBefore, expandMore := s.windowedChatMessages(s.activeSessID(), s.chat.msgs)
+							s.renderLoadEarlierMessagesPill("c-chat-load-more", hiddenBefore, expandMore)
+							for _, item := range mergeBotPills(visMsgs, botPills, hiddenBefore > 0, s.botIMMessageVisible) {
+								if pill := item.pill; pill != nil {
+									springMount.WrapRow("c-im-spr-pill-"+pill.key, func() { s.renderBotPill(pill) })
+									continue
+								}
+								m := item.msg
+								if !s.botIMMessageVisible(m) {
+									if m != nil && m.role == roleAgent {
+										s.renderMessageParts(m)
+									}
+									continue
+								}
+								springMount.WrapRow(fmt.Sprintf("c-im-spr-%d", m.id), func() {
+									s.consoleRenderMessage(m, m.id == lastAgentID)
+								})
+							}
 						}
+						s.renderMediaTail()
+						s.renderBotIMTypingIndicator(true, "c")
+					})
+				})
+				springMount.Attach(chatSV, stAnim.imScrollState, func() bool { return stAnim.restoringScroll }, s.imSpringScrollLive())
+				// Reader-owned scroll: the first upward wheel delta releases the follow
+				// at once (the event is not consumed: the ScrollView still scrolls).
+				chatSV.OnScroll(func(ev ui.ScrollEvent) bool {
+					if readerWheelReleases(ev.DY) && stAnim.imScrollState.MaxY() > 0 {
+						stAnim.stickToBottom = false
+						stAnim.forceScroll = false
+						uxGems(s).imUnseen.sync(false, s.chat.msgs)
 					}
-					s.renderMediaTail()
-					s.renderBotIMTypingIndicator(true, "c")
+					return false
 				})
-			})
-			springMount.Attach(chatSV, stAnim.imScrollState, func() bool { return stAnim.restoringScroll }, s.imSpringScrollLive())
-			// Reader-owned scroll: the first upward wheel delta releases the follow
-			// at once (the event is not consumed: the ScrollView still scrolls).
-			chatSV.OnScroll(func(ev ui.ScrollEvent) bool {
-				if readerWheelReleases(ev.DY) && stAnim.imScrollState.MaxY() > 0 {
-					stAnim.stickToBottom = false
-					stAnim.forceScroll = false
-					uxGems(s).imUnseen.sync(false, s.chat.msgs)
-				}
-				return false
-			})
-			s.renderFloatingScrollPill("c-chat-scroll-pill", stAnim.imScrollState, func() int {
-				return uxGems(s).imUnseen.count(s.chat.msgs)
-			}, func() {
-				stAnim.stickToBottom = true
-				stAnim.forceScroll = true
-				springCtrl.Reset(peekScrollY(stAnim.imScrollState))
-				maxY := max(0, stAnim.imScrollState.MaxY())
-				stAnim.imScrollState.ScrollTo(0, maxY, ui.Animation{
-					Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+				s.renderFloatingScrollPill("c-chat-scroll-pill", stAnim.imScrollState, func() int {
+					return uxGems(s).imUnseen.count(s.chat.msgs)
+				}, func() {
+					stAnim.stickToBottom = true
+					stAnim.forceScroll = true
+					springCtrl.Reset(peekScrollY(stAnim.imScrollState))
+					maxY := max(0, stAnim.imScrollState.MaxY())
+					stAnim.imScrollState.ScrollTo(0, maxY, ui.Animation{
+						Spring: ui.SpringOptions{Duration: 260 * time.Millisecond, Bounce: 0},
+					})
 				})
-			})
 			})
 			// Yield auto-scroll ONLY on genuine user upward scroll — never while
 			// restoring a freshly mounted ScrollView or on a transient y=0 frame.
@@ -2747,31 +2933,6 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						})
 					}
 
-					// Collapsible Reply Quote Bar hugs directly on top of the composer input box!
-					if strings.TrimSpace(s.console.replyQuoteText) != "" {
-						ui.Row().Key("c-reply-bar").KeepFocus().Style(
-							style.Padding(7, 10, 7, 12), style.Radius(12), style.Gap(8), style.Align(style.Center),
-							style.Background(theme.SurfaceLow),
-						).Children(func() {
-							ui.Icon(lucide.Reply()).Style(style.FontSize(13), style.TextColor(accent.Primary), style.NoShrink(true))
-							prefix := s.tr("回复：", "Replying: ")
-							if s.console.replyQuoteFrom != "" {
-								prefix = fmt.Sprintf(s.tr("回复 %s：", "Replying to %s: "), s.console.replyQuoteFrom)
-							}
-							ui.Text(prefix+s.console.replyQuoteText).Style(
-								style.FontSize(12.5), style.TextColor(theme.Ink2), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
-							)
-							ui.Box().Key("c-reply-clear").Style(
-								style.Width(20), style.Height(20), style.Radius(999),
-								style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(s.tr("取消引用回复", "Clear reply quote")).Children(func() {
-								ui.Icon(iconClose).Style(style.FontSize(12.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-							}).OnClick(func() {
-								s.ClearDraftReplyQuote(s.DraftSessionID())
-							})
-						})
-					}
-
 					activeDraftSess := s.consoleDraftSessionID()
 					running := streamExt(s).runningSig
 					ui.Box().Key("c-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
@@ -2821,6 +2982,14 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 
 							s.uploadButton("c-comp-upload", 30)
 
+							if strings.TrimSpace(s.console.replyQuoteText) != "" {
+								s.renderInlineComposerQuote("c-inline-quote", func() {
+									if imTA != nil {
+										imTA.Focus()
+									}
+								})
+							}
+
 							var prevSelStart, prevSelEnd int
 							hasPrevSel := false
 							if s.console.imTA != nil && s.console.imTASess == activeDraftSess {
@@ -2844,12 +3013,23 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								s.console.imCompFocused = true
 								return s.TryPasteComposerAttachmentWithText(text)
 							}).OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyBackspace && k.Mods == 0 && strings.TrimSpace(s.console.replyQuoteText) != "" {
+									atStart := k.Text() == ""
+									if !atStart && imTA != nil {
+										a, b := imTA.TextSelection()
+										atStart = a == 0 && b == 0
+									}
+									if atStart {
+										s.ClearDraftReplyQuote(s.DraftSessionID())
+										return true
+									}
+								}
 								if s.composerTabFill(k) {
 									return true
 								}
 								if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
 									txt := strings.TrimSpace(k.Text())
-									if txt != "" || s.hasPendingAttachments() {
+									if txt != "" || strings.TrimSpace(s.console.replyQuoteText) != "" || s.hasPendingAttachments() {
 										k.SetText("")
 										s.consoleSendIMWithMode(txt, k.Mods == ui.Cmd)
 									}
@@ -2858,7 +3038,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								return false
 							})
 							imTA.Label(imRest)
-							imTA.Key("console-im-ta-" + activeDraftSess).OnFocus(func(in bool) {
+							imTA.Key("console-im-ta-"+activeDraftSess).OnFocus(func(in bool) {
 								if !in && s.console.imTAGen != imGen {
 									return
 								}
@@ -2886,6 +3066,11 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 								!s.console.feedOpen && !s.console.newWBOpen && !s.botCreateOpen() &&
 								!s.botInspectorOpen() && s.console.renamingSessID == "" &&
 								s.console.reviewConfirmID == 0 && !s.explore.open
+							if s.focusInput && noIMModalBlocking {
+								s.focusInput = false
+								s.console.imCompFocused = true
+								restoreIMFocus = true
+							}
 							if restoreIMFocus && noIMModalBlocking {
 								imTA.AutoFocus(ui.FocusOptions{PreventScroll: true})
 							}
@@ -2950,7 +3135,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 												style.Cursor(style.CursorPointer),
 											)
 										}
-										emptyDraft := strings.TrimSpace(draft) == "" && !s.hasPendingAttachments()
+										emptyDraft := strings.TrimSpace(draft) == "" && strings.TrimSpace(s.console.replyQuoteText) == "" && !s.hasPendingAttachments()
 										if emptyDraft {
 											return style.Of(
 												style.Background(theme.Ink.Alpha(0.08)),
@@ -2993,7 +3178,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 											style.Dynamic(func() style.Attr {
 												_ = s.themeSig().Get()
 												fg := accent.OnPrimary
-												if strings.TrimSpace(inSig.Get()) == "" && !s.hasPendingAttachments() {
+												if strings.TrimSpace(inSig.Get()) == "" && strings.TrimSpace(s.console.replyQuoteText) == "" && !s.hasPendingAttachments() {
 													fg = theme.Ink.Alpha(0.38)
 												}
 												return style.TextColor(fg)
@@ -3020,7 +3205,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 									if txt == "" {
 										txt = strings.TrimSpace(s.console.inputDraft)
 									}
-									if txt == "" && !s.hasPendingAttachments() {
+									if txt == "" && strings.TrimSpace(s.console.replyQuoteText) == "" && !s.hasPendingAttachments() {
 										return
 									}
 									s.consoleSendIM(txt)
@@ -3352,7 +3537,8 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 							}
 
 							hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
-								s.SetDraftReplyQuote(s.DraftSessionID(), s.settings.get().EffectiveAgentName(), consoleExcerpt(m.text, 72), m.id)
+								s.SetDraftReplyQuote(s.DraftSessionID(), s.settings.get().EffectiveAgentName(), strings.TrimSpace(m.text), m.id)
+								s.focusInput = true
 								s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
 							})
 
@@ -3389,6 +3575,9 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 						}, renderHoverActs)
 					}
 				})
+				if m.done && !m.provisional {
+					s.RenderInlineSkillSuggestion(s.activeSessID(), m.id)
+				}
 			})
 		})
 	case roleCard:
@@ -5005,19 +5194,29 @@ func (s *Shell) consoleNewWorkbenchModal() {
 		if name == "" {
 			name = strings.TrimSpace(s.console.newWBName)
 		}
-		rawDir := strings.TrimSpace(dirSig.Peek())
-		if rawDir == "" {
-			rawDir = strings.TrimSpace(s.console.newWBWorkDir)
-		}
-		workDir, err := expandLocalWorkDir(rawDir)
-		if err != nil {
-			s.console.newWBErr = err.Error()
-			s.invalidate()
-			return
+		isCloudWB := s.console.newWBRunner == botroster.RunnerCloud
+		var workDir string
+		if !isCloudWB {
+			rawDir := strings.TrimSpace(dirSig.Peek())
+			if rawDir == "" {
+				rawDir = strings.TrimSpace(s.console.newWBWorkDir)
+			}
+			var err error
+			workDir, err = expandLocalWorkDir(rawDir)
+			if err != nil {
+				s.console.newWBErr = err.Error()
+				s.invalidate()
+				return
+			}
 		}
 		s.console.newWBErr = ""
 		rec := s.StartWorkbenchSession(name)
-		if workDir != "" {
+		if isCloudWB {
+			if target := s.sessionByID(rec.ID); target != nil {
+				s.resetScope(target, control.SyncModeServer)
+				s.saveSessions()
+			}
+		} else if workDir != "" {
 			for i := range s.sess.records {
 				if s.sess.records[i].ID == rec.ID {
 					s.sess.records[i].WorkDir = workDir
@@ -5075,36 +5274,44 @@ func (s *Shell) consoleNewWorkbenchModal() {
 				)
 			})
 
-			ui.Column().Style(style.Gap(5)).Children(func() {
-				ui.Text(s.tr("本地工作目录（可选，留空使用当前会话目录）", "Local Working Directory (Optional, defaults to session dir)")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2))
-				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					s.bindInput("console:newwb-workdir", &s.console.newWBWorkDir, nil).
-						Placeholder(s.tr("例如：~/projects/my-repo（留空使用默认工作区）", "e.g., ~/projects/my-repo (leave empty for default workspace)")).
-						OnTextKey(func(k ui.TextKey) bool {
-							if k.Key == ui.KeyEnter && k.Mods == 0 {
-								s.console.newWBWorkDir = k.Text()
-								submit()
-								return true
-							}
-							return false
-						}).Key("c-newwb-workdir").Style(
-						style.Grow(1), style.MinWidth(0), style.Height(36), style.Padding(0, 12), style.Radius(12),
-						style.Font(mono), style.FontSize(12.5), style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
-					)
-					ui.Row().Key("c-newwb-browse").Style(
-						style.Height(36), style.Padding(0, 12), style.Radius(12), style.Gap(5),
-						style.Align(style.Center), style.NoShrink(true),
-						style.Background(accent.Container), style.BorderWidth(1), style.BorderColor(theme.Line),
-						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label(s.tr("选择本地工作目录", "Choose Local Working Directory")).Children(func() {
-						ui.Icon(lucide.FolderOpen()).Style(style.FontSize(13), style.TextColor(accent.OnContainer))
-						ui.Text(s.tr("选择目录", "Browse")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.OnContainer))
-					}).OnClick(browseDir)
-				})
-				if s.console.newWBErr != "" {
-					ui.Text(s.console.newWBErr).Key("c-newwb-err").Style(style.FontSize(11), style.TextColor(theme.ErrFg))
-				}
+			s.renderRunnerPickerRow("c-newwb-runner", s.console.newWBRunner, func(r string) {
+				s.console.newWBRunner = r
+				s.console.newWBErr = ""
+				s.invalidate()
 			})
+
+			if s.console.newWBRunner != botroster.RunnerCloud {
+				ui.Column().Style(style.Gap(5)).Children(func() {
+					ui.Text(s.tr("本地工作目录（可选，留空使用当前会话目录）", "Local Working Directory (Optional, defaults to session dir)")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2))
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						s.bindInput("console:newwb-workdir", &s.console.newWBWorkDir, nil).
+							Placeholder(s.tr("例如：~/projects/my-repo（留空使用默认工作区）", "e.g., ~/projects/my-repo (leave empty for default workspace)")).
+							OnTextKey(func(k ui.TextKey) bool {
+								if k.Key == ui.KeyEnter && k.Mods == 0 {
+									s.console.newWBWorkDir = k.Text()
+									submit()
+									return true
+								}
+								return false
+							}).Key("c-newwb-workdir").Style(
+							style.Grow(1), style.MinWidth(0), style.Height(36), style.Padding(0, 12), style.Radius(12),
+							style.Font(mono), style.FontSize(12.5), style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
+						)
+						ui.Row().Key("c-newwb-browse").Style(
+							style.Height(36), style.Padding(0, 12), style.Radius(12), style.Gap(5),
+							style.Align(style.Center), style.NoShrink(true),
+							style.Background(accent.Container), style.BorderWidth(1), style.BorderColor(theme.Line),
+							style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+						).Role(ui.RoleButton).Label(s.tr("选择本地工作目录", "Choose Local Working Directory")).Children(func() {
+							ui.Icon(lucide.FolderOpen()).Style(style.FontSize(13), style.TextColor(accent.OnContainer))
+							ui.Text(s.tr("选择目录", "Browse")).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(accent.OnContainer))
+						}).OnClick(browseDir)
+					})
+					if s.console.newWBErr != "" {
+						ui.Text(s.console.newWBErr).Key("c-newwb-err").Style(style.FontSize(11), style.TextColor(theme.ErrFg))
+					}
+				})
+			}
 
 			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
 				ui.Box().Key("c-newwb-cancel").Style(

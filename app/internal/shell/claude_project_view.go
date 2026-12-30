@@ -190,12 +190,9 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 			switch {
 			case project.TeamProjectID(p.ID):
 				s.consolePill(s.tr("☁️ 团队项目 · 纯服务端运行", "☁️ Team Project · Server-only"), accent.Container, accent.OnContainer)
+				s.renderCloudRunnerBadge("cp-top-cloud-" + p.ID)
 			case sc == "isolated":
 				s.consolePill(s.tr("🔒 仅本机隔离", "🔒 Local Vault"), theme.WaitBg, theme.WaitFg)
-			case s.connectedDevice() != nil:
-				s.consolePill(s.tr("☁️ 个人云项目", "☁️ Personal Cloud"), accent.Container, accent.OnContainer)
-			default:
-				s.consolePill(s.tr("本机项目", "Local"), theme.SurfaceContainer, theme.Ink2)
 			}
 
 			if waitingCnt > 0 {
@@ -237,6 +234,20 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 		})
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+
+		// Immediate Cloud Server Reachability Probe & Offline Alert Banner
+		if project.TeamProjectID(p.ID) {
+			s.ensureCloudReachabilityProbe()
+			if !s.isCloudReachable() {
+				ui.Box().Key("cp-offline-wrap").Style(
+					style.Width(style.Fill), style.Padding(8, 16), style.NoShrink(true),
+					style.Background(theme.Surface),
+				).Children(func() {
+					s.renderCloudUnreachableBanner("cp-offline-" + p.ID)
+				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
+			}
+		}
 
 		if note := strings.TrimSpace(ve.notice); note != "" && (ve.noticeView == "" || ve.noticeView == s.console.view) {
 			ui.Row().Key("cp-notice").Style(
@@ -430,10 +441,15 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 			st.coordScroll.ScrollTo(0, math.MaxFloat32)
 		}
 
-		ui.Box().Key("cp-comp-wrap").Style(
+		ui.Column().Key("cp-comp-wrap").Style(
 			style.Width(style.Fill), style.MaxWidth(720), style.Margin(0, style.AutoMargin),
-			style.Padding(6, 18, 14, 18), style.NoShrink(true),
+			style.Padding(6, 18, 14, 18), style.Gap(4), style.NoShrink(true),
 		).Children(func() {
+			if project.TeamProjectID(p.ID) {
+				ui.Row().Key("cp-comp-cloud-row").Style(style.Align(style.Center), style.Padding(0, 4)).Children(func() {
+					s.renderCloudRunnerPill("cp-comp-cloud-" + p.ID)
+				})
+			}
 			ui.Column().Key("cp-comp-card").Style(
 				style.Padding(10, 12, 8, 14), style.Radius(18), style.Gap(6),
 				style.Background(theme.SurfaceLowest), style.BorderWidth(1),
@@ -917,6 +933,9 @@ func (s *Shell) renderClaudeProjectThreadsBoard(
 									style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink),
 									style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 								)
+								if it.Target == ProjTargetCloud {
+									s.renderCloudRunnerBadge("cp-th-cloud-" + it.SessionID)
+								}
 								if it.QueuedForDevice != "" {
 									s.consolePill(s.tr("⏸ 排队等本机", "⏸ Queued"), theme.WaitBg, theme.WaitFg)
 								}
@@ -1602,7 +1621,7 @@ func (s *Shell) renderClaudeProjectSettingsModal(p memory.ProjectMeta, cfg Claud
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-				sv := ui.ScrollView().Key("cp-set-sv-"+st.settingsTab).TrackScroll(s.consoleScrollState("cp-set:"+p.ID+":"+st.settingsTab)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+				sv := ui.ScrollView().Key("cp-set-sv-" + st.settingsTab).TrackScroll(s.consoleScrollState("cp-set:"+p.ID+":"+st.settingsTab)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 				sv.Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20, 28, 20), style.Gap(16)).Children(func() {
 						switch st.settingsTab {

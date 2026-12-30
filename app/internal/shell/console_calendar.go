@@ -312,6 +312,14 @@ func (s *Shell) consoleCalendarView() {
 		selDate = startOfLocalDay(now)
 	}
 
+	if s.isCompactCalendarCard() {
+		s.renderCompactCalendar(ve, cu, compactCalendarData{
+			events: allEvents, todos: allTodos, meetings: meetings,
+			conflicts: conflicts, conflictIDs: conflictIDs,
+		}, selDate, now)
+		return
+	}
+
 	s.consolePage("c-cal", s.tr("日程", "Schedule"),
 		s.tr("统一管理日程排期、待办清单与云端语音会议纪要，自动联动提前提醒与冲突提示。", "Unified schedule, tasks, advance reminders, overlap alerts, and cloud-ASR meeting minutes."),
 		func() {
@@ -459,12 +467,322 @@ func (s *Shell) consoleCalendarView() {
 						cu.selectedEventID = ""
 						cu.inspectorMode = ""
 					} else {
-						s.renderConsoleCalendarInspector(ve, cu, *selEv, conflicts, now)
+						s.renderConsoleCalendarInspector(ve, cu, *selEv, conflicts, now, false)
 					}
 				}
 			})
 		},
 	)
+}
+
+// ---------- compact phone shell (cards narrower than 720px) ----------
+
+func (s *Shell) isCompactCalendarCard() bool {
+	return s.isCompactCardViewport() && s.currentSurfaceLiveWidth(0) < 720
+}
+
+type compactCalendarData struct {
+	events      []apps.CalendarEvent
+	todos       []apps.Todo
+	meetings    []apps.MeetingRecord
+	conflicts   []apps.CalendarConflict
+	conflictIDs map[string]bool
+}
+
+// renderCompactCalendar is the smartphone calendar: a tab strip, then the week
+// strip with one day's agenda, or the milestones, tasks or meetings. The day
+// and the tab belong to the card.
+func (s *Shell) renderCompactCalendar(ve *viewsExtState, cu *consoleCalUIState, data compactCalendarData, boardDay, now time.Time) {
+	sc := s.captureSpatialScope()
+	boardMode := "agenda"
+	if cu.topTab == "tasks" || cu.topTab == "meetings" {
+		boardMode = cu.topTab
+	}
+	mode := sc.get("cal.mode", boardMode)
+	day, err := time.ParseInLocation("2006-01-02", sc.get("cal.day", boardDay.Format("2006-01-02")), now.Location())
+	if err != nil {
+		day = startOfLocalDay(now)
+	}
+
+	ui.Column().Key("calc-root").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(8),
+	).Children(func() {
+		sgTabStrip("calc-tabs", []sgTab{
+			{ID: "agenda", Label: s.tr("日程", "Agenda")},
+			{ID: "milestones", Label: s.tr("里程碑", "Milestones")},
+			{ID: "tasks", Label: s.tr("待办", "Tasks")},
+			{ID: "meetings", Label: s.tr("纪要", "Minutes")},
+		}, mode, true, func(id string) { sc.set("cal.mode", id) }).Style(style.NoShrink(true))
+		if mode == "agenda" {
+			s.renderCompactCalendarWeek(ve, cu, sc, data, day, now)
+		}
+		ui.ScrollView().Key("calc-scroll-"+mode).TrackScroll(s.consoleScrollState(sc.scrollKey("calc:"+mode))).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(2, 0, 16, 0)).Children(func() {
+				switch mode {
+				case "tasks":
+					s.renderConsoleCalendarTasksTab(cu, data.todos, now)
+				case "meetings":
+					s.renderConsoleCalendarMeetingsTab(cu, data.meetings, now)
+				case "milestones":
+					s.renderCompactCalendarMilestones(ve, cu, data, now)
+				default:
+					s.renderCompactCalendarAgenda(cu, data, day, now)
+				}
+			})
+		})
+	})
+
+	// The Board's form and inspector, as a dialog over the card.
+	if ve.calAddOpen || cu.inspectorMode == "new" {
+		s.renderConsoleCalendarNewInspector(ve, cu, now)
+		return
+	}
+	if cu.selectedEventID == "" || (cu.inspectorMode != "view" && cu.inspectorMode != "edit") {
+		return
+	}
+	for _, ev := range data.events {
+		if ev.ID != cu.selectedEventID {
+			continue
+		}
+		s.consoleModalDialog("calc-event-dialog", ev.Title, "", 460, func() {
+			cu.selectedEventID = ""
+			cu.inspectorMode = ""
+			s.invalidate()
+		}, func() {
+			s.renderConsoleCalendarInspector(ve, cu, ev, data.conflicts, now, true)
+		})
+		return
+	}
+}
+
+// calendarEventOnDay reports whether ev touches the local day starting at day.
+func calendarEventOnDay(ev apps.CalendarEvent, day time.Time) bool {
+	next := day.AddDate(0, 0, 1)
+	return ev.StartAt.Before(next) && (ev.EndAt.After(day) || !ev.StartAt.Before(day))
+}
+
+func calendarTodoOnDay(td apps.Todo, day time.Time) bool {
+	return td.Due != nil && !td.Due.Before(day) && td.Due.Before(day.AddDate(0, 0, 1))
+}
+
+// renderCompactCalendarWeek renders the month header and the 7-day strip with
+// up to three event dots under each day.
+func (s *Shell) renderCompactCalendarWeek(ve *viewsExtState, cu *consoleCalUIState, sc spatialScope, data compactCalendarData, day, now time.Time) {
+	accent := s.consoleAccent()
+	goTo := func(d time.Time) { sc.set("cal.day", d.Format("2006-01-02")) }
+	title := day.Format("January 2006")
+	letters := []string{"M", "T", "W", "T", "F", "S", "S"}
+	if s.isZH() {
+		title = fmt.Sprintf("%d 年 %d 月", day.Year(), int(day.Month()))
+		letters = []string{"一", "二", "三", "四", "五", "六", "日"}
+	}
+	ui.Row().Key("calc-head").Style(
+		style.Width(style.Fill), style.Gap(4), style.Align(style.Center), style.NoShrink(true),
+	).Children(func() {
+		ui.Text(title).Style(
+			style.FontSize(15), style.FontWeight(650), style.TextColor(theme.Ink),
+			style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+		)
+		nav := iconStyle{size: 28, iconPx: 14, fg: theme.Ink2, hover: theme.SurfaceHigh}
+		iconBtn("calc-prev", s.tr("上一周", "Previous week"), iconBack, nav).OnClick(func() { goTo(day.AddDate(0, 0, -7)) })
+		s.consoleGhostBtn("calc-today", s.tr("今天", "Today"), func() { goTo(now) })
+		iconBtn("calc-next", s.tr("下一周", "Next week"), iconNext, nav).OnClick(func() { goTo(day.AddDate(0, 0, 7)) })
+		s.consoleTintedBtn("calc-new", s.tr("+ 新建", "+ New"), func() {
+			s.openNewCalendarEventInspector(ve, cu, day, 9, false)
+		})
+	})
+
+	monday := mondayOfLocalWeek(day)
+	todayKey, dayKey := now.Format("2006-01-02"), day.Format("2006-01-02")
+	ui.Row().Key("calc-week").Style(style.Width(style.Fill), style.Gap(2), style.NoShrink(true)).Children(func() {
+		for i := 0; i < 7; i++ {
+			d := monday.AddDate(0, 0, i)
+			key := d.Format("2006-01-02")
+			var dots []style.Color
+			for _, ev := range data.events {
+				if len(dots) < 3 && calendarEventOnDay(ev, d) {
+					_, pal := s.calendarCategoryMeta(ev.Category)
+					dots = append(dots, pal.Primary)
+				}
+			}
+			for _, td := range data.todos {
+				if len(dots) < 3 && !td.Done && calendarTodoOnDay(td, d) {
+					_, pal := s.calendarCategoryMeta("todo")
+					dots = append(dots, pal.Primary)
+				}
+			}
+			bg, fg, fw := style.Transparent, theme.Ink, style.Weight(500)
+			if key == todayKey {
+				fg, fw = accent.Primary, style.Weight(700)
+			}
+			if key == dayKey {
+				bg, fg, fw = accent.Primary, accent.OnPrimary, style.Weight(700)
+			}
+			ui.Column().Key("calc-day-"+key).Style(
+				style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(4, 0), style.Gap(3), style.Radius(10),
+				style.Align(style.Center), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+			).Role(ui.RoleButton).Label(key).Children(func() {
+				ui.Text(letters[i]).Style(style.FontSize(10.5), style.TextColor(theme.Ink3))
+				ui.Box().Style(
+					style.Width(30), style.Height(30), style.Radius(15), style.Background(bg),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Text(fmt.Sprint(d.Day())).Style(style.FontSize(13.5), style.FontWeight(fw), style.TextColor(fg))
+				})
+				ui.Row().Style(style.Height(5), style.Gap(2), style.Align(style.Center)).Children(func() {
+					for _, c := range dots {
+						ui.Box().Style(style.Width(4), style.Height(4), style.Radius(2), style.Background(c))
+					}
+				})
+			}).OnClick(func() { goTo(d) })
+		}
+	})
+}
+
+func (s *Shell) renderCompactCalendarAgenda(cu *consoleCalUIState, data compactCalendarData, day, now time.Time) {
+	var evs []apps.CalendarEvent
+	for _, ev := range data.events {
+		if calendarEventOnDay(ev, day) {
+			evs = append(evs, ev)
+		}
+	}
+	sort.SliceStable(evs, func(i, j int) bool {
+		if evs[i].AllDay != evs[j].AllDay {
+			return evs[i].AllDay
+		}
+		return evs[i].StartAt.Before(evs[j].StartAt)
+	})
+	n := len(evs)
+	for _, ev := range evs {
+		when := ev.StartAt.Format("15:04") + "\n" + ev.EndAt.Format("15:04")
+		if ev.AllDay {
+			when = s.tr("全天", "All day")
+		}
+		s.compactCalendarEventRow(cu, ev, when, data.conflictIDs[ev.ID])
+	}
+	for _, td := range data.todos {
+		if calendarTodoOnDay(td, day) {
+			n++
+			s.renderLanOfficeAgendaTodoRow(td, now)
+		}
+	}
+	if n == 0 {
+		emptyState(s.tr("这一天没有安排。", "Nothing scheduled this day."))
+	}
+}
+
+// compactCalendarEventRow is one tappable event. A tap opens its details.
+func (s *Shell) compactCalendarEventRow(cu *consoleCalUIState, ev apps.CalendarEvent, when string, conflict bool) {
+	label, pal := s.calendarCategoryMeta(ev.Category)
+	ui.Row().Key("calc-ev-"+ev.ID).Style(
+		style.Width(style.Fill), style.Padding(9, 12), style.Radius(12), style.Gap(10), style.Align(style.Center),
+		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
+		style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
+	).Role(ui.RoleButton).Label(ev.Title).Children(func() {
+		ui.Text(when).Style(
+			style.Width(46), style.Font(mono), style.FontSize(11.5), style.LineHeight(1.4),
+			style.TextColor(theme.Ink2), style.NoShrink(true),
+		)
+		ui.Box().Style(style.Width(3.5), style.Height(30), style.Radius(2), style.Background(pal.Primary), style.NoShrink(true))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			titleSt := style.Of(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
+			if ev.Completed {
+				titleSt = style.Of(titleSt, style.TextColor(theme.Ink3), style.Strikethrough(true))
+			}
+			ui.Text(ev.Title).Style(titleSt)
+			meta := label
+			if loc := strings.TrimSpace(ev.Location); loc != "" {
+				meta += " · " + loc
+			}
+			ui.Text(meta).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.SingleLine(true))
+		})
+		if conflict {
+			s.consolePill(s.tr("冲突", "Overlap"), theme.ErrBg, theme.ErrFg)
+		}
+	}).OnClick(func() { s.openViewCalendarEventInspector(cu, ev) })
+}
+
+// renderCompactCalendarMilestones lists milestones, deadlines and dated tasks
+// as 已逾期 / 本周 / 后续计划, where the Board draws a Gantt grid.
+func (s *Shell) renderCompactCalendarMilestones(ve *viewsExtState, cu *consoleCalUIState, data compactCalendarData, now time.Time) {
+	type entry struct {
+		at   time.Time
+		ev   *apps.CalendarEvent
+		todo *apps.Todo
+	}
+	today := startOfLocalDay(now)
+	nextWeek := mondayOfLocalWeek(now).AddDate(0, 0, 7)
+	var overdue, week, later []entry
+	add := func(e entry, done, late bool) {
+		switch {
+		case late:
+			overdue = append(overdue, e)
+		case e.at.Before(today):
+			// Finished before today: nothing left to plan.
+		case !e.at.Before(nextWeek):
+			if !done {
+				later = append(later, e)
+			}
+		default:
+			week = append(week, e)
+		}
+	}
+	for i := range data.events {
+		ev := &data.events[i]
+		switch strings.ToLower(strings.TrimSpace(ev.Category)) {
+		case "deadline", "milestone", "hearing":
+		default:
+			continue
+		}
+		at := ev.EndAt
+		if at.Before(ev.StartAt) {
+			at = ev.StartAt
+		}
+		late := at.Before(now)
+		if ev.AllDay {
+			// An all-day event may end at the next midnight.
+			at = ev.StartAt
+			if last := ev.EndAt.Add(-time.Second); last.After(at) {
+				at = last
+			}
+			late = at.Before(today)
+		}
+		add(entry{at: at, ev: ev}, ev.Completed, late && !ev.Completed)
+	}
+	for i := range data.todos {
+		if td := &data.todos[i]; td.Due != nil {
+			add(entry{at: *td.Due, todo: td}, td.Done, td.Overdue(now))
+		}
+	}
+
+	section := func(key, title string, items []entry, fg style.Color) {
+		if len(items) == 0 {
+			return
+		}
+		sort.SliceStable(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+		ui.Text(fmt.Sprintf("%s (%d)", title, len(items))).Key("calc-ms-" + key).Style(
+			style.FontSize(12), style.FontWeight(650), style.TextColor(fg), style.Padding(6, 2, 0, 2),
+		)
+		for _, e := range items {
+			if e.todo != nil {
+				s.renderLanOfficeAgendaTodoRow(*e.todo, now)
+				continue
+			}
+			s.compactCalendarEventRow(cu, *e.ev, e.at.Format("01-02"), false)
+		}
+	}
+	section("overdue", s.tr("已逾期", "Overdue"), overdue, theme.ErrFg)
+	section("week", s.tr("本周", "This week"), week, theme.Ink)
+	section("later", s.tr("后续计划", "Later"), later, theme.Ink2)
+	if len(overdue)+len(week)+len(later) == 0 {
+		emptyState(s.tr("还没有里程碑或带日期的待办。", "No milestones or dated tasks yet."))
+	}
+	s.consoleGhostBtn("calc-ms-new", s.tr("+ 新建里程碑", "+ New milestone"), func() {
+		ve.calCat = "milestone"
+		s.openNewCalendarEventInspector(ve, cu, today, 9, true)
+	})
 }
 
 func (s *Shell) renderConsoleCalendarToolbar(ve *viewsExtState, cu *consoleCalUIState, selDate, now time.Time) {
@@ -1879,6 +2197,7 @@ func (s *Shell) renderConsoleCalendarInspector(
 	ev apps.CalendarEvent,
 	allConflicts []apps.CalendarConflict,
 	now time.Time,
+	inDialog bool, // the dialog brings the frame and the close button
 ) {
 	catLbl, pal := s.calendarCategoryMeta(ev.Category)
 	armed := cu.armedEventDelID == ev.ID
@@ -1890,10 +2209,14 @@ func (s *Shell) renderConsoleCalendarInspector(
 		}
 	}
 
-	ui.Column().Key("cal-right-inspector").Style(
+	frame := style.Of(
 		style.Width(316), style.NoShrink(true), style.Padding(14, 16), style.Radius(14), style.Gap(12),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
-	).Children(func() {
+	)
+	if inDialog {
+		frame = style.Of(style.Width(style.Fill), style.Gap(12))
+	}
+	ui.Column().Key("cal-right-inspector").Style(frame).Children(func() {
 		// Inspector Top Header
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Box().Style(style.Width(9), style.Height(9), style.Radius(3), style.Background(pal.Primary))
@@ -1907,11 +2230,13 @@ func (s *Shell) renderConsoleCalendarInspector(
 					s.openEditCalendarEventInspector(ve, cu, ev)
 				})
 			}
-			s.consoleGhostBtn("cal-insp-close", "×", func() {
-				cu.selectedEventID = ""
-				cu.inspectorMode = ""
-				s.invalidate()
-			})
+			if !inDialog {
+				s.consoleGhostBtn("cal-insp-close", "×", func() {
+					cu.selectedEventID = ""
+					cu.inspectorMode = ""
+					s.invalidate()
+				})
+			}
 		})
 
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
@@ -2542,12 +2867,18 @@ func (s *Shell) renderConsoleCalendarMeetingsTab(cu *consoleCalUIState, meetings
 	}
 
 	// 2. Two-Pane LanOffice Meetings Workspace: [Left Meetings List] + [Right Minutes & Q&A Split]
+	// A compact card has one column: the list, then the selected meeting.
+	compact := s.isCompactCalendarCard()
+	listW := style.Of(style.Width(260))
+	if compact {
+		listW = style.Of(style.Width(style.Fill))
+	}
 	ui.Row().Key("cal-mtg-workspace").Style(
-		style.Width(style.Fill), style.Gap(14), style.Align(style.Start),
+		style.Width(style.Fill), style.Gap(14), style.Align(style.Start), style.Wrap(compact),
 	).Children(func() {
 		// Left Meetings List Pane (260px)
 		ui.Column().Key("cal-mtg-list-pane").Style(
-			style.Width(260), style.NoShrink(true), style.Padding(12), style.Radius(14), style.Gap(10),
+			listW, style.NoShrink(true), style.Padding(12), style.Radius(14), style.Gap(10),
 			style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Line),
 		).Children(func() {
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {

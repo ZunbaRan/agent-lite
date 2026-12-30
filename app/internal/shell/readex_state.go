@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/readex"
@@ -20,10 +23,51 @@ import (
 )
 
 const (
-	readexModuleID      = "readex"
-	readexPageID        = "workspace"
-	maxLiveReadexCards  = 3
+	readexModuleID     = "readex"
+	readexPageID       = "workspace"
+	maxLiveReadexCards = 3
+
+	// readexSplitDefault is the lab's share of the workspace. Letting go of the
+	// divider outside [readexSplitSnapLo, readexSplitSnapHi] folds a pane away.
+	readexSplitDefault = float32(0.42)
+	readexSplitSnapLo  = float32(0.14)
+	readexSplitSnapHi  = float32(0.86)
+
+	// readexHandoffWait is how long a rewrite sent to a background session is
+	// shown as under way before that session reports that it is running.
+	readexHandoffWait = 20 * time.Second
 )
+
+// Whether the composer sends the lab's values. Unset, it does once the user
+// has moved a control.
+const (
+	readexLabAttachOn  = "on"
+	readexLabAttachOff = "off"
+)
+
+// readexPopover is the question box opened by a selection or a formula. The
+// offsets are in the document's content, so they stay with the passage.
+type readexPopover struct {
+	Scope   string // pane it belongs to (readexPane.key)
+	Kind    string // readex.SourceSelection | readex.SourceFormula
+	Quote   string
+	AnchorY float32 // top of the passage
+	BelowY  float32 // bottom of the passage
+}
+
+// readexCardDrag is the card under the pointer. It is written on every move,
+// so only bindings read it: rebuilding the pressed element would end the drag.
+type readexCardDrag struct {
+	Gen    uint64 // pane build the drag began in; a later build ignores it
+	CardID string
+	X, Y   float32
+}
+
+// readexLinkUndo is what a lab:// link in the text replaced.
+type readexLinkUndo struct {
+	LabID string
+	Prev  map[string]uilab.Value
+}
 
 type readexShellState struct {
 	mu      sync.Mutex
@@ -43,21 +87,35 @@ type readexShellState struct {
 	boardGalleryForced bool
 	galleryQuery       string
 	galleryFilter      string // "all" | "session" | "sample"
-	iterateBarOpen     bool
-	iterateDraft       string
 	seededShowcase     bool
-	labAskDraft        string
-	rightAskDraft      string
-	cardDrafts        map[string]string // cardID -> follow-up input text
-	highlightedQuote  string
+	cardDrafts         map[string]string // cardID -> follow-up input text
+
+	// Reading panes. Keys are readexPane.key (workspace + card) unless noted.
+	composerSig     *ui.Signal[uint64] // composer mode, restore bar
+	attachSig       *ui.Signal[uint64] // labAttach
+	popoverSig      *ui.Signal[*readexPopover]
+	dragSig         *ui.Signal[readexCardDrag]
+	splitSigs       map[string]*ui.Signal[float32]
+	composerRewrite map[string]bool
+	composerFocus   string                    // pane whose composer takes the focus as it is built
+	labAttach       map[string]string         // lab tab ID -> readexLabAttachOn/Off, for the current draft
+	linkUndo        map[string]readexLinkUndo // workspace ID ->
+	docViews        map[string]*markdown.ViewElement
+	pendingAnchor   map[string]string // heading to show once the document is built
+	trayExpanded    map[string]bool
+	paneGen         uint64
+
+	// Rewrites handed to a session that has not started on them yet.
+	handoffs   map[string]bool // workspace ID ->
+	handoffSig *ui.Signal[uint64]
 
 	// Modal dialogs inside Readex workspace.
-	newWsOpen     bool
-	newWsTitle    string
-	newWsDoc      string
-	addLabOpen    bool
-	newLabTitle   string
-	newLabSource  string
+	newWsOpen    bool
+	newWsTitle   string
+	newWsDoc     string
+	addLabOpen   bool
+	newLabTitle  string
+	newLabSource string
 
 	// Debounced persistence timers for workspace lab slider drags.
 	saveTimers map[string]*time.Timer
@@ -84,6 +142,21 @@ func (s *Shell) readexState() *readexShellState {
 			wsRevSig:      ui.NewSignal(uint64(0)),
 			cardDrafts:    map[string]string{},
 			saveTimers:    map[string]*time.Timer{},
+
+			composerSig:     ui.NewSignal(uint64(0)),
+			attachSig:       ui.NewSignal(uint64(0)),
+			popoverSig:      ui.NewSignal[*readexPopover](nil),
+			dragSig:         ui.NewSignal(readexCardDrag{}),
+			splitSigs:       map[string]*ui.Signal[float32]{},
+			composerRewrite: map[string]bool{},
+			labAttach:       map[string]string{},
+			linkUndo:        map[string]readexLinkUndo{},
+			docViews:        map[string]*markdown.ViewElement{},
+			pendingAnchor:   map[string]string{},
+			trayExpanded:    map[string]bool{},
+
+			handoffs:   map[string]bool{},
+			handoffSig: ui.NewSignal(uint64(0)),
 		}
 		readexStates[s] = st
 	}
@@ -183,6 +256,82 @@ func (st *readexShellState) bumpDirtySignal() {
 
 func (st *readexShellState) bumpWorkspaceRev() {
 	st.wsRevSig.Set(st.wsRevSig.Peek() + 1)
+}
+
+func (st *readexShellState) bumpComposer() {
+	st.composerSig.Set(st.composerSig.Peek() + 1)
+}
+
+// isWorkspaceIterating reports whether a rewrite of the workspace was sent to a
+// session that has not started running yet. From then on the session itself
+// tells (Shell.isSessionActivelyRunning).
+func (st *readexShellState) isWorkspaceIterating(wsID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.handoffs[wsID]
+}
+
+// endWorkspaceHandoff forgets a sent rewrite and reports whether there was one.
+// It sets no signal, so that a binding may call it.
+func (st *readexShellState) endWorkspaceHandoff(wsID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	had := st.handoffs[wsID]
+	delete(st.handoffs, wsID)
+	if tm := st.saveTimers["handoff:"+wsID]; tm != nil {
+		tm.Stop()
+		delete(st.saveTimers, "handoff:"+wsID)
+	}
+	return had
+}
+
+// beginReadexHandoff marks a rewrite as sent. The mark goes when the session
+// starts running, or after readexHandoffWait if it never does.
+func (s *Shell) beginReadexHandoff(wsID string) {
+	st := s.readexState()
+	st.endWorkspaceHandoff(wsID)
+	st.mu.Lock()
+	st.handoffs[wsID] = true
+	st.saveTimers["handoff:"+wsID] = time.AfterFunc(readexHandoffWait, func() {
+		s.onMainNoInv(func() {
+			if st.endWorkspaceHandoff(wsID) {
+				st.handoffSig.Set(st.handoffSig.Peek() + 1)
+			}
+		})
+	})
+	st.mu.Unlock()
+	st.handoffSig.Set(st.handoffSig.Peek() + 1)
+}
+
+// setLabAttach overrides whether the current draft carries the lab's values;
+// "" goes back to following the user's edits.
+func (st *readexShellState) setLabAttach(labID, state string) {
+	if state == "" {
+		delete(st.labAttach, labID)
+	} else {
+		st.labAttach[labID] = state
+	}
+	st.attachSig.Set(st.attachSig.Peek() + 1)
+}
+
+func (st *readexShellState) labAttached(labID string, inst *uilab.LabInstance) bool {
+	switch st.labAttach[labID] {
+	case readexLabAttachOn:
+		return true
+	case readexLabAttachOff:
+		return false
+	}
+	return inst.IsDirty()
+}
+
+// splitSignal is the lab's share of the pane's width.
+func (st *readexShellState) splitSignal(key string) *ui.Signal[float32] {
+	sig := st.splitSigs[key]
+	if sig == nil {
+		sig = ui.NewSignal(readexSplitDefault)
+		st.splitSigs[key] = sig
+	}
+	return sig
 }
 
 func (st *readexShellState) cardSignal(sessionID string) *ui.Signal[uint64] {
@@ -492,6 +641,220 @@ func (s *Shell) scheduleSaveWorkspaceLabValues(wsLabID string, inst *uilab.LabIn
 	st.mu.Unlock()
 }
 
+// readexLabInstance returns the live instance of a workspace lab, reconciled
+// with its source. One that no pane has shown yet starts at the saved values.
+func (s *Shell) readexLabInstance(wsID string, tab readex.LabTab) *uilab.LabInstance {
+	st := s.readexState()
+	sess, msg := "readex-ws-"+wsID, "labtab-"+tab.ID
+	fresh := st.reg.Get(sess, msg, tab.ID) == nil
+	inst := st.reg.Sync(sess, msg, tab.ID, uilab.Compile(tab.Source, false))
+	if fresh {
+		if vals, err := tab.LiveValues(); err == nil {
+			applyValuesMapToInstance(inst, vals)
+		}
+	}
+	return inst
+}
+
+// stopReadexLabSave drops a pending slider write and reports whether there was one.
+func (st *readexShellState) stopReadexLabSave(labID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	tm := st.saveTimers[labID]
+	delete(st.saveTimers, labID)
+	return tm != nil && tm.Stop()
+}
+
+// saveReadexRevision records the workspace as it is now, slider positions
+// still waiting to be saved included, for the undo button.
+func (s *Shell) saveReadexRevision(ws readex.Workspace, tabs []readex.LabTab, note string) error {
+	svc := s.ReadexService()
+	if svc == nil {
+		return readex.ErrNotFound
+	}
+	st := s.readexState()
+	for _, tb := range tabs {
+		if !st.stopReadexLabSave(tb.ID) {
+			continue
+		}
+		if inst := st.reg.Get("readex-ws-"+ws.ID, "labtab-"+tb.ID, tb.ID); inst != nil {
+			_, _ = svc.UpdateLabValues(tb.ID, encodeLabValuesJSON(inst.ValuesCopy()))
+		}
+	}
+	_, err := svc.SaveRevisionSnapshot(ws.ID, note)
+	return err
+}
+
+// undoReadexRevision goes back to the last saved revision, the live labs too.
+func (s *Shell) undoReadexRevision(ws readex.Workspace, tabs []readex.LabTab) {
+	svc := s.ReadexService()
+	if svc == nil {
+		return
+	}
+	st := s.readexState()
+	// A slider write still pending would land on top of the restored values.
+	for _, tb := range tabs {
+		st.stopReadexLabSave(tb.ID)
+	}
+	restored, labs, err := svc.UndoWorkspaceRevision(ws.ID)
+	if err != nil {
+		s.consoleToast(s.tr("无法撤销：", "Could not undo: ") + err.Error())
+		return
+	}
+	for _, tb := range labs {
+		inst := s.readexLabInstance(ws.ID, tb)
+		inst.ApplyPreset(uilab.PresetSpec{Reset: true})
+		if vals, verr := tb.LiveValues(); verr == nil {
+			applyValuesMapToInstance(inst, vals)
+		}
+		st.bumpLabSignal(inst.Key, false)
+	}
+	delete(st.linkUndo, ws.ID)
+	st.popoverSig.Set(nil)
+	st.bumpComposer()
+	st.bumpWorkspaceRev()
+	s.consoleToast(fmt.Sprintf(s.tr("已撤销上一次改写，回到 v%d", "Undid the last rewrite, back to v%d"), max(restored.Version, 1)))
+}
+
+// readexSnapshotPreset spells saved lab values as a <Preset>. It returns ""
+// when no value can be written in the set="k=v, …" form.
+func readexSnapshotPreset(label string, vals map[string]any) string {
+	names := make([]string, 0, len(vals))
+	for k := range vals {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	var set []string
+	for _, k := range names {
+		var v string
+		switch x := vals[k].(type) {
+		case float64:
+			v = strconv.FormatFloat(x, 'f', -1, 64)
+		case bool:
+			v = strconv.FormatBool(x)
+		case string:
+			v = x
+		}
+		if v == "" || strings.ContainsAny(k+v, ",;=\"'<>{}\n") {
+			continue
+		}
+		set = append(set, k+"="+v)
+	}
+	if len(set) == 0 {
+		return ""
+	}
+	label = strings.TrimSpace(strings.Map(func(c rune) rune {
+		if strings.ContainsRune("\"'<>{}\n\r", c) {
+			return ' '
+		}
+		return c
+	}, label))
+	return fmt.Sprintf(`<Preset label="%s" set="%s" />`, label, strings.Join(set, ", "))
+}
+
+// insertReadexPreset puts preset at the end of a lab's source, inside </Lab>.
+func insertReadexPreset(src, preset string) string {
+	at := -1
+	for i := len(src) - len("</Lab>"); i >= 0; i-- {
+		if strings.EqualFold(src[i:i+len("</Lab>")], "</Lab>") {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return strings.TrimRight(src, " \n") + "\n" + preset + "\n"
+	}
+	return strings.TrimRight(src[:at], " \n") + "\n  " + preset + "\n" + src[at:]
+}
+
+// readexDocBody drops a leading "# H1" that only repeats the title the top bar
+// already shows.
+func readexDocBody(ws readex.Workspace) string {
+	doc := strings.TrimLeft(ws.DocMarkdown, " \t\r\n")
+	line, rest, _ := strings.Cut(doc, "\n")
+	h1, ok := strings.CutPrefix(line, "# ")
+	if !ok {
+		return ws.DocMarkdown
+	}
+	h := readexHeadingKey(h1)
+	for _, title := range []string{ws.Title, ws.DocTitle} {
+		if h != "" && h == readexHeadingKey(title) {
+			return strings.TrimLeft(rest, "\r\n")
+		}
+	}
+	return ws.DocMarkdown
+}
+
+// readexHeadingKey keeps the letters and digits of a heading, in lower case.
+func readexHeadingKey(s string) string {
+	return strings.Map(func(c rune) rune {
+		if unicode.IsLetter(c) || unicode.IsDigit(c) {
+			return unicode.ToLower(c)
+		}
+		return -1
+	}, s)
+}
+
+// matchReadexHeading finds the heading an anchor names: by slug, else by its
+// letters, else the first that contains the anchor or is contained in it.
+func matchReadexHeading(headings []string, anchor string) int {
+	anchor = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(anchor), "#"))
+	key := readexHeadingKey(anchor)
+	if key == "" {
+		return -1
+	}
+	slug := markdown.Slug(anchor)
+	for i, h := range headings {
+		if markdown.Slug(h) == slug || readexHeadingKey(h) == key {
+			return i
+		}
+	}
+	for i, h := range headings {
+		if strings.Contains(readexHeadingKey(h), key) {
+			return i
+		}
+	}
+	for i, h := range headings {
+		if hk := readexHeadingKey(h); len([]rune(hk)) >= 2 && strings.Contains(key, hk) {
+			return i
+		}
+	}
+	return -1
+}
+
+// readexHeadingFraction is how far down the text a heading is, from 0 to 1.
+func readexHeadingFraction(doc, anchor string) (float32, bool) {
+	var headings []string
+	var offs []int
+	fenced := false
+	for off := 0; off < len(doc); {
+		line, _, _ := strings.Cut(doc[off:], "\n")
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") {
+			fenced = !fenced
+		} else if !fenced && strings.HasPrefix(trim, "#") {
+			headings = append(headings, strings.TrimSpace(strings.TrimLeft(trim, "#")))
+			offs = append(offs, off)
+		}
+		off += len(line) + 1
+	}
+	i := matchReadexHeading(headings, anchor)
+	if i < 0 {
+		return 0, false
+	}
+	return float32(offs[i]) / float32(len(doc)), true
+}
+
+// readexCapsuleTops pushes capsules down so that no two are closer than gap.
+// tops is in ascending order.
+func readexCapsuleTops(tops []float32, gap float32) []float32 {
+	out := slices.Clone(tops)
+	for i := 1; i < len(out); i++ {
+		out[i] = max(out[i], out[i-1]+gap)
+	}
+	return out
+}
+
 // promoteReadexLabToBuilder escalates an interactive Readex <Lab> and its current
 // parameter values into an Artifacts Builder full-stack React 18 + SQLite request.
 func (s *Shell) promoteReadexLabToBuilder(inst *uilab.LabInstance, rawSrc string) {
@@ -601,8 +964,8 @@ func (s *Shell) findMessageProseForReadex(sessID, msgKey, fallbackTitle string) 
 		}
 	}
 	return "# " + fallbackTitle + "\n\n" + s.tr(
-		"在左侧拖动参数滑块或三维流形视角，点击任一数学公式、划选段落文字，或点击「追问当前参数」，即可在右侧拉起不打断阅读位置的悬浮 AI 追问卡。",
-		"Drag sliders or rotate the 3D view on the left, click any formula or select text on the right, or click Ask With Current Params to spawn a non-disruptive floating AI follow-up card.",
+		"在左侧拖动参数滑块或三维流形视角，点击任一数学公式、划选段落文字，或在底部输入框直接提问，即可拉起不打断阅读位置的 AI 追问卡。",
+		"Drag sliders or rotate the 3D view on the left, click any formula or select text on the right, or ask in the composer below to open a follow-up card that never moves your reading position.",
 	)
 }
 

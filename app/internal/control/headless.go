@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	piagent "pi-go/pkg/agent"
+
 	"agentlite/internal/agent"
 	"agentlite/internal/agent/pigo"
 	"agentlite/internal/apps"
@@ -57,6 +59,12 @@ type HeadlessOptions struct {
 	// backend this Headless starts. cwd is that backend's working directory.
 	// Returning block == true refuses the call with reason as the tool error.
 	ToolGuard func(sessionID, cwd, toolName string, input map[string]any) (block bool, reason string)
+	// CodingTools, when set (e.g. by multi-tenant `agent-lite serve`), replaces
+	// the built-in read/bash/edit/write tools on every backend this Headless starts.
+	CodingTools func(sessionID, cwd string) []piagent.Tool
+	// ExtraAllowedRoots, when set, supplies additional canonical directories
+	// (such as a session's persistent cloud environment workdir) to MCP and tool guards.
+	ExtraAllowedRoots func(sessionID string) []string
 	// TeamHost, when set, lets /v1/server/host/* start and stop a team server
 	// inside this process. nil reports hosting as unsupported.
 	TeamHost TeamHost
@@ -81,6 +89,8 @@ type Headless struct {
 	fakeAgent    bool
 	confineRoot  string
 	toolGuard    func(sessionID, cwd, toolName string, input map[string]any) (bool, string)
+	codingTools  func(sessionID, cwd string) []piagent.Tool
+	extraRoots   func(sessionID string) []string
 	team         *TeamDevice
 	threadAnchor func(threadID string) (string, bool)
 
@@ -166,6 +176,8 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		fakeAgent:    opts.FakeAgent || os.Getenv("AGENT_LITE_FAKE") == "1",
 		confineRoot:  strings.TrimSpace(opts.ConfineRoot),
 		toolGuard:    opts.ToolGuard,
+		codingTools:  opts.CodingTools,
+		extraRoots:   opts.ExtraAllowedRoots,
 		threadAnchor: opts.ThreadAnchor,
 		team:         NewTeamDevice(dataDir, opts.TeamHost),
 		dir:          dir,
@@ -211,6 +223,9 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 		h.sessMu.Unlock()
 		if sd, err := mem.SessionDir(sessionID); err == nil {
 			roots = append(roots, sd)
+		}
+		if h.extraRoots != nil {
+			roots = append(roots, h.extraRoots(sessionID)...)
 		}
 		roots = append(roots, workspaceDir)
 		return roots
@@ -559,6 +574,13 @@ func (h *Headless) DockSurface(ctx context.Context, id string) (SurfaceDockRespo
 
 // ---------- Chat & Compaction ----------
 
+func (h *Headless) codingToolsFor(sessionID, cwd string) []piagent.Tool {
+	if h == nil || h.codingTools == nil {
+		return nil
+	}
+	return h.codingTools(sessionID, cwd)
+}
+
 func (h *Headless) ensureBackendLocked() (agent.Backend, error) {
 	if h.backend != nil {
 		return h.backend, nil
@@ -576,16 +598,17 @@ func (h *Headless) ensureBackendLocked() (agent.Backend, error) {
 	thinking := mapStr(st, "thinking", "low")
 	h.mcpSrv.SetWebSearch(func() string { return apiKey })
 	pg := pigo.New(pigo.Config{
-		AgentDir:     h.agentDir,
-		Cwd:          h.workspaceDir,
-		SessionDir:   h.sessionDir,
-		Provider:     "deepseek",
-		Model:        model,
-		Thinking:     thinking,
-		Env:          map[string]string{"DEEPSEEK_API_KEY": apiKey},
-		LiteServer:   h.mcpSrv.CoreMCP(),
-		StudioServer: h.mcpSrv.StudioMCP(),
+		AgentDir:       h.agentDir,
+		Cwd:            h.workspaceDir,
+		SessionDir:     h.sessionDir,
+		Provider:       "deepseek",
+		Model:          model,
+		Thinking:       thinking,
+		Env:            map[string]string{"DEEPSEEK_API_KEY": apiKey},
+		LiteServer:     h.mcpSrv.CoreMCP(),
+		StudioServer:   h.mcpSrv.StudioMCP(),
 		BeforeToolCall: h.toolGuardFor("main", h.workspaceDir),
+		RoutedBuiltins: h.codingToolsFor("main", h.workspaceDir),
 	})
 	if err := pg.Start(); err != nil {
 		return nil, ErrInternal("start pigo backend: " + err.Error())
@@ -655,11 +678,12 @@ func (h *Headless) ensureBackendForSessionLocked(rec SessionSummary) (agent.Back
 		Env:                   map[string]string{"DEEPSEEK_API_KEY": apiKey},
 		LiteServer:            coreSrv,
 		StudioServer:          studioSrv,
-		EnableBackgroundTasks: true,
+		EnableBackgroundTasks: h.confineRoot == "",
 		BGArtifactDir:         filepath.Join(sDir, "bg_artifacts"),
 		MaxBGConcurrency:      2,
 		WorkerServer:          workerSrv,
 		BeforeToolCall:        h.toolGuardFor(rec.ID, effCwd),
+		RoutedBuiltins:        h.codingToolsFor(rec.ID, effCwd),
 	})
 	if err := pg.Start(); err != nil {
 		return nil, ErrInternal("start pigo backend: " + err.Error())

@@ -54,8 +54,10 @@ func OpenStore(dbPath string) (*Store, error) {
 	s := &Store{db: db, path: abs}
 	if _, err = db.Exec("PRAGMA journal_mode=WAL"); err == nil {
 		err = s.write(func(tx *sql.Tx) error {
-			_, e := tx.Exec(schema)
-			return e
+			if _, e := tx.Exec(schema); e != nil {
+				return e
+			}
+			return migrateColumns(tx)
 		})
 	}
 	if err != nil {
@@ -63,6 +65,57 @@ func OpenStore(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// addedColumns lists the columns introduced after the first released schema.
+// CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so databases
+// from older builds get them through ALTER TABLE.
+var addedColumns = []struct{ table, column, def string }{
+	{"workspaces", "version", "INTEGER NOT NULL DEFAULT 1"},
+	{"follow_up_cards", "placement", "TEXT NOT NULL DEFAULT 'docked'"},
+	{"follow_up_cards", "anchor_y", "REAL NOT NULL DEFAULT 0"},
+	{"follow_up_cards", "float_x", "REAL NOT NULL DEFAULT 0"},
+	{"follow_up_cards", "float_y", "REAL NOT NULL DEFAULT 0"},
+	{"follow_up_cards", "written_in", "INTEGER NOT NULL DEFAULT 0"},
+}
+
+// migrateColumns adds every missing column. It is a no-op on a current database.
+func migrateColumns(tx *sql.Tx) error {
+	existing := map[string]map[string]bool{}
+	for _, c := range addedColumns {
+		cols, ok := existing[c.table]
+		if !ok {
+			var err error
+			if cols, err = tableColumns(tx, c.table); err != nil {
+				return err
+			}
+			existing[c.table] = cols
+		}
+		if cols[c.column] {
+			continue
+		}
+		if _, err := tx.Exec("ALTER TABLE " + c.table + " ADD COLUMN " + c.column + " " + c.def); err != nil {
+			return err
+		}
+		cols[c.column] = true
+	}
+	return nil
+}
+
+func tableColumns(q querier, table string) (map[string]bool, error) {
+	names, err := collect(q, func(row scanner) (string, error) {
+		var name string
+		err := row.Scan(&name)
+		return name, err
+	}, "SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return nil, err
+	}
+	cols := make(map[string]bool, len(names))
+	for _, n := range names {
+		cols[n] = true
+	}
+	return cols, nil
 }
 
 // Path returns the resolved absolute path of the SQLite database file.
@@ -148,6 +201,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
 	base_entry_id   TEXT NOT NULL DEFAULT '',
 	layout_mode     TEXT NOT NULL CHECK(layout_mode IN ('split','reading','lab')),
 	active_lab_id   TEXT NOT NULL DEFAULT '',
+	version         INTEGER NOT NULL DEFAULT 1,
 	created         INTEGER NOT NULL,
 	updated         INTEGER NOT NULL
 );
@@ -198,8 +252,26 @@ CREATE TABLE IF NOT EXISTS follow_up_cards (
 	state           TEXT NOT NULL CHECK(state IN ('open','collapsed','archived')),
 	pinned          INTEGER NOT NULL DEFAULT 0,
 	ord             INTEGER NOT NULL DEFAULT 0,
+	placement       TEXT NOT NULL DEFAULT 'docked',
+	anchor_y        REAL NOT NULL DEFAULT 0,
+	float_x         REAL NOT NULL DEFAULT 0,
+	float_y         REAL NOT NULL DEFAULT 0,
+	written_in      INTEGER NOT NULL DEFAULT 0,
 	created         INTEGER NOT NULL,
 	updated         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cards_by_workspace ON follow_up_cards(workspace_id, state, pinned DESC, ord ASC);
+
+CREATE TABLE IF NOT EXISTS workspace_revisions (
+	id           TEXT PRIMARY KEY,
+	workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+	version      INTEGER NOT NULL,
+	title        TEXT NOT NULL,
+	doc_title    TEXT NOT NULL DEFAULT '',
+	doc_markdown TEXT NOT NULL DEFAULT '',
+	labs_json    TEXT NOT NULL DEFAULT '[]',
+	note         TEXT NOT NULL DEFAULT '',
+	created      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS revisions_by_workspace ON workspace_revisions(workspace_id, version DESC);
 `

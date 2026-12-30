@@ -1,7 +1,7 @@
 // Package theme implements Agent Lite's Theme 2.0 design tokens across three
 // runtime-switchable skins (Warm Paper default, Dark Ink, Frosted Glass),
 // semantic per-app tones, embedded fonts (Inter, Bricolage Grotesque), and
-// the four-dot mark.
+// the brand mark.
 package theme
 
 import (
@@ -408,47 +408,161 @@ func Shadow(e ui.Element) ui.Element {
 	return e.Style(style.Shadow(style.BoxShadow{X: 0, Y: 12, Blur: 24, Spread: -12, Color: style.RGBA(20, 22, 30, 0.28)}))
 }
 
-// Mark draws the four-dot mark (tomato, sun, blue, mint). dot is a dot's
-// size. busy breathes the dots' halos; idle marks request zero frames.
+// ==================== The brand mark ====================
+
+// The mark is four curved leaves, one per quadrant, each the last one
+// turned by 90 degrees around an open four-pointed star. markFacet and
+// markFold are the geometry of the app icon too: scripts/gen-icon.swift
+// has the same numbers, and the two change together.
+
+// markCurve is a cubic segment: two control points and its end.
+type markCurve [3][2]float32
+
+// markStart is where both outlines start, on the leaf's outer side.
+var markStart = [2]float32{0, .62}
+
+// markFacet is the top-left leaf in its cell, where (0,0) is the mark's
+// outer corner and (1,1) the corner nearest its center. The leading tip
+// reaches past x = 1, over the hollow of the next leaf.
+var markFacet = []markCurve{
+	{{0, .25}, {.25, 0}, {.64, 0}},               // broad outer shoulder
+	{{.83, 0}, {1.02, 0}, {1.208, 0}},            // top edge
+	{{1.265, 0}, {1.303, .034}, {1.305, .085}},   // leading tip
+	{{1.31, .247}, {1.289, .397}, {1.239, .546}}, // swept edge
+	{{1.158, .787}, {.882, .873}, {.546, .761}},  // inner corner: the star
+	{{.397, .711}, {.247, .69}, {.085, .695}},    // hollow for the next leaf
+	{{.034, .697}, {0, .667}, {0, .62}},          // heel
+}
+
+// markFold is the leaf's lit outer plane, down to the crease from its tip
+// to its heel.
+var markFold = []markCurve{
+	{{0, .25}, {.25, 0}, {.64, 0}},
+	{{.83, 0}, {1.02, 0}, {1.208, 0}},
+	{{1.236, 0}, {1.26, .009}, {1.277, .023}},
+	{{.738, .232}, {.312, .454}, {.023, .676}}, // crease
+	{{.009, .662}, {0, .643}, {0, .62}},
+}
+
+// markTones are the leaves' colors, clockwise from the top left: coral,
+// ochre, teal, iris. Body is the plane by the star, Lit the fold.
+var markTones = [4]struct{ Body, Lit style.Color }{
+	{style.Hex("#DE7053"), style.Hex("#F0A087")},
+	{style.Hex("#D09F45"), style.Hex("#EAC36F")},
+	{style.Hex("#46A4AC"), style.Hex("#7CCDD3")},
+	{style.Hex("#5F84D7"), style.Hex("#97B5EE")},
+}
+
+// markFrame places the mark: its center, a leaf's cell size and the
+// channel between two cells.
+type markFrame struct{ cx, cy, unit, channel float32 }
+
+// at maps a cell point of leaf i, clockwise from the top left.
+func (f markFrame) at(i int, pt [2]float32) (x, y float32) {
+	x, y = (pt[0]-1)*f.unit-f.channel/2, (pt[1]-1)*f.unit-f.channel/2
+	for range i {
+		x, y = -y, x
+	}
+	return f.cx + x, f.cy + y
+}
+
+// path is an outline of leaf i.
+func (f markFrame) path(i int, curves []markCurve) *ui.Path {
+	var p ui.Path
+	p.MoveTo(f.at(i, markStart))
+	for _, c := range curves {
+		ax, ay := f.at(i, c[0])
+		bx, by := f.at(i, c[1])
+		x, y := f.at(i, c[2])
+		p.CubeTo(ax, ay, bx, by, x, y)
+	}
+	p.Close()
+	return &p
+}
+
+// MarkOutline is the mark's silhouette as four polygons, for rasterizers
+// without a ui.Painter (the menu bar icon). The mark fills the square of
+// the given size at (x, y); channel is the space between its cells.
+func MarkOutline(x, y, size, channel float32) [4][][2]float32 {
+	const steps = 12 // per curve
+	f := markFrame{x + size/2, y + size/2, (size - channel) / 2, channel}
+	var out [4][][2]float32
+	for i := range out {
+		from := markStart
+		for _, c := range markFacet {
+			for s := 1; s <= steps; s++ {
+				t := float32(s) / steps
+				u := 1 - t
+				var pt [2]float32
+				for k := range pt {
+					pt[k] = u*u*u*from[k] + 3*u*u*t*c[0][k] + 3*u*t*t*c[1][k] + t*t*t*c[2][k]
+				}
+				px, py := f.at(i, pt)
+				out[i] = append(out[i], [2]float32{px, py})
+			}
+			from = c[2]
+		}
+	}
+	return out
+}
+
+// Mark draws the brand mark, dot*2 and a small gap across. busy breathes
+// the leaves' halos; idle marks request zero frames.
 func Mark(dot float32, busy bool, now time.Time) ui.Element {
 	return MarkGap(dot, max(2, dot*0.38), busy, now)
 }
 
-// MarkGap draws the four-dot mark with the given dot spacing. Busy, each
-// dot breathes: a halo of its own colour spreading out and back as a
-// shadow (Alma's activity-avatar-breathe), never a change of geometry, so
-// nothing around the mark moves. The breathe paints from each dot's own
-// Draw on the shared 30fps grid, so no caller rebuilds a view while
-// streaming; it holds its frame and asks for none while no Agent Lite
-// window has the focus (MotionActive), and under ReduceMotion it is still.
+// MarkGap draws the brand mark dot*2+gap across. The leaves always reach
+// the box's sides; half the gap opens the channels between them, so a
+// larger gap blooms the mark from its center, continuously as gap moves.
+//
+// Busy, each leaf breathes: a halo of its own color spreading out and back
+// along its outline (Alma's activity-avatar-breathe), never a change of
+// geometry, so nothing around the mark moves. The breathe paints from the
+// mark's own Draw on the shared 30fps grid, so no caller rebuilds a view
+// while streaming; it holds its frame and asks for none while no Agent
+// Lite window has the focus (MotionActive), and under ReduceMotion it is
+// still.
 func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
 	anim := busy && !ui.Current().Preferences().ReduceMotion
-	colors := [4]style.Color{style.Hex("#F09C82"), style.Hex("#E4BD73"), style.Hex("#8FAEE6"), style.Hex("#79C7CE")}
 	sz := dot*2 + gap
-	box := ui.Column().Style(style.Gap(gap), style.Width(sz), style.Height(sz))
-	return box.Children(func() {
-		for r := range 2 {
-			ui.Row().Key(r).Style(style.Gap(gap)).Children(func() {
-				for col := range 2 {
-					i := r*2 + col
-					b := ui.Box().Key(col).Style(style.Width(dot), style.Height(dot), style.Radius(dot/2), style.Background(colors[i]))
-					if anim {
-						c, lag := colors[i], time.Duration(i)*BreathePeriod/4
-						b.Draw(func(p *ui.Painter, rc ui.Rect) {
-							now := p.Now()
-							t := float32((MotionRan(now)+lag)%BreathePeriod) / float32(BreathePeriod)
-							k, alpha := BreatheAt(t)
-							p.Shadow(rc, min(rc.W, rc.H)/2, 0, 0, 0, max(1, dot*0.5)*k, c.Alpha(alpha))
-							if MotionActive() {
-								p.RepaintAfter(LoopNext(now))
-							}
-						})
-						RepaintOnMotionChange(b)
-					}
+	box := ui.Box().Style(style.Width(sz), style.Height(sz))
+	box.Draw(func(p *ui.Painter, rc ui.Rect) {
+		size := min(rc.W, rc.H)
+		channel := max(0, size-dot*2) / 2
+		f := markFrame{rc.X + rc.W/2, rc.Y + rc.H/2, (size - channel) / 2, channel}
+		var leaves [4]*ui.Path
+		for i := range leaves {
+			leaves[i] = f.path(i, markFacet)
+		}
+		if anim {
+			// Every halo goes under every leaf.
+			now := p.Now()
+			for i, leaf := range leaves {
+				lag := time.Duration(i) * BreathePeriod / 4
+				t := float32((MotionRan(now)+lag)%BreathePeriod) / float32(BreathePeriod)
+				k, alpha := BreatheAt(t)
+				// A stroke straddles the outline, so half of it shows.
+				// Two of them soften the halo's edge.
+				if spread := max(1, dot*0.5) * k; spread > 0.05 {
+					c := markTones[i].Lit.Alpha(alpha * 0.6)
+					p.StrokePath(leaf, spread*2, c)
+					p.StrokePath(leaf, spread, c)
 				}
-			})
+			}
+			if MotionActive() {
+				p.RepaintAfter(LoopNext(now))
+			}
+		}
+		for i, leaf := range leaves {
+			p.FillPath(leaf, markTones[i].Body)
+			p.FillPath(f.path(i, markFold), markTones[i].Lit)
 		}
 	})
+	if anim {
+		RepaintOnMotionChange(box)
+	}
+	return box
 }
 
 // ==================== Alma Calm: hovers, compact shadows, the paused clock ====================

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -28,6 +29,8 @@ var ErrUnauthorized = errors.New("project: the team server rejected this device'
 // ServerConn is a device's connection to a team server.
 type ServerConn struct {
 	URL         string // "http://host:19880"
+	ResolveURL  func() string
+	HTTPClient  *http.Client
 	Token       string
 	ServerID    string
 	ServerName  string
@@ -47,7 +50,27 @@ type Client struct {
 // NewClient returns a client for conn.
 func NewClient(conn ServerConn) *Client {
 	conn.URL = strings.TrimRight(strings.TrimSpace(conn.URL), "/")
-	return &Client{conn: conn, http: &http.Client{Timeout: 60 * time.Second}}
+	hc := conn.HTTPClient
+	if hc == nil {
+		tr := &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+			MaxIdleConns:          4,
+			IdleConnTimeout:       60 * time.Second,
+		}
+		hc = &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	}
+	return &Client{conn: conn, http: hc}
+}
+
+func (c *Client) baseURL() string {
+	if c.conn.ResolveURL != nil {
+		if u := strings.TrimRight(strings.TrimSpace(c.conn.ResolveURL()), "/"); u != "" {
+			return u
+		}
+	}
+	return c.conn.URL
 }
 
 type wireEnvelope struct {
@@ -110,13 +133,17 @@ func serverError(status int, body []byte) error {
 
 // send performs one request. A transport failure is ErrOffline.
 func (c *Client) send(ctx context.Context, method, path string, header map[string]string, body io.Reader) (int, http.Header, []byte, error) {
-	if c == nil || c.conn.URL == "" {
+	base := ""
+	if c != nil {
+		base = c.baseURL()
+	}
+	if base == "" {
 		return 0, nil, nil, ErrOffline
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.conn.URL+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, base+path, body)
 	if err != nil {
 		return 0, nil, nil, err
 	}

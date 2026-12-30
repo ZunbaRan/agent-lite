@@ -81,8 +81,8 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 	if !strings.Contains(formTxt, "无需选择本地路径") {
 		t.Fatalf("expected no-local-path-picker note in new project form; got: %s", formTxt)
 	}
-	if !strings.Contains(formTxt, "连接服务器后可创建多人团队项目") {
-		t.Fatalf("offline form does not explain team projects; got: %s", formTxt)
+	if !strings.Contains(formTxt, "连接服务器后可创建云端项目") {
+		t.Fatalf("offline form does not explain cloud projects; got: %s", formTxt)
 	}
 	if got := viewsExt(e.s).newProjScope; got != "my" {
 		t.Fatalf("default scope of a new project = %q", got)
@@ -365,6 +365,10 @@ func TestConsoleFileSpaceTeamPersonalAndDomainSync(t *testing.T) {
 	e.s.NavigateToConsoleSetting("domains", "domain-modules", cViewFiles)
 	settle(ct)
 	if err := ct.Click("增长与内容"); err != nil {
+		t.Fatalf("select growth-campaign template: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("启用 增长与内容"); err != nil {
 		t.Fatalf("toggle growth-campaign off: %v", err)
 	}
 	settle(ct)
@@ -593,12 +597,12 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 		t.Fatalf("expected calendar event deleted")
 	}
 
-	// 4. Skills: 2-column grid + search + domain attribution
+	// 4. Skills: Left-List / Right-Detail + search + domain attribution
 	e.s.consoleSwitchView(cViewSkills)
 	settle(ct)
 	skTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(skTxt, "Agent Lite Design") || !strings.Contains(skTxt, "内置技能") {
-		t.Fatalf("skills grid missing builtin skills; got: %s", skTxt)
+	if !strings.Contains(skTxt, "Agent Lite Design") || !strings.Contains(skTxt, "内置 · 只读") {
+		t.Fatalf("skills split missing builtin skills; got: %s", skTxt)
 	}
 	e.s.setStr("console:sk:q", &ve.skillQuery, "app-builder")
 	e.s.invalidate()
@@ -622,7 +626,7 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 	e.s.consoleSwitchView(cViewResources)
 	settle(ct)
 	resTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"全部 (9)", "应用 (7)", "卡片 (1)", "文档 (1)", "表格 (0)", "交互产物卡片（1）", "展开", "q2-summary.md"} {
+	for _, want := range []string{"全部 (10)", "应用 (8)", "卡片 (1)", "文档 (1)", "表格 (0)", "交互产物卡片（1）", "展开", "q2-summary.md"} {
 		if !strings.Contains(resTxt, want) {
 			t.Fatalf("Resources view missing %q; got: %s", want, resTxt)
 		}
@@ -697,7 +701,7 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 	// Default Settings navigation: the two everyday groups, with the rest
 	// (团队与设备, 开发者 …) folded under 更多 until it is opened.
 	navTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"通用", "模型", "快捷键", "权限与隐私", "Bots", "消息渠道", "连接器", "MCP 服务器", "技能", "规则", "更多"} {
+	for _, want := range []string{"通用", "模型", "快捷键", "权限与隐私", "Bots", "消息渠道", "连接器", "MCP", "Skill", "规则", "更多"} {
 		if _, ok := ct.Find(want); !ok {
 			t.Fatalf("Settings nav missing %q; got: %s", want, navTxt)
 		}
@@ -741,25 +745,19 @@ func TestConsoleSettingsFourTabs(t *testing.T) {
 		t.Fatalf("expected updated agent name, got %q", got)
 	}
 
-	// Tab 3: 规则 (L1 locked, L2 toggle, L3 add personal rule)
+	// Tab 3: 规则 (Personal rules USER.md only — no L1/L2 tiers)
 	if err := ct.Click("规则"); err != nil {
 		t.Fatalf("switch to rules tab: %v", err)
 	}
 	settle(ct)
 	rulesTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"锁定", "法务口径规范", "USER.md"} {
-		if !strings.Contains(rulesTxt, want) {
-			t.Fatalf("Settings rules tab missing %q; got: %s", want, rulesTxt)
+	if !strings.Contains(rulesTxt, "个人规则（USER.md）") {
+		t.Fatalf("Settings rules tab missing 个人规则（USER.md）; got: %s", rulesTxt)
+	}
+	for _, unwanted := range []string{"L1 ·", "L2 ·", "L3 ·", "全局强制规则", "团队可选规则"} {
+		if strings.Contains(rulesTxt, unwanted) {
+			t.Fatalf("Settings rules tab must not render tier %q; got: %s", unwanted, rulesTxt)
 		}
-	}
-	// Toggle L2 optional rule off
-	if err := ct.Click("法务口径规范"); err != nil {
-		t.Fatalf("toggle optional rule: %v", err)
-	}
-	settle(ct)
-	snap := e.s.mem.ListRules()
-	if len(snap.Optional) != 1 || snap.Optional[0].Enabled {
-		t.Fatalf("expected optional rule disabled after toggle, got %+v", snap.Optional)
 	}
 	// Add personal rule
 	if err := ct.Click("+ 添加个人规则"); err != nil {

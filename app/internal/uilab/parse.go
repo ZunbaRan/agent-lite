@@ -757,6 +757,9 @@ func (p *labParser) handleOpenTag(tagName string, attrs attrBag, selfClosing boo
 	case "text":
 		p.parseTextElement(attrs, selfClosing, offset)
 
+	case "callout":
+		p.parseCalloutElement(attrs, selfClosing, offset)
+
 	case "plot":
 		plot := p.parsePlotSpec(attrs, offset)
 		if selfClosing {
@@ -1089,16 +1092,36 @@ func (p *labParser) parseValueSpec(attrs attrBag, offset int) ValueSpec {
 }
 
 func (p *labParser) parseTextElement(attrs attrBag, selfClosing bool, offset int) {
+	ts := p.parseTextBody("text", attrs, selfClosing, offset)
+	p.spec.Texts = append(p.spec.Texts, ts)
+	p.attachLayoutNode(Node{Kind: NodeText, Text: &ts})
+}
+
+func (p *labParser) parseCalloutElement(attrs attrBag, selfClosing bool, offset int) {
+	when, _ := attrs.get("when", "if")
+	anchor, _ := attrs.get("anchor", "section")
+	tone, _ := attrs.get("tone", "kind", "color")
+	ts := p.parseTextBody("callout", attrs, selfClosing, offset)
+	cs := CalloutSpec{
+		When:   strings.TrimSpace(when),
+		Anchor: strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(anchor), "#")),
+		Tone:   normalizeCalloutTone(tone),
+		Text:   ts,
+		Offset: offset,
+	}
+	p.spec.Callouts = append(p.spec.Callouts, cs)
+	p.attachLayoutNode(Node{Kind: NodeCallout, Callout: &cs})
+}
+
+// parseTextBody reads the prose inside <Text> or <Callout> up to its closing
+// tag, or the text attribute of the self-closing form.
+func (p *labParser) parseTextBody(tag string, attrs attrBag, selfClosing bool, offset int) TextSpec {
 	if selfClosing {
 		raw, _ := attrs.get("text", "value", "label")
 		segs, _ := parseTextSegments(raw, false)
-		ts := TextSpec{Raw: raw, Segments: segs, Offset: offset}
-		p.spec.Texts = append(p.spec.Texts, ts)
-		tsCopy := ts
-		p.attachLayoutNode(Node{Kind: NodeText, Text: &tsCopy})
-		return
+		return TextSpec{Raw: raw, Segments: segs, Offset: offset}
 	}
-	closeStart, closeEnd, found := findCaseInsensitiveCloseTag(p.src, p.pos, "text")
+	closeStart, closeEnd, found := findCaseInsensitiveCloseTag(p.src, p.pos, tag)
 	var rawInner string
 	atEOF := false
 	if found {
@@ -1114,20 +1137,17 @@ func (p *labParser) parseTextElement(attrs attrBag, selfClosing bool, offset int
 			p.spec.HeldBackBytes += held
 			rawInner = trimIncompleteUTF8Tail(rawInner)
 		} else {
-			p.addDiag(SeverityWarning, "text", "", "unclosed <Text> auto-closed at EOF", offset)
+			p.addDiag(SeverityWarning, tag, "", fmt.Sprintf("unclosed <%s> auto-closed at EOF", tag), offset)
 		}
 	}
 	decoded := html.UnescapeString(rawInner)
 	segs, pending := parseTextSegments(decoded, atEOF && p.streaming)
-	ts := TextSpec{
+	return TextSpec{
 		Raw:      decoded,
 		Segments: segs,
 		Pending:  pending,
 		Offset:   offset,
 	}
-	p.spec.Texts = append(p.spec.Texts, ts)
-	tsCopy := ts
-	p.attachLayoutNode(Node{Kind: NodeText, Text: &tsCopy})
 }
 
 func (p *labParser) parsePlotSpec(attrs attrBag, offset int) *PlotSpec {

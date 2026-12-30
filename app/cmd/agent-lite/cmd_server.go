@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"agentlite/internal/control"
+	"agentlite/internal/sandboxrun"
 	"agentlite/internal/serve"
 )
 
@@ -27,7 +28,9 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 	fs := newFlagSet("serve")
 	listen := fs.String("listen", control.DefaultServerListen, "TCP address to listen on")
 	name := fs.String("name", "", "server display name")
-	shell := fs.String("server-shell", "off", "allow the shell tool for server-side agents: on|off")
+	shell := fs.String("server-shell", "off", "allow the sandboxed shell tool for server-side agents: on|off")
+	sandboxDriver := fs.String("sandbox-driver", "", "OS sandbox driver: auto (Linux: srt->bwrap, macOS: seatbelt), srt (hybrid Node @anthropic-ai/sandbox-runtime), bwrap, or seatbelt")
+	installSandbox := fs.Bool("install-sandbox", false, "install/verify @anthropic-ai/sandbox-runtime in <data-dir>/sandbox-runtime, run OS sandbox self-test, and exit")
 	idle := fs.String("idle-unload", control.DefaultServerIdleUnload, "unload a user's idle workspace after this long (or \"never\")")
 	if err := parseFlags(fs, args); err != nil {
 		writeErrOut(stdout, stderr, opts.JSON, control.ErrInvalidArg(err.Error()))
@@ -57,13 +60,40 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 			fmt.Fprintf(stdout, "%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
 		}
 	}
+	if *installSandbox {
+		st, ierr := sandboxrun.InstallSRTRuntime(ctx, dataDir, "", logf)
+		if ierr != nil {
+			if opts.JSON {
+				writeJSON(stdout, map[string]any{"ok": false, "status": st, "error": ierr.Error()})
+			} else {
+				writeErrOut(stdout, stderr, false, ierr)
+			}
+			return 1
+		}
+		if opts.JSON {
+			writeJSON(stdout, map[string]any{"ok": true, "status": st})
+		} else {
+			fmt.Fprintf(stdout, "Hybrid server sandbox ready (%s, driver=%s)\n", st.Platform, st.ActiveDriver)
+			fmt.Fprintf(stdout, "  runtime dir: %s\n", st.RuntimeDir)
+			fmt.Fprintf(stdout, "  srt module:  %s\n", st.SRTModulePath)
+			for _, w := range st.Warnings {
+				fmt.Fprintf(stdout, "  warning:     %s\n", w)
+			}
+		}
+		return 0
+	}
+	drvPref := strings.TrimSpace(*sandboxDriver)
+	if strings.EqualFold(drvPref, "auto") {
+		drvPref = ""
+	}
 	srv, err := serve.New(serve.Options{
-		DataDir:     dataDir,
-		Listen:      *listen,
-		Name:        *name,
-		ServerShell: serverShell,
-		IdleUnload:  idleUnload,
-		Logf:        logf,
+		DataDir:       dataDir,
+		Listen:        *listen,
+		Name:          *name,
+		ServerShell:   serverShell,
+		SandboxDriver: drvPref,
+		IdleUnload:    idleUnload,
+		Logf:          logf,
 	})
 	if err != nil {
 		writeErrOut(stdout, stderr, opts.JSON, err)
@@ -92,8 +122,15 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 		for _, u := range st.LANURLs {
 			fmt.Fprintf(stdout, "  network:      %s\n", u)
 		}
+		for _, u := range st.TailscaleURLs {
+			fmt.Fprintf(stdout, "  tailscale:    %s\n", u)
+		}
 		fmt.Fprintf(stdout, "  data:         %s\n", st.DataDir)
-		fmt.Fprintf(stdout, "  server shell: %s   idle unload: %s\n", onOff(st.ServerShell), st.IdleUnload)
+		sbx := "off"
+		if st.SandboxActive {
+			sbx = st.SandboxDriver
+		}
+		fmt.Fprintf(stdout, "  server shell: %s (sandbox: %s)   idle unload: %s\n", onOff(st.ServerShell), sbx, st.IdleUnload)
 		fmt.Fprintf(stdout, "  users:        %d\n", st.Users)
 		if joinCmd != "" {
 			fmt.Fprintf(stdout, "\nNo admin yet. Run this on your own computer to become the admin\n(single use, valid 24 hours):\n\n  %s\n\n", joinCmd)
@@ -207,6 +244,7 @@ func (a *cliApp) cmdServer(args []string) error {
 	case "join":
 		fs := newFlagSet("server join")
 		code := fs.String("code", "", "invite code")
+		altURLs := fs.String("alt-url", "", "optional comma-separated backup / Tailscale server URLs")
 		name := fs.String("name", "", "your display name")
 		handle := fs.String("handle", "", "your handle (a-z, 0-9, _)")
 		device := fs.String("device-name", "", "name of this device")
@@ -221,7 +259,11 @@ func (a *cliApp) cmdServer(args []string) error {
 		if strings.TrimSpace(*code) == "" {
 			return control.ErrInvalidArg("--code is required")
 		}
-		req := control.ServerJoinRequest{URL: fs.Arg(0), Code: *code, DisplayName: *name, Handle: *handle, DeviceName: *device}
+		var alts []string
+		if strings.TrimSpace(*altURLs) != "" {
+			alts = []string{*altURLs}
+		}
+		req := control.ServerJoinRequest{URL: fs.Arg(0), AlternateURLs: alts, Code: *code, DisplayName: *name, Handle: *handle, DeviceName: *device}
 		// A password is optional here, so it is never asked for.
 		if *password != "" || *passwordStdin {
 			pw, err := newPasswordReader(*passwordStdin).read(*password, envPassword, "Password", false)

@@ -29,6 +29,22 @@ Development overrides (environment):
 - `AGENT_LITE_DEMO=cards|lite|stow|group|manage|agent`: opens three cards at launch in that state, to look at the real windows.
 - `AL_SNAP=<dir> go test ./internal/shell -run TestSnapshots`: draws every surface to PNGs without windows, to compare with the prototype.
 
+## Product Modes & Session Personas
+
+Agent Lite separates **3 top-level Shell window tiers** from **3 core conversation/execution modes** (plus domain **Modules**):
+
+1. **3 Shell Window Tiers** (`unified_state.go`, stepped via `⌘E` while sharing one engine and live draft):
+   - **`Lite` (`ModeLite`, L1)**: Edge floating ball, hover petal menu, single-line capsule input, and transient `<= 420px` reply cards.
+   - **`Chat` (`ModeChat`, L2)**: Compact floating IM window with bottom skill chips.
+   - **`Board` (`ModeBoard` / `Console`, L3)**: Full desktop workspace, complemented by torn-out **`400×640` Floating Cards** (all 19 Settings tabs, modules, notes, sessions, and artifact sub-blocks operate as standalone vertical mini-apps even when `Board` is closed, switching live at `768px` between compact drill-down / dedicated mobile shells and desktop split views).
+2. **3 Core Conversation / Execution Modes**:
+   - **`Muse` Mode (`main` + `side` / Side Task)**: Personal thinking partner, long-term memory companion, and selection-anchored side-chat (`BTW`) branching.
+   - **`Bot` Mode (`Grok Bot` style: `main` + `bot` + `bot_group`)**: Persona-driven assistants and multi-bot rooms with sharded memory, animated mascot stage (`bot_mascot*.go`), buffered `"正在输入…"` IM bubble delivery, stickers, and Apple Messages spring-bubble scroll inertia (`imSpringScrollEngine`).
+   - **Amphibious Main Chat (`main`)**: **Main Chat is simultaneously both `Bot` Mode and `Muse` Mode** — carrying the chief Bot's persona/IM bubble presence while serving as the user's global Muse companion with ambient capture and Side Task branching.
+   - **`Workbench` Mode (`workbench`)**: Borderless prose-and-code execution workspace (collapsible thinking/tool timeline, right-pane Git Diff & deliverable preview, embedded PTY terminal, Local / Git Worktree / Cloud Sandbox Runner). Uses Alma-grade streaming (`wb_alma_stream.go`): adaptive inter-burst word/CJK pacing (`wbAdaptivePacer`), `300ms` GPU word fade, `500ms` `4px` calm structural block appear, live height floor anti-jitter (`wbHeightFloor`), zero-cut-off post-`TurnDone` tail settle (no elastic jelly bounce on Workbench prose), and `500ms` critically-damped `C^1` velocity-preserving smooth follow-scroll (`wbSmoothScroller`).
+3. **Module Workspaces (Extra Domain-Optimal Modes)**:
+   - `Artifacts Studio` (`Docs`, `Slides`, `Sheets`, `Design`, `Canvas`, `Whiteboard`), `Artifacts Builder` (`React + SQLite` micro-apps), `Intelligent UI` (`Readex` split `<Lab>` simulator + Q&A stack), `Projects`, `Feed`, `Calendar`, etc.
+
 ## Layout
 
 | Package | What |
@@ -41,9 +57,9 @@ Development overrides (environment):
 | `internal/bus` | Events and the context queue |
 | `internal/agent` | The `Backend` interface and a fake; `agent/pi` is the Pi RPC client and supervisor |
 | `internal/mcpserver` | The local MCP server and every tool |
-| `internal/shell` | Tray, ball and petals, shortcuts, panel (`panel.go`, chips in `chips.go`, suggestions in `suggest.go`), Lite capsule (`lite.go`), the card frame and bodies (`cardframe.go`, `fragviews.go`), the dock, shelf, groups, piles and Manage (`cards.go`, `layout.go`, `piles.go`, `manage.go`), the trace (`trace.go`, `tracecards.go`), the agent on the cards (`agentfx.go`), the hint (`hint.go`), motion (`anim.go`), scheduler, clipboard watcher |
+| `internal/shell` | Tray, ball and petals, shortcuts, panel (`panel.go`, chips in `chips.go`, suggestions in `suggest.go`), Lite capsule (`lite.go`), the card frame and bodies (`cardframe.go`, `fragviews.go`), the dock, shelf, groups, piles and Manage (`cards.go`, `layout.go`, `piles.go`, `manage.go`), the trace (`trace.go`, `tracecards.go`), the agent on the cards (`agentfx.go`), the hint (`hint.go`), the Bots' characters (`bot_mascot.go` poses, `bot_mascot_paint.go` drawings, `bot_mascot_stage.go` preview, picker and palette), motion (`anim.go`), scheduler, clipboard watcher |
 | `internal/macos` | purego shims: pasteboard change count, front app, window level, window bounds |
-| `internal/theme` | The prototype's "Pieces" look: tokens, tones per app, fonts (Inter, Bricolage Grotesque, OFL), the four-dot mark |
+| `internal/theme` | The prototype's "Pieces" look: tokens, tones per app, fonts (Inter, Bricolage Grotesque, OFL), the brand mark (the same geometry as `../scripts/gen-icon.swift`, which draws the app icon) |
 | `spikes/` | `pimcp` (S3–S5) and `clipwatch` (S9, S10) |
 
 ## Rules

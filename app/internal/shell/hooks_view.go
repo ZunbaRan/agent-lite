@@ -360,7 +360,6 @@ func (s *Shell) hookEventColors(ev string) (style.Color, style.Color) {
 // by <AgentDir>/hooks.json and live agent.HookController execution history.
 func (s *Shell) consoleHooksView() {
 	st := hooksViewExt(s)
-	cfgPath := s.hooksConfigPath()
 	cfg, loadErr := s.loadHooksConfig()
 
 	var history []agent.HookExecution
@@ -373,20 +372,6 @@ func (s *Shell) consoleHooksView() {
 		s.tr("Hooks", "Hooks"),
 		s.tr("在会话启动、工具调用前后或上下文压缩前自动运行本地 Shell 钩子（退出码 2 可拦截工具执行）。", "Run local shell hooks around session start, tool calls, and compaction (exit code 2 blocks PreToolUse / PreCompact)."),
 		func() {
-			s.consoleTintedBtn("hooks-preset-btn", s.tr("一键添加安全示例", "Add Safety Presets"), func() {
-				added, err := s.hooksAddSafetyPresets()
-				if err != nil {
-					st.lastErr = err.Error()
-					s.invalidate()
-					return
-				}
-				st.lastErr = ""
-				if added == 0 {
-					s.viewsSetNotice(s.tr("安全示例已存在，可直接切换开关启用。", "Safety presets already exist; toggle switches to enable."))
-				} else {
-					s.viewsSetNotice(fmt.Sprintf(s.tr("已添加 %d 条默认关闭的安全示例 Hook，按需开启即可。", "Added %d disabled safety preset hooks."), added))
-				}
-			})
 			s.consolePrimaryBtn("hooks-add-btn", s.tr("+ 新增 Hook", "+ New Hook"), func() {
 				st.addOpen = true
 				st.lastErr = ""
@@ -394,30 +379,19 @@ func (s *Shell) consoleHooksView() {
 			})
 		},
 		func() {
-			// File path hint bar (Quiet M3E Filled card)
-			s.consoleFilledCard("hooks-path-bar", func() {
-				ui.Row().Style(style.Align(style.Center), style.Gap(10)).Children(func() {
-					s.consolePill(s.tr("配置文件", "Config"), theme.SecContainer, theme.OnSecContainer)
-					displayPath := cfgPath
-					if displayPath == "" {
-						displayPath = "<AgentDir>/hooks.json"
+			if loadErr != nil || (st.lastErr != "" && !st.addOpen) {
+				ui.Column().Key("hooks-err-banner").Style(
+					style.Width(style.Fill), style.Padding(10, 14), style.Radius(12), style.Gap(4),
+					style.Background(theme.ErrBg), style.BorderWidth(1), style.BorderColor(theme.ErrFg.Alpha(0.25)),
+				).Children(func() {
+					if loadErr != nil {
+						ui.Text(s.tr("读取 hooks.json 失败：", "Failed to read hooks.json: ")+loadErr.Error()).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 					}
-					ui.Text(displayPath).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.SingleLine(true))
-					enabledCnt := 0
-					for _, r := range cfg.Hooks {
-						if r.isEnabled() {
-							enabledCnt++
-						}
+					if st.lastErr != "" && !st.addOpen {
+						ui.Text(st.lastErr).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
 					}
-					s.consolePill(fmt.Sprintf(s.tr("已启用 %d / %d", "%d / %d active"), enabledCnt, len(cfg.Hooks)), theme.SurfaceContainer, theme.Ink2)
 				})
-				if loadErr != nil {
-					ui.Text(s.tr("读取 hooks.json 失败：", "Failed to read hooks.json: ")+loadErr.Error()).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
-				}
-				if st.lastErr != "" {
-					ui.Text(st.lastErr).Style(style.FontSize(12), style.TextColor(theme.ErrFg))
-				}
-			})
+			}
 
 			// "+ 新增 Hook" dialog: over the page (or over Settings, inside
 			// 更多 → Hooks), the list under it does not move.
@@ -519,7 +493,7 @@ func (s *Shell) consoleHooksView() {
 				if len(cfg.Hooks) == 0 {
 					s.consoleFilledCard("hooks-empty", func() {
 						ui.Text(s.tr("暂未配置生命周期 Hook", "No lifecycle hooks configured yet")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("点击右上角「一键添加安全示例」快速创建默认关闭的防强推守卫与审计日志，或点击「+ 新增 Hook」自定义脚本。", "Click Add Safety Presets for a ready-to-enable force-push guard & audit logger, or create a custom hook.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						ui.Text(s.tr("点击右上角「+ 新增 Hook」创建自定义脚本，在工具调用前后或会话事件触发时自动运行。", "Click + New Hook to create a custom script that runs automatically around tool calls or session events.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 					})
 				} else {
 					lk := curLook()

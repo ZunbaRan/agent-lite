@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,9 +20,12 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
+	"agentlite/internal/capability"
 	"agentlite/internal/card"
+	"agentlite/internal/mcpserver"
 	"agentlite/internal/theme"
 	"github.com/egoist/mygo/ui"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func mediaEnv(t *testing.T) (*Shell, *compactMockBackend, []byte) {
@@ -437,5 +441,232 @@ func TestDeliveryCacheSwitchAndCardOpener(t *testing.T) {
 	s.switchSession(mainSessionID)
 	if s.lightbox.Peek() != nil || len(s.chat.msgs) != 0 {
 		t.Fatal("side media visible after switch")
+	}
+}
+
+func TestPerTypeArtifactCardVisualsAndStudioReadexChatDeliveries(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	s := e.s
+	t.Cleanup(func() { s.CloseModules() })
+
+	artSvc, err := artifact.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = artSvc.Close() })
+	s.SetArtifactService(artSvc)
+
+	// 1. Every artifact category must have its own distinct icon & color, never "成果", and never "0B".
+	sampleParts := []agent.MessagePart{
+		{ID: "p-builder", Kind: artifact.DeliveryArtifact, ArtifactID: "art-1", Name: "跨境电信牌照 · 股比自查台", MIME: "application/x-agentlite-app", Size: 0},
+		{ID: "p-readex", Kind: artifact.DeliveryArtifact, ArtifactID: "readex:ws-1", Name: "跨境电信牌照精读", MIME: "application/x-agentlite-readex", Size: 0},
+		{ID: "p-design", Kind: artifact.DeliveryArtifact, ArtifactID: "studio:design:/tmp/d1", Name: "跨境电信牌照·全景画板", MIME: "application/x-agentlite-studio+design", Size: 0},
+		{ID: "p-sheets", Kind: artifact.DeliveryArtifact, ArtifactID: "studio:sheets:/tmp/s1", Name: "财务测算表", MIME: "application/x-agentlite-studio+sheets", Size: 0},
+		{ID: "p-slides", Kind: artifact.DeliveryArtifact, ArtifactID: "studio:slides:/tmp/p1", Name: "路演汇报.pptx", MIME: "application/x-agentlite-studio+slides", Size: 0},
+		{ID: "p-pdf", Kind: artifact.DeliveryFile, DeliveryID: "del-pdf", Name: "电信条例摘录.pdf", MIME: "application/pdf", Size: 0},
+		{ID: "p-docx", Kind: artifact.DeliveryFile, DeliveryID: "del-docx", Name: "合规备忘录.docx", MIME: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Size: 18432},
+	}
+
+	seenColors := map[any]bool{}
+	for _, sp := range sampleParts {
+		vis := s.classifyMessagePartVisual(sp)
+		if vis.icon == nil {
+			t.Fatalf("missing icon for %s (%s)", sp.Name, sp.MIME)
+		}
+		if strings.Contains(vis.typeLabel, "成果") {
+			t.Fatalf("generic '成果' label must not appear on %s: %q", sp.Name, vis.typeLabel)
+		}
+		seenColors[vis.fg] = true
+	}
+	if len(seenColors) < 5 {
+		t.Fatalf("expected distinct category colors across artifact types, only got %d unique colors", len(seenColors))
+	}
+
+	m := &message{id: 1, role: roleAgent, parts: sampleParts, done: true}
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(theme.Pieces())
+		s.renderMessageParts(m)
+	}, 420, 640)
+	settle(tt)
+	rendered := strings.Join(tt.Texts(), " | ")
+	for _, forbidden := range []string{"成果", "0B", "0 B"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("artifact card rendered forbidden text %q in:\n%s", forbidden, rendered)
+		}
+	}
+	for _, want := range []string{
+		"微应用 · Artifacts Builder",
+		"精读空间 · Intelligent UI",
+		"设计画布 · Artifacts Studio",
+		"公式工作簿 · Artifacts Studio",
+		"PDF 文档",
+		"Word 文档 · 18KB",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("artifact card missing expected typed label %q; got:\n%s", want, rendered)
+		}
+	}
+
+	// 2. Artifacts Studio & Intelligent UI MCP calls emit deduplicated, persisted chat cards that open on click!
+	wsDir := filepath.Join(t.TempDir(), "studio-ws")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := s.activeSessID()
+	mcpSrv := mcpserver.New(e.data, capability.New(), s.UI())
+	t.Cleanup(func() { _ = mcpSrv.Close() })
+	mcpSrv.SetArtifactService(artSvc)
+	mcpSrv.SetDeliveryHandler(s.HandleDelivery)
+	mcpSrv.SetArtifactOpener(s.OpenArtifact)
+	mcpSrv.SetModuleController(s)
+	mcpSrv.SetAllowedRootsResolver(func(string) []string { return []string{wsDir} })
+	mcpSrv.SetArtifactStudio(s.ArtifactStudioServer(), s.OnStudioArtifactOpened)
+	mcpSrv.SetArtifactBuilderProvider(s.ArtifactBuilderServer, s.OnBuilderAppOpened)
+
+	_, studioSrv, _ := mcpSrv.SessionServersForKind(sid, "main", wsDir)
+	ctx := context.Background()
+	ct1, st1 := mcp.NewInMemoryTransports()
+	if _, err := studioSrv.Connect(ctx, st1, nil); err != nil {
+		t.Fatal(err)
+	}
+	cli := mcp.NewClient(&mcp.Implementation{Name: "studio-delivery-test", Version: "1.0"}, nil)
+	cs, err := cli.Connect(ctx, ct1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	// Create a Design Studio project AND call write_files in the same turn -> must coalesce into ONE card!
+	designRoot := filepath.Join(wsDir, "telecom-design")
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "artifact_studio",
+		Arguments: map[string]any{
+			"action": "create",
+			"type":   "design",
+			"title":  "跨境电信牌照·全景画板",
+			"root":   designRoot,
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("artifact_studio create failed: err=%v res=%+v", err, res)
+	}
+	if res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "artifact_studio",
+		Arguments: map[string]any{
+			"action": "write_files",
+			"root":   designRoot,
+			"files":  map[string]string{"Overview.html": "<!doctype html><h1>一条跨境专线，要过四道门</h1>"},
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("artifact_studio write_files failed: err=%v res=%+v", err, res)
+	}
+	s.runQueued()
+
+	var studioParts []agent.MessagePart
+	for _, msg := range s.chat.msgs {
+		for _, pt := range msg.parts {
+			if strings.HasPrefix(pt.ArtifactID, "studio:") {
+				studioParts = append(studioParts, pt)
+			}
+		}
+	}
+	if len(studioParts) != 1 || studioParts[0].Name != "跨境电信牌照·全景画板" {
+		t.Fatalf("expected 1 deduplicated Artifacts Studio chat card, got %+v", studioParts)
+	}
+	savedDeliveries, err := artSvc.ListDeliveries(sid)
+	if err != nil || len(savedDeliveries) != 1 {
+		t.Fatalf("expected 1 persisted delivery in SQLite for Studio project, got %+v (err=%v)", savedDeliveries, err)
+	}
+
+	// Clicking the Studio card in Main Chat (Mode 2) opens the live preview split right beside Chat!
+	_ = s.SwitchMode(ModeBoard, "test")
+	s.consoleSwitchView(cViewChat)
+	ct := ui.NewTester(s.ConsoleView, 1240, 780)
+	settle(ct)
+	if err := ct.Click("跨境电信牌照·全景画板"); err != nil {
+		t.Fatalf("click Artifacts Studio card in Main Chat: %v", err)
+	}
+	settle(ct)
+	if !s.consoleRightVisible(false) {
+		t.Fatal("clicking Artifacts Studio card in Main Chat must open right preview split")
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "全屏打开 ↗") {
+		t.Fatalf("expected '全屏打开 ↗' button on split preview header; got: %s", strings.Join(ct.Texts(), " | "))
+	}
+
+	// 3. Simulate Turn 1 receipt binding, then Turn 2 calling artifact_studio(action="open") ("现在呢，更新了一个版本")
+	// and Turn 3 calling send_file on a Studio project folder -> both must emit new capsules on their turns!
+	turn1ReceiptJSON := fmt.Sprintf(`{"delivery_id":%q}`, savedDeliveries[0].ID)
+	s.bindAssistantReceipts(sid, []agent.SessionMessage{
+		{
+			Role:    "assistant",
+			EntryID: "entry-turn-1",
+			Steps:   []agent.SessionStep{{Kind: "tool", Tool: "mcp__studio__artifact_studio", ToolID: "call-t1", Result: turn1ReceiptJSON}},
+		},
+	}, s.chat.msgs)
+	mediaWait(t, s, func() bool {
+		list, _ := artSvc.ListDeliveries(sid)
+		return len(list) == 1 && list[0].EntryID == "entry-turn-1"
+	})
+
+	s.addMsg(&message{role: roleUser, text: "现在呢，更新了一个版本", done: true})
+	openCallRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "artifact_studio",
+		Arguments: map[string]any{
+			"action": "open",
+			"root":   designRoot,
+		},
+	})
+	if err != nil || openCallRes.IsError {
+		t.Fatalf("artifact_studio open failed: err=%v res=%+v", err, openCallRes)
+	}
+	s.runQueued()
+
+	savedAfterOpen, err := artSvc.ListDeliveries(sid)
+	if err != nil || len(savedAfterOpen) != 2 {
+		t.Fatalf("expected 2 persisted Studio deliveries across Turn 1 and Turn 2 (action=open), got %d: %+v (err=%v)", len(savedAfterOpen), savedAfterOpen, err)
+	}
+	var openToolTxt string
+	if len(openCallRes.Content) > 0 {
+		if tc, ok := openCallRes.Content[0].(*mcp.TextContent); ok {
+			openToolTxt = tc.Text
+		}
+	}
+	if !strings.Contains(openToolTxt, `"delivery_id"`) {
+		t.Fatalf("expected artifact_studio(open) JSON response to include delivery_id receipt, got: %s", openToolTxt)
+	}
+	s.bindAssistantReceipts(sid, []agent.SessionMessage{
+		{
+			Role:    "assistant",
+			EntryID: "entry-turn-2",
+			Steps:   []agent.SessionStep{{Kind: "tool", Tool: "mcp__studio__artifact_studio", ToolID: "call-t2", Result: openToolTxt}},
+		},
+	}, s.chat.msgs)
+	mediaWait(t, s, func() bool {
+		list, _ := artSvc.ListDeliveries(sid)
+		return len(list) == 2 && list[1].EntryID == "entry-turn-2"
+	})
+
+	// Turn 3: calling send_file on a Studio project folder path also emits a Studio capsule cleanly.
+	s.addMsg(&message{role: roleUser, text: "把画板发到聊天里", done: true})
+	sendRes, err := cs.CallTool(ctx, &mcp.CallToolParams{
+		Name: "send_file",
+		Arguments: map[string]any{
+			"path": "telecom-design",
+		},
+	})
+	if err != nil || sendRes.IsError {
+		var errTxt string
+		if sendRes != nil && len(sendRes.Content) > 0 {
+			if tc, ok := sendRes.Content[0].(*mcp.TextContent); ok {
+				errTxt = tc.Text
+			}
+		}
+		t.Fatalf("send_file on Studio folder failed: err=%v errTxt=%q res=%+v", err, errTxt, sendRes)
+	}
+	s.runQueued()
+	savedAfterSend, err := artSvc.ListDeliveries(sid)
+	if err != nil || len(savedAfterSend) != 3 {
+		t.Fatalf("expected 3 persisted Studio deliveries after send_file(folder), got %d: %+v (err=%v)", len(savedAfterSend), savedAfterSend, err)
 	}
 }

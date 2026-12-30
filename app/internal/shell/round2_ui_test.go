@@ -15,6 +15,8 @@ import (
 	"agentlite/internal/agent"
 	"agentlite/internal/apps"
 	"agentlite/internal/memory"
+	"agentlite/internal/plugindsl"
+	"agentlite/internal/sysmgr"
 	"agentlite/internal/theme"
 )
 
@@ -223,15 +225,21 @@ func TestHooksViewRoundTripPresetsToggleAndRender(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"Hooks", cfgPath, "一键添加安全示例", "暂未配置生命周期 Hook", "最近一轮执行记录", "Git Force-Push Guard", "已拦截"} {
+	for _, want := range []string{"Hooks", "+ 新增 Hook", "暂未配置生命周期 Hook", "最近一轮执行记录", "Git Force-Push Guard", "已拦截"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("initial hooks view missing %q; got: %s", want, joined)
 		}
 	}
+	for _, forbidden := range []string{"一键添加安全示例", "配置文件", cfgPath} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("hooks view must NOT display %q; got: %s", forbidden, joined)
+		}
+	}
 
-	// 1. Click "一键添加安全示例" -> writes 2 disabled-by-default presets to hooks.json
-	if err := ct.Click("一键添加安全示例"); err != nil {
-		t.Fatalf("click preset button: %v", err)
+	// 1. Seed 2 disabled-by-default presets via helper -> writes hooks.json
+	added, err := e.s.hooksAddSafetyPresets()
+	if err != nil || added != 2 {
+		t.Fatalf("hooksAddSafetyPresets: added=%d err=%v", added, err)
 	}
 	settle(ct)
 
@@ -407,6 +415,7 @@ func TestRound2QuietM3EDesignCompliance(t *testing.T) {
 		"biz_store.go",
 		"hooks_view.go",
 		"automations_view.go",
+		"skill_suggestion_card.go",
 	}
 	hexRe := regexp.MustCompile(`style\.Hex\(|#[0-9a-fA-F]{3,8}\b`)
 	weightRe := regexp.MustCompile(`FontWeight\(\s*([7-9]\d\d|\d{4,})\s*\)`)
@@ -427,5 +436,206 @@ func TestRound2QuietM3EDesignCompliance(t *testing.T) {
 		if m := shadowRe.FindString(src); m != "" {
 			t.Errorf("%s contains static in-page shadow %q (violates Quiet M3E Bright Step 2)", name, m)
 		}
+	}
+}
+
+func TestSubagentSplitManagerPluginsAppsGridAndFeedClean(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	agentDir := t.TempDir()
+	e.s.agentDir = agentDir
+	e.s.skStore = sysmgr.NewSkillStore(agentDir)
+	e.s.mem = memory.Open(t.TempDir())
+
+	// Seed a project space & a feed post to verify Feed NEVER renders project updates.
+	if _, err := e.s.mem.CreateProjectSpace("proj-clean", "绝不出现在动态的内部项目", "product-dev", "secret project"); err != nil {
+		t.Fatalf("CreateProjectSpace: %v", err)
+	}
+	src, err := e.data.Feeds.AddSource(apps.NewFeedSource{Name: "AI 周报", Target: "AI Weekly"})
+	if err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	if _, err := e.data.Feeds.AddPost(apps.NewFeedPost{SourceID: src.ID, SourceName: src.Name, Title: "大模型推理缓存进展", Body: "KV-Cache 优化分析"}); err != nil {
+		t.Fatalf("AddPost: %v", err)
+	}
+
+	feedTester := ui.NewTester(wrapHeadlessConsoleView(e.s, func() {
+		e.s.consoleFeedView()
+	}), consoleDefaultW, consoleDefaultH)
+	settle(feedTester)
+	feedTxt := strings.Join(feedTester.Texts(), " | ")
+	if !strings.Contains(feedTxt, "大模型推理缓存进展") {
+		t.Fatalf("expected feed post in consoleFeedView: %s", feedTxt)
+	}
+	if strings.Contains(feedTxt, "项目与团队空间进展") || strings.Contains(feedTxt, "绝不出现在动态的内部项目") {
+		t.Fatalf("Feed view must not render project/workspace updates: %s", feedTxt)
+	}
+
+	// Test Subagents Left-List (256px) / Right-Detail manager
+	subTester := ui.NewTester(wrapHeadlessConsoleView(e.s, func() {
+		e.s.consoleExtensionsAgentTab()
+	}), consoleDefaultW, consoleDefaultH)
+	settle(subTester)
+
+	subTxt := strings.Join(subTester.Texts(), " | ")
+	for _, want := range []string{"专家子代理 (subagent)", "scout", "reviewer", "oracle", "planner", "worker", "delegate", "核心角色", "个人助理", "+ 新建子代理"} {
+		if !strings.Contains(subTxt, want) {
+			t.Fatalf("subagent manager missing %q; got: %s", want, subTxt)
+		}
+	}
+
+	// Override built-in "oracle" and then restore default
+	if err := subTester.Click("oracle"); err != nil {
+		t.Fatalf("click oracle: %v", err)
+	}
+	settle(subTester)
+	st := extUI(e.s)
+	e.s.setStr("ext:sub:desc", &st.subDesc, "定制架构决策顾问")
+	if err := subTester.Click("保存修改"); err != nil {
+		t.Fatalf("click 保存修改 on oracle: %v", err)
+	}
+	settle(subTester)
+	if _, err := os.Stat(filepath.Join(agentDir, "agents", "oracle.md")); err != nil {
+		t.Fatalf("expected oracle.md override on disk: %v", err)
+	}
+	if err := subTester.Click("恢复默认"); err != nil {
+		t.Fatalf("click 恢复默认 on oracle: %v", err)
+	}
+	settle(subTester)
+	if _, err := os.Stat(filepath.Join(agentDir, "agents", "oracle.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected oracle.md override deleted after restore")
+	}
+
+	// Create & delete a custom subagent
+	if err := subTester.Click("+ 新建子代理"); err != nil {
+		t.Fatalf("click + 新建子代理: %v", err)
+	}
+	settle(subTester)
+	e.s.setStr("ext:sub:name", &st.subName, "sec-auditor")
+	e.s.setStr("ext:sub:desc", &st.subDesc, "安全边界审计专家")
+	e.s.setStr("ext:sub:prompt", &st.subSystemPrompt, "Check auth boundaries and secret redaction.")
+	if err := subTester.Click("创建子代理"); err != nil {
+		t.Fatalf("click 创建子代理: %v", err)
+	}
+	settle(subTester)
+	if _, err := os.Stat(filepath.Join(agentDir, "agents", "sec-auditor.md")); err != nil {
+		t.Fatalf("expected sec-auditor.md on disk: %v", err)
+	}
+	if err := subTester.Click("删除"); err != nil {
+		t.Fatalf("click 删除 custom subagent: %v", err)
+	}
+	settle(subTester)
+	if _, err := os.Stat(filepath.Join(agentDir, "agents", "sec-auditor.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected sec-auditor.md removed after delete")
+	}
+
+	// Test Plugins & Apps Card-Grid layout + custom app uninstall
+	plgDir := filepath.Join(e.s.mem.Root(), "agent_plugins", "demo-bundle")
+	if err := os.MkdirAll(filepath.Join(plgDir, "skills"), 0o755); err != nil {
+		t.Fatalf("mkdir plugin bundle: %v", err)
+	}
+	plgTester := ui.NewTester(wrapHeadlessConsoleView(e.s, func() {
+		e.s.consoleExtensionsPluginsTab(e.s.scanStandardAgentPlugins())
+	}), consoleDefaultW, consoleDefaultH)
+	settle(plgTester)
+	plgTxt := strings.Join(plgTester.Texts(), " | ")
+	if !strings.Contains(plgTxt, "demo-bundle") || !strings.Contains(plgTxt, "v1.0") {
+		t.Fatalf("expected plugin card in grid: %s", plgTxt)
+	}
+
+	if _, err := plugindsl.InstallBundle(e.s.plugins.Dir(), plugindsl.LedgerTemplate()); err != nil {
+		t.Fatalf("InstallBundle(ledger): %v", err)
+	}
+	e.s.plugins.Reload()
+	appsTester := ui.NewTester(wrapHeadlessConsoleView(e.s, func() {
+		e.s.consoleExtensionsAppsTab()
+	}), consoleDefaultW, consoleDefaultH)
+	settle(appsTester)
+	appsTxt := strings.Join(appsTester.Texts(), " | ")
+	for _, want := range []string{"自定义", "内置", "打开", "卸载"} {
+		if !strings.Contains(appsTxt, want) {
+			t.Fatalf("apps card grid missing %q; got: %s", want, appsTxt)
+		}
+	}
+	if err := appsTester.Click("卸载"); err != nil {
+		t.Fatalf("click 卸载 on custom app card: %v", err)
+	}
+	settle(appsTester)
+	if _, stillThere := e.s.plugins.Get("ledger"); stillThere {
+		t.Fatalf("expected ledger custom app to be uninstalled")
+	}
+}
+
+func TestSkillSuggestionCardTriggerSanitizeSaveAndDismiss(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	theme.SetSkin(theme.SkinPaper)
+	e := newEnv(t)
+	agentDir := t.TempDir()
+	e.s.agentDir = agentDir
+	e.s.skStore = sysmgr.NewSkillStore(agentDir)
+
+	// Seed a multi-step session containing a secret token to verify sanitization
+	e.s.addMsg(&message{role: roleUser, text: "扫描仓库依赖并生成安全升级检查单 token=sk-secret1234567890abcd", done: true})
+	e.s.addMsg(&message{
+		role: roleStep,
+		done: true,
+		steps: []stepItem{
+			{kind: "tool", tool: "read", doneL: "Read go.mod", done: true},
+			{kind: "tool", tool: "grep", doneL: "Grep direct dependencies", done: true},
+			{kind: "tool", tool: "bash", doneL: "go list -m all", done: true},
+			{kind: "tool", tool: "write", doneL: "Write upgrade-checklist.md", done: true},
+		},
+	})
+	ans := e.s.addMsg(&message{role: roleAgent, text: "已完成依赖审计并输出升级清单。", done: true})
+
+	sid := e.s.activeSessID()
+	e.s.MaybeScheduleSkillSuggestion(sid, ans.id, 4)
+
+	draft, stage, ok := e.s.ActiveSkillSuggestionDraft(sid, ans.id)
+	if !ok || stage != "suggested" {
+		t.Fatalf("expected active skill suggestion card, got ok=%v stage=%q", ok, stage)
+	}
+	if strings.Contains(draft.Content, "sk-secret1234567890abcd") || strings.Contains(draft.Description, "sk-secret1234567890abcd") {
+		t.Fatalf("secret leaked into SuggestedSkillDraft: %+v", draft)
+	}
+
+	// Non-doubled subsequent turn in same session must NOT trigger a new suggestion
+	ans2 := e.s.addMsg(&message{role: roleAgent, text: "补充说明。", done: true})
+	e.s.MaybeScheduleSkillSuggestion(sid, ans2.id, 1)
+	if _, _, ok2 := e.s.ActiveSkillSuggestionDraft(sid, ans2.id); ok2 {
+		t.Fatalf("expected non-doubled tool call count to skip re-suggesting")
+	}
+
+	// Render inline card, toggle preview, then save skill
+	ct := ui.NewTester(wrapHeadlessConsoleView(e.s, func() {
+		e.s.RenderInlineSkillSuggestion(sid, ans.id)
+	}), 720, 480)
+	settle(ct)
+
+	txt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"建议提炼为 Skill", "创建 Skill", "预览 SKILL.md", "忽略"} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("skill suggestion card missing %q; got: %s", want, txt)
+		}
+	}
+	if err := ct.Click("预览 SKILL.md"); err != nil {
+		t.Fatalf("click 预览 SKILL.md: %v", err)
+	}
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "收起") {
+		t.Fatalf("expected expanded preview with 收起 button")
+	}
+
+	if err := ct.Click("创建 Skill"); err != nil {
+		t.Fatalf("click 创建 Skill: %v", err)
+	}
+	settle(ct)
+	txt = strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(txt, "已保存为个人 Skill") || !strings.Contains(txt, "查看 Skill →") {
+		t.Fatalf("expected saved confirmation state; got: %s", txt)
+	}
+	if _, found := e.s.skStore.Read(draft.SkillID, nil); !found {
+		t.Fatalf("expected saved skill %q in SkillStore", draft.SkillID)
 	}
 }

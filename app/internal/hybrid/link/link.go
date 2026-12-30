@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agentlite/internal/hybrid/wire"
@@ -30,10 +31,17 @@ const (
 
 // Options configures a Link.
 type Options struct {
-	URL        string // server base URL, "http://host:19880"
-	Token      string // bearer token
+	URL        string   // primary server base URL, "http://host:19880"
+	URLs       []string // optional additional/Tailscale base URLs for automatic failover
+	Token      string   // bearer token
 	DeviceID   string
 	AppVersion string
+
+	// VerifyURL optionally checks an endpoint (e.g. unauthenticated /v2/info
+	// ServerID match) before sending the bearer token over WebSocket.
+	VerifyURL func(ctx context.Context, baseURL string) bool
+	// OnActiveURL runs whenever a candidate URL establishes a welcomed session.
+	OnActiveURL func(baseURL string)
 
 	// Optional hello fields; see wire.Hello.
 	DeviceName string
@@ -81,6 +89,7 @@ type Link struct {
 	done      chan struct{}
 	conn      *lanhub.WSConn
 	connected bool
+	activeURL string
 
 	subMu   sync.Mutex
 	subs    map[int]Subscriber
@@ -196,6 +205,38 @@ func (l *Link) Connected() bool {
 	return l.connected
 }
 
+// ActiveURL returns the server base URL currently connected (or last welcomed).
+func (l *Link) ActiveURL() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.activeURL != "" {
+		return l.activeURL
+	}
+	return l.opts.URL
+}
+
+func (l *Link) candidateURLs() []string {
+	l.mu.Lock()
+	last := l.activeURL
+	l.mu.Unlock()
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		u := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	add(last)
+	add(l.opts.URL)
+	for _, u := range l.opts.URLs {
+		add(u)
+	}
+	return out
+}
+
 func (l *Link) run(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	first := minBackoff
@@ -204,20 +245,35 @@ func (l *Link) run(ctx context.Context, done chan struct{}) {
 	}
 	backoff := first
 	for ctx.Err() == nil {
-		welcomed, err := l.session(ctx)
-		if ctx.Err() != nil {
-			return
+		candidates := l.candidateURLs()
+		if len(candidates) == 0 {
+			candidates = []string{l.opts.URL}
 		}
-		if welcomed {
-			backoff = first
-			l.eachSub(func(s Subscriber) {
-				if s.OnDisconnect != nil {
-					s.OnDisconnect()
-				}
-			})
-			if l.opts.OnDisconnect != nil {
-				l.opts.OnDisconnect(err)
+		roundWelcomed := false
+		for _, base := range candidates {
+			if ctx.Err() != nil {
+				return
 			}
+			welcomed, err := l.sessionAt(ctx, base, len(candidates) > 1)
+			if ctx.Err() != nil {
+				return
+			}
+			if welcomed {
+				roundWelcomed = true
+				backoff = first
+				l.eachSub(func(s Subscriber) {
+					if s.OnDisconnect != nil {
+						s.OnDisconnect()
+					}
+				})
+				if l.opts.OnDisconnect != nil {
+					l.opts.OnDisconnect(err)
+				}
+				break
+			}
+		}
+		if roundWelcomed {
+			continue
 		}
 		// Full jitter, so that the devices of a team do not reconnect in step.
 		wait := backoff/2 + time.Duration(rand.Int63n(int64(backoff/2)+1))
@@ -232,14 +288,29 @@ func (l *Link) run(ctx context.Context, done chan struct{}) {
 	}
 }
 
-// session runs one connection from dial to loss.
-func (l *Link) session(ctx context.Context) (welcomed bool, err error) {
-	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, err := lanhub.DialWS(dialCtx, WSURL(l.opts.URL), map[string]string{"Authorization": "Bearer " + l.opts.Token})
+// sessionAt runs one connection to baseURL from dial to loss.
+func (l *Link) sessionAt(ctx context.Context, baseURL string, multi bool) (welcomed bool, err error) {
+	dialTimeout := 10 * time.Second
+	if multi {
+		dialTimeout = 2500 * time.Millisecond
+	}
+	if l.opts.VerifyURL != nil {
+		vCtx, vCancel := context.WithTimeout(ctx, dialTimeout)
+		ok := l.opts.VerifyURL(vCtx, baseURL)
+		vCancel()
+		if !ok {
+			return false, errors.New("endpoint identity check failed: " + baseURL)
+		}
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+	conn, err := lanhub.DialWS(dialCtx, WSURL(baseURL), map[string]string{"Authorization": "Bearer " + l.opts.Token})
 	cancel()
 	if err != nil {
 		return false, err
 	}
+	var lastReadNano atomic.Int64
+	lastReadNano.Store(time.Now().UnixNano())
+
 	l.mu.Lock()
 	l.conn = conn
 	l.mu.Unlock()
@@ -263,11 +334,18 @@ func (l *Link) session(ctx context.Context) (welcomed bool, err error) {
 	if every <= 0 {
 		every = PingInterval
 	}
+	deadAfter := 2*every + 5*time.Second
+	watchdogEvery := 5 * time.Second
+	if every < watchdogEvery {
+		watchdogEvery = every
+	}
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
-		tick := time.NewTicker(every)
-		defer tick.Stop()
+		pingTick := time.NewTicker(every)
+		watchTick := time.NewTicker(watchdogEvery)
+		defer pingTick.Stop()
+		defer watchTick.Stop()
 		for {
 			select {
 			case <-stop:
@@ -275,8 +353,15 @@ func (l *Link) session(ctx context.Context) (welcomed bool, err error) {
 			case <-ctx.Done():
 				_ = conn.Close()
 				return
-			case <-tick.C:
+			case <-watchTick.C:
+				last := time.Unix(0, lastReadNano.Load())
+				if time.Since(last) > deadAfter {
+					_ = conn.Close()
+					return
+				}
+			case <-pingTick.C:
 				if conn.SendReliable(wire.New(wire.TypePing, nil)) != nil {
+					_ = conn.Close()
 					return
 				}
 			}
@@ -294,6 +379,7 @@ func (l *Link) session(ctx context.Context) (welcomed bool, err error) {
 		if rerr != nil {
 			return welcomed, rerr
 		}
+		lastReadNano.Store(time.Now().UnixNano())
 		f, derr := wire.Decode(raw)
 		if derr != nil {
 			continue
@@ -305,7 +391,11 @@ func (l *Link) session(ctx context.Context) (welcomed bool, err error) {
 			welcomed = true
 			l.mu.Lock()
 			l.connected = true
+			l.activeURL = baseURL
 			l.mu.Unlock()
+			if l.opts.OnActiveURL != nil {
+				l.opts.OnActiveURL(baseURL)
+			}
 			if l.opts.OnWelcome != nil {
 				l.opts.OnWelcome(w)
 			}

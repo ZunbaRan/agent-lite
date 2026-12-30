@@ -139,17 +139,21 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 		t.Fatalf("expected standalone cViewFeed view, got %q", e.s.console.view)
 	}
 	feedTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"依托周期定时任务持续巡检", "Alpha 监管规范最新公告", "Alpha 核心重构", "+ 添加监控源"} {
+	for _, want := range []string{"依托周期定时任务持续巡检", "Alpha 监管规范最新公告", "+ 添加监控源"} {
 		if !strings.Contains(feedTxt, want) {
 			t.Fatalf("standalone feed view missing %q in %s", want, feedTxt)
 		}
 	}
-	if strings.Contains(feedTxt, "添加待办") || strings.Contains(feedTxt, "请求查看 Alpha 接口规范文档") {
-		t.Fatalf("standalone feed view must NEVER leak Todos/Inbox items: %s", feedTxt)
+	if strings.Contains(feedTxt, "添加待办") || strings.Contains(feedTxt, "请求查看 Alpha 接口规范文档") || strings.Contains(feedTxt, "项目与团队空间进展") || strings.Contains(feedTxt, "Alpha 核心重构") {
+		t.Fatalf("standalone feed view must ONLY render graphic/article feed stream without Todos/Inbox/Projects: %s", feedTxt)
 	}
-	// Jump from Feed project section directly to project detail.
+	// Open project detail from Projects view.
+	if err := ct.Click("项目"); err != nil {
+		t.Fatalf("click Projects button: %v", err)
+	}
+	settle(ct)
 	if err := ct.Click("Alpha 核心重构"); err != nil {
-		t.Fatalf("click project in Feed view: %v", err)
+		t.Fatalf("click project in Projects view: %v", err)
 	}
 	settle(ct)
 	if e.s.console.view != cViewProjectDetail || e.s.console.activeProjectID != "proj-alpha" {
@@ -170,6 +174,8 @@ func TestConsoleTopbarFeedXrayHubAndDrawerToggle(t *testing.T) {
 		t.Fatalf("X-Ray toggle should be removed from Console main topbar")
 	}
 	// X-Ray toggle is hidden by default for regular users and appears only when DeveloperMode is enabled.
+	ct.Resize(consoleDefaultW, 1400)
+	defer ct.Resize(consoleDefaultW, consoleDefaultH)
 	e.s.settings.update(func(x *Settings) { x.DeveloperMode = true })
 	e.s.NavigateToConsoleSetting("domains", "domain-modules", cViewChat)
 	settle(ct)
@@ -418,7 +424,8 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 		t.Fatalf("expected copy toast overlay to render")
 	}
 
-	// 2. Reply quote action sets quote bar above composer, and sending prepends quote context & renders quote in user bubble.
+	// 2. Reply quote action renders compact bold-blue inline "❝ <fixed-length>..." token inside composer,
+	// clicking/removing clears the entire quote atomically, and sending prepends full quote context.
 	if err := ct.Click("引用回复"); err != nil {
 		t.Fatalf("click reply action: %v", err)
 	}
@@ -426,8 +433,11 @@ func TestConsoleChatActionsComposerReviewModalA2AAndRightDrawer(t *testing.T) {
 	if e.s.console.replyQuoteText == "" {
 		t.Fatalf("expected replyQuoteText to be set")
 	}
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "回复") {
-		t.Fatalf("expected reply quote bar above composer")
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "❝ ") {
+		t.Fatalf("expected inline '❝ ...' quote token inside composer; got: %s", strings.Join(ct.Texts(), " | "))
+	}
+	if got := formatInlineQuoteSnippet("TML 组件：图表、对比、时间线、模拟器，以及带 JS 的小组件。"); !strings.HasPrefix(got, "❝ ") || !strings.HasSuffix(got, "...") {
+		t.Fatalf("expected fixed-length truncated inline quote with '...', got %q", got)
 	}
 	e.s.consoleSendIM("请把差异整理成表格")
 	settle(ct)

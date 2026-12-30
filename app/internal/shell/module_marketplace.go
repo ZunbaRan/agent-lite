@@ -65,38 +65,43 @@ func (s *Shell) consoleModulesHub() {
 		fmt.Sprintf(s.tr("已安装 (%d)", "Installed (%d)"), len(mods)),
 		s.tr("商店 Marketplace", "Marketplace"), s.tr("本地导入", "Local import"), s.tr("来源管理", "Sources"),
 	}
-	s.consolePage("c-ext-modules", "Agent Lite Modules",
-		s.tr("管理模块页面、项目分类和原生动作。模块代码与私有数据受防篡改保护。", "Manage module pages, project categories and native actions. Module code and private data are tamper-protected."), nil, func() {
-			ui.Row().Key("ext-mod-tabs").Role(ui.RoleTabList).Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
-				for i, title := range tabs {
-					btn := s.consoleQuietBtn
-					if h.tab == i {
-						btn = s.consolePrimaryBtn
-					}
-					tab := btn(fmt.Sprintf("ext-mod-tab-%d", i), title, func() { h.selectTab(i) })
-					if i == hubInstalled {
-						tab.Label(s.tr("已安装", "Installed"))
-					}
+	body := func() {
+		ui.Row().Key("ext-mod-tabs").Role(ui.RoleTabList).Style(style.Wrap(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			for i, title := range tabs {
+				btn := s.consoleQuietBtn
+				if h.tab == i {
+					btn = s.consolePrimaryBtn
 				}
-			})
-			if h.problem != "" {
-				ui.Text(h.problem).Style(style.TextColor(theme.ErrFg), style.FontSize(curLook().Type.Meta))
-			}
-			if h.busy != "" {
-				hubHeading(h.busy)
-				return
-			}
-			switch h.tab {
-			case hubMarket:
-				h.market(mods)
-			case hubLocal:
-				h.localImport()
-			case hubSources:
-				h.sources()
-			default:
-				h.installed(mods)
+				tab := btn(fmt.Sprintf("ext-mod-tab-%d", i), title, func() { h.selectTab(i) })
+				if i == hubInstalled {
+					tab.Label(s.tr("已安装", "Installed"))
+				}
 			}
 		})
+		if h.problem != "" {
+			ui.Text(h.problem).Style(style.TextColor(theme.ErrFg), style.FontSize(curLook().Type.Meta))
+		}
+		if h.busy != "" {
+			hubHeading(h.busy)
+			return
+		}
+		switch h.tab {
+		case hubMarket:
+			h.market(mods)
+		case hubLocal:
+			h.localImport()
+		case hubSources:
+			h.sources()
+		default:
+			h.installed(mods)
+		}
+	}
+	sub := s.tr("管理模组页面、项目分类和原生动作。模组代码与私有数据受防篡改保护。", "Manage module pages, project categories and native actions. Module code and private data are tamper-protected.")
+	if inSettingsKit() {
+		s.settingsInlinePage("c-ext-modules", sub, nil, body)
+		return
+	}
+	s.consolePage("c-ext-modules", s.tr("模组", "Modules"), sub, nil, body)
 }
 
 func hubRow(body func()) {
@@ -153,18 +158,21 @@ func (h *modulesHub) installed(mods []AgentLiteModule) {
 			s.viewsSetNotice(s.tr("已生成 Module 开发模板并载入预览（路径已复制）：", "Generated Module SDK template & loaded preview (path copied): ") + outDir)
 		})
 	})
-	s.consoleCard("ext-mod-list", func() {
-		if len(mods) == 0 {
-			hubNote(s.tr("尚未安装模块。可前往商店或导入本地模块包。", "No modules installed. Browse Marketplace or import a local package."))
-			return
-		}
-		s.consoleList("ext-mod-rows", len(mods), func(i int) {
-			m := mods[i]
-			s.consoleRow("ext-mod-"+m.ID, nil, func() {
-				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(7)).Children(func() { h.installedModule(m) })
+	if len(mods) == 0 {
+		s.consoleCard("ext-mod-list", func() {
+			hubNote(s.tr("尚未安装模组。可前往商店或导入本地模组包。", "No modules installed. Browse Marketplace or import a local package."))
+		})
+		return
+	}
+	s.renderSettingsCardGrid("ext-mod-grid", s.currentSurfaceHost(), 560, len(mods), func(i int) {
+		m := mods[i]
+		lk := curLook()
+		ui.Column().Key("ext-mod-" + m.ID).Style(settingsGridCardStyle(lk, false)).Children(func() {
+			withContainerDepth(1, func() {
+				h.installedModule(m)
 			})
 		})
-	})
+	}, nil)
 }
 
 func (h *modulesHub) installedModule(m AgentLiteModule) {

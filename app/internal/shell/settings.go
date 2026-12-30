@@ -385,6 +385,7 @@ func normalizeSettings(s *Settings) {
 	if !slices.Contains(CardMotions, s.CardMotion) {
 		s.CardMotion = MotionHinge
 	}
+	syncProviderModelsToGlobalCatalog(*s)
 	if !slices.Contains(Models, s.Model) {
 		s.Model = Models[0]
 	}

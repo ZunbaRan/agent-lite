@@ -26,7 +26,7 @@ var embeddedEditorHTML string
 
 // EditorHTML returns the self-owned Chinese 4-skin Canvas 2D + SVG Chart web editor HTML.
 func EditorHTML() string {
-	return embeddedEditorHTML
+	return composedEditorHTML
 }
 
 // Finding represents a validation error or warning produced by Check.
@@ -2468,3 +2468,447 @@ func lookupFirstMapKey(m map[string]any, keys ...string) (any, bool) {
 	}
 	return nil, false
 }
+
+// ---------------------------------------------------------------------------
+// Compact phone shell (< 768px, `?al_compact=1`, or __AGENTLITE_SET_COMPACT).
+//
+// The editor page is an embedded file, so the shell is spliced in here: its CSS
+// goes right before <body> (after the injected theme CSS, so it wins on order)
+// and its script goes inside the editor's own closure. That lets the shell call
+// the editor's state, render and save functions directly, with no second copy.
+// ---------------------------------------------------------------------------
+
+var composedEditorHTML = composeCompactShell(embeddedEditorHTML)
+
+// composeCompactShell returns page unchanged when it no longer has the expected
+// shape, so a changed page loses the compact shell but keeps the desktop editor.
+func composeCompactShell(page string) string {
+	bodyAt := strings.Index(page, "<body>")
+	scriptEnd := strings.LastIndex(page, "</script>")
+	if bodyAt < 0 || scriptEnd < bodyAt {
+		return page
+	}
+	closureEnd := strings.LastIndex(page[:scriptEnd], "})();")
+	if closureEnd < bodyAt {
+		return page
+	}
+	return page[:bodyAt] +
+		"<style id=\"__al_compact_css__\">" + compactShellCSS + "</style>\n" +
+		page[bodyAt:closureEnd] + compactShellJS + "\n" + page[closureEnd:]
+}
+
+// Raw strings below must stay free of backticks.
+const compactShellCSS = `
+.alc-ui{display:none}
+html.al-compact .alc-ui{display:flex}
+html.al-compact .alc-ui[hidden]{display:none}
+html.al-compact .app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.alc-ui,.alc-ui *{box-sizing:border-box}
+.alc-bar{align-items:center;gap:6px;flex:none;min-height:46px;padding:6px 10px;background:var(--m3-surface);color:var(--m3-ink);z-index:30}
+.alc-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;height:32px;min-width:32px;padding:0 12px;border:0;border-radius:16px;background:var(--m3-container);color:var(--m3-ink);font:inherit;font-size:12.5px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+.alc-btn:hover:not(:disabled){background:var(--m3-high)}
+.alc-btn:active:not(:disabled){transform:scale(.97)}
+.alc-btn:focus-visible,.alc-in:focus-visible{outline:2px solid var(--m3-primary);outline-offset:1px}
+.alc-btn:disabled{opacity:.4;cursor:not-allowed}
+.alc-btn.pri,.alc-btn.pri:hover:not(:disabled){background:var(--m3-primary);color:var(--m3-on-primary)}
+.alc-btn.ton,.alc-btn.ton:hover:not(:disabled),.alc-btn[aria-pressed="true"],.alc-btn[aria-pressed="true"]:hover{background:var(--m3-sec-container);color:var(--m3-on-sec-container);font-weight:600}
+.alc-btn.bad{color:var(--reject)}
+.alc-btn.bad.arm{background:var(--reject-bg);font-weight:600}
+.alc-btn.ico{padding:0;width:32px}
+.alc-grow{flex:1 1 auto;min-width:0}
+.alc-trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-scrim{position:fixed;inset:0;z-index:940;flex-direction:column;justify-content:flex-end;background:rgba(16,18,24,.36)}
+.alc-scrim.clear{background:none;pointer-events:none}
+.alc-scrim.clear .alc-sheet{pointer-events:auto}
+.alc-sheet{display:flex;flex-direction:column;width:100%;max-width:640px;max-height:78%;margin:0 auto;border-radius:22px 22px 0 0;background:var(--m3-low);color:var(--m3-ink);box-shadow:var(--m3-elev-3);animation:alcUp .22s var(--al-out,cubic-bezier(.16,1,.3,1)) both}
+.alc-sheet.tall{height:78%}
+.alc-head{display:flex;align-items:center;gap:8px;flex:none;padding:12px 12px 8px 18px}
+.alc-head strong{flex:1 1 auto;min-width:0;font-size:14.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alc-body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:14px;padding:4px 16px calc(18px + env(safe-area-inset-bottom,0px))}
+.alc-body>*{flex:none}
+.alc-foot{display:flex;align-items:center;gap:6px;flex:none;padding:8px 12px calc(10px + env(safe-area-inset-bottom,0px));background:var(--m3-low)}
+.alc-sec{display:flex;flex-direction:column;gap:8px}
+.alc-lab{font-size:11.5px;font-weight:600;color:var(--m3-ink-2)}
+.alc-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.alc-in{width:100%;min-width:0;border:1px solid var(--m3-outline);border-radius:12px;background:var(--m3-lowest);color:var(--m3-ink);font:inherit;font-size:14px;line-height:1.45;padding:8px 12px;outline:none;user-select:text;-webkit-user-select:text}
+.alc-in:focus{border-color:var(--m3-primary)}
+.alc-in:read-only{color:var(--m3-ink-2)}
+textarea.alc-in{display:block;resize:none;overflow:hidden}
+.alc-hint{font-size:12px;line-height:1.5;color:var(--m3-ink-2)}
+.alc-color{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:16px;background:var(--m3-container);font-size:12.5px;font-weight:500}
+.alc-color input{width:20px;height:20px;padding:0;border:0;border-radius:50%;background:transparent}
+@media (pointer:coarse){html.al-compact .alc-in{font-size:16px}}
+@keyframes alcUp{from{transform:translateY(24px);opacity:0}to{transform:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){.alc-sheet{animation:none}}
+html.al-compact aside.right-rail.lo-rail{position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;height:56%;z-index:930;border-left:0;border-radius:22px 22px 0 0;box-shadow:var(--m3-elev-3)}
+html.al-compact .lo-rail-resizer{display:none}
+html.al-compact .toast,html.al-compact .toast.show{pointer-events:none!important}
+html.al-compact header.topbar,html.al-compact #fmt-toolbar,html.al-compact .bottombar{display:none}
+html.al-compact .workspace{flex:1 1 0;min-height:0}
+html.al-compact .main-panel{margin:0;border-radius:0;border-top:1px solid var(--m3-line)}
+html.al-compact .formulabar{flex:none;padding:0 10px 8px;gap:6px}
+html.al-compact .addr-box{width:74px;padding:0 6px}
+html.al-compact .fx-input-wrap{padding:0 10px}
+html.al-compact #grid-canvas{touch-action:none}
+html.al-compact .modal-card{max-height:86vh;overflow-y:auto;padding:18px}
+html.al-compact .toast{top:92px;bottom:auto}
+.alc-pick{flex:1 1 auto;min-width:0;height:32px;padding:0 28px 0 12px;border:0;border-radius:16px;font:inherit;font-size:13px;font-weight:600;color:var(--m3-ink);background-color:var(--m3-container);background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-size:5px 5px,5px 5px;background-position:right 16px center,right 11px center;background-repeat:no-repeat;-webkit-appearance:none;appearance:none;text-overflow:ellipsis}
+.alc-form{height:68%;max-height:68%}
+.alc-form .alc-body{gap:12px}
+.alc-rec{display:flex;flex-direction:column;gap:4px}
+.alc-rec>span{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;font-weight:500;color:var(--m3-ink-2)}
+.alc-rec small{flex:none;font-size:11px;font-variant-numeric:tabular-nums;color:var(--m3-ink-2)}
+.alc-rec.bad .alc-in{border-color:var(--reject)}
+.alc-form .alc-foot .alc-btn{flex:1 1 0}
+.alc-sw{width:28px;height:28px;padding:0;border-radius:50%;border:1px solid var(--m3-outline);cursor:pointer}
+`
+
+const compactShellJS = `
+/* AgentLite compact phone shell. Lives inside the editor closure, so it drives the
+   editor's own state, render and save functions instead of keeping a second copy. */
+const alc = (() => {
+  const root = document.documentElement;
+  const listeners = [];
+  const hasWidth = () => window.innerWidth > 0;
+  let forced = /[?&]al_compact=1(?:&|$)/.test(location.search);
+  let seenNarrow = hasWidth() && window.innerWidth < 768;
+  let manual = null;
+  let on = null;
+  function apply() {
+    const next = manual !== null ? manual : (forced || window.innerWidth < 768);
+    if (next === on) return on;
+    on = next;
+    root.classList.toggle('al-compact', on);
+    if (on) document.body.dataset.compact = '1';
+    else delete document.body.dataset.compact;
+    listeners.forEach((fn) => fn(on));
+    return on;
+  }
+  window.addEventListener('resize', () => {
+    if (hasWidth()) {
+      if (window.innerWidth < 768) seenNarrow = true;
+      else if (seenNarrow) forced = false;
+    }
+    apply();
+  });
+  window.__AGENTLITE_SET_COMPACT = function (value) {
+    manual = value === null || value === undefined ? null : !!value;
+    return apply();
+  };
+  function h(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key === 'class') node.className = value;
+      else if (key in node && key !== 'list') node[key] = value;
+      else node.setAttribute(key, value === true ? '' : value);
+    }
+    if (tag === 'button') node.type = 'button';
+    node.append(...kids.flat().filter((kid) => kid !== null && kid !== undefined && kid !== false));
+    return node;
+  }
+  const btn = (label, onclick, cls, props) => h('button', { class: 'alc-btn ' + (cls || ''), onclick, ...(props || {}) }, label);
+  const section = (label, ...kids) => h('div', { class: 'alc-sec' }, h('div', { class: 'alc-lab' }, label), ...kids);
+  let openSheet = null;
+  function sheet(title, opts) {
+    const heading = h('strong', {}, title);
+    const actions = h('div', { class: 'alc-row' });
+    const body = h('div', { class: 'alc-body' });
+    const foot = h('div', { class: 'alc-foot', hidden: true });
+    foot.style.display = 'none';
+    const card = h('section', { class: 'alc-sheet ' + ((opts && opts.cls) || ''), role: 'dialog', 'aria-modal': opts && opts.modeless ? null : 'true', 'aria-label': title, tabIndex: -1 },
+      h('div', { class: 'alc-head' }, heading, actions, btn('完成', () => api.close())), body, foot);
+    const scrim = h('div', { class: 'alc-ui alc-scrim' + (opts && opts.modeless ? ' clear' : ''), hidden: true }, card);
+    let returnTo = null;
+    const api = {
+      modeless: !!(opts && opts.modeless),
+      heading, actions, body, foot, card,
+      get isOpen() { return !scrim.hidden; },
+      open() {
+        if (openSheet && openSheet !== api) openSheet.close();
+        if (!api.isOpen) returnTo = document.activeElement;
+        openSheet = api;
+        scrim.hidden = false;
+        card.focus({ preventScroll: true });
+        if (opts && opts.onOpen) opts.onOpen();
+      },
+      close() {
+        if (!api.isOpen) return;
+        if (scrim.contains(document.activeElement)) document.activeElement.blur();
+        scrim.hidden = true;
+        if (openSheet === api) openSheet = null;
+        if (opts && opts.onClose) opts.onClose();
+        if (returnTo && returnTo.isConnected) returnTo.focus({ preventScroll: true });
+        returnTo = null;
+      },
+      showFoot(...kids) { foot.hidden = false; foot.style.display = ''; foot.replaceChildren(...kids); }
+    };
+    scrim.addEventListener('pointerdown', (e) => { if (e.target === scrim) { e.preventDefault(); api.close(); } });
+    document.body.append(scrim);
+    return api;
+  }
+  /* Keys typed in the shell must not reach canvas-level shortcuts such as Delete or arrows. */
+  window.addEventListener('keydown', (e) => {
+    if (!on || !openSheet || e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); openSheet.close(); return; }
+    if (e.key === 'Tab' && !openSheet.modeless) {
+      const items = [...openSheet.card.querySelectorAll('button,input,textarea,select')].filter((n) => !n.disabled && n.offsetParent);
+      if (!items.length) return;
+      const edge = e.shiftKey ? items[0] : items[items.length - 1];
+      if (document.activeElement === edge || document.activeElement === openSheet.card && e.shiftKey) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+      }
+    }
+  }, true);
+  /* One accidental tap must not remove content: the first tap arms, the second runs. */
+  function confirmBtn(label, armed, run, cls) {
+    let timer = 0;
+    const node = btn(label, () => {
+      if (timer) { clearTimeout(timer); reset(); run(); return; }
+      node.classList.add('arm'); node.textContent = armed;
+      timer = setTimeout(reset, 2600);
+    }, 'bad ' + (cls || ''));
+    function reset() { timer = 0; node.classList.remove('arm'); node.textContent = label; }
+    return node;
+  }
+  function grow(area) {
+    area.style.height = 'auto';
+    area.style.height = Math.min(200, area.scrollHeight + 2) + 'px';
+    area.style.overflowY = area.scrollHeight > 200 ? 'auto' : 'hidden';
+  }
+  const tap = (id) => { const n = document.getElementById(id); if (n) n.click(); };
+  const hubBack = () => {
+    const link = document.getElementById('__lo_hub_back_btn__');
+    return link ? btn('返回工作台', () => link.click()) : null;
+  };
+  /* The rail may be open from a desktop visit; a phone card starts on the content instead.
+     Only the class changes, so the saved desktop preference stays as it was. */
+  function parkRail(rail, setOpen, isOpen, onPark) {
+    let wasOpen = false;
+    const sync = (compact) => {
+      if (compact) { wasOpen = isOpen(); if (onPark) onPark(); else rail.classList.add('collapsed'); }
+      else if (wasOpen) { wasOpen = false; setOpen(true); }
+    };
+    listeners.push(sync);
+    if (on) sync(true);
+  }
+  listeners.push((compact) => { if (!compact && openSheet) openSheet.close(); });
+  return { h, btn, section, sheet, confirmBtn, grow, tap, hubBack, parkRail, apply, onChange: (fn) => listeners.push(fn), get on() { return !!on; } };
+})();
+(() => {
+  const { h, btn, section } = alc;
+  /* ---- first column stays put on a phone; view only, never written to the workbook ---- */
+  const wrapped = new WeakSet();
+  const baseActive = activeSheet;
+  activeSheet = function () {
+    const sh = baseActive();
+    if (!wrapped.has(sh)) {
+      wrapped.add(sh);
+      let real = sh.frozenCols;
+      Object.defineProperty(sh, 'frozenCols', {
+        enumerable: true, configurable: true,
+        set(v) { real = v; },
+        get() {
+          if (!alc.on) return real;
+          const room = Math.max(120, $('grid-stage').clientWidth - HEADER_W) * 0.62;
+          let n = Math.max(1, Math.min(12, Number(real) || 0));
+          while (n > 0 && colLeft(n) > room) n--;
+          return n;
+        }
+      });
+    }
+    return sh;
+  };
+  /* ---- bars ---- */
+  const picker = h('select', { class: 'alc-pick', 'aria-label': '切换工作表' });
+  picker.addEventListener('change', () => {
+    const tab = document.querySelector('#tabs-container .sheet-tab[data-sheet-idx="' + picker.value + '"]');
+    if (tab) tab.click();
+  });
+  const addRow = btn('+ 行', () => openForm(lastRow() + 1), 'ton');
+  const formBtn = btn('行表单', () => openForm(state.sel.ar), 'pri');
+  document.querySelector('.app').prepend(h('div', { class: 'alc-ui alc-bar' },
+    picker, addRow, formBtn, btn('更多', () => openMore())));
+  function syncTabs() {
+    picker.replaceChildren(...state.sheets.map((sh, i) => h('option', { value: String(i) }, sh.name)));
+    picker.value = String(state.activeSheetIdx);
+    addRow.disabled = !canEdit();
+  }
+  /* ---- record form ---- */
+  const form = alc.sheet('行记录表单', { cls: 'alc-form' });
+  const undoBtn = btn('撤销', () => void performUndo());
+  const prevBtn = btn('‹ 上一行', () => step(-1));
+  const nextBtn = btn('下一行 ›', () => step(1));
+  form.showFoot(undoBtn, prevBtn, nextBtn);
+  let fields = [];
+  let formKey = '';
+  let queue = Promise.resolve();
+  const shown = (r, c) => { const cell = activeSheet().cells?.[cellRef(r, c)]; return cell ? String(formatDisplayCell(cell) ?? '') : ''; };
+  function usage() {
+    let last = -1;
+    const cols = new Set();
+    for (const [ref, cell] of Object.entries(activeSheet().cells || {})) {
+      if (!cell || (!cell.f && (cell.v === null || cell.v === undefined || cell.v === ''))) continue;
+      const at = parseCellAddr(ref);
+      if (!at) continue;
+      if (at.r > last) last = at.r;
+      cols.add(at.c);
+    }
+    return { last, cols: [...cols].sort((a, b) => a - b) };
+  }
+  const lastRow = () => usage().last;
+  function layout(r) {
+    const used = usage();
+    const titled = used.cols.filter((c) => shown(0, c).trim() !== '');
+    const cols = titled.length ? used.cols.filter((c) => titled.includes(c) || rawCellInputString(r, c) !== '') : used.cols;
+    return { last: used.last, hasHeader: titled.length > 0, cols: cols.length ? cols : [0, 1, 2] };
+  }
+  function commit(f) {
+    const raw = f.input.value;
+    if (raw === f.base) { f.dirty = false; return; }
+    f.base = raw;
+    f.dirty = true;
+    const edit = { kind: 'writeCells', sheet: f.sheet, topLeft: cellRef(f.r, f.c), rows: [[coerceEditInputValue(raw)]] };
+    /* One write at a time, so each carries the revision the previous one produced. */
+    queue = queue.then(async () => {
+      const ok = await applyEditsWithUndo([edit]);
+      if (f.base !== raw) return;
+      f.dirty = !ok;
+      f.wrap.classList.toggle('bad', !ok);
+      if (!ok) f.base = null;
+      else refreshForm();
+    }).catch((err) => { f.wrap.classList.add('bad'); f.base = null; showToast('保存失败：' + err.message); });
+  }
+  function select(r, c) {
+    state.sel = { r1: r, c1: c, r2: r, c2: c, ar: r, ac: c };
+    syncUIFromSelection();
+    scheduleRender();
+  }
+  function buildForm(r, plan) {
+    const sheet = activeSheet().name;
+    fields = plan.cols.map((c, i) => {
+      const name = (plan.hasHeader && shown(0, c).trim()) || colToName(c) + ' 列';
+      const f = { sheet, r, c, base: '', dirty: false, wrap: null, input: null, note: h('small', {}) };
+      f.input = h('textarea', { class: 'alc-in', rows: 1, spellcheck: false, readOnly: !canEdit(), 'aria-label': name });
+      f.input.addEventListener('focus', () => { if (state.sel.ac !== c) select(r, c); });
+      f.input.addEventListener('input', () => { f.dirty = true; alc.grow(f.input); });
+      f.input.addEventListener('change', () => commit(f));
+      f.input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        const next = fields[i + 1];
+        if (next) next.input.focus(); else f.input.blur();
+      });
+      f.wrap = h('label', { class: 'alc-rec' }, h('span', {}, name, f.note), f.input);
+      return f;
+    });
+    form.body.replaceChildren(...fields.map((f) => f.wrap));
+    form.body.scrollTop = 0;
+  }
+  function refreshForm() {
+    if (!form.isOpen) return;
+    const r = state.sel.ar;
+    const plan = layout(r);
+    const key = [activeSheet().name, r, canEdit(), plan.hasHeader, plan.cols.join(',')].join('|');
+    if (key !== formKey) {
+      /* A clear can drop a column from the plan; leave the form alone while someone is typing in this row. */
+      const typing = form.body.contains(document.activeElement) && fields[0] && fields[0].r === r && fields[0].sheet === activeSheet().name;
+      if (!typing) { formKey = key; buildForm(r, plan); }
+    }
+    fields.forEach((f) => {
+      const cell = activeSheet().cells?.[cellRef(f.r, f.c)];
+      f.note.textContent = (cell && cell.f ? '公式 = ' + shown(f.r, f.c) + ' · ' : '') + cellRef(f.r, f.c);
+      if (f.dirty || f.input === document.activeElement) return;
+      const raw = rawCellInputString(f.r, f.c);
+      f.base = raw;
+      f.wrap.classList.remove('bad');
+      if (f.input.value !== raw || !f.input.style.height) { f.input.value = raw; alc.grow(f.input); }
+    });
+    const lead = fields[0] ? shown(r, fields[0].c) : '';
+    form.heading.textContent = '第 ' + (r + 1) + ' 行' + (lead ? ' · ' + lead : r > plan.last ? ' · 新记录' : '');
+    undoBtn.disabled = !canEdit() || state.undoStack.length === 0;
+    prevBtn.disabled = r <= (plan.hasHeader ? 1 : 0);
+    nextBtn.disabled = r >= TOTAL_ROWS - 1 || r > plan.last;
+  }
+  function showRow(r) {
+    formKey = '';
+    select(r, state.sel.ac);
+    clampScroll(state.scrollX, rowTop(r) - frozenHeightPx());
+    scheduleRender();
+    refreshForm();
+  }
+  async function openForm(row) {
+    if (state.editing) await commitEditing(0, 0);
+    const plan = layout(Math.max(0, row));
+    const fresh = row > plan.last;
+    form.open();
+    if (fresh) state.sel.ac = plan.cols[0];
+    showRow(Math.min(TOTAL_ROWS - 1, Math.max(plan.hasHeader ? 1 : 0, row)));
+    if (fresh && canEdit() && fields[0]) fields[0].input.focus();
+  }
+  function step(delta) {
+    if (document.activeElement) document.activeElement.blur();
+    showRow(state.sel.ar + delta);
+  }
+  /* ---- everything the desktop toolbars offer, one tap away ---- */
+  const more = alc.sheet('格式与更多');
+  function openMore() {
+    const edit = canEdit();
+    const go = (fn) => () => { more.close(); fn(); };
+    const viaCell = (sel) => () => { document.querySelector(sel).click(); };
+    const swatches = (id) => h('div', { class: 'alc-row' }, ...[...$(id).children].map((s) =>
+      h('button', { class: 'alc-sw', style: 'background:' + s.style.background, title: s.title || '', 'aria-label': s.title || s.style.background, onclick: () => s.click() })));
+    const title = h('input', { class: 'alc-in', value: $('wb-title-input').value, readOnly: !edit, 'aria-label': '工作簿标题' });
+    title.addEventListener('change', () => { $('wb-title-input').value = title.value; $('wb-title-input').dispatchEvent(new Event('change', { bubbles: true })); });
+    const tabAct = (name) => () => document.querySelector('#tabs-container [data-tab-' + name + '="' + state.activeSheetIdx + '"]').click();
+    more.body.replaceChildren(
+      ...(edit ? [
+        section('选区 ' + $('addr-input').value + ' 的格式', h('div', { class: 'alc-row' },
+          ...[...document.querySelectorAll('#fmt-toolbar [data-numfmt]')].map((b) => btn(b.textContent, () => b.click())),
+          btn('+.00', viaCell('#dec-inc-btn'), '', { 'aria-label': '增加小数位' }), btn('-.0', viaCell('#dec-dec-btn'), '', { 'aria-label': '减少小数位' })),
+          h('div', { class: 'alc-row' }, btn('粗体', viaCell('#bold-btn')), btn('斜体', viaCell('#italic-btn')),
+            ...[...document.querySelectorAll('#fmt-toolbar [data-align]')].map((b) => btn(b.textContent, () => b.click())), btn('自适应列宽', viaCell('#autofit-btn')))),
+        section('字色', swatches('text-swatches')), section('底色', swatches('fill-swatches')),
+        section('编辑', h('div', { class: 'alc-row' }, btn('撤销', () => void performUndo(), '', { disabled: !state.undoStack.length }), btn('重做', () => void performRedo(), '', { disabled: !state.redoStack.length }), btn('插入图表', go(viaCell('#insert-chart-btn'))))),
+        section('工作表', h('div', { class: 'alc-row' }, btn('新建工作表', go(viaCell('#add-sheet-btn'))), btn('重命名', go(tabAct('rename'))),
+          state.sheets.length > 1 ? btn('删除当前表', go(tabAct('del')), 'bad') : null))
+      ] : []),
+      section('工作簿', title, h('div', { class: 'alc-row' },
+        btn('评论', go(viaCell('#pin-comment-btn'))), btn('共享', go(viaCell('#share-btn'))), edit ? btn('导入', go(viaCell('#import-btn'))) : null,
+        btn('导出 Excel', go(viaCell('#export-menu [data-export="xlsx"]'))), btn('导出 CSV', go(viaCell('#export-menu [data-export="csv"]'))), alc.hubBack())));
+    more.open();
+  }
+  /* ---- finger scrolling: the grid is a canvas, so the browser has nothing to scroll ---- */
+  let pan = null;
+  $('grid-canvas').addEventListener('pointerdown', (e) => {
+    pan = alc.on && e.pointerType === 'touch' ? { id: e.pointerId, x: e.clientX, y: e.clientY, sx: state.scrollX, sy: state.scrollY } : null;
+  });
+  $('grid-canvas').addEventListener('pointermove', (e) => {
+    if (!pan || e.pointerId !== pan.id) return;
+    clampScroll(pan.sx - (e.clientX - pan.x), pan.sy - (e.clientY - pan.y));
+    scheduleRender();
+  });
+  ['pointerup', 'pointercancel'].forEach((name) => $('grid-canvas').addEventListener(name, () => { pan = null; }));
+  /* ---- hooks ---- */
+  const baseTabs = renderSheetTabs;
+  renderSheetTabs = function () { baseTabs(); syncTabs(); };
+  const baseSync = syncUIFromSelection;
+  syncUIFromSelection = function () { baseSync(); refreshForm(); };
+  const baseUndo = updateUndoButtons;
+  updateUndoButtons = function () { baseUndo(); refreshForm(); };
+  alc.parkRail($('right-rail'), setRightRailOpen, () => state.rightRailOpen, () => {
+    state.rightRailOpen = false;
+    $('right-rail').classList.add('collapsed');
+  });
+  alc.onChange((compact) => {
+    /* Grid shortcuts listen on the stage, so hand focus back when the phone bars go away. */
+    if (!compact && !state.editing) $('grid-stage').focus();
+    syncTabs();
+    clampScroll(state.scrollX, state.scrollY);
+    scheduleRender();
+  });
+  alc.apply();
+})();
+`

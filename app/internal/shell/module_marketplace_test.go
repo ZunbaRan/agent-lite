@@ -30,10 +30,10 @@ func openTestHub(t *testing.T) hubTest {
 	t.Helper()
 	e, ct := newConsoleViewsTestEnv(t)
 	t.Cleanup(func() { theme.SetSkin(theme.SkinPaper); moduleHubs.Delete(e.s) })
-	e.s.openExtensionsTab("modules") // now 设置 → 开发者, below its other cards
+	e.s.openExtensionsTab("modules") // 设置 → 模组
 	ct.Resize(consoleDefaultW, 2600)
 	settle(ct)
-	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "developer" {
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != "modules" {
 		t.Fatalf("modules opened %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
 	}
 	h := hubTest{t, ct, e.s}

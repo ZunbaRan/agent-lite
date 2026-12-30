@@ -41,33 +41,22 @@ func TestSettingsConnectorsListPaperAndDark(t *testing.T) {
 			if _, ok := ct.Find("已连接"); ok {
 				t.Fatalf("[%s] nothing is connected yet, but the list says 已连接", skin)
 			}
-			// The rows stack in one column, right of the sidebar.
+			// Left-List / Right-Detail split: rows stack in the 244px left list beside the nav.
 			fs, ok1 := ct.Find("飞书文档与日历")
 			gh, ok2 := ct.Find("GitHub / GitHub Enterprise")
-			if !ok1 || !ok2 || fs.X != gh.X || gh.Y <= fs.Y || fs.X < sgNavW {
-				t.Fatalf("[%s] rows are not one column beside the nav: feishu=%+v github=%+v", skin, fs, gh)
+			if !ok1 || !ok2 || fs.X != gh.X || gh.Y <= fs.Y || fs.X < sgNavW || fs.W > sgSplitListW {
+				t.Fatalf("[%s] rows are not a %vpx left list beside the nav: feishu=%+v github=%+v", skin, sgSplitListW, fs, gh)
 			}
 
-			// A row opens in place: the cross-link to 消息渠道 and the manifest.
-			if err := ct.Click("飞书文档与日历"); err != nil {
-				t.Fatalf("[%s] open the feishu row: %v", skin, err)
-			}
-			settle(ct)
+			// First connector (飞书文档与日历) is selected in Right-Detail: cross-link + manifest show immediately.
 			expTxt := strings.Join(ct.Texts(), " | ")
-			for _, want := range []string{"要在飞书里和助理对话，请前往 消息渠道", "权限与能力清单", "动作权限清单", "允许", "询问", "禁止", "收起"} {
+			for _, want := range []string{"要在飞书里和助理对话，请前往 消息渠道", "权限与能力清单", "动作权限清单", "允许", "询问", "禁止"} {
 				if !strings.Contains(expTxt, want) {
-					t.Fatalf("[%s] open connector row missing %q; got: %s", skin, want, expTxt)
+					t.Fatalf("[%s] connector detail pane missing %q; got: %s", skin, want, expTxt)
 				}
 			}
-			if err := ct.Click("收起"); err != nil {
-				t.Fatalf("[%s] click 收起: %v", skin, err)
-			}
-			settle(ct)
-			if iaExt(e.s).connExpandedID != "" {
-				t.Fatalf("[%s] expected row closed, got expandedID=%q", skin, iaExt(e.s).connExpandedID)
-			}
 
-			// The row's one button connects read-only; the row moves under 已连接.
+			// Connect read-only in Right-Detail; the row moves under 已连接 in Left-List.
 			if err := ct.Click("连接"); err != nil {
 				t.Fatalf("[%s] connect feishu: %v", skin, err)
 			}
@@ -106,16 +95,6 @@ func TestSettingsConnectorsListPaperAndDark(t *testing.T) {
 			if c, _ = e.s.connStore.Get("feishu"); c.Status != sysmgr.ConnConnected {
 				t.Fatalf("[%s] expected connected after resume, got %q", skin, c.Status)
 			}
-
-			// Closed and connected, the row's one button is 管理.
-			if err := ct.Click("收起"); err != nil {
-				t.Fatalf("[%s] close the connected row: %v", skin, err)
-			}
-			settle(ct)
-			if err := ct.Click("管理"); err != nil {
-				t.Fatalf("[%s] a connected row should offer 管理: %v", skin, err)
-			}
-			settle(ct)
 
 			if err := ct.Click("断开"); err != nil {
 				t.Fatalf("[%s] disconnect connector: %v", skin, err)
@@ -198,99 +177,36 @@ func TestSettingsRulesCardGridAllTiersPaperAndDark(t *testing.T) {
 			settle(ct)
 			ve := viewsExt(e.s)
 
-			// 1. Navigate to Rules tab with L2 portal highlight -> verify "已定位" + L1 cards + L2 empty state + default L3 cards.
+			// 1. Navigate to Rules tab -> verify Personal Rules (USER.md) ONLY, zero L1/L2/L3 tier labels.
 			e.s.NavigateToConsoleSetting("rules", "rules-optional", cViewChat)
 			settle(ct)
 
 			txt := strings.Join(ct.Texts(), " | ")
 			for _, want := range []string{
 				"已定位",
-				"L1 · 全局强制规则", "锁定", "L1-01", "高危与外发二次确认", "凭证与隐私零泄露", "引用事实先核验原文", "L1 最高优先级锁定",
-				"L2 · 团队可选规则", "+ 新增可选规则", "暂无团队可选规则",
-				"L3 · 个人规则（USER.md）", "+ 添加个人规则", "沟通风格", "长期约束", "点击补充具体约束内容",
+				"个人规则（USER.md）", "+ 添加个人规则", "沟通风格", "长期约束", "点击补充具体约束内容",
 			} {
 				if !strings.Contains(txt, want) {
 					t.Fatalf("[%s] rules tab missing %q; got: %s", skin, want, txt)
 				}
 			}
+			for _, removed := range []string{"L1 ·", "L2 ·", "L3 ·", "全局强制规则", "团队可选规则", "+ 新增可选规则"} {
+				if strings.Contains(txt, removed) {
+					t.Fatalf("[%s] rules tab must not render tier UI %q; got: %s", skin, removed, txt)
+				}
+			}
 
-			// Clearing USER.md renders clean L3 empty state card.
+			// Clearing USER.md renders clean Personal Rules empty state card.
 			if _, err := e.s.mem.Write("user", "", ""); err != nil {
 				t.Fatalf("[%s] clear USER.md: %v", skin, err)
 			}
 			e.s.invalidate()
 			settle(ct)
 			if !strings.Contains(strings.Join(ct.Texts(), " | "), "尚未配置个人规则偏好") {
-				t.Fatalf("[%s] expected L3 empty state card when USER.md is empty", skin)
-			}
-			// Raw markdown header should NOT be dumped in L1 cards by default.
-			if strings.Contains(txt, "# Global Mandatory Rules") {
-				t.Fatalf("[%s] L1 should render structured cards, not raw markdown wall by default", skin)
+				t.Fatalf("[%s] expected Personal Rules empty state card when USER.md is empty", skin)
 			}
 
-			// Toggle L1 raw markdown preview on and off.
-			if err := ct.Click("查看原文"); err != nil {
-				t.Fatalf("[%s] click 查看原文: %v", skin, err)
-			}
-			settle(ct)
-			if !strings.Contains(strings.Join(ct.Texts(), " | "), "org/AGENTS.md") {
-				t.Fatalf("[%s] expected raw org/AGENTS.md viewer after clicking 查看原文", skin)
-			}
-			if err := ct.Click("隐藏原文"); err != nil {
-				t.Fatalf("[%s] click 隐藏原文: %v", skin, err)
-			}
-			settle(ct)
-
-			// 2. L2 Optional Rule: create -> toggle -> edit -> delete.
-			if err := ct.Click("+ 新增可选规则"); err != nil {
-				t.Fatalf("[%s] click + 新增可选规则: %v", skin, err)
-			}
-			settle(ct)
-			e.s.setStr("console:rule:title", &ve.addRuleTitle, "对外邮件规范")
-			e.s.setStr("console:rule:body", &ve.addRuleBody, "对外发送邮件前须附明确行动项与截止时间。")
-			if err := ct.Click("保存规则"); err != nil {
-				t.Fatalf("[%s] save L2 rule: %v", skin, err)
-			}
-			settle(ct)
-
-			txt = strings.Join(ct.Texts(), " | ")
-			if !strings.Contains(txt, "对外邮件规范") || !strings.Contains(txt, "已启用") {
-				t.Fatalf("[%s] expected L2 rule card rendered; got: %s", skin, txt)
-			}
-
-			// Toggle L2 rule off via its switch (labeled by opt.Title).
-			if err := ct.Click("对外邮件规范"); err != nil {
-				t.Fatalf("[%s] toggle L2 rule off: %v", skin, err)
-			}
-			settle(ct)
-			if snap := e.s.mem.ListRules(); len(snap.Optional) != 1 || snap.Optional[0].Enabled {
-				t.Fatalf("[%s] expected L2 rule disabled after toggle, got %+v", skin, snap.Optional)
-			}
-
-			// Edit L2 rule in-place.
-			if err := ct.Click("编辑 对外邮件规范"); err != nil {
-				t.Fatalf("[%s] click edit L2 rule: %v", skin, err)
-			}
-			settle(ct)
-			e.s.setStr("console:rule:body", &ve.addRuleBody, "对外邮件统一使用简洁三段式并附行动项。")
-			if err := ct.Click("保存规则"); err != nil {
-				t.Fatalf("[%s] save edited L2 rule: %v", skin, err)
-			}
-			settle(ct)
-			if snap := e.s.mem.ListRules(); len(snap.Optional) != 1 || !strings.Contains(snap.Optional[0].Content, "简洁三段式") {
-				t.Fatalf("[%s] expected L2 rule updated, got %+v", skin, snap.Optional)
-			}
-
-			// Delete L2 rule.
-			if err := ct.Click("删除 对外邮件规范"); err != nil {
-				t.Fatalf("[%s] delete L2 rule: %v", skin, err)
-			}
-			settle(ct)
-			if snap := e.s.mem.ListRules(); len(snap.Optional) != 0 {
-				t.Fatalf("[%s] expected L2 rule deleted, got %+v", skin, snap.Optional)
-			}
-
-			// 3. L3 Personal Rules (USER.md): seed structured markdown -> verify cards -> edit -> add -> delete losslessly.
+			// 2. Personal Rules (USER.md): seed structured markdown -> verify cards -> edit -> add -> delete losslessly.
 			seedUserMD := "# 个人偏好\n\n## 沟通风格\n- 称呼：小陆\n- 汇报结论优先用三点清单\n\n## 输出格式\n- **代码评审** 先列阻塞风险再给补丁建议\n"
 			if _, err := e.s.mem.Write("user", "", seedUserMD); err != nil {
 				t.Fatalf("[%s] write USER.md: %v", skin, err)
@@ -298,10 +214,10 @@ func TestSettingsRulesCardGridAllTiersPaperAndDark(t *testing.T) {
 			e.s.invalidate()
 			settle(ct)
 
-			l3Txt := strings.Join(ct.Texts(), " | ")
+			persTxt := strings.Join(ct.Texts(), " | ")
 			for _, want := range []string{"3 条偏好", "沟通风格", "称呼", "小陆", "汇报结论优先用三点清单", "输出格式", "代码评审"} {
-				if !strings.Contains(l3Txt, want) {
-					t.Fatalf("[%s] L3 card grid missing %q; got: %s", skin, want, l3Txt)
+				if !strings.Contains(persTxt, want) {
+					t.Fatalf("[%s] Personal Rules card grid missing %q; got: %s", skin, want, persTxt)
 				}
 			}
 
@@ -318,7 +234,7 @@ func TestSettingsRulesCardGridAllTiersPaperAndDark(t *testing.T) {
 			afterEdit := e.s.mem.ListRules().Personal.Content
 			for _, keep := range []string{"## 沟通风格", "- 称呼：小陆", "- 汇报结论优先用三点清单并标明负责人", "## 输出格式", "代码评审"} {
 				if !strings.Contains(afterEdit, keep) {
-					t.Fatalf("[%s] lossless L3 edit lost %q; USER.md:\n%s", skin, keep, afterEdit)
+					t.Fatalf("[%s] lossless personal rule edit lost %q; USER.md:\n%s", skin, keep, afterEdit)
 				}
 			}
 
@@ -409,13 +325,14 @@ func TestSettingsTabMaxWidthAnd3ColGridBreakpoints(t *testing.T) {
 		}
 	}
 
-	// Verify 3-column wide render (4 L1 cards -> 1 full row of 3 + 1 trailing card with 2 equal-width spacers).
+	// Verify 3-column wide render on Personal Rules (4 personal rule cards -> 1 full row of 3 + 1 trailing card).
 	e, _ := newConsoleViewsTestEnv(t)
+	_, _ = e.s.mem.Write("user", "", "# 个人偏好\n- 偏好一：简洁直接\n- 偏好二：先列结论\n- 偏好三：中文回复\n- 偏好四：附文件链接\n")
 	wide := ui.NewTester(e.s.ConsoleView, 1400, 960)
 	e.s.NavigateToConsoleSetting("rules", "", cViewChat)
 	settle(wide)
 	wideTxt := strings.Join(wide.Texts(), " | ")
-	for _, want := range []string{"L1-01", "L1-02", "L1-03", "L1-04"} {
+	for _, want := range []string{"个人规则（USER.md）", "偏好一", "偏好二", "偏好三", "偏好四"} {
 		if !strings.Contains(wideTxt, want) {
 			t.Fatalf("wide 3-col rules render missing %q; got: %s", want, wideTxt)
 		}

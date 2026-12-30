@@ -620,6 +620,15 @@ func (p *texParser) parseCommand(depth int) *Node {
 		return &Node{Kind: NodeAccent, Accent: acc, Base: base}
 	}
 
+	// Horizontal braces. A following _ or ^ becomes the brace's centered label.
+	if over, ok := lookupBrace(cmd); ok {
+		base := p.parseRequiredArg(depth + 1)
+		return &Node{Kind: NodeBrace, Base: base, BraceOver: over, Class: AtomOrd}
+	}
+	if p.eof() && isPartialBraceCommand(cmd) {
+		return nil
+	}
+
 	// Font commands (\mathbb, \mathcal, \mathrm, \mathbf, \mathit, \text, ...).
 	if fv, ok := lookupFontCommand(cmd); ok {
 		if fv == FontText || fv == FontTextBold || fv == FontTextItalic {

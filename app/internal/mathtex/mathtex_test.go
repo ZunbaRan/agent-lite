@@ -84,6 +84,8 @@ var realFormulas = []struct {
 	{"PrimesAndTaylor", `f(x) = f(a) + f'(a)(x-a) + \frac{f''(a)}{2!}(x-a)^2 + \frac{f'''(a)}{3!}(x-a)^3 + R_3(x)`},
 	{"SpacingShowcase", `a\!b \, c \: d \; e \ f \quad g \qquad h`},
 	{"OversetAndSubstack", `\sum_{\substack{1 \le i \le n \\ \gcd(i,n)=1}} i \overset{\text{def}}{=} \frac{n \varphi(n)}{2}`},
+	{"UnderbraceLicense", `\underbrace{\text{境内牌照}}_{\text{工信部 / 省通管局}} + \underbrace{x + y}`},
+	{"OverbraceCount", `\overbrace{a + a + \cdots + a}^{n \text{ terms}} = \overbrace{na}`},
 	{"EinsteinField", `R_{\mu\nu} - \frac{1}{2} R g_{\mu\nu} + \Lambda g_{\mu\nu} = \frac{8\pi G}{c^4} T_{\mu\nu}`},
 }
 
@@ -108,6 +110,10 @@ var streamingPrefixes = []string{
 	`{{{x_1^2`,
 	`}}} + _i^2`,
 	`\unknowncommand{x} + \anotherunknown`,
+	`\underbrace`,
+	`\underbrace{\text{境内`,
+	`\underbrace{x}_`,
+	`\overbrace{a + b}^{n`,
 }
 
 func TestRealFormulasParseAndLayout(t *testing.T) {
@@ -195,6 +201,85 @@ func TestDisplayVsInlineLimitsAndAlphabets(t *testing.T) {
 	for _, want := range []string{"ℝ", "ℂ", "ℒ"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected mapped Unicode %q in %q", want, joined)
+		}
+	}
+}
+
+// boxText joins the text that a Box draws.
+func boxText(b *Box) string {
+	var parts []string
+	for _, op := range b.ops {
+		if op.kind == opText {
+			parts = append(parts, op.text)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestUnderbraceAndOverbrace(t *testing.T) {
+	cases := []struct {
+		tex, base, label string
+		over             bool
+	}{
+		{`\underbrace{\text{境内牌照}}_{\text{工信部 / 省通管局}}`, "境内牌照", "工信部 / 省通管局", false},
+		{`\overbrace{\text{境内牌照}}^{\text{工信部}}`, "境内牌照", "工信部", true},
+		{`\underbrace{\text{base}}`, "base", "", false},
+		{`\overbrace{\text{base}}`, "base", "", true},
+	}
+	for _, tc := range cases {
+		for _, disp := range []bool{false, true} {
+			box := Layout(tc.tex, Style{FontSize: 16, Display: disp})
+			var brace, base, label *drawOp
+			for i := range box.ops {
+				op := &box.ops[i]
+				switch {
+				case op.kind == opHBrace:
+					brace = op
+				case op.kind == opText && op.text == tc.base:
+					base = op
+				case op.kind == opText && op.text == tc.label:
+					label = op
+				default:
+					t.Errorf("%q: unexpected draw op %+v", tc.tex, *op)
+				}
+			}
+			if brace == nil || base == nil || (label == nil) != (tc.label == "") {
+				t.Fatalf("%q display=%v: brace=%v base=%v label=%v", tc.tex, disp, brace, base, label)
+			}
+			if brace.over != tc.over {
+				t.Errorf("%q: over = %v, want %v", tc.tex, brace.over, tc.over)
+			}
+			if brace.width < base.width {
+				t.Errorf("%q: brace width %v is less than base width %v", tc.tex, brace.width, base.width)
+			}
+			if tc.over && brace.dy+brace.amp >= base.dy || !tc.over && brace.dy <= base.dy {
+				t.Errorf("%q: brace at %v is on the wrong side of the base", tc.tex, brace.dy)
+			}
+			if brace.dy < -box.Height || brace.dy+brace.amp > box.Depth {
+				t.Errorf("%q: brace leaves the box %+v", tc.tex, box)
+			}
+			if label == nil {
+				continue
+			}
+			if tc.over && label.dy >= brace.dy || !tc.over && label.dy <= brace.dy+brace.amp {
+				t.Errorf("%q: label baseline %v is not beyond the brace", tc.tex, label.dy)
+			}
+			braceMid, labelMid := brace.dx+brace.width/2, label.dx+label.width/2
+			if math.Abs(float64(braceMid-labelMid)) > 0.01 {
+				t.Errorf("%q: label center %v, brace center %v", tc.tex, labelMid, braceMid)
+			}
+		}
+	}
+
+	// No streaming prefix may show the command name.
+	for _, full := range []string{cases[0].tex, cases[1].tex} {
+		runes := []rune(full)
+		for i := 1; i <= len(runes); i++ {
+			prefix := string(runes[:i])
+			got := boxText(Layout(prefix, Style{FontSize: 16, Display: true}))
+			if strings.Contains(got, "underb") || strings.Contains(got, "overb") {
+				t.Fatalf("prefix %q draws the command name: %q", prefix, got)
+			}
 		}
 	}
 }

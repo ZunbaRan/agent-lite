@@ -166,21 +166,24 @@ func TestExtensionsHubAndAgentLiteModuleHarness(t *testing.T) {
 	}
 
 	// 4. The retired Extensions view opens Settings, whose nav carries every
-	// page the hub had; modules are under 开发者 and open their dedicated page.
+	// page the hub had; modules have their own dedicated 模组 tab.
 	e.s.consoleSwitchView(cViewExtensions)
 	settle(ct)
 	if e.s.console.view != cViewSettings {
 		t.Fatalf("the Extensions view should redirect to Settings, got %q", e.s.console.view)
 	}
-	for _, want := range []string{"插件", "技能", "连接器", "消息渠道", "子代理", "Hooks", "应用", "开发者"} {
+	e.s.setSettingsMoreOpen(true)
+	e.s.invalidate()
+	settle(ct)
+	for _, want := range []string{"插件", "Skill", "连接器", "消息渠道", "子代理", "Hooks", "应用", "模组", "开发者"} {
 		if _, ok := ct.Find(want); !ok {
 			t.Fatalf("Settings nav missing %q; got: %s", want, strings.Join(ct.Texts(), " | "))
 		}
 	}
 	ct.Resize(1120, 2600) // the nav scrolls; the test needs its last row on screen
 	settle(ct)
-	if err := ct.Click("开发者"); err != nil {
-		t.Fatalf("click 开发者: %v", err)
+	if err := ct.Click("模组"); err != nil {
+		t.Fatalf("click 模组: %v", err)
 	}
 	settle(ct)
 	modTxt := strings.Join(ct.Texts(), " | ")

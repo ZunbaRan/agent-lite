@@ -19,13 +19,13 @@ import (
 //
 //	[ 搜索设置 ]
 //	通用 · 模型 · 快捷键 · 权限与隐私
-//	Bots · 消息渠道 · 连接器 · MCP 服务器 · 技能 · 规则
+//	Bots · 消息渠道 · 连接器 · MCP · Skill · 规则
 //	▸ 更多
 //	    自动化  定时简报 · Hooks · 记忆
-//	    扩展    插件 · 子代理 · 应用
+//	    扩展    插件 · 子代理 · 应用 · 模组
 //	    系统    团队与设备 · 开发者
 //
-// Ten rows show by default; eight sit under the 更多 fold, which is
+// Ten rows show by default; nine sit under the 更多 fold, which is
 // persisted and opens by itself when a folded page is navigated to.
 
 // Settings tab ids.
@@ -46,6 +46,7 @@ const (
 	setTabPlugins    = "plugins"
 	setTabAgents     = "agents"
 	setTabApps       = "apps"
+	setTabModules    = "modules"
 	setTabTeam       = "team"
 	setTabDeveloper  = "developer"
 )
@@ -70,7 +71,7 @@ func canonSettingsTab(tab string) string {
 		return setTabGeneral
 	case setTabModels, setTabShortcuts, setTabPrivacy, setTabBots, setTabChannels, setTabConnectors,
 		setTabMCP, setTabSkills, setTabRules, setTabBriefings, setTabHooks, setTabMemory,
-		setTabPlugins, setTabAgents, setTabApps, setTabTeam, setTabDeveloper:
+		setTabPlugins, setTabAgents, setTabApps, setTabModules, setTabTeam, setTabDeveloper:
 		return strings.TrimSpace(tab)
 	case "im":
 		return setTabChannels
@@ -78,7 +79,7 @@ func canonSettingsTab(tab string) string {
 		return setTabAgents
 	case "app":
 		return setTabApps
-	case "domains", "modules":
+	case "domains":
 		return setTabDeveloper
 	case "dreams":
 		return setTabMemory
@@ -104,7 +105,7 @@ func extensionsTabToSettings(tab string) string {
 	case "apps":
 		return setTabApps
 	case "modules":
-		return setTabDeveloper
+		return setTabModules
 	}
 	return canonSettingsTab(tab)
 }
@@ -145,6 +146,7 @@ func (s *Shell) settingsNavMore() []settingsNavSection {
 			{id: setTabPlugins, label: s.settingsTabLabel(setTabPlugins), icon: lucide.Puzzle()},
 			{id: setTabAgents, label: s.settingsTabLabel(setTabAgents), icon: lucide.Network()},
 			{id: setTabApps, label: s.settingsTabLabel(setTabApps), icon: lucide.LayoutGrid()},
+			{id: setTabModules, label: s.settingsTabLabel(setTabModules), icon: lucide.Blocks()},
 		}},
 		{title: s.tr("系统", "System"), items: []settingsNavItem{
 			{id: setTabTeam, label: s.settingsTabLabel(setTabTeam), icon: lucide.Users()},
@@ -156,7 +158,7 @@ func (s *Shell) settingsNavMore() []settingsNavSection {
 // settingsTabFolded reports whether a tab's nav row sits under 更多.
 func settingsTabFolded(tab string) bool {
 	switch tab {
-	case setTabBriefings, setTabHooks, setTabMemory, setTabPlugins, setTabAgents, setTabApps, setTabTeam, setTabDeveloper:
+	case setTabBriefings, setTabHooks, setTabMemory, setTabPlugins, setTabAgents, setTabApps, setTabModules, setTabTeam, setTabDeveloper:
 		return true
 	}
 	return false
@@ -320,6 +322,8 @@ func (s *Shell) consoleSettingsPage(tab string) {
 		s.consoleExtensionsAgentTab()
 	case setTabApps:
 		s.consoleExtensionsAppsTab()
+	case setTabModules:
+		s.consoleModulesHub()
 	case setTabTeam:
 		s.consoleSettingsTeamTab()
 	case setTabDeveloper:
@@ -333,20 +337,44 @@ func (s *Shell) consoleSettingsPage(tab string) {
 // description and its actions, and gives its title, scroll view and width
 // to the Settings shell (the breadcrumb names the page).
 func (s *Shell) settingsInlinePage(key, subtitle string, rightActions func(), body func()) {
+	onBoard := s.currentSurfaceHost() == HostBoard
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(sgCardGap)).Children(func() {
-		if subtitle != "" || rightActions != nil {
+		if subtitle != "" || rightActions != nil || onBoard {
 			ui.Row().Key(key+"-hd").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sgRowGapX)).Children(func() {
 				ui.Text(subtitle).Style(
 					style.FontSize(sgTextTitle), style.LineHeight(1.45), style.TextColor(theme.Ink3),
 					style.Grow(1), style.MinWidth(0),
 				)
-				if rightActions != nil {
-					ui.Row().Style(style.Gap(sgInlineX), style.Align(style.Center), style.NoShrink(true)).Children(rightActions)
+				if rightActions != nil || onBoard {
+					ui.Row().Style(style.Gap(sgInlineX), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+						if rightActions != nil {
+							rightActions()
+						}
+						if onBoard {
+							s.settingsTabTearOutBtn(canonSettingsTab(viewsExt(s).settingsTab))
+						}
+					})
 				}
 			})
 		}
 		body()
 	})
+}
+
+// settingsTabTearOutBtn pops Settings page tab out as a floating card.
+func (s *Shell) settingsTabTearOutBtn(tab string) {
+	s.renderTearOutBtn("settings:"+tab, "set-tab-tear-"+tab)
+}
+
+// settingsTabUsesInlinePage reports the pages built with settingsInlinePage,
+// whose own header holds the pop-out button. The rest show it beside the
+// breadcrumb.
+func settingsTabUsesInlinePage(tab string) bool {
+	switch tab {
+	case setTabSkills, setTabHooks, setTabPlugins, setTabAgents, setTabApps, setTabModules:
+		return true
+	}
+	return false
 }
 
 // ==================== SIDEBAR ====================
@@ -508,7 +536,8 @@ func (s *Shell) consoleSettingsSearchResults(q string) {
 
 // consoleSettingsStickyHeader stays above the page's scroll view: the back
 // button (when Settings was opened from elsewhere) and the breadcrumb. It
-// has no rule under it and nothing on its right: search lives in the sidebar.
+// has no rule under it; on its right is only the page's pop-out button, for
+// pages without a header of their own.
 func (s *Shell) consoleSettingsStickyHeader() {
 	ve := viewsExt(s)
 	ia := iaExt(s)
@@ -529,15 +558,6 @@ func (s *Shell) consoleSettingsStickyHeader() {
 			style.Width(style.Fill), style.MaxWidth(sgPageMaxW), style.Margin(0, style.AutoMargin),
 			style.Align(style.Center), style.Gap(8), style.MinHeight(mgBtnH),
 		).Children(func() {
-			if ia.returnView != "" && ia.returnView != cViewSettings {
-				mgBtn("cset-back-btn", s.tr("← 返回对话", "← Back to Chat"), mgOutline, true, func() {
-					target := ia.returnView
-					ia.returnView = ""
-					ia.highlightSettingID = ""
-					s.clearConsoleSettingsQuery()
-					s.consoleSwitchView(target)
-				})
-			}
 			ui.Row().Key("cset-crumb").Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0)).Children(func() {
 				crumb := func(txt string, last bool) {
 					if last {
@@ -561,6 +581,9 @@ func (s *Shell) consoleSettingsStickyHeader() {
 					sgChip(s.tr("已定位", "Located"), lk.TonalBg, lk.Accent.Primary)
 				}
 			})
+			if tab := canonSettingsTab(ve.settingsTab); !settingsTabUsesInlinePage(tab) {
+				s.settingsTabTearOutBtn(tab)
+			}
 		})
 	})
 }

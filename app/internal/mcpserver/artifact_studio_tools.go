@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agentlite/internal/artifact"
 	"agentlite/internal/modules/oabridge"
 )
 
@@ -91,6 +92,78 @@ func (s *Server) SetArtifactStudio(srv *oabridge.Server, onOpened func(sessionID
 	s.ownsStudioSrv = false
 	s.onStudioOpened = onOpened
 	s.studioMu.Unlock()
+}
+
+func studioDeliveryArtifactID(studioType, root string) string {
+	t := strings.ToLower(strings.TrimSpace(studioType))
+	if t == "" {
+		t = "project"
+	}
+	return "studio:" + t + ":" + filepath.Clean(strings.TrimSpace(root))
+}
+
+func marshalWithDeliveryID(v any, deliveryID string) string {
+	b, _ := json.Marshal(v)
+	if deliveryID == "" || len(b) < 2 || b[0] != '{' {
+		return string(b)
+	}
+	var obj map[string]any
+	if json.Unmarshal(b, &obj) != nil || obj == nil {
+		return string(b)
+	}
+	if _, exists := obj["delivery_id"]; !exists {
+		obj["delivery_id"] = deliveryID
+		if nb, err := json.Marshal(obj); err == nil {
+			return string(nb)
+		}
+	}
+	return string(b)
+}
+
+func (s *Server) emitStudioOpenedAndDelivery(inv Invocation, bgWorker bool, res oabridge.OpenResult, deliver bool) string {
+	if bgWorker || strings.TrimSpace(res.Root) == "" {
+		return ""
+	}
+	var deliveryID string
+	if deliver && inv.SessionID != "" {
+		typ := strings.ToLower(strings.TrimSpace(res.Type))
+		if typ == "" {
+			typ = strings.ToLower(strings.TrimSpace(oabridge.DetectType(res.Root)))
+		}
+		if typ == "" {
+			typ = "project"
+		}
+		title := strings.TrimSpace(res.Title)
+		if title == "" {
+			title = filepath.Base(res.Root)
+		}
+		rec := artifact.DeliveryRecord{
+			SessionID:  inv.SessionID,
+			Role:       "assistant",
+			EntryID:    inv.TurnID,
+			ToolCallID: inv.ToolCallID,
+			Kind:       artifact.DeliveryArtifact,
+			ArtifactID: studioDeliveryArtifactID(typ, res.Root),
+			Name:       title,
+			MIME:       "application/x-agentlite-studio+" + typ,
+		}
+		if s.artifactSvc != nil {
+			if saved, err := s.artifactSvc.RecordDelivery(rec); err == nil {
+				rec = saved
+			}
+		}
+		deliveryID = rec.ID
+		if s.deliveryHandler != nil {
+			s.deliveryHandler(rec)
+		}
+	}
+	s.studioMu.Lock()
+	cb := s.onStudioOpened
+	s.studioMu.Unlock()
+	if cb != nil {
+		cb(inv.SessionID, res)
+	}
+	return deliveryID
 }
 
 func (s *Server) ensureStudioBridge() *oabridge.Server {
@@ -191,7 +264,7 @@ type artifactStudioInput struct {
 
 func (s *Server) addArtifactStudioTools() {
 	addStudio(s, "artifact_studio",
-		"Extension Design & Office Collaborative Studio (`artifact-studio` module, 100% pure-Go zero Node.js). Boundary rule: standard single-file deliverables, code/text diffs, and quick `.md`/`.docx`/`.xlsx`/`.pptx`/`.pdf` reading & PR-style batch review MUST use standard file tools + built-in `artifact_manage` / `artifact_comment` (base native layer, always available). Use `artifact_studio` ONLY for explicit interactive Studio project folders rendered in Workboard's right split pane or shared via intranet LAN `/s/<token>` multiplayer co-authoring: `design` (infinite canvas of standard HTML5 `.html` artboards & prototypes), `design-system` (`tokens.json` -> `tokens.css` brand & component kit), `slides` (1920x1080 decks with `.pptx` `slides_export`), `sheets` (Excel-compatible multi-sheet formula workbook backed by `workbook.xlsx`), `canvas` (Velvet freeform infinite canvas with 4-edge/diamond magnetic ports, `canvas_layout`/`canvas_briefing`/`canvas_timeline` & `canvas_lint`), `whiteboard` (`db/elements` infinite SVG board), `verify` (side-by-side design-vs-build acceptance viewer), and `docs` (multi-tab collaborative cloud docs with Track-Changes suggestions & `.docx` export).",
+		"Extension Design & Office Collaborative Studio (`artifact-studio` module, 100% pure-Go zero Node.js). Boundary rule: standard single-file deliverables, code/text diffs, and quick `.md`/`.docx`/`.xlsx`/`.pptx`/`.pdf` reading & PR-style batch review MUST use standard file tools + built-in `artifact_manage` / `artifact_comment` (base native layer, always available). Use `artifact_studio` ONLY for explicit interactive Studio project folders rendered in Workboard's right split pane (and automatically attached as a clickable Studio artifact capsule in the chat message on create/open/write/update) or shared via intranet LAN `/s/<token>` multiplayer co-authoring: `design` (infinite canvas of standard HTML5 `.html` artboards & prototypes), `design-system` (`tokens.json` -> `tokens.css` brand & component kit), `slides` (1920x1080 decks with `.pptx` `slides_export`), `sheets` (Excel-compatible multi-sheet formula workbook backed by `workbook.xlsx`), `canvas` (Velvet freeform infinite canvas with 4-edge/diamond magnetic ports, `canvas_layout`/`canvas_briefing`/`canvas_timeline` & `canvas_lint`), `whiteboard` (`db/elements` infinite SVG board), `verify` (side-by-side design-vs-build acceptance viewer), and `docs` (multi-tab collaborative cloud docs with Track-Changes suggestions & `.docx` export).",
 		func(ctx context.Context, in artifactStudioInput) (*mcp.CallToolResult, any, error) {
 			if !s.isArtifactStudioEnabled() {
 				return fail("%s", StudioDisabledFallbackMessage)
@@ -215,6 +288,9 @@ func (s *Server) addArtifactStudioTools() {
 				b, _ := json.Marshal(v)
 				return textResult(string(b), v)
 			}
+			respondDelivered := func(v any, deliveryID string) (*mcp.CallToolResult, any, error) {
+				return textResult(marshalWithDeliveryID(v, deliveryID), v)
+			}
 
 			switch act {
 			case "create", "open":
@@ -231,13 +307,8 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				s.studioMu.Lock()
-				cb := s.onStudioOpened
-				s.studioMu.Unlock()
-				if cb != nil && !bgWorker {
-					cb(inv.SessionID, res)
-				}
-				return respond(res)
+				delivID := s.emitStudioOpenedAndDelivery(inv, bgWorker, res, true)
+				return respondDelivered(res, delivID)
 
 			case "list", "scan":
 				openList := bridge.ListOpen()
@@ -260,15 +331,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
+				var delivID string
 				if res, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
-					s.studioMu.Lock()
-					cb := s.onStudioOpened
-					s.studioMu.Unlock()
-					if cb != nil {
-						cb(inv.SessionID, res)
-					}
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, res, true)
 				}
-				return respond(map[string]any{"ok": true, "root": root, "hashes": hashes})
+				return respondDelivered(map[string]any{"ok": true, "root": root, "hashes": hashes}, delivID)
 
 			case "check":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
@@ -284,7 +351,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				return respond(map[string]any{"ok": true, "root": root, "generated": written})
+				var delivID string
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, Type: oabridge.TypeDesignSystem, SessionID: inv.SessionID}); oerr == nil {
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
+				}
+				return respondDelivered(map[string]any{"ok": true, "root": root, "generated": written}, delivID)
 
 			case "install_design_system":
 				if strings.TrimSpace(in.SourceRoot) == "" {
@@ -296,7 +367,11 @@ func (s *Server) addArtifactStudioTools() {
 					return fail("%v", err)
 				}
 				bridge.NotifyExternalChange(root)
-				return respond(map[string]any{"ok": true, "root": root, "source_root": srcRoot, "namespace": in.Namespace})
+				var delivID string
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
+				}
+				return respondDelivered(map[string]any{"ok": true, "root": root, "source_root": srcRoot, "namespace": in.Namespace}, delivID)
 
 			case "upload":
 				if strings.TrimSpace(in.File) == "" {
@@ -338,7 +413,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				return respond(res)
+				var delivID string
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, Type: dbType, SessionID: inv.SessionID}); oerr == nil {
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
+				}
+				return respondDelivered(res, delivID)
 
 			case "canvas_summary":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeCanvas, false)
@@ -389,15 +468,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
+				var delivID string
 				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
-					s.studioMu.Lock()
-					cb := s.onStudioOpened
-					s.studioMu.Unlock()
-					if cb != nil && !bgWorker {
-						cb(inv.SessionID, openRes)
-					}
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
 				}
-				return respond(res)
+				return respondDelivered(res, delivID)
 
 			case "sheet_read":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeSheets, false)
@@ -423,7 +498,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				return respond(res)
+				var delivID string
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, Type: oabridge.TypeSheets, SessionID: inv.SessionID}); oerr == nil {
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
+				}
+				return respondDelivered(res, delivID)
 
 			case "sheet_export":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeSheets, false)
@@ -475,15 +554,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
+				var delivID string
 				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
-					s.studioMu.Lock()
-					cb := s.onStudioOpened
-					s.studioMu.Unlock()
-					if cb != nil && !bgWorker {
-						cb(inv.SessionID, openRes)
-					}
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
 				}
-				return respond(res)
+				return respondDelivered(res, delivID)
 
 			case "doc_suggest":
 				if strings.TrimSpace(in.Original) == "" && strings.TrimSpace(in.Replacement) == "" {
@@ -494,7 +569,11 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				return respond(map[string]any{"ok": true, "root": root, "suggestion": sug})
+				var delivID string
+				if openRes, oerr := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); oerr == nil {
+					delivID = s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, true)
+				}
+				return respondDelivered(map[string]any{"ok": true, "root": root, "suggestion": sug}, delivID)
 
 			case "doc_export":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, oabridge.TypeDocs, false)
@@ -546,7 +625,8 @@ func (s *Server) addArtifactStudioTools() {
 
 			case "share_lan":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)
-				if _, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID}); err != nil {
+				openRes, err := bridge.Open(oabridge.OpenRequest{Root: root, SessionID: inv.SessionID})
+				if err != nil {
 					return fail("%v", err)
 				}
 				if in.Enabled == nil && in.Role == "" && !in.ResetToken {
@@ -564,7 +644,8 @@ func (s *Server) addArtifactStudioTools() {
 				if err != nil {
 					return fail("%v", err)
 				}
-				return respond(info)
+				delivID := s.emitStudioOpenedAndDelivery(inv, bgWorker, openRes, enabled)
+				return respondDelivered(info, delivID)
 
 			case "delta_check", "beacon":
 				root := s.resolveStudioRoot(ctx, in.Root, in.Folder, in.Title, in.Type, false)

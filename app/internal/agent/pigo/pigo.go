@@ -191,12 +191,16 @@ type Backend struct {
 	armor           *streamArmor
 	prefixMutations *atomic.Int64
 	compacting      atomic.Bool
+	started         atomic.Bool
 	stats           *statsCache
 	events          chan agent.Event
 
 	mu                sync.Mutex
+	reg               *ai.Registry
 	acpDriver         *acp.Driver
 	acpCfg            ACPRuntimeConfig
+	pendingModel      string
+	pendingThinking   string
 	unsubRT           func()
 	closed            bool
 	done              chan struct{}
@@ -602,6 +606,7 @@ func New(cfg Config) *Backend {
 		b.acpDriver = acp.Register(effectiveReg, toACPDriverConfig(cfg.ACP, cfg.Cwd))
 		foldDiscoveredACPModelsIntoRegistry(effectiveReg, cfg.ACP.DiscoveredModels)
 	}
+	b.reg = effectiveReg
 
 	inlineExts = append(inlineExts, b.armor.Extension())
 	{
@@ -957,12 +962,31 @@ func mapEvent(ev sdk.Event) agent.Event {
 
 // Start initializes the in-process SessionRuntime and connects MCP servers.
 func (b *Backend) Start() error {
+	b.started.Store(true)
 	if err := b.inner.Start(context.Background()); err != nil {
+		b.started.Store(false)
 		return err
 	}
 	b.attachRuntimeSubscriptions()
+	b.syncOnlineRuntime()
 	b.invalidateStats()
 	return nil
+}
+
+func (b *Backend) syncOnlineRuntime() {
+	b.mu.Lock()
+	discovered := append([]ai.Model(nil), b.acpCfg.DiscoveredModels...)
+	pm, pt := b.pendingModel, b.pendingThinking
+	b.pendingModel, b.pendingThinking = "", ""
+	b.mu.Unlock()
+
+	if rt := b.inner.Runtime(); rt != nil && rt.Registry() != nil {
+		foldDiscoveredACPModelsIntoRegistry(rt.Registry(), discovered)
+	}
+	_ = b.ReloadAuth()
+	if pm != "" || pt != "" {
+		_ = b.SetModel(pm, pt)
+	}
 }
 
 // Prompt sends a user message (or queues a follow-up while busy).
@@ -1161,6 +1185,21 @@ func (b *Backend) SetModel(model, thinking string) error {
 
 	rawModel := strings.TrimSpace(model)
 	normThinking := strings.TrimSpace(thinking)
+	if b.inner.Runtime() == nil {
+		b.mu.Lock()
+		if rawModel != "" {
+			b.pendingModel = rawModel
+		}
+		if normThinking != "" {
+			b.pendingThinking = normThinking
+		}
+		b.mu.Unlock()
+		return nil
+	}
+	b.mu.Lock()
+	b.pendingModel = ""
+	b.pendingThinking = ""
+	b.mu.Unlock()
 	curProv, curM, curT := b.CurrentProviderModelThinking()
 
 	targetSpec := rawModel
@@ -1329,6 +1368,7 @@ func (b *Backend) SetACPConfig(next ACPRuntimeConfig) {
 	}
 	b.acpCfg = next
 	drv := b.acpDriver
+	reg := b.reg
 	cwd := b.cfg.Cwd
 	b.mu.Unlock()
 
@@ -1349,7 +1389,10 @@ func (b *Backend) SetACPConfig(next ACPRuntimeConfig) {
 	b.SetEnv("PI_ACP_PROFILE_DIR", strings.TrimSpace(next.ProfileDir))
 	b.SetEnv("PI_ACP_MODE", strings.TrimSpace(next.Mode))
 
-	if rt := b.inner.Runtime(); rt != nil && rt.Registry() != nil {
+	if reg != nil {
+		foldDiscoveredACPModelsIntoRegistry(reg, next.DiscoveredModels)
+	}
+	if rt := b.inner.Runtime(); rt != nil && rt.Registry() != nil && rt.Registry() != reg {
 		foldDiscoveredACPModelsIntoRegistry(rt.Registry(), next.DiscoveredModels)
 	}
 }
@@ -1596,15 +1639,23 @@ func (b *Backend) SubagentCacheMetrics() subagent.CacheMetrics {
 func (b *Backend) Events() <-chan agent.Event { return b.events }
 
 // Status reports the current lifecycle status.
-func (b *Backend) Status() agent.Status { return mapStatus(b.inner.Status()) }
+func (b *Backend) Status() agent.Status {
+	if !b.started.Load() && b.inner.Runtime() == nil {
+		return agent.Offline
+	}
+	return mapStatus(b.inner.Status())
+}
 
 // Restart closes the current SessionRuntime and starts a fresh one.
 func (b *Backend) Restart() error {
+	b.started.Store(true)
 	if err := b.inner.Restart(); err != nil {
+		b.started.Store(false)
 		return err
 	}
 	b.compacting.Store(false)
 	b.attachRuntimeSubscriptions()
+	b.syncOnlineRuntime()
 	b.invalidateStats()
 	return nil
 }

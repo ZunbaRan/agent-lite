@@ -498,6 +498,58 @@ func TestTypeAnywhereGoesToTheComposer(t *testing.T) {
 	}
 }
 
+func TestChineseIMECompositionNotInterceptedByStrayKey(t *testing.T) {
+	e := newEnv(t)
+	ct := sidebarTester(t, e)
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
+
+	imLabel := "直接说想推进的事，Enter 发送，Shift+Enter 换行…"
+	if err := ct.Focus(imLabel); err != nil {
+		t.Fatalf("Focus composer: %v", err)
+	}
+	settle(ct)
+	if active, noIME := ct.TextInputActive(); !active || noIME {
+		t.Fatalf("expected active IME text input on composer, got active=%v noIME=%v", active, noIME)
+	}
+
+	// On macOS, pressing Pinyin keys ('n', 'i') fires KeyPressed BEFORE
+	// interpretKeyEvents: calls setMarkedText:/insertText:. root.OnKey MUST NOT
+	// swallow KeyN/KeyI as raw ASCII when a text field already has focus.
+	ct.KeyPress(0, ui.KeyN)
+	ct.KeyRelease(0, ui.KeyN)
+	if e.s.console.inputDraft != "" {
+		t.Fatalf("KeyPress while composer focused leaked raw ASCII %q instead of leaving key to OS IME", e.s.console.inputDraft)
+	}
+	ct.Compose("ni", 2)
+	ct.KeyPress(0, ui.KeyH)
+	ct.KeyRelease(0, ui.KeyH)
+	ct.Compose("nihao", 5)
+	ct.Type("你好")
+	settle(ct)
+	if e.s.console.inputDraft != "你好" {
+		t.Fatalf("composer draft = %q, want %q", e.s.console.inputDraft, "你好")
+	}
+
+	// Focusing sidebar search must also keep keys and IME in the search field
+	// instead of redirecting them into the chat composer.
+	if err := ct.Focus("搜索会话或工作台"); err != nil {
+		t.Fatalf("Focus sidebar search: %v", err)
+	}
+	settle(ct)
+	ct.KeyPress(0, ui.KeyC)
+	ct.KeyRelease(0, ui.KeyC)
+	ct.Compose("ceshi", 5)
+	ct.Type("测试")
+	settle(ct)
+	if e.s.console.searchInput != "测试" {
+		t.Fatalf("searchInput = %q, want %q", e.s.console.searchInput, "测试")
+	}
+	if e.s.console.inputDraft != "你好" {
+		t.Fatalf("composer draft was corrupted while typing in search: %q", e.s.console.inputDraft)
+	}
+}
+
 func TestElapsedClockKeepsItsWidth(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		5 * time.Second:                 "5s",
@@ -620,22 +672,11 @@ func TestDeleteLeavesAtOnceAndUndoBringsItBack(t *testing.T) {
 	}
 }
 
-func TestQuotaGlanceReadsSettings(t *testing.T) {
-	if got := quotaGlance(Settings{}); len(got) != 0 {
-		t.Fatalf("no plan, no glance: %+v", got)
-	}
+func TestQuotaGlanceRemovedFromSidebar(t *testing.T) {
 	st := Settings{}
 	st.AntigravityACP.Accounts = []AntigravityACPAccount{
-		{ID: "global", IsGlobal: true, State: "connected", Quota: []ProviderQuotaBucket{{Label: "5h", RemainingPct: 62}, {Label: "Weekly", RemainingPct: 140}, {Label: " ", RemainingPct: 9}}},
-		{Label: "Work", State: "connected", Quota: []ProviderQuotaBucket{{Label: "Pro", RemainingPct: 8}}},
-		{Label: "Old", State: "expired", QuotaPct: 50},
+		{ID: "global", IsGlobal: true, State: "connected", Quota: []ProviderQuotaBucket{{Label: "Gemini Models · 5h", RemainingPct: 62}}},
 	}
-	got := quotaGlance(st)
-	want := []quotaGlanceItem{{"Antigravity", "5h", 62}, {"Antigravity", "Weekly", 100}, {"Antigravity · Work", "Pro", 8}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("quota glance = %+v, want %+v", got, want)
-	}
-
 	e := newEnv(t)
 	e.s.settings.update(func(x *Settings) {
 		x.AntigravityACP = st.AntigravityACP
@@ -643,9 +684,9 @@ func TestQuotaGlanceReadsSettings(t *testing.T) {
 	ct := sidebarTester(t, e)
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
-	for _, w := range []string{"Antigravity 5h", "62%"} {
-		if !ct.HasText(w) {
-			t.Fatalf("sidebar foot is missing %q: %q", w, ct.Texts())
+	for _, unwanted := range []string{"Antigravity 5h", "Antigravity 7d", "62%"} {
+		if ct.HasText(unwanted) {
+			t.Fatalf("sidebar foot must not display quota glance %q (aligned with Alma/ds-bot): %q", unwanted, ct.Texts())
 		}
 	}
 }

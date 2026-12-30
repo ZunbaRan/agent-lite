@@ -296,6 +296,13 @@ func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOpti
 
 // sendToThreadFromUI sends a reply typed or clicked in the cockpit.
 func (s *Shell) sendToThreadFromUI(projID, sessionID, text string) {
+	isCloud := project.TeamProjectID(projID) || s.isCloudSession(s.sessionByID(sessionID))
+	if ok, msg := s.checkCloudSendAllowed(isCloud); !ok {
+		s.viewsSetNotice(msg)
+		s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))
+		s.invalidate()
+		return
+	}
 	if _, err := s.SendProjectThreadMessage(context.Background(), mcpserver.ProjectThreadSendRequest{
 		ProjectID: projID, SessionID: sessionID, Prompt: text,
 	}); err != nil {

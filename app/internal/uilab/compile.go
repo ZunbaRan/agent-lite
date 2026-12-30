@@ -51,6 +51,13 @@ type compiledText struct {
 	pending  bool
 }
 
+type compiledCallout struct {
+	spec     CalloutSpec
+	when     *CompiledExpr // nil when the callout is always visible
+	pending  bool          // the when expression cannot be evaluated yet
+	segments []compiledSegment
+}
+
 type compiledValue struct {
 	spec    ValueSpec
 	expr    *CompiledExpr
@@ -206,6 +213,7 @@ type compiledNode struct {
 	plot    *compiledPlot
 	diagram *compiledDiagram
 	scene3d *compiledScene3D
+	callout *compiledCallout
 }
 
 // EvaluatedLab is a pre-evaluated UI snapshot containing pure scalar readouts,
@@ -224,6 +232,7 @@ type EvaluatedLab struct {
 	Plots        []EvalPlot
 	Diagrams     []EvalDiagram
 	Scenes3D     []EvalScene3D
+	Callouts     []EvalCallout // visible callouts only, in document order
 	Children     []EvalNode
 	TotalSamples int
 	Diagnostics  []Diagnostic
@@ -241,6 +250,7 @@ type EvalNode struct {
 	Plot    *EvalPlot
 	Diagram *EvalDiagram
 	Scene3D *EvalScene3D
+	Callout *EvalCallout
 }
 
 // EvalRow is a horizontal side-by-side layout group.
@@ -289,6 +299,15 @@ type EvalValue struct {
 type EvalText struct {
 	Text    string
 	Pending bool
+}
+
+// EvalCallout is a <Callout> whose when condition currently holds. RenderCallout draws it.
+type EvalCallout struct {
+	Text    string
+	Anchor  string
+	Tone    string // "info" | "primary" | "success" | "warning" | "danger"
+	Pending bool
+	Offset  int // source offset; identifies the callout within its Lab
 }
 
 // PlotSample is a single 2D sample along an evaluated <Curve>.
@@ -724,6 +743,16 @@ func (c *labCompiler) compileNodes(nodes []Node) []compiledNode {
 			}
 			cs := c.compileScene3D(*n.Scene3D)
 			out = append(out, compiledNode{kind: NodeScene3D, scene3d: cs})
+		case NodeCallout:
+			if n.Callout == nil {
+				continue
+			}
+			cc := &compiledCallout{spec: *n.Callout}
+			if n.Callout.When != "" {
+				cc.when, cc.pending = c.compileExpr(n.Callout.When, nil, "callout", "when", n.Callout.Offset)
+			}
+			cc.segments, _ = c.compileSegments(n.Callout.Text.Segments, "callout", n.Callout.Offset)
+			out = append(out, compiledNode{kind: NodeCallout, callout: cc})
 		}
 	}
 	return out
@@ -1310,6 +1339,30 @@ func (ev *labEvaluator) evalNodes(nodes []compiledNode, root *EvaluatedLab) []Ev
 			root.Scenes3D = append(root.Scenes3D, es)
 			sCopy := es
 			out = append(out, EvalNode{Kind: NodeScene3D, Scene3D: &sCopy})
+
+		case NodeCallout:
+			spec := n.callout.spec
+			if spec.When != "" {
+				if !ev.checkExprReady(n.callout.when, n.callout.pending, "callout", "when", spec.Offset) ||
+					!isTruthy(n.callout.when.Eval(ev.env)) {
+					placeholder := EvalCallout{Offset: spec.Offset}
+					out = append(out, EvalNode{Kind: NodeCallout, Callout: &placeholder})
+					continue
+				}
+			}
+			txt, segPending := ev.evalSegments(n.callout.segments, "callout", spec.Offset)
+			ec := EvalCallout{
+				Text:    strings.TrimSpace(txt),
+				Anchor:  spec.Anchor,
+				Tone:    spec.Tone,
+				Pending: spec.Text.Pending || segPending,
+				Offset:  spec.Offset,
+			}
+			if ec.Pending {
+				root.Pending = true
+			}
+			root.Callouts = append(root.Callouts, ec)
+			out = append(out, EvalNode{Kind: NodeCallout, Callout: &ec})
 		}
 	}
 	return out

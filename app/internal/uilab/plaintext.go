@@ -72,6 +72,18 @@ func FormatPlainText(eval *EvaluatedLab) string {
 		}
 	}
 
+	for _, c := range eval.Callouts {
+		if c.Text == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("> ")
+		b.WriteString(strings.ReplaceAll(c.Text, "\n", "\n> "))
+		b.WriteByte('\n')
+	}
+
 	for _, t := range eval.Texts {
 		txt := strings.TrimSpace(t.Text)
 		if txt == "" {

@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -26,11 +28,11 @@ func TestSettingsNavGroupsAndEveryRowOpensItsPage(t *testing.T) {
 
 	top := []struct{ label, tab string }{
 		{"通用", "appearance"}, {"模型", "models"}, {"快捷键", "shortcuts"}, {"权限与隐私", "privacy"},
-		{"Bots", "bots"}, {"消息渠道", "channels"}, {"连接器", "connectors"}, {"MCP 服务器", "mcp"}, {"技能", "skills"}, {"规则", "rules"},
+		{"Bots", "bots"}, {"消息渠道", "channels"}, {"连接器", "connectors"}, {"MCP", "mcp"}, {"Skill", "skills"}, {"规则", "rules"},
 	}
 	more := []struct{ label, tab string }{
 		{"定时简报", "briefings"}, {"Hooks", "hooks"}, {"记忆", "memory"},
-		{"插件", "plugins"}, {"子代理", "agents"}, {"应用", "apps"},
+		{"插件", "plugins"}, {"子代理", "agents"}, {"应用", "apps"}, {"模组", "modules"},
 		{"团队与设备", "team"}, {"开发者", "developer"},
 	}
 
@@ -132,8 +134,11 @@ func TestSettingsMovedItemsLiveOnTheirNewPages(t *testing.T) {
 		t.Helper()
 		e.s.NavigateToConsoleSetting(tab, "", cViewChat)
 		settle(ct)
+		if _, ok := ct.Find("← 返回"); !ok {
+			t.Fatalf("expected top-bar ← 返回 button on %q", tab)
+		}
 		all := strings.Join(ct.Texts(), " | ")
-		i := strings.Index(all, "← 返回对话") // the page, without the nav
+		i := strings.Index(all, "设置 | / |") // the page sticky header after the sidebar nav
 		if i < 0 {
 			t.Fatalf("no Settings header on %q: %s", tab, all)
 		}
@@ -146,11 +151,12 @@ func TestSettingsMovedItemsLiveOnTheirNewPages(t *testing.T) {
 	}{
 		{"appearance", []string{"后台运行", "macOS 后台常驻守护", "安装常驻守护", "外观主题"}, []string{"晨间简报", "⌥ Space"}},
 		{"shortcuts", []string{"⌥ Space"}, []string{"晨间简报", "晚间回顾"}},
-		{"briefings", []string{"晨间简报", "晚间回顾"}, []string{"⌥ Space"}},
-		{"channels", []string{"Telegram", "邮件"}, []string{"macOS 后台常驻守护", "Safe Memory Dreams", "局域网 A2A 配对密钥"}},
-		{"memory", []string{"Safe Memory Dreams"}, []string{"Telegram"}},
-		{"team", []string{"局域网 A2A 配对密钥", "对外名称"}, []string{"Safe Memory Dreams"}},
-		{"developer", []string{"domain.registry", "project.businessPanel", "重新扫描 modules/"}, []string{"外观主题"}},
+		{"briefings", []string{"晨间简报", "晚间回顾", "动态（图文信息流）"}, []string{"⌥ Space"}},
+		{"channels", []string{"Telegram", "邮件"}, []string{"macOS 后台常驻守护", "长期记忆去重与整理", "局域网 A2A 配对密钥"}},
+		{"memory", []string{"长期记忆去重与整理"}, []string{"Telegram"}},
+		{"team", []string{"局域网 A2A 配对密钥", "对外名称"}, []string{"长期记忆去重与整理"}},
+		{"developer", []string{"domain.registry", "project.businessPanel", "项目模板"}, []string{"外观主题", "重新扫描 modules/"}},
+		{"modules", []string{"重新扫描 modules/"}, []string{"domain.registry"}},
 	} {
 		got := page(c.tab)
 		for _, w := range c.has {
@@ -173,7 +179,7 @@ func TestRetiredExtensionsEntriesOpenSettingsPages(t *testing.T) {
 	e, ct := newConsoleViewsTestEnv(t)
 	for old, want := range map[string]string{
 		"plugins": "plugins", "skills": "skills", "connectors": "connectors", "im": "channels",
-		"agent": "agents", "hooks": "hooks", "apps": "apps", "modules": "developer",
+		"agent": "agents", "hooks": "hooks", "apps": "apps", "modules": "modules",
 	} {
 		e.s.consoleSwitchView(cViewChat)
 		e.s.openExtensionsTab(old)
@@ -269,7 +275,7 @@ func TestSettingsSearchReachesChannelsConnectorsAndPages(t *testing.T) {
 	}
 }
 
-// ---------- A2: MCP 服务器 ----------
+// ---------- A2: MCP ----------
 
 func TestSettingsMCPPageListsTogglesSearchesAndAdds(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
@@ -296,21 +302,44 @@ func TestSettingsMCPPageListsTogglesSearchesAndAdds(t *testing.T) {
 	if txt := strings.Join(ct.Texts(), " | "); strings.Contains(txt, "figma-dev") || strings.Contains(txt, "Direct · 直连") {
 		t.Fatalf("连接器 still lists MCP servers: %s", txt)
 	}
-	if err := ct.Click("MCP 服务器"); err != nil {
+	if err := ct.Click("MCP"); err != nil {
 		t.Fatal(err)
 	}
 	settle(ct)
 
-	// One column of cards.
+	// Built-in `lite` is selected by default in Left-List / Right-Detail, showing read-only info without edit/disable switch.
+	mcpTxt := strings.Join(ct.Texts(), " | ")
+	if strings.Contains(mcpTxt, "开关控制启停；暴露策略分 4 档") {
+		t.Fatalf("redundant MCP help paragraph must be removed: %s", mcpTxt)
+	}
+	for _, want := range []string{"lite", "内置 · 不可修改", "in-process · memory pipe", "内置工具目录"} {
+		if !strings.Contains(mcpTxt, want) {
+			t.Fatalf("built-in lite detail missing %q: %s", want, mcpTxt)
+		}
+	}
+	if _, ok := ct.Find("启用 lite"); ok {
+		t.Fatal("built-in lite must not be editable or disableable")
+	}
+
+	// Left-List / Right-Detail geometry: server rows sit in the 244px left list card.
+	rowLite, okL := ct.Find("lite")
+	rowFigma, okF := ct.Find("figma-dev")
+	if !okL || !okF || rowFigma.W > sgSplitListW {
+		t.Fatalf("MCP left list should be <= %vpx wide: lite=%+v figma=%+v", sgSplitListW, rowLite, rowFigma)
+	}
+
+	// Select figma-dev on the left, toggle its switch on the right.
+	if err := ct.Click("figma-dev"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
 	a, ok1 := ct.Find("启用 figma-dev")
-	b, ok2 := ct.Find("启用 postgres-ro")
-	if !ok1 || !ok2 || a.X != b.X || a.Y == b.Y {
-		t.Fatalf("server cards are not stacked in one column: %+v %+v", a, b)
+	if !ok1 || a.X <= rowFigma.X+rowFigma.W {
+		t.Fatalf("detail switch belongs right of the left list: row=%+v switch=%+v", rowFigma, a)
 	}
 	if a.W != sgSwitchW || a.H != sgSwitchH {
 		t.Fatalf("the enable switch is %vx%v, want %vx%v", a.W, a.H, sgSwitchW, sgSwitchH)
 	}
-
 	if err := ct.Click("启用 figma-dev"); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +347,12 @@ func TestSettingsMCPPageListsTogglesSearchesAndAdds(t *testing.T) {
 	if server("figma-dev").IsEnabled() || !server("postgres-ro").IsEnabled() {
 		t.Fatal("the switch should turn off figma-dev alone")
 	}
+
+	// Select postgres-ro and change exposure.
+	if err := ct.Click("postgres-ro"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
 	if err := ct.Click("postgres-ro Hide · 隐藏"); err != nil {
 		t.Fatal(err)
 	}
@@ -326,20 +361,20 @@ func TestSettingsMCPPageListsTogglesSearchesAndAdds(t *testing.T) {
 		t.Fatalf("exposure strip set %q", got)
 	}
 
-	// Search narrows the list.
+	// Search narrows the left list and auto-selects matching server.
 	ia := iaExt(e.s)
 	e.s.setStr("console:mcp:q", &ia.mcpQuery, "figma")
 	e.s.invalidate()
 	settle(ct)
-	if _, ok := ct.Find("启用 postgres-ro"); ok {
+	if _, ok := ct.Find("postgres-ro"); ok {
 		t.Fatal("search kept a server that does not match")
 	}
 	if _, ok := ct.Find("启用 figma-dev"); !ok {
-		t.Fatal("search dropped its match")
+		t.Fatal("search should auto-select matching server in detail pane")
 	}
 	e.s.setStr("console:mcp:q", &ia.mcpQuery, "")
 
-	// Adding a server.
+	// Adding a server selects it immediately in Right-Detail.
 	if err := ct.Click("+ 添加服务器"); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +389,75 @@ func TestSettingsMCPPageListsTogglesSearchesAndAdds(t *testing.T) {
 		t.Fatalf("added server: %+v", got)
 	}
 	if _, ok := ct.Find("启用 linear"); !ok {
-		t.Fatalf("the new server has no card: %s", strings.Join(ct.Texts(), " | "))
+		t.Fatalf("the new server should be selected in Right-Detail: %s", strings.Join(ct.Texts(), " | "))
+	}
+}
+
+func TestSettingsAlwaysVisibleBackButtonAndLeftRightSplits(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	ct.Resize(consoleDefaultW, 1600)
+
+	// 1. Entering Settings from Projects via gear button (consoleSwitchView) shows ← 返回 and jumps back to Projects.
+	e.s.consoleSwitchView(cViewProjects)
+	settle(ct)
+	e.s.consoleSwitchView(cViewSettings)
+	settle(ct)
+	if _, ok := ct.Find("← 返回"); !ok {
+		t.Fatal("expected ← 返回 button when entering Settings via gear / ⌘,")
+	}
+	if err := ct.Click("← 返回"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewProjects {
+		t.Fatalf("expected ← 返回 to jump back to Projects, got %q", e.s.console.view)
+	}
+
+	// 2. Skill page: Left-List / Right-Detail + built-in read-only preview + create/edit personal Skill.
+	e.s.skStore = sysmgr.NewSkillStore(t.TempDir())
+	e.s.consoleSwitchView(cViewSettings)
+	e.s.openSettingsTab(setTabSkills)
+	settle(ct)
+	skTxt := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(skTxt, "内置 · 只读") || !strings.Contains(skTxt, "SKILL.md") {
+		t.Fatalf("expected built-in Skill read-only preview on Right-Detail: %s", skTxt)
+	}
+	if err := ct.Click("+ 新建 Skill"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
+	ia := iaExt(e.s)
+	e.s.setStr("console:sk:newid", &ia.skillAddID, "weekly-sync")
+	e.s.setStr("console:sk:newbody", &ia.skillAddDraft, "---\nname: Weekly Sync\ndescription: Summarize weekly deliverables\n---\n\n# Steps\n- Gather PRs\n")
+	if err := ct.Click("保存 Skill"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
+	if _, ok := ct.Find("保存修改"); !ok {
+		t.Fatalf("expected newly created personal Skill to open editable Right-Detail: %s", strings.Join(ct.Texts(), " | "))
+	}
+
+	// 3. Project Templates (设置 -> 开发者 -> 项目模板): Left-List / Right-Detail preview & edit.
+	e.s.openSettingsTab(setTabDeveloper)
+	settle(ct)
+	devTxt := strings.Join(ct.Texts(), " | ")
+	for _, want := range []string{"产品研发", "预设资料目录", "产品架构与规范", "初始项目指令预览（AGENTS.md）", "编辑模板"} {
+		if !strings.Contains(devTxt, want) {
+			t.Fatalf("Project Templates inspector missing %q: %s", want, devTxt)
+		}
+	}
+	if err := ct.Click("编辑模板"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
+	e.s.setStr("console:ptpl:sum", &ia.projTplSummaryDraft, "自定义研发迭代与架构契约核验模板")
+	if err := ct.Click("保存模板"); err != nil {
+		t.Fatal(err)
+	}
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "自定义研发迭代与架构契约核验模板") {
+		t.Fatalf("expected saved Project Template summary reflected in preview")
 	}
 }
 
@@ -710,5 +813,118 @@ func TestSettingsButtonClicksPreserveScrollPosition(t *testing.T) {
 		if got := stGen.Y(); got != genY {
 			t.Fatalf("clicking button on General tab reset scroll Y to %v, want %v", got, genY)
 		}
+	}
+}
+
+func TestAppsNavigationBackStackTearOutAndClipDownsample(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	ct.Resize(consoleDefaultW, 1800)
+
+	// 1. Chat -> Settings / Apps -> click "打开 后台任务" -> topbar ← 返回 returns to Settings / Apps -> ← 返回 returns to Chat.
+	e.s.consoleSwitchView(cViewChat)
+	settle(ct)
+	e.s.consoleSwitchView(cViewSettings)
+	e.s.openSettingsTab(setTabApps)
+	settle(ct)
+
+	if err := ct.Click("打开 后台任务"); err != nil {
+		t.Fatalf("click 打开 后台任务 from Settings/Apps: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewTasks {
+		t.Fatalf("expected cViewTasks, got %q", e.s.console.view)
+	}
+	if _, ok := ct.Find("← 返回"); !ok {
+		t.Fatalf("expected top-bar ← 返回 button on 后台任务 after jumping from Settings/Apps")
+	}
+	// 后台任务 page also carries its header tear-out button ("弹出卡片 tasks").
+	if err := ct.Click("弹出卡片 tasks"); err != nil {
+		t.Fatalf("tear out tasks card from 后台任务 header: %v", err)
+	}
+	settle(ct)
+	if !e.s.IsSurfaceTornOut("tasks") {
+		t.Fatalf("expected tasks surface torn out into floating card")
+	}
+	if err := ct.Click("← 返回"); err != nil {
+		t.Fatalf("click ← 返回 on 后台任务: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != setTabApps {
+		t.Fatalf("expected ← 返回 from 后台任务 to return to settings/apps, got %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+	if err := ct.Click("← 返回"); err != nil {
+		t.Fatalf("click ← 返回 on settings/apps: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewChat {
+		t.Fatalf("expected second ← 返回 to return to Chat, got %q", e.s.console.view)
+	}
+
+	// 2. Settings / Apps -> Tear out small card directly ("弹出小卡片 待办") AND open docked ("打开 剪贴板") -> tear out from docked header -> back to Settings / Apps.
+	e.s.consoleSwitchView(cViewSettings)
+	e.s.openSettingsTab(setTabApps)
+	settle(ct)
+
+	if err := ct.Click("弹出小卡片 待办"); err != nil {
+		t.Fatalf("click 弹出小卡片 待办 directly in Settings/Apps: %v", err)
+	}
+	settle(ct)
+	if !e.s.IsSurfaceTornOut("app:todo:list") {
+		t.Fatalf("expected todo:list torn out into small floating card from Settings/Apps")
+	}
+
+	if err := ct.Click("打开 剪贴板"); err != nil {
+		t.Fatalf("click 打开 剪贴板 from Settings/Apps: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewBuiltinApp || e.s.console.activeBuiltinAppID != "clip:history" {
+		t.Fatalf("expected cViewBuiltinApp/clip:history, got %s/%s", e.s.console.view, e.s.console.activeBuiltinAppID)
+	}
+	clipTxt := strings.Join(ct.Texts(), " | ")
+	if strings.Contains(clipTxt, "← 返回成果库") {
+		t.Fatalf("剪贴板 opened from Settings/Apps must NOT show hardcoded ← 返回成果库: %s", clipTxt)
+	}
+	if !strings.Contains(clipTxt, "← 返回设置") || !strings.Contains(clipTxt, "↗ 弹出小卡片") {
+		t.Fatalf("剪贴板 header missing ← 返回设置 or ↗ 弹出小卡片: %s", clipTxt)
+	}
+	if err := ct.Click("↗ 弹出小卡片"); err != nil {
+		t.Fatalf("click ↗ 弹出小卡片 on 剪贴板: %v", err)
+	}
+	settle(ct)
+	if !e.s.IsSurfaceTornOut("app:clip:history") {
+		t.Fatalf("expected clip:history torn out into floating card")
+	}
+	if err := ct.Click("← 返回"); err != nil {
+		t.Fatalf("click ← 返回 from 剪贴板: %v", err)
+	}
+	settle(ct)
+	if e.s.console.view != cViewSettings || viewsExt(e.s).settingsTab != setTabApps {
+		t.Fatalf("expected ← 返回 from 剪贴板 to return to settings/apps, got %s/%s", e.s.console.view, viewsExt(e.s).settingsTab)
+	}
+
+	// 3. Large Retina PNG downsampler produces compact <= 128x96 bitmap.
+	bigImg := image.NewRGBA(image.Rect(0, 0, 2048, 1268))
+	bigImg.Set(10, 10, color.RGBA{R: 40, G: 120, B: 220, A: 255})
+	pngPath := filepath.Join(t.TempDir(), "retina.png")
+	f, err := os.Create(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, bigImg); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+	thumb := decodeDownsampledClipBitmap(pngPath, 128, 96)
+	if thumb == nil {
+		t.Fatal("expected non-nil downsampled clip bitmap")
+	}
+	bm, ok := thumb.(*ui.Bitmap)
+	if !ok {
+		t.Fatalf("expected *ui.Bitmap, got %T", thumb)
+	}
+	if w, h := bm.Size(); w > 128 || h > 96 || w <= 0 || h <= 0 {
+		t.Fatalf("expected downsampled size within 128x96, got %dx%d", w, h)
 	}
 }

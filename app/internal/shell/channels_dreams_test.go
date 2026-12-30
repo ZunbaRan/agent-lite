@@ -109,7 +109,7 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 			t.Fatalf("消息渠道 is missing the %q tab: %s", want, txt)
 		}
 	}
-	for _, gone := range []string{"飞书 Bot 渠道桥接", "macOS 后台常驻守护", "局域网 A2A 配对密钥", "Safe Memory Dreams"} {
+	for _, gone := range []string{"飞书 Bot 渠道桥接", "macOS 后台常驻守护", "局域网 A2A 配对密钥", "长期记忆去重与整理"} {
 		if strings.Contains(txt, gone) {
 			t.Fatalf("%q must not be on 消息渠道 any more: %s", gone, txt)
 		}

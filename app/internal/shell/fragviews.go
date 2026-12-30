@@ -1,9 +1,15 @@
 package shell
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -902,7 +908,7 @@ func (f *fragment) clips() {
 			}
 			if prev == nil {
 				f.previewClipID = ""
-			} else if src := s.clipThumb(s.data.Clips.ImagePath(*prev)); src != nil {
+			} else if src := s.clipPreviewImage(s.data.Clips.ImagePath(*prev)); src != nil {
 				pClip := *prev
 				ui.Column().Key("imgprev-"+pClip.ID).Style(style.Padding(8), style.Gap(8), style.Radius(14), style.Background(theme.Paper2), style.BorderWidth(1), style.BorderColor(theme.Line)).Children(func() {
 					ui.Box().Key("imgbox").Style(style.Width(style.Fill), style.Height(156), style.Radius(10), style.Background(theme.Elevated), style.BorderWidth(1), style.BorderColor(theme.Line), style.Overflow(style.ClipY)).Children(func() {
@@ -932,7 +938,15 @@ func (f *fragment) clips() {
 					}
 					emptyState(msg)
 				}
-				for i, cl := range list {
+				limit := 80
+				if f.params != nil && f.params["all"] == "1" {
+					limit = len(list)
+				}
+				visibleList := list
+				if len(visibleList) > limit {
+					visibleList = visibleList[:limit]
+				}
+				for i, cl := range visibleList {
 					cl := cl
 					dispPrev := s.localizeClipPreview(cl)
 					hovered := ui.NewSignal(false)
@@ -1020,6 +1034,20 @@ func (f *fragment) clips() {
 						})
 					})
 				}
+				if len(list) > len(visibleList) {
+					ui.Row().Key("clip-load-more-row").Style(style.Padding(8, 0), style.Justify(style.Center)).Children(func() {
+						btnEl(
+							fmt.Sprintf(s.tr("显示全部 %d 条记录", "Show all %d items"), len(list)),
+							btnGhost, true,
+						).Key("clip-load-more").OnClick(func() {
+							if f.params == nil {
+								f.params = map[string]string{}
+							}
+							f.params["all"] = "1"
+							s.invalidate()
+						})
+					})
+				}
 			})
 		})
 		totalClips := s.data.Clips.Count()
@@ -1050,40 +1078,208 @@ func (f *fragment) clips() {
 	})
 }
 
-// clipThumb lazily decodes and caches a Clipboard image thumbnail from disk.
-func (s *Shell) clipThumb(path string) ui.ImageSource {
-	if path == "" {
-		return nil
+type clipThumbAsyncStore struct {
+	mu              sync.Mutex
+	thumbs          map[string]ui.ImageSource
+	previews        map[string]ui.ImageSource
+	pending         map[string]bool
+	sem             chan struct{}
+	notifyScheduled bool
+}
+
+var (
+	clipThumbStoresMu sync.Mutex
+	clipThumbStores   = map[*Shell]*clipThumbAsyncStore{}
+)
+
+func getClipThumbStore(s *Shell) *clipThumbAsyncStore {
+	clipThumbStoresMu.Lock()
+	defer clipThumbStoresMu.Unlock()
+	st, ok := clipThumbStores[s]
+	if !ok {
+		st = &clipThumbAsyncStore{
+			thumbs:   map[string]ui.ImageSource{},
+			previews: map[string]ui.ImageSource{},
+			pending:  map[string]bool{},
+			sem:      make(chan struct{}, 2),
+		}
+		clipThumbStores[s] = st
 	}
-	if s.clipThumbs == nil {
-		s.clipThumbs = map[string]ui.ImageSource{}
-	}
-	if src, ok := s.clipThumbs[path]; ok {
-		return src
-	}
+	return st
+}
+
+// decodeDownsampledClipBitmap decodes an image and immediately downsamples it
+// into a compact RGBA buffer so 2048x1268 Retina screenshots occupy ~48 KB in
+// the thumbnail cache instead of 10.4 MB each (preventing cache thrashing & GC stalls).
+func decodeDownsampledClipBitmap(path string, maxW, maxH int) ui.ImageSource {
 	data, err := readFile(path)
 	if err != nil || len(data) == 0 {
-		s.clipThumbs[path] = nil
 		return nil
 	}
-	src, err := ui.DecodeImage(data)
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		s.clipThumbs[path] = nil
+		// Fallback to MyGo's decoder for formats outside stdlib (e.g. WebP).
+		src, dErr := ui.DecodeImage(data)
+		if dErr != nil {
+			return nil
+		}
+		return src
+	}
+	b := img.Bounds()
+	srcW, srcH := b.Dx(), b.Dy()
+	if srcW <= 0 || srcH <= 0 {
 		return nil
 	}
-	if len(s.clipThumbs) > 48 {
-		// Evict roughly half the cache instead of wiping everything at once.
-		evict := len(s.clipThumbs) / 2
-		for k := range s.clipThumbs {
-			delete(s.clipThumbs, k)
-			evict--
-			if evict <= 0 {
-				break
+	dstW, dstH := srcW, srcH
+	if dstW > maxW || dstH > maxH {
+		scaleW := float64(maxW) / float64(dstW)
+		scaleH := float64(maxH) / float64(dstH)
+		scale := min(scaleW, scaleH)
+		dstW = max(1, int(float64(dstW)*scale+0.5))
+		dstH = max(1, int(float64(dstH)*scale+0.5))
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	if nrgba, ok := img.(*image.NRGBA); ok {
+		for y := 0; y < dstH; y++ {
+			sy := b.Min.Y + (y*srcH)/dstH
+			srcRowOff := (sy - nrgba.Rect.Min.Y) * nrgba.Stride
+			dstRowOff := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := b.Min.X + (x*srcW)/dstW
+				si := srcRowOff + (sx-nrgba.Rect.Min.X)*4
+				r := uint32(nrgba.Pix[si])
+				g := uint32(nrgba.Pix[si+1])
+				bl := uint32(nrgba.Pix[si+2])
+				a := uint32(nrgba.Pix[si+3])
+				di := dstRowOff + x*4
+				dst.Pix[di] = uint8((r*a + 127) / 255)
+				dst.Pix[di+1] = uint8((g*a + 127) / 255)
+				dst.Pix[di+2] = uint8((bl*a + 127) / 255)
+				dst.Pix[di+3] = uint8(a)
+			}
+		}
+	} else if rgba, ok := img.(*image.RGBA); ok {
+		for y := 0; y < dstH; y++ {
+			sy := b.Min.Y + (y*srcH)/dstH
+			srcRowOff := (sy - rgba.Rect.Min.Y) * rgba.Stride
+			dstRowOff := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := b.Min.X + (x*srcW)/dstW
+				si := srcRowOff + (sx-rgba.Rect.Min.X)*4
+				di := dstRowOff + x*4
+				copy(dst.Pix[di:di+4], rgba.Pix[si:si+4])
+			}
+		}
+	} else {
+		for y := 0; y < dstH; y++ {
+			sy := b.Min.Y + (y*srcH)/dstH
+			dstRowOff := y * dst.Stride
+			for x := 0; x < dstW; x++ {
+				sx := b.Min.X + (x*srcW)/dstW
+				r, g, bl, a := img.At(sx, sy).RGBA()
+				di := dstRowOff + x*4
+				dst.Pix[di] = uint8(r >> 8)
+				dst.Pix[di+1] = uint8(g >> 8)
+				dst.Pix[di+2] = uint8(bl >> 8)
+				dst.Pix[di+3] = uint8(a >> 8)
 			}
 		}
 	}
-	s.clipThumbs[path] = src
-	return src
+	return ui.NewBitmap(dst)
+}
+
+func (s *Shell) loadClipBitmap(path string, preview bool) ui.ImageSource {
+	if path == "" {
+		return nil
+	}
+	maxW, maxH, maxEntries := 128, 96, 512
+	if preview {
+		maxW, maxH, maxEntries = 960, 540, 24
+	}
+	st := getClipThumbStore(s)
+	cacheKey := path
+	if preview {
+		cacheKey = "prev:" + path
+	}
+
+	st.mu.Lock()
+	targetMap := st.thumbs
+	if preview {
+		targetMap = st.previews
+	}
+	if src, ok := targetMap[path]; ok {
+		st.mu.Unlock()
+		return src
+	}
+	// Headless ui.Tester runs synchronously so deterministic tests see thumbnails on frame 1.
+	if s.panel == nil {
+		st.mu.Unlock()
+		src := decodeDownsampledClipBitmap(path, maxW, maxH)
+		st.mu.Lock()
+		if len(targetMap) >= maxEntries {
+			evict := maxEntries / 3
+			for k := range targetMap {
+				delete(targetMap, k)
+				if evict--; evict <= 0 {
+					break
+				}
+			}
+		}
+		targetMap[path] = src
+		st.mu.Unlock()
+		return src
+	}
+	if st.pending[cacheKey] {
+		st.mu.Unlock()
+		return nil
+	}
+	st.pending[cacheKey] = true
+	st.mu.Unlock()
+
+	go func() {
+		st.sem <- struct{}{}
+		src := decodeDownsampledClipBitmap(path, maxW, maxH)
+		<-st.sem
+
+		st.mu.Lock()
+		delete(st.pending, cacheKey)
+		if len(targetMap) >= maxEntries {
+			evict := maxEntries / 3
+			for k := range targetMap {
+				delete(targetMap, k)
+				if evict--; evict <= 0 {
+					break
+				}
+			}
+		}
+		targetMap[path] = src
+		shouldNotify := !st.notifyScheduled
+		if shouldNotify {
+			st.notifyScheduled = true
+		}
+		st.mu.Unlock()
+
+		if shouldNotify {
+			time.Sleep(32 * time.Millisecond)
+			st.mu.Lock()
+			st.notifyScheduled = false
+			st.mu.Unlock()
+			s.onMain(func() {
+				s.invalidate()
+			})
+		}
+	}()
+	return nil
+}
+
+// clipThumb lazily decodes and downsamples a 44x34 (@2x Retina) Clipboard thumbnail off the UI thread.
+func (s *Shell) clipThumb(path string) ui.ImageSource {
+	return s.loadClipBitmap(path, false)
+}
+
+// clipPreviewImage lazily decodes and downsamples a medium Clipboard preview image off the UI thread.
+func (s *Shell) clipPreviewImage(path string) ui.ImageSource {
+	return s.loadClipBitmap(path, true)
 }
 
 // recopyClip puts a clip back on the clipboard.

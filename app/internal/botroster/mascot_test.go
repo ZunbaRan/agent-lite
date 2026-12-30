@@ -1,6 +1,10 @@
 package botroster
 
-import "testing"
+import (
+	"slices"
+	"testing"
+	"time"
+)
 
 func TestMascotDefaultsAndChoice(t *testing.T) {
 	seen := map[string]bool{}
@@ -41,5 +45,31 @@ func TestMascotDefaultsAndChoice(t *testing.T) {
 	}
 	if got, err := r.Update(bot.ID, UpdateBotPatch{Mascot: &unknown}); err != nil || got.MascotKind() != DefaultMascot(bot.ID) {
 		t.Fatalf("an unknown character gives %q, err %v", got.MascotKind(), err)
+	}
+}
+
+// A Bot that nobody chose a character for keeps the one it had when there were
+// only eight.
+func TestOlderBotsKeepTheirDefaultMascot(t *testing.T) {
+	first := []string{"nova", "owl", "hound", "otter", "fox", "angler", "cubit", "crane"}
+	if len(Mascots) != 12 || !slices.Equal(Mascots[:firstMascots], first) {
+		t.Fatalf("mascots are %q", Mascots)
+	}
+	before := mascotsGrewAt.Add(-time.Hour)
+	// As the release with eight characters gave them.
+	for id, want := range map[string]string{"bot-1a2b3c4d": "otter", "bot-deadbeef": "otter", "bot-00000001": "hound", "bot-cafe0123": "otter"} {
+		if got := (BotProfile{ID: id, CreatedAt: before}).MascotKind(); got != want {
+			t.Errorf("%s was %s and is now %s", id, want, got)
+		}
+	}
+	newer := 0
+	for range 200 {
+		id := NewBotID()
+		if !slices.Contains(first, (BotProfile{ID: id, CreatedAt: mascotsGrewAt}).MascotKind()) {
+			newer++
+		}
+	}
+	if newer == 0 {
+		t.Error("new Bots never get a new character")
 	}
 }

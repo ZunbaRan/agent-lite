@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -825,34 +826,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		return true
 
 	case "domain-modules":
-		ve := viewsExt(s)
-		s.renderSettingCardChrome("domain-modules", "c-set-domains", host, func() {
-			lk := curLook()
-			ui.Text(s.tr("业务模块开关", "Domain Modules")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("启停工作模块会实时联动「项目」与「文件」中的专属指引目录。", "Toggling a module updates Projects and Files guided folders in real time.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
-			s.consoleList("set-dom-list", len(consoleDomainModules), func(i int) {
-				dm := consoleDomainModules[i]
-				on := ve.isDomainEnabled(dm.ID)
-				locked := dm.ID == "general"
-				s.consoleRow("set-dom-"+dm.ID, nil, func() {
-					s.consoleMonogram(dm)
-					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-						ui.Text(dm.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(dm.Summary).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
-					})
-					if locked {
-						s.consolePill(s.tr("底座常驻", "Base"), lk.TonalBg, theme.Ink3)
-					} else {
-						s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
-							ve.domainEnabled[dm.ID] = !on
-							_ = s.bizSetDomainEnabled(dm.ID, !on)
-							s.recordSettingTouch("domain-modules")
-							s.invalidate()
-						})
-					}
-				})
-			})
-		})
+		s.renderProjectTemplatesSettingCard(host)
 		return true
 
 	case "channels-launchd":
@@ -924,10 +898,406 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 		return true
 
 	case "rules-optional":
-		s.renderOptionalRulesSettingSection(host)
+		s.consoleSettingsRulesTab()
 		return true
 	}
 	return false
+}
+
+func (s *Shell) loadProjectTemplateDrafts(ia *consoleIAState, tpl projectTemplateSpec) {
+	ia.projTplSelectedID = tpl.Module.ID
+	ia.projTplNameDraft = tpl.Module.Name
+	ia.projTplSummaryDraft = tpl.Module.Summary
+	ia.projTplRulesDraft = tpl.Instructions
+	ia.projTplFoldersDraft = slices.Clone(tpl.Folders)
+	s.setStr("console:ptpl:name", &ia.projTplNameDraft, tpl.Module.Name)
+	s.setStr("console:ptpl:sum", &ia.projTplSummaryDraft, tpl.Module.Summary)
+	s.setStr("console:ptpl:rules", &ia.projTplRulesDraft, tpl.Instructions)
+	for idx, f := range ia.projTplFoldersDraft {
+		s.setStr(fmt.Sprintf("console:ptpl:fn:%d", idx), &ia.projTplFoldersDraft[idx].Name, f.Name)
+		s.setStr(fmt.Sprintf("console:ptpl:fu:%d", idx), &ia.projTplFoldersDraft[idx].UploadGuide, f.UploadGuide)
+		s.setStr(fmt.Sprintf("console:ptpl:fa:%d", idx), &ia.projTplFoldersDraft[idx].AgentGuide, f.AgentGuide)
+	}
+}
+
+// renderProjectTemplatesSettingCard renders 项目模板 (`domain-modules`):
+// a previewable & editable Left-List / Right-Detail manager explaining and
+// customizing each project template's guided directories and initial PROJECT/AGENTS rules.
+func (s *Shell) renderProjectTemplatesSettingCard(host SurfaceHost) {
+	ve := viewsExt(s)
+	ia := iaExt(s)
+	lk := curLook()
+	tpls := s.effectiveProjectTemplates()
+
+	// Compact fallback on narrow Floating Cards.
+	if !inSettingsKit() || host != HostBoard {
+		s.renderSettingCardChrome("domain-modules", "c-set-domains", host, func() {
+			ui.Text(s.tr("项目模板", "Project Templates")).Style(style.FontSize(lk.Type.Heading), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("新建项目时可选的预设模板，包含专属资料指引目录与初始项目指令。", "Templates for new projects, bundling guided directories and initial project instructions.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+			s.consoleList("set-dom-list", len(tpls), func(i int) {
+				dm := tpls[i].Module
+				on := ve.isDomainEnabled(dm.ID)
+				locked := dm.ID == "general"
+				s.consoleRow("set-dom-"+dm.ID, nil, func() {
+					s.consoleMonogram(dm)
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+						ui.Text(dm.Name).Style(style.FontSize(lk.Type.Body), style.FontWeight(600), style.TextColor(theme.Ink))
+						ui.Text(dm.Summary).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
+					})
+					if locked {
+						s.consolePill(s.tr("底座常驻", "Base"), lk.TonalBg, theme.Ink3)
+					} else {
+						s.consoleToggleSwitch("dom-tog-"+dm.ID, dm.Name, on, func() {
+							ve.domainEnabled[dm.ID] = !on
+							_ = s.bizSetDomainEnabled(dm.ID, !on)
+							s.recordSettingTouch("domain-modules")
+							s.invalidate()
+						})
+					}
+				})
+			})
+		})
+		return
+	}
+
+	var sel *projectTemplateSpec
+	for i := range tpls {
+		if tpls[i].Module.ID == ia.projTplSelectedID {
+			sel = &tpls[i]
+			break
+		}
+	}
+	if sel == nil && len(tpls) > 0 {
+		sel = &tpls[0]
+		ia.projTplSelectedID = sel.Module.ID
+	}
+
+	if ia.projTplAddOpen {
+		closeAdd := func() {
+			ia.projTplAddOpen = false
+			ia.projTplNewErr = ""
+			s.invalidate()
+		}
+		s.consoleModalDialog("cset-ptpl-add", s.tr("新建项目模板", "New Project Template"),
+			s.tr("自定义项目类型、资料指引目录与初始项目指令，新建项目时可直接选用。", "Define a custom project template with guided folders and initial instructions."),
+			480, closeAdd, func() {
+				if ia.projTplNewErr != "" {
+					ui.Text(ia.projTplNewErr).Style(style.FontSize(sgTextDesc), style.TextColor(theme.TomatoD))
+				}
+				s.bindInput("console:ptpl:newname", &ia.projTplNewName, nil).
+					Placeholder(s.tr("模板名称，如 法务合规 / 学术研究", "Template name, e.g. Legal Review")).
+					Key("cset-ptpl-newname").Style(style.Width(style.Fill), sgInputStyle())
+				s.bindInput("console:ptpl:newsum", &ia.projTplNewSummary, nil).
+					Placeholder(s.tr("一句话说明适用场景与包含内容", "One-line summary")).
+					Key("cset-ptpl-newsum").Style(style.Width(style.Fill), sgInputStyle())
+				modalFooter(func() {
+					mgBtn("cset-ptpl-cancel", s.tr("取消", "Cancel"), mgOutline, false, closeAdd)
+					mgBtn("cset-ptpl-create", s.tr("创建并编辑", "Create & Edit"), mgPrimary, false, func() {
+						nm := strings.TrimSpace(s.strSig("console:ptpl:newname", &ia.projTplNewName).Peek())
+						sum := strings.TrimSpace(s.strSig("console:ptpl:newsum", &ia.projTplNewSummary).Peek())
+						if nm == "" {
+							ia.projTplNewErr = s.tr("请输入模板名称", "Template name is required")
+							s.invalidate()
+							return
+						}
+						slug := memory.SanitizeSlug(nm)
+						if slug == "" {
+							slug = fmt.Sprintf("tpl-%d", time.Now().Unix()%100000)
+						}
+						for _, existing := range tpls {
+							if existing.Module.ID == slug {
+								slug = fmt.Sprintf("%s-%d", slug, time.Now().Unix()%1000)
+								break
+							}
+						}
+						if sum == "" {
+							sum = s.tr("自定义项目模板（含资料目录指引与初始项目指令）", "Custom project template")
+						}
+						ov := bizProjectTemplateOverride{
+							ID:           slug,
+							Name:         nm,
+							Badge:        nm,
+							Summary:      sum,
+							Instructions: "# " + nm + "\n- 优先参考本项目资料库与核验规范处理任务。",
+							HasFolders:   true,
+							Custom:       true,
+						}
+						if err := s.bizSaveProjectTemplate(ov); err != nil {
+							ia.projTplNewErr = err.Error()
+							s.invalidate()
+							return
+						}
+						ve.domainEnabled[slug] = true
+						ia.projTplAddOpen = false
+						ia.projTplNewErr = ""
+						s.setStr("console:ptpl:newname", &ia.projTplNewName, "")
+						s.setStr("console:ptpl:newsum", &ia.projTplNewSummary, "")
+						if created, ok := s.findProjectTemplate(slug); ok {
+							s.loadProjectTemplateDrafts(ia, created)
+							ia.projTplEditing = true
+						}
+						s.viewsSetNotice(s.tr("已创建项目模板：", "Created project template: ") + nm)
+					})
+				})
+			})
+	}
+
+	ui.Column().Key("c-set-domains").Style(style.Width(style.Fill), style.Gap(sgStackY)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(sgInlineX)).Children(func() {
+			ui.Text(s.tr("新建项目时按模板装配专属业务面板、「文件」指引目录与初始项目指令；点击左侧任一模板可预览或自定义编辑。",
+				"Templates seed guided folders in Files and initial project instructions when creating a project. Select a template on the left to preview or edit.")).
+				Style(style.FontSize(sgTextDesc), style.LineHeight(1.45), style.TextColor(theme.Ink3), style.Grow(1), style.MinWidth(0))
+			mgBtn("cset-ptpl-new-btn", s.tr("+ 新建模板", "+ New Template"), mgOutline, true, func() {
+				ia.projTplAddOpen = true
+				ia.projTplNewErr = ""
+				s.invalidate()
+			})
+		})
+
+		sgSplitLayout("cset-ptpl-split", s.isSettingHighlighted("domain-modules"), func() {
+			for _, tpl := range tpls {
+				tpl := tpl
+				dm := tpl.Module
+				on := ve.isDomainEnabled(dm.ID)
+				sgSplitCompactRow(
+					"set-dom-nav-"+dm.ID,
+					dm.Glyph,
+					dm.Name,
+					dm.Summary,
+					sel != nil && sel.Module.ID == dm.ID,
+					on, theme.OkFg, s.tr("已启用", "Enabled"),
+					func() {
+						ia.projTplSelectedID = dm.ID
+						ia.projTplEditing = false
+						s.invalidate()
+					},
+				)
+			}
+		}, func() {
+			if sel == nil {
+				return
+			}
+			dm := sel.Module
+			on := ve.isDomainEnabled(dm.ID)
+			locked := dm.ID == "general"
+
+			ui.Row().Key("set-dom-hd-"+dm.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+				s.consoleMonogram(dm)
+				ui.Column().Style(style.Grow(1), style.MinWidth(160), style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+						ui.Text(dm.Name).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
+						if locked {
+							sgChip(s.tr("底座常驻", "Base"), lk.TonalBg, theme.Ink3)
+						} else if !sel.Builtin {
+							sgChip(s.tr("自定义模板", "Custom"), lk.Accent.Container, lk.Accent.OnContainer)
+						} else if sel.Customized {
+							sgChip(s.tr("已自定义", "Customized"), lk.Accent.Container, lk.Accent.OnContainer)
+						} else {
+							sgChip(s.tr("内置预设", "Built-in"), theme.SurfaceContainer, theme.Ink2)
+						}
+					})
+					ui.Text(dm.Summary).Style(style.FontSize(sgTextDesc), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+				})
+
+				if !ia.projTplEditing {
+					mgBtn("dom-edit-"+dm.ID, s.tr("编辑模板", "Edit"), mgOutline, true, func() {
+						s.loadProjectTemplateDrafts(ia, *sel)
+						ia.projTplEditing = true
+						s.invalidate()
+					})
+					if sel.Builtin && sel.Customized {
+						mgBtn("dom-reset-"+dm.ID, s.tr("恢复默认", "Reset"), mgGhost, true, func() {
+							_ = s.bizResetOrDeleteProjectTemplate(dm.ID)
+							s.viewsSetNotice(s.tr("已恢复默认模板：", "Reset template to default: ") + dm.Name)
+						})
+					} else if !sel.Builtin {
+						mgBtn("dom-del-"+dm.ID, s.tr("删除", "Delete"), mgDanger, true, func() {
+							_ = s.bizResetOrDeleteProjectTemplate(dm.ID)
+							delete(ve.domainEnabled, dm.ID)
+							ia.projTplSelectedID = "product-dev"
+							s.viewsSetNotice(s.tr("已删除自定义模板：", "Deleted custom template: ") + dm.Name)
+						})
+					}
+				}
+				if !locked {
+					sgSwitch("dom-tog-"+dm.ID, s.tr("启用 ", "Enable ")+dm.Name, on, func() {
+						ve.domainEnabled[dm.ID] = !on
+						_ = s.bizSetDomainEnabled(dm.ID, !on)
+						s.recordSettingTouch("domain-modules")
+						s.invalidate()
+					})
+				}
+			})
+
+			sgRuleLine()
+
+			if ia.projTplEditing {
+				ui.Column().Key("dom-editor-"+dm.ID).Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+					ui.Text(s.tr("模板名称与简介", "Template Name & Summary")).Style(style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink2))
+					s.bindInput("console:ptpl:name", &ia.projTplNameDraft, nil).
+						Placeholder(s.tr("模板名称", "Template name")).
+						Key("dom-in-name").Style(style.Width(style.Fill), sgInputStyle())
+					s.bindInput("console:ptpl:sum", &ia.projTplSummaryDraft, nil).
+						Placeholder(s.tr("模板一句话简介", "Template summary")).
+						Key("dom-in-sum").Style(style.Width(style.Fill), sgInputStyle())
+
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text(s.tr("预设资料目录与 Agent 约束", "Guided Folders & Agent Constraints")).Style(style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1))
+						mgBtn("dom-add-folder", s.tr("+ 添加目录", "+ Add Folder"), mgOutline, true, func() {
+							idx := len(ia.projTplFoldersDraft)
+							nf := consoleBusinessFolder{
+								ID:       fmt.Sprintf("bm-%s-%d", dm.ID, time.Now().UnixNano()%100000),
+								DomainID: dm.ID,
+							}
+							ia.projTplFoldersDraft = append(ia.projTplFoldersDraft, nf)
+							s.setStr(fmt.Sprintf("console:ptpl:fn:%d", idx), &ia.projTplFoldersDraft[idx].Name, "")
+							s.setStr(fmt.Sprintf("console:ptpl:fu:%d", idx), &ia.projTplFoldersDraft[idx].UploadGuide, "")
+							s.setStr(fmt.Sprintf("console:ptpl:fa:%d", idx), &ia.projTplFoldersDraft[idx].AgentGuide, "")
+							s.invalidate()
+						})
+					})
+					for idx := range ia.projTplFoldersDraft {
+						idx := idx
+						ui.Column().Key(fmt.Sprintf("dom-fld-ed-%d", idx)).Style(
+							style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(6),
+							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(lk.Divider),
+						).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+								s.bindInput(fmt.Sprintf("console:ptpl:fn:%d", idx), &ia.projTplFoldersDraft[idx].Name, nil).
+									Placeholder(s.tr("目录名称（如：架构规范）", "Folder name")).
+									Key(fmt.Sprintf("dom-fn-%d", idx)).Style(style.Grow(1), sgInputStyle())
+								mgBtn(fmt.Sprintf("dom-fdel-%d", idx), s.tr("移除", "Remove"), mgGhost, true, func() {
+									for k := range ia.projTplFoldersDraft {
+										ia.projTplFoldersDraft[k].Name = s.strSig(fmt.Sprintf("console:ptpl:fn:%d", k), &ia.projTplFoldersDraft[k].Name).Peek()
+										ia.projTplFoldersDraft[k].UploadGuide = s.strSig(fmt.Sprintf("console:ptpl:fu:%d", k), &ia.projTplFoldersDraft[k].UploadGuide).Peek()
+										ia.projTplFoldersDraft[k].AgentGuide = s.strSig(fmt.Sprintf("console:ptpl:fa:%d", k), &ia.projTplFoldersDraft[k].AgentGuide).Peek()
+									}
+									ia.projTplFoldersDraft = append(ia.projTplFoldersDraft[:idx], ia.projTplFoldersDraft[idx+1:]...)
+									for k, f := range ia.projTplFoldersDraft {
+										s.setStr(fmt.Sprintf("console:ptpl:fn:%d", k), &ia.projTplFoldersDraft[k].Name, f.Name)
+										s.setStr(fmt.Sprintf("console:ptpl:fu:%d", k), &ia.projTplFoldersDraft[k].UploadGuide, f.UploadGuide)
+										s.setStr(fmt.Sprintf("console:ptpl:fa:%d", k), &ia.projTplFoldersDraft[k].AgentGuide, f.AgentGuide)
+									}
+									s.invalidate()
+								})
+							})
+							s.bindInput(fmt.Sprintf("console:ptpl:fu:%d", idx), &ia.projTplFoldersDraft[idx].UploadGuide, nil).
+								Placeholder(s.tr("上传资料指引（给人看的整理说明）", "Upload guide for users")).
+								Key(fmt.Sprintf("dom-fu-%d", idx)).Style(style.Width(style.Fill), sgInputStyle())
+							s.bindInput(fmt.Sprintf("console:ptpl:fa:%d", idx), &ia.projTplFoldersDraft[idx].AgentGuide, nil).
+								Placeholder(s.tr("Agent 调用约束（处理任务时的核对要求）", "Constraint for the Agent")).
+								Key(fmt.Sprintf("dom-fa-%d", idx)).Style(style.Width(style.Fill), sgInputStyle())
+						})
+					}
+
+					ui.Text(s.tr("初始项目指令（新建该项目类型时自动写入项目 AGENTS.md）", "Initial Project Instructions (seeded into project AGENTS.md on creation)")).
+						Style(style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink2))
+					s.bindArea("console:ptpl:rules", &ia.projTplRulesDraft, nil).Lines(5, 9).
+						Placeholder(s.tr("输入新建项目时默认装配的项目规则与检查清单…", "Default project instructions…")).
+						Key("dom-in-rules").Style(
+						style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RField),
+						style.Background(lk.Field), style.BorderWidth(1), style.BorderColor(lk.Divider),
+						style.Font(mono), style.FontSize(11.5),
+					)
+
+					ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
+						mgBtn("dom-cancel-"+dm.ID, s.tr("取消", "Cancel"), mgOutline, false, func() {
+							ia.projTplEditing = false
+							s.invalidate()
+						})
+						mgBtn("dom-save-"+dm.ID, s.tr("保存模板", "Save Template"), mgPrimary, false, func() {
+							nm := strings.TrimSpace(s.strSig("console:ptpl:name", &ia.projTplNameDraft).Peek())
+							sum := strings.TrimSpace(s.strSig("console:ptpl:sum", &ia.projTplSummaryDraft).Peek())
+							rules := strings.TrimSpace(s.strSig("console:ptpl:rules", &ia.projTplRulesDraft).Peek())
+							if nm == "" {
+								nm = dm.Name
+							}
+							var savedFolders []bizProjectTemplateFolder
+							for k, f := range ia.projTplFoldersDraft {
+								fn := strings.TrimSpace(s.strSig(fmt.Sprintf("console:ptpl:fn:%d", k), &ia.projTplFoldersDraft[k].Name).Peek())
+								fu := strings.TrimSpace(s.strSig(fmt.Sprintf("console:ptpl:fu:%d", k), &ia.projTplFoldersDraft[k].UploadGuide).Peek())
+								fa := strings.TrimSpace(s.strSig(fmt.Sprintf("console:ptpl:fa:%d", k), &ia.projTplFoldersDraft[k].AgentGuide).Peek())
+								if fn == "" {
+									continue
+								}
+								fid := f.ID
+								if fid == "" {
+									fid = fmt.Sprintf("bm-%s-%d", dm.ID, k+1)
+								}
+								savedFolders = append(savedFolders, bizProjectTemplateFolder{
+									ID:          fid,
+									Name:        fn,
+									UploadGuide: fu,
+									AgentGuide:  fa,
+								})
+							}
+							ov := bizProjectTemplateOverride{
+								ID:           dm.ID,
+								Name:         nm,
+								Badge:        nm,
+								Glyph:        dm.Glyph,
+								Seed:         dm.Seed,
+								Summary:      sum,
+								Instructions: rules,
+								Folders:      savedFolders,
+								HasFolders:   true,
+								Custom:       !sel.Builtin,
+							}
+							if err := s.bizSaveProjectTemplate(ov); err != nil {
+								s.viewsSetNotice(err.Error())
+								return
+							}
+							ia.projTplEditing = false
+							s.recordSettingTouch("domain-modules")
+							s.viewsSetNotice(s.tr("已保存项目模板：", "Saved project template: ") + nm)
+						})
+					})
+				})
+				return
+			}
+
+			// Read-only preview mode: Guided Directories + Initial Project Instructions
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Text(fmt.Sprintf(s.tr("预设资料目录（%d）", "Guided Directories (%d)"), len(sel.Folders))).
+					Style(style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink2))
+				if len(sel.Folders) == 0 {
+					ui.Text(s.tr("该模板不额外挂载专项资料目录，使用通用文件空间（点击右上角「编辑模板」可添加专属目录）。",
+						"Uses universal file folders. Click Edit above to add template-specific guided folders.")).
+						Style(style.FontSize(sgTextDesc), style.TextColor(theme.Ink3))
+				} else {
+					for _, bf := range sel.Folders {
+						bf := bf
+						ui.Column().Key("dom-prev-f-"+bf.ID).Style(
+							style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RInner), style.Gap(4),
+							style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(lk.Divider),
+						).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+								ui.Icon(lucide.FolderOpen()).Style(style.FontSize(13), style.TextColor(lk.Accent.Primary), style.NoShrink(true))
+								ui.Text(bf.Name).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+							})
+							if bf.UploadGuide != "" {
+								ui.Text(s.tr("上传指引：", "Upload: ")+bf.UploadGuide).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink2))
+							}
+							if bf.AgentGuide != "" {
+								ui.Text(s.tr("Agent 约束：", "Agent: ")+bf.AgentGuide).Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
+							}
+						})
+					}
+				}
+			})
+
+			ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+				ui.Text(s.tr("初始项目指令预览（AGENTS.md）", "Initial Project Instructions Preview (AGENTS.md)")).
+					Style(style.FontSize(sgTextCap), style.FontWeight(600), style.TextColor(theme.Ink2))
+				ui.Column().Key("dom-prev-rules-"+dm.ID).Style(
+					style.Width(style.Fill), style.Padding(10, 12), style.Radius(lk.RInner),
+					style.Background(lk.TonalBg),
+				).Children(func() {
+					ui.Text(sel.Instructions).Style(style.Font(mono), style.FontSize(11.5), style.LineHeight(1.55), style.TextColor(theme.Ink2))
+				})
+			})
+		})
+	})
 }
 
 func (s *Shell) renderSingleMCPSettingItem(srvName string, host SurfaceHost) bool {
@@ -2033,7 +2403,7 @@ func (s *Shell) snapshotForDef(def consoleSettingDef) SettingItemSnapshot {
 	case "domain-modules":
 		ve := viewsExt(s)
 		domMap := map[string]bool{}
-		for _, dm := range consoleDomainModules {
+		for _, dm := range s.effectiveDomainModules() {
 			domMap[dm.ID] = ve.isDomainEnabled(dm.ID)
 		}
 		snap.Type = "composite"

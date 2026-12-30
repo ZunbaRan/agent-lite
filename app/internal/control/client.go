@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"agentlite/internal/apps"
+	"agentlite/internal/lanhub"
 )
 
 // Client speaks /v1/* HTTP/JSON over either a live Unix domain socket OR an
@@ -37,14 +38,28 @@ type Client struct {
 // (redeeming an invite). The server answers /v1/* from the token owner's
 // tenant, so the same Client methods work as against the desktop app.
 func NewHTTPClientWithToken(baseURL, token string) (*Client, error) {
+	return NewHTTPClientWithDialTimeout(baseURL, token, 3500*time.Millisecond)
+}
+
+// NewHTTPClientWithDialTimeout creates an HTTP team server client with an
+// explicit TCP dial timeout and automatic proxy bypass for loopback, RFC1918
+// LAN, .local, and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net).
+func NewHTTPClientWithDialTimeout(baseURL, token string, dialTimeout time.Duration) (*Client, error) {
 	base, err := NormalizeServerURL(baseURL)
 	if err != nil {
 		return nil, err
 	}
+	if dialTimeout <= 0 {
+		dialTimeout = 3500 * time.Millisecond
+	}
+	proxyFn := http.ProxyFromEnvironment
+	if IsDirectOverlayOrLANURL(base) {
+		proxyFn = nil
+	}
 	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
+		Proxy:                 proxyFn,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   6 * time.Second,
 		ResponseHeaderTimeout: 5 * time.Minute,
 		MaxIdleConns:          4,
 		IdleConnTimeout:       60 * time.Second,
@@ -59,6 +74,83 @@ func NewHTTPClientWithToken(baseURL, token string) (*Client, error) {
 			return nil
 		},
 	}, nil
+}
+
+// ClassifyEndpointURL classifies a team server URL into "loopback", "tailscale",
+// "lan", or "public".
+func ClassifyEndpointURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return "public"
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "localhost" {
+		return "loopback"
+	}
+	if strings.HasSuffix(host, ".ts.net") {
+		return "tailscale"
+	}
+	if strings.HasSuffix(host, ".local") {
+		return "lan"
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return "public"
+	}
+	if ip.IsLoopback() {
+		return "loopback"
+	}
+	if lanhub.IsPureTailscaleIP(ip) {
+		return "tailscale"
+	}
+	if ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+		return "lan"
+	}
+	return "public"
+}
+
+// IsDirectOverlayOrLANURL reports whether rawURL should bypass system HTTP_PROXY
+// (loopback, LAN, .local, or Tailscale 100.64.0.0/10 / *.ts.net).
+func IsDirectOverlayOrLANURL(rawURL string) bool {
+	cls := ClassifyEndpointURL(rawURL)
+	return cls == "loopback" || cls == "lan" || cls == "tailscale"
+}
+
+// ProbeServerEndpoint performs a fast unauthenticated GET /v2/info check
+// (never sending any bearer token!) and verifies expectedServerID when non-empty.
+func ProbeServerEndpoint(ctx context.Context, rawURL, expectedServerID string, timeout time.Duration) (EndpointProbeResult, ServerInfo) {
+	norm, err := NormalizeServerURL(rawURL)
+	if err != nil {
+		return EndpointProbeResult{URL: strings.TrimSpace(rawURL), Error: err.Error()}, ServerInfo{}
+	}
+	res := EndpointProbeResult{
+		URL:   norm,
+		Class: ClassifyEndpointURL(norm),
+	}
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
+	}
+	pCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cli, err := NewHTTPClientWithDialTimeout(norm, "", timeout)
+	if err != nil {
+		res.Error = err.Error()
+		return res, ServerInfo{}
+	}
+	defer cli.Close()
+	start := time.Now()
+	var info ServerInfo
+	if _, err := cli.Do(pCtx, http.MethodGet, "/v2/info", nil, &info); err != nil {
+		res.Error = err.Error()
+		return res, ServerInfo{}
+	}
+	res.LatencyMs = time.Since(start).Milliseconds()
+	if expectedServerID != "" && info.ServerID != "" && info.ServerID != expectedServerID {
+		res.Error = fmt.Sprintf("server_id mismatch (got %s, want %s)", info.ServerID, expectedServerID)
+		return res, ServerInfo{}
+	}
+	res.Reachable = true
+	return res, info
 }
 
 // NormalizeServerURL validates a team server URL and returns it as

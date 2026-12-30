@@ -60,6 +60,8 @@ func (b *Box) Draw(p *ui.Painter, x, baselineY float32, color style.Color) {
 			p.FillPath(&path, c)
 		case opTilde:
 			drawTildeOp(p, x+op.dx, baselineY+op.dy, op.width, op.amp, op.strokeW, c)
+		case opHBrace:
+			drawHorizontalBrace(p, x+op.dx, baselineY+op.dy, op.width, op.amp, op.strokeW, op.over, c)
 		}
 	}
 }
@@ -274,6 +276,33 @@ func drawCurlyBrace(p *ui.Painter, x, topY, botY, w, strokeW float32, left bool,
 	path.QuadTo(stemX, midY, stemX, midY+r)
 	path.LineTo(stemX, botY-r)
 	path.QuadTo(stemX, botY, tipX, botY)
+	p.StrokePath(&path, strokeW, c)
+}
+
+// drawHorizontalBrace draws a curly brace lying on its side in the box (x, topY, w, h).
+func drawHorizontalBrace(p *ui.Painter, x, topY, w, h, strokeW float32, over bool, c style.Color) {
+	x0 := x + strokeW*0.5
+	x1 := x + w - strokeW*0.5
+	cx := x + w*0.5
+	midY := topY + h*0.5
+	r := min32(h*0.7, (x1-x0)*0.25)
+
+	// The two tips point at the base; the beak points at the label.
+	tipY, beakY := topY, topY+h
+	if over {
+		tipY, beakY = beakY, tipY
+	}
+
+	var path ui.Path
+	path.Cap(ui.RoundCap)
+	path.Join(ui.RoundJoin)
+	path.MoveTo(x0, tipY)
+	path.QuadTo(x0, midY, x0+r, midY)
+	path.LineTo(cx-r, midY)
+	path.QuadTo(cx, midY, cx, beakY)
+	path.QuadTo(cx, midY, cx+r, midY)
+	path.LineTo(x1-r, midY)
+	path.QuadTo(x1, midY, x1, tipY)
 	p.StrokePath(&path, strokeW, c)
 }
 

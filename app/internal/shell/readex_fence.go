@@ -66,18 +66,18 @@ func (s *Shell) renderReadexFenceBlock(sessID, msgKey, labSlot string, b *markdo
 }
 
 type readexLabMountSpec struct {
-	SessionID        string
-	MsgKey           string
-	LabSlot          string
-	WorkspaceID      string
-	WorkspaceLabID   string
-	InitialValues    map[string]any
-	RawFn            func() string
-	StreamingFn      func() bool
-	ShowSource       *ui.Signal[bool]
-	FallbackBody     func()
-	InWorkspace      bool
-	OnAskWithParams  func(inst *uilab.LabInstance, snap uilab.LabStateSnapshot, rawSrc string)
+	SessionID       string
+	MsgKey          string
+	LabSlot         string
+	WorkspaceID     string
+	WorkspaceLabID  string
+	InitialValues   map[string]any
+	RawFn           func() string
+	StreamingFn     func() bool
+	ShowSource      *ui.Signal[bool]
+	FallbackBody    func()
+	InWorkspace     bool
+	OnAskWithParams func(inst *uilab.LabInstance, snap uilab.LabStateSnapshot, rawSrc string)
 }
 
 func (s *Shell) renderReadexLabSurface(spec readexLabMountSpec) {
@@ -193,7 +193,7 @@ func (s *Shell) renderReadexLabSurface(spec readexLabMountSpec) {
 						style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(4),
 						style.Background(theme.ErrBg),
 					).Children(func() {
-						ui.Text(s.tr("交互块解析提示：", "Lab diagnostic: ") + evSnap.Diagnostics[0].Message).
+						ui.Text(s.tr("交互块解析提示：", "Lab diagnostic: ")+evSnap.Diagnostics[0].Message).
 							Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
 					})
 				}
@@ -397,6 +397,11 @@ func (s *Shell) renderReadexSingleNode(
 			s.renderReadexTextBlock(nodeKey, *n.Text, inst, revSig)
 		}
 
+	case uilab.NodeCallout:
+		if n.Callout != nil {
+			s.renderReadexCallout(nodeKey, *n.Callout, inst, revSig)
+		}
+
 	case uilab.NodePlot:
 		if n.Plot != nil {
 			s.renderReadexPlot2D(nodeKey, *n.Plot, inst, revSig)
@@ -475,6 +480,9 @@ func (s *Shell) renderReadexControl(
 				if spec.Step > 0 {
 					steps := math.Round((next - spec.Min) / spec.Step)
 					next = math.Max(spec.Min, math.Min(spec.Max, spec.Min+steps*spec.Step))
+					if cleaned, err := strconv.ParseFloat(strconv.FormatFloat(next, 'g', 12, 64), 64); err == nil {
+						next = cleaned
+					}
 				}
 				inst.SetValue(spec.Name, uilab.NumberValue(next))
 				onChanged(true)
@@ -704,6 +712,27 @@ func (s *Shell) renderReadexTextBlock(
 		ui.Column().Key(idxLabel).Style(style.Width(style.Fill)).Children(func() {
 			markdown.View(txt, s.imMarkdownOpts())
 		})
+	})
+}
+
+func (s *Shell) renderReadexCallout(
+	nodeKey string,
+	initial uilab.EvalCallout,
+	inst *uilab.LabInstance,
+	revSig *ui.Signal[uint64],
+) {
+	ui.Dynamic(func() {
+		_ = revSig.Get()
+		if ev := inst.Evaluate(); ev != nil {
+			for _, c := range ev.Callouts {
+				if c.Offset == initial.Offset {
+					ui.Column().Key(nodeKey).Style(style.Width(style.Fill)).Children(func() {
+						uilab.RenderCallout(inst, c)
+					})
+					return
+				}
+			}
+		}
 	})
 }
 

@@ -117,8 +117,11 @@ func TestInlineCommentActions(t *testing.T) {
 	s.openSelectionComment(a)
 	tt.Frame()
 	inlineClick(t, tt, "引用")
-	if got := s.DraftText(s.DraftSessionID()); got != "before\n> part one\n> part two\n\n" {
-		t.Fatalf("quote: %q", got)
+	if got := s.DraftText(s.DraftSessionID()); got != "before" {
+		t.Fatalf("draft preserved: %q", got)
+	}
+	if rq := s.ensureDraftEntry(s.DraftSessionID()).ReplyQuoteText; rq != "part one\npart two" {
+		t.Fatalf("reply quote: %q", rq)
 	}
 	s.openSelectionComment(a)
 	tt.Frame()

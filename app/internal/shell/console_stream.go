@@ -45,6 +45,8 @@ type msgStreamSigs struct {
 type streamAnimState struct {
 	msgSigs   map[int]*msgStreamSigs
 	wbReveals map[int]*wbStaggerReveal
+	wbPacers  map[int]*wbAdaptivePacer
+	wbFloors  map[int]*wbHeightFloor
 
 	busySig       *ui.Signal[int]  // 1s elapsed-timer & tool-label signal (zero 22ms ticker)
 	wbStepsSig    *ui.Signal[int]  // reactive signal for Workbench live thinking/tool steps (zero full rebuilds)
@@ -215,7 +217,7 @@ func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	opts := s.wbMarkdownOpts()
 	if live {
 		opts.Reveal = almaStreamReveal()
-		calmBlockAppear(opts)
+		wbCalmBlocksAppear(opts)
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,
@@ -719,6 +721,9 @@ func (s *Shell) notifyStreamTextDelta(m *message) {
 		return
 	}
 	st := streamExt(s)
+	if p := st.wbPacers[m.id]; p != nil {
+		p.Ingest(m.text, m.done, time.Now())
+	}
 	sigs := st.ensureMsgSigs(m)
 	wasEmpty := sigs.text.Peek() == ""
 	if sigs.text.Peek() != m.text {
@@ -743,6 +748,9 @@ func (s *Shell) syncStreamMsgState(m *message) {
 		return
 	}
 	st := streamExt(s)
+	if p := st.wbPacers[m.id]; p != nil {
+		p.Ingest(m.text, m.done, time.Now())
+	}
 	sigs, ok := st.msgSigs[m.id]
 	if !ok || sigs == nil {
 		return
@@ -915,6 +923,9 @@ func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.
 		return nil, nil
 	}
 	st := streamExt(s)
+	if p := st.wbPacers[m.id]; p != nil {
+		p.Ingest(m.text, m.done, time.Now())
+	}
 	sigs := st.ensureMsgSigs(m)
 	if sigs.text.Peek() != m.text || sigs.done.Peek() != m.done {
 		// Pure replacement if a caller mutated m directly without notifyStreamTextDelta.
@@ -1698,6 +1709,9 @@ func (s *Shell) wbRenderAgentBody(m *message) (*msgStreamSigs, ui.Reader[bool]) 
 }
 
 func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStreamSigs, ui.Reader[bool]) {
+	if enableFade && !s.reduceMotion() {
+		return s.wbRenderLivePacedAgentBody(m)
+	}
 	staticOpts := s.markdownOptsForMessage(s.activeSessID(), m, s.wbMarkdownOpts())
 	st := streamExt(s)
 
@@ -1718,31 +1732,27 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 	}
 
 	opts := s.markdownOptsForMessage(s.activeSessID(), m, s.wbMarkdownOpts())
-	if enableFade && !s.reduceMotion() {
-		opts.Reveal = almaStreamReveal()
-	} else {
-		opts.Reveal = &markdown.Reveal{
-			Unit: markdown.AtOnce,
-			Fade: -1,
-		}
+	opts.Reveal = &markdown.Reveal{
+		Unit: markdown.AtOnce,
+		Fade: -1,
 	}
 	md := markdown.Stream(sigs.text, sigs.done, opts)
 	return sigs, md.Revealed()
 }
 
-// ==================== WORKBENCH CONTINUOUS rAF SMOOTH AUTO-SCROLL ====================
+// ==================== WORKBENCH CONTINUOUS 500MS CRITICALLY-DAMPED SMOOTH AUTO-SCROLL ====================
 //
-// Frame-rate independent exponential-damping interpolation (1 - exp(-lambda * dt))
-// driven by MyGo's native ui.OnFrame (requestAnimationFrame equivalent).
-// Eliminates per-line scroll jumps, instant bottom snaps, and repeated discrete
-// scroll animation restarts; yields immediately on any user upward scroll.
+// Frame-rate independent analytical critically-damped 2nd-order spring (zeta = 1.0,
+// ~500ms settle matching Alma's ui.Smooth, C^1 continuous velocity across line
+// wraps, strictly monotonic with zero overshoot, and 0 idle frames when converged).
 
 const (
-	wbScrollDecayLambda        = 12.0 // s^-1 (~83ms time constant: smooth, zero overshoot, velocity adapts to output speed)
+	wbScrollSpringOmega        = 16.5 // rad/s critically-damped natural frequency (~480-500ms smooth settle, 0 bounce)
+	wbScrollDecayLambda        = 12.0 // retained constant alias
 	wbScrollSnapEpsilon        = 0.5  // DIPs convergence threshold to snap and stop rAF loop (0 idle frames)
 	wbScrollMaxStepDT          = 0.05 // 50ms dt cap prevents leaps after hidden/stalled frames
-	wbScrollUserUpDelta        = 3.0 // upward offset delta (DIPs) indicating user upward scroll/drag
-	wbScrollUserUpDist         = 8.0 // distance from bottom (DIPs) beyond which upward scroll pauses auto-follow
+	wbScrollUserUpDelta        = 3.0  // upward offset delta (DIPs) indicating user upward scroll/drag
+	wbScrollUserUpDist         = 8.0  // distance from bottom (DIPs) beyond which upward scroll pauses auto-follow
 	wbScrollReEngageBottomDist = 20.0 // distance from bottom (DIPs) within which scrolling back down re-arms auto-follow
 )
 
@@ -1750,6 +1760,7 @@ type wbSmoothScroller struct {
 	following    bool
 	targetY      float32
 	currentY     float32
+	vel          float64
 	lastWrittenY float32
 	hasWritten   bool
 	active       bool
@@ -1766,6 +1777,7 @@ func (sc *wbSmoothScroller) Reset(following bool, y float32) {
 	sc.following = following
 	sc.targetY = y
 	sc.currentY = y
+	sc.vel = 0
 	sc.lastWrittenY = y
 	sc.hasWritten = false
 	sc.active = false
@@ -1777,6 +1789,7 @@ func (sc *wbSmoothScroller) Pause() {
 	}
 	sc.following = false
 	sc.active = false
+	sc.vel = 0
 	sc.hasWritten = false
 }
 
@@ -1790,6 +1803,7 @@ func (sc *wbSmoothScroller) ReEngage(curY, targetY float32) {
 	sc.following = true
 	sc.currentY = curY
 	sc.targetY = targetY
+	sc.vel = 0
 	sc.hasWritten = false
 	sc.active = math.Abs(float64(targetY-curY)) > wbScrollSnapEpsilon
 }
@@ -1883,6 +1897,7 @@ func (sc *wbSmoothScroller) Step(observedY, maxY float32, dt time.Duration) (nex
 	gap := target - cur
 	if math.Abs(float64(gap)) <= wbScrollSnapEpsilon {
 		sc.currentY = target
+		sc.vel = 0
 		sc.lastWrittenY = target
 		sc.hasWritten = true
 		sc.active = false
@@ -1896,12 +1911,37 @@ func (sc *wbSmoothScroller) Step(observedY, maxY float32, dt time.Duration) (nex
 	if dtSec > wbScrollMaxStepDT {
 		dtSec = wbScrollMaxStepDT
 	}
-	alpha := float32(1.0 - math.Exp(-wbScrollDecayLambda*dtSec))
-	next := cur + gap*alpha
-	if gap > 0 && next > target {
-		next = target
-	} else if gap < 0 && next < target {
-		next = target
+	// Analytical closed-form critically-damped 2nd-order spring step (zeta = 1.0):
+	// preserves C^1 continuous velocity across line wraps with 0 overshoot and
+	// exact frame-rate invariance across 60Hz and 120Hz displays.
+	d0 := float64(cur - target)
+	v0 := sc.vel
+	if (gap > 0 && v0 < 0) || (gap < 0 && v0 > 0) {
+		v0 = 0
+	}
+	e := math.Exp(-wbScrollSpringOmega * dtSec)
+	c1 := d0
+	c2 := v0 + wbScrollSpringOmega*d0
+	d1 := (c1 + c2*dtSec) * e
+	v1 := (v0 - wbScrollSpringOmega*c2*dtSec) * e
+	next := target + float32(d1)
+	sc.vel = v1
+	if gap > 0 {
+		if next < cur {
+			next = cur
+		}
+		if next >= target {
+			next = target
+			sc.vel = 0
+		}
+	} else if gap < 0 {
+		if next > cur {
+			next = cur
+		}
+		if next <= target {
+			next = target
+			sc.vel = 0
+		}
 	}
 
 	sc.currentY = next
@@ -1909,6 +1949,7 @@ func (sc *wbSmoothScroller) Step(observedY, maxY float32, dt time.Duration) (nex
 	sc.hasWritten = true
 	if math.Abs(float64(target-next)) <= wbScrollSnapEpsilon {
 		sc.currentY = target
+		sc.vel = 0
 		sc.lastWrittenY = target
 		sc.active = false
 		return target, true, false

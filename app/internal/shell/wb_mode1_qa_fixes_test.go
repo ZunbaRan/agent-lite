@@ -509,13 +509,13 @@ func TestUnifiedContextMeterAndPerSessionUsage(t *testing.T) {
 		t.Fatalf("expected modelShort() to read active session rec.Model='deepseek-v4-pro' -> 'V4 Pro', got %q", got)
 	}
 
-	// Unified meter shows Context Occupancy % against 96k + Model Window + KV Cache Hit % in tooltip
+	// Unified meter shows Context Occupancy % against 800k budget for 1M models + Model Window + KV Cache Hit % in tooltip
 	lbl, tip, ctxPct, _ := e.s.formatContextMeter(50000, 99, true, mainB.usage, true)
-	if ctxPct != 52 || !strings.Contains(lbl, "52%") || !strings.Contains(lbl, "/96k") {
+	if ctxPct != 6 || !strings.Contains(lbl, "6%") || !strings.Contains(lbl, "/800k") {
 		t.Fatalf("unexpected unified context meter label=%q pct=%d", lbl, ctxPct)
 	}
-	if !strings.Contains(tip, "1M") || !strings.Contains(tip, "99%") || !strings.Contains(tip, "96k") {
-		t.Fatalf("expected tooltip to include Model Window (1M), KV cache hit (99%%), and 96k budget, got %q", tip)
+	if !strings.Contains(tip, "1M") || !strings.Contains(tip, "99%") || !strings.Contains(tip, "800k") {
+		t.Fatalf("expected tooltip to include Model Window (1M), KV cache hit (99%%), and 800k budget, got %q", tip)
 	}
 
 	// Mid-turn Stop preservation: workbenchContextUsage remembers last known non-zero value

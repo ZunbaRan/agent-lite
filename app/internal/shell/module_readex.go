@@ -33,7 +33,7 @@ func (s *Shell) readexModuleWithShell() AgentLiteModule {
 		Version:       "1.0.0",
 		Author:        "Agent Lite Official",
 		Seed:          "#2D6CDF",
-		Description:   "120Hz 纯 Go 原生交互图解（Intelligent UI）与 Readex 双栏沉浸精读空间：支持对话流式内联 ```readex 参数滑块、2D 几何光路/连杆矢量画布（<Diagram>）、可拖拽旋转的 3D 参数曲面流形（<Scene3D>）、函数曲线（<Plot>）、[view_state] 参数快照自动回环、原生数学公式排版（$...$ / $$...$$）以及零滚动打断的可折叠堆叠悬浮 AI 追问卡栈。",
+		Description:   "120Hz 纯 Go 原生交互图解（Intelligent UI）与 Readex 双栏沉浸精读空间：支持对话流式内联 ```readex 参数滑块、2D 几何光路/连杆矢量画布（<Diagram>）、可拖拽旋转的 3D 参数曲面流形（<Scene3D>）、函数曲线（<Plot>）、[view_state] 参数快照自动回环、原生数学公式排版（$...$ / $$...$$）、文中 lab:// 参数链接，以及零滚动打断、可停靠段落旁/底部/自由悬浮的 AI 追问卡。",
 		Enabled:       true,
 		SkillName:     readexModuleID,
 		SkillMarkdown: readexBuiltinSkillMarkdown,
@@ -49,7 +49,7 @@ func (s *Shell) readexModuleWithShell() AgentLiteModule {
 			{
 				ID:             readexPageID,
 				Title:          "Intelligent UI",
-				Subtitle:       "Readex · 120Hz 参数仿真 · 2D/3D 流形 · 原生数学公式 · 悬浮追问卡栈",
+				Subtitle:       "Readex · 120Hz 参数仿真 · 2D/3D 流形 · 原生数学公式 · 三态追问卡",
 				Board:          true,
 				FullBleed:      true,
 				SurfaceEnabled: true,
@@ -107,10 +107,21 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 
 	case "open":
 		wsID := strArg("workspace_id")
+		if wsID == "" {
+			wsID = s.readexState().activeWorkspaceID
+		}
+		if wsID == "" {
+			if list, err := svc.ListWorkspaces(); err == nil && len(list) > 0 {
+				wsID = list[0].ID
+			}
+		}
+		var openedWS any
 		if wsID != "" {
-			if _, err := svc.GetWorkspace(wsID); err != nil {
+			ws, err := svc.GetWorkspace(wsID)
+			if err != nil {
 				return ModuleActionResult{}, err
 			}
+			openedWS = ws
 		}
 		s.onMain(func() {
 			st := s.readexState()
@@ -122,7 +133,11 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 			}
 			s.openModuleBoardPage(readexModuleID, readexPageID)
 		})
-		return ModuleActionResult{OK: true, Message: "opened readex workspace", Data: map[string]any{"workspace_id": wsID}}, nil
+		data := map[string]any{"workspace_id": wsID}
+		if openedWS != nil {
+			data["workspace"] = openedWS
+		}
+		return ModuleActionResult{OK: true, Message: "opened readex workspace", Data: data}, nil
 
 	case "create":
 		title := strArg("title")
@@ -133,11 +148,15 @@ func (s *Shell) handleReadexModuleAction(_ context.Context, action string, paylo
 		if doc == "" {
 			doc = "# " + title
 		}
+		baseSID := strArg("base_session_id")
+		if baseSID == "" {
+			baseSID = s.activeSessID()
+		}
 		ws, err := svc.CreateWorkspace(readex.Workspace{
 			Title:         title,
 			DocTitle:      title,
 			DocMarkdown:   doc,
-			BaseSessionID: s.activeSessID(),
+			BaseSessionID: baseSID,
 			LayoutMode:    readex.LayoutSplit,
 		})
 		if err != nil {
@@ -342,6 +361,8 @@ const showcaseFresnelLabSource = `<Lab id="fresnel-terrarium" title="一、菲�
     <Value label="斯涅尔折射角 θ_t" value="thetaT" unit="°" digits="1" tone="ok" />
     <Value label="透射占比 T" value="(1 - R) * 100" unit="%" digits="1" tone="ok" />
   </Row>
+
+  <Callout when="theta >= 75" anchor="二、蒙特卡洛路径积分收敛界与 AgX 对数色管" tone="warn">已进入掠射区，反射率急剧攀升：右侧第二节解释为什么此时需要 AgX 色管。</Callout>
 </Lab>`
 
 const showcasePendulumTorusLabSource = `<Lab id="double-pendulum-torus" title="二、物理空间双摆 E 与抽象构型环面 Q">
@@ -388,9 +409,9 @@ const defaultOscillatorLabSource = `<Lab id="damped-osc" title="阻尼谐振子�
   <Value label="固有周期 T" value="2*pi/w" unit="s" digits="2" />
 </Lab>`
 
-const showcaseReadexDocMarkdown = `# 11 | 扭转光线后，折射、黎曼流形度量与 AgX 色管推导
+const showcaseReadexDocMarkdown = `# 11 | 菲涅尔流形、生态瓶折射与 AgX 色管推导
 
-在左侧实验台中拖动 **极角 $\theta_i$** 与 **折射率 $n$**（或切到第二页观察双摆的环面构型空间 $Q = S^1 \times S^1$），同时对照下方推导。**划选任意段落**或**直接点击下方任一独立公式**，即可在右侧浮出不打断阅读位置的 **AI 悬浮追问卡**。
+在左侧实验台中拖动 **极角 $\theta_i$** 与 **折射率 $n$**（或切到第二页观察双摆的环面构型空间 $Q = S^1 \times S^1$），同时对照下方推导。**划选任意文字**或**点击任一独立公式**，回车即可在原处得到解释。文中的参数链接会直接拨动实验台，先试试 [正视瓶心 14°](lab://set?theta=14&n=1.52) 与 [掠射瓶缘 80°](lab://set?theta=80&n=1.52)。
 
 ## 一、从单点内积推广到流形上的黎曼度量场
 
@@ -416,7 +437,7 @@ $$K = \frac{m}{2 \cosh^2 s} \left[ \dot{s}^2 + (\dot{\phi} + k \dot{s})^2 \right
 
 $$\| (A - A_n) f \|_2 \le \frac{1}{2\sqrt{n}} \| f \|_2 \longrightarrow 0$$
 
-当窗光以掠射角（例如左侧预设中的 $\theta_i = 80^\circ$）入射生态瓶弯曲玻璃壁（$n = 1.52$）时，斯涅尔定律给出折射角 $\sin\theta_t = \frac{1}{n}\sin\theta_i$，而非偏振光的菲涅尔反射率 $R(\theta_i) = \frac{1}{2}(R_s + R_p)$ 急剧攀升至高光区。最终送往屏幕的辐射亮度映射必须经过色管压缩：
+当窗光以掠射角（例如 [入射角 80°](lab://set?theta=80&n=1.52)，对比 [钻石折射率 2.40](lab://set?theta=80&n=2.4)）入射生态瓶弯曲玻璃壁（$n = 1.52$）时，斯涅尔定律给出折射角 $\sin\theta_t = \frac{1}{n}\sin\theta_i$，而非偏振光的菲涅尔反射率 $R(\theta_i) = \frac{1}{2}(R_s + R_p)$ 急剧攀升至高光区。最终送往屏幕的辐射亮度映射必须经过色管压缩：
 
 $$L_{\mathrm{display}} = \mathrm{AgX\_LogMap}\left( \int_\Omega f_r(\omega_i, \omega_o) L_i \cos\theta_i \, d\omega_i \right)$$
 
@@ -449,9 +470,19 @@ description: 120Hz 原生流式交互图解（Intelligent UI ` + "```readex" + `
   2. ` + "`<Diagram title=\"...\" xrange=\"-1.2,1.2\" yrange=\"-1.1,1.1\"><Rect .../><Line .../><Arrow x1=\"...\" y1=\"...\" x2=\"0\" y2=\"0\" label=\"入射\" tone=\"primary\"/><Circle .../><Arc .../></Diagram>`" + `
   3. ` + "`<Scene3D title=\"...\" azimuth=\"34\" elevation=\"24\"><Mesh3D u=\"0,2*pi\" v=\"0,pi/2\" x=\"cos(u)*sin(v)\" y=\"sin(u)*sin(v)\" z=\"cos(v)\" wireframe=\"true\"/><Curve3D .../><Point3D .../><Arrow3D .../></Scene3D>`" + `
 
+- **条件提示**（满足条件时出现，点击跳到正文对应标题）：
+  - ` + "`<Callout when=\"theta >= 75\" anchor=\"二、掠射与色管\" tone=\"warn\">已进入掠射区</Callout>`" + `（` + "`when`" + ` 为表达式；` + "`anchor`" + ` 写精读正文里的标题文字）
+
 当用户调整过滑块参数后继续提问时，系统会自动在消息前附带 ` + "`[view_state]...[/view_state]`" + ` 快照，请直接读取用户最新参数值作答，无需让用户重复输入参数。
 
 ## 3. 双栏精读空间创建与原地迭代（` + "`module:readex`" + `）
 - 创建新精读空间：调用 ` + "`tool_search(\"module_control\")`" + ` 后执行 ` + "`module_control(action:\"call\", module_id:\"readex\", module_action:\"create\", params:{\"title\":\"...\",\"doc_markdown\":\"...\",\"lab_title\":\"...\",\"lab_source\":\"<Lab>...</Lab>\"})`" + `。
 - 迭代更新已有精读空间：先按需用 ` + "`module_action:\"get\"`" + ` 读取现有 ` + "`workspace_id`" + ` 的正文与 ` + "`labs`" + `，再调用 ` + "`module_control(action:\"call\", module_id:\"readex\", module_action:\"update\", params:{\"workspace_id\":\"...\",\"title\":\"...\",\"doc_markdown\":\"...\",\"lab_id\":\"...\",\"lab_title\":\"...\",\"lab_source\":\"<Lab>...</Lab>\"})`" + `（若想新增第二个实验标签页而非覆盖当前页，设 ` + "`\"add_lab\":true`" + `），界面会实时热刷新。
+- 用户在精读页底部切到「✦ 改写」、或在追问卡上点「✦ 并入本篇」时，界面已先保存可撤销的版本；只需原地 ` + "`update`" + `，不要新建空间。
+
+## 4. 正文与实验台联动
+- 正文里用普通 Markdown 链接拨动实验台参数：` + "`[掠射 80°](lab://set?theta=80&n=1.52)`" + `，参数名与 ` + "`<Slider>` / `<Choice>` / `<Toggle>`" + ` 的 ` + "`name`" + ` 一致，数值须在控件的 min/max 之内。用户点击后可一键还原。
+- 其他写法：` + "`lab://preset/<预设名>`" + ` 应用预设；` + "`lab://tab/<标签页标题>`" + ` 切换实验标签页；` + "`lab://<Lab id>/set?...`" + ` 指定某个实验台。
+- 每个关键结论配一条 ` + "`lab://set?...`" + ` 链接，并在 ` + "`<Lab>`" + ` 里用 ` + "`<Callout when=\"...\" anchor=\"...\">`" + ` 指回对应小节，形成双向跳转。
+- 正文第一行若重复空间标题（` + "`# 标题`" + `），界面会自动隐藏，不必刻意去掉。
 `

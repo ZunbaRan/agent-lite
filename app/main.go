@@ -181,10 +181,10 @@ func start() error {
 		mygo.App.SetPath(mygo.PathUserData, d)
 		mygo.App.SetPath(mygo.PathLogs, filepath.Join(d, "logs"))
 	}
-	// When running unpackaged (e.g. `go run .` or a raw binary), give the macOS
-	// Dock tile the embedded Agent Lite icon; packaged `.app` bundles use their
-	// native `.icns` icon.
-	if !mygo.App.IsPackaged() && len(appIconPNG) > 0 {
+	// Give the macOS Dock tile the embedded Agent Lite icon at runtime too so
+	// in-place bundle updates immediately show the fresh icon without waiting
+	// on LaunchServices / Dock icon-cache eviction.
+	if len(appIconPNG) > 0 {
 		_ = mygo.App.Dock.SetIcon(appIconPNG)
 	}
 	userData, err := mygo.App.Path(mygo.PathUserData)
@@ -599,7 +599,7 @@ func start() error {
 			if managed != nil {
 				managed.SetEnv("DEEPSEEK_API_KEY", k)
 				hasKey = true
-				if piOK {
+				if piOK && (legacyPi || managed.Status() == agent.Offline) {
 					go managed.Restart()
 				}
 			}
@@ -714,7 +714,7 @@ func start() error {
 	// connected to a Team Server) and close it cleanly on quit.
 	sh.InitTeamClient()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.Close() })
-	if managed != nil && hasKey && piOK {
+	if managed != nil && (hasKey || !legacyPi) && piOK {
 		if err := managed.Start(); err != nil {
 			log.Printf("agent start: %v", err)
 		} else {

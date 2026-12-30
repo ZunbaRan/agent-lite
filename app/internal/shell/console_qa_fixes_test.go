@@ -451,7 +451,7 @@ func TestConsoleSettingsSideEffectsPortalsAndOnceParser(t *testing.T) {
 	if !strings.Contains(skTxt, "已启用") {
 		t.Fatalf("expected enabled skills counter, got %s", skTxt)
 	}
-	if err := ct.Click(allSk[0].Name); err != nil {
+	if err := ct.Click("启用 " + allSk[0].Name); err != nil {
 		t.Fatalf("toggle first skill: %v", err)
 	}
 	settle(ct)
@@ -547,11 +547,12 @@ func TestSideTaskStopButtonForkErrorAndQuickWins(t *testing.T) {
 	e.s.sessRT.backends = map[string]agent.Backend{mainSessionID: parentB}
 	e.s.sessRT.mu.Unlock()
 
-	// Console IM Chat header shows compact Context pill ("上下文 50%")
+	// Console IM Chat header shows compact Context pill ("上下文 6% · 48.0k/800k" for 1M window -> 800k budget)
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
-	if !strings.Contains(strings.Join(ct.Texts(), " | "), "上下文 50%") {
-		t.Fatalf("expected Context 50%% pill in IM chat header; got: %s", strings.Join(ct.Texts(), " | "))
+	imTexts := strings.Join(ct.Texts(), " | ")
+	if !strings.Contains(imTexts, "上下文 6%") || !strings.Contains(imTexts, "48.0k/800k") {
+		t.Fatalf("expected Context 6%% (48.0k/800k) pill in IM chat header; got: %s", imTexts)
 	}
 
 	rec, err := e.s.StartSideTask(mainSessionID, "旁查测试")

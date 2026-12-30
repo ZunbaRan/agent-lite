@@ -77,13 +77,34 @@ type bizProjectData struct {
 	Seeded       bool                 `json:"seeded,omitempty"`
 }
 
+type bizProjectTemplateFolder struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	UploadGuide string `json:"upload_guide"`
+	AgentGuide  string `json:"agent_guide"`
+}
+
+type bizProjectTemplateOverride struct {
+	ID           string                     `json:"id"`
+	Name         string                     `json:"name,omitempty"`
+	Badge        string                     `json:"badge,omitempty"`
+	Glyph        string                     `json:"glyph,omitempty"`
+	Seed         string                     `json:"seed,omitempty"`
+	Summary      string                     `json:"summary,omitempty"`
+	Instructions string                     `json:"instructions,omitempty"`
+	Folders      []bizProjectTemplateFolder `json:"folders,omitempty"`
+	HasFolders   bool                       `json:"has_folders,omitempty"`
+	Custom       bool                       `json:"custom,omitempty"`
+}
+
 type bizStoreDisk struct {
-	Projects              map[string]*bizProjectData `json:"projects"`
-	DomainEnabled         map[string]bool            `json:"domain_enabled,omitempty"`
-	ProjectScopes         map[string]string          `json:"project_scopes,omitempty"`
-	ProjectDomainOverride map[string]string          `json:"project_domain_override,omitempty"`
-	ProjectMembers        map[string][]string        `json:"project_members,omitempty"`
-	WorkbenchDirs         map[string]string          `json:"workbench_dirs,omitempty"`
+	Projects              map[string]*bizProjectData            `json:"projects"`
+	DomainEnabled         map[string]bool                       `json:"domain_enabled,omitempty"`
+	ProjectScopes         map[string]string                     `json:"project_scopes,omitempty"`
+	ProjectDomainOverride map[string]string                     `json:"project_domain_override,omitempty"`
+	ProjectMembers        map[string][]string                   `json:"project_members,omitempty"`
+	WorkbenchDirs         map[string]string                     `json:"workbench_dirs,omitempty"`
+	ProjectTemplates      map[string]bizProjectTemplateOverride `json:"project_templates,omitempty"`
 }
 
 // ==================== MERGE-SAFE PER-SHELL BIZ CACHE & FORM STATE ====================
@@ -237,6 +258,233 @@ func (s *Shell) bizSetDomainEnabled(domainID string, enabled bool) error {
 		st.disk.DomainEnabled = map[string]bool{}
 	}
 	st.disk.DomainEnabled[domainID] = enabled
+	return s.bizSaveLocked(st)
+}
+
+type projectTemplateSpec struct {
+	Module       consoleDomainModule
+	Instructions string
+	Folders      []consoleBusinessFolder
+	Builtin      bool
+	Customized   bool
+}
+
+func defaultProjectTemplateInstructions(domainID string) string {
+	switch domainID {
+	case "product-dev":
+		return `# 产品研发项目规范
+- 规划或评审代码变更前，先核对「产品架构与规范」目录中的接口契约与 ADR。
+- 涉及破坏性 API、数据库结构或发版配置变更时，必须明确列出影响面与回滚方案。
+- 准备版本发布前逐项核验「发布检查单与契约」，缺失项写入项目待办。`
+	case "client-delivery":
+		return `# 客户交付项目规范
+- 起草方案、周报或催签沟通前，先核对「客户方案与签字底稿」中已签署的 SOW 范围。
+- 严禁擅自承诺超出已签约范围的定制需求或排期节点。
+- 生成交付件时对齐「标准交付与验收模板」，缺漏签收材料及时提醒。`
+	case "growth-campaign":
+		return `# 增长与内容项目规范
+- 撰写推广文案、投放方案或对外演示稿时，优先引用「品牌 Logo 与 VI」最新视觉规范。
+- 仅引用「营销素材与案例」中已过审的客户案例，涉及关键指标需标注原始资料出处。`
+	default:
+		return `# 通用项目规范
+- 优先依据项目资料库（sources/）与项目知识库（wiki/）回答与起草文档。
+- 关键决策、待办分工与阶段结论及时同步至项目概览与待办清单。`
+	}
+}
+
+func (s *Shell) effectiveProjectTemplates() []projectTemplateSpec {
+	st := bizExt(s)
+	st.mu.Lock()
+	s.bizLoadLocked(st)
+	overrides := make(map[string]bizProjectTemplateOverride, len(st.disk.ProjectTemplates))
+	for k, v := range st.disk.ProjectTemplates {
+		overrides[k] = v
+	}
+	st.mu.Unlock()
+
+	var out []projectTemplateSpec
+	seen := map[string]bool{}
+	for _, dm := range consoleDomainModules {
+		seen[dm.ID] = true
+		var folders []consoleBusinessFolder
+		for _, bf := range consoleBusinessFolders {
+			if bf.DomainID == dm.ID {
+				folders = append(folders, bf)
+			}
+		}
+		spec := projectTemplateSpec{
+			Module:       dm,
+			Instructions: defaultProjectTemplateInstructions(dm.ID),
+			Folders:      folders,
+			Builtin:      true,
+		}
+		if ov, ok := overrides[dm.ID]; ok {
+			spec.Customized = true
+			if strings.TrimSpace(ov.Name) != "" {
+				spec.Module.Name = strings.TrimSpace(ov.Name)
+				spec.Module.Badge = spec.Module.Name
+			}
+			if strings.TrimSpace(ov.Glyph) != "" {
+				spec.Module.Glyph = strings.TrimSpace(ov.Glyph)
+			}
+			if strings.TrimSpace(ov.Summary) != "" {
+				spec.Module.Summary = strings.TrimSpace(ov.Summary)
+			}
+			if strings.TrimSpace(ov.Instructions) != "" {
+				spec.Instructions = strings.TrimSpace(ov.Instructions)
+			}
+			if ov.HasFolders {
+				spec.Folders = make([]consoleBusinessFolder, 0, len(ov.Folders))
+				for idx, f := range ov.Folders {
+					fid := strings.TrimSpace(f.ID)
+					if fid == "" {
+						fid = fmt.Sprintf("bm-%s-%d", dm.ID, idx+1)
+					}
+					spec.Folders = append(spec.Folders, consoleBusinessFolder{
+						ID:          fid,
+						DomainID:    dm.ID,
+						Name:        strings.TrimSpace(f.Name),
+						UploadGuide: strings.TrimSpace(f.UploadGuide),
+						AgentGuide:  strings.TrimSpace(f.AgentGuide),
+					})
+				}
+			}
+		}
+		out = append(out, spec)
+	}
+
+	// Append user-created custom templates in deterministic ID order.
+	var customIDs []string
+	for id, ov := range overrides {
+		if !seen[id] && ov.Custom {
+			customIDs = append(customIDs, id)
+		}
+	}
+	slices.Sort(customIDs)
+	for _, id := range customIDs {
+		ov := overrides[id]
+		name := strings.TrimSpace(ov.Name)
+		if name == "" {
+			name = id
+		}
+		glyph := strings.TrimSpace(ov.Glyph)
+		if glyph == "" {
+			rs := []rune(name)
+			if len(rs) > 0 {
+				glyph = string(rs[0])
+			} else {
+				glyph = "模"
+			}
+		}
+		seed := strings.TrimSpace(ov.Seed)
+		if seed == "" {
+			seed = theme.SeedIris
+		}
+		var folders []consoleBusinessFolder
+		for idx, f := range ov.Folders {
+			fid := strings.TrimSpace(f.ID)
+			if fid == "" {
+				fid = fmt.Sprintf("bm-%s-%d", id, idx+1)
+			}
+			if strings.TrimSpace(f.Name) == "" {
+				continue
+			}
+			folders = append(folders, consoleBusinessFolder{
+				ID:          fid,
+				DomainID:    id,
+				Name:        strings.TrimSpace(f.Name),
+				UploadGuide: strings.TrimSpace(f.UploadGuide),
+				AgentGuide:  strings.TrimSpace(f.AgentGuide),
+			})
+		}
+		ins := strings.TrimSpace(ov.Instructions)
+		if ins == "" {
+			ins = defaultProjectTemplateInstructions("general")
+		}
+		out = append(out, projectTemplateSpec{
+			Module: consoleDomainModule{
+				ID:      id,
+				Name:    name,
+				Badge:   name,
+				Glyph:   glyph,
+				Seed:    seed,
+				Summary: strings.TrimSpace(ov.Summary),
+			},
+			Instructions: ins,
+			Folders:      folders,
+			Builtin:      false,
+			Customized:   true,
+		})
+	}
+	return out
+}
+
+func (s *Shell) effectiveDomainModules() []consoleDomainModule {
+	tpls := s.effectiveProjectTemplates()
+	out := make([]consoleDomainModule, 0, len(tpls))
+	for _, t := range tpls {
+		out = append(out, t.Module)
+	}
+	return out
+}
+
+func (s *Shell) effectiveBusinessFolders() []consoleBusinessFolder {
+	tpls := s.effectiveProjectTemplates()
+	var out []consoleBusinessFolder
+	for _, t := range tpls {
+		out = append(out, t.Folders...)
+	}
+	return out
+}
+
+func (s *Shell) findProjectTemplate(id string) (projectTemplateSpec, bool) {
+	for _, t := range s.effectiveProjectTemplates() {
+		if t.Module.ID == id {
+			return t, true
+		}
+	}
+	return projectTemplateSpec{}, false
+}
+
+func (s *Shell) bizSaveProjectTemplate(ov bizProjectTemplateOverride) error {
+	id := strings.TrimSpace(ov.ID)
+	if id == "" {
+		return errors.New("template ID required")
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.ProjectTemplates == nil {
+		st.disk.ProjectTemplates = map[string]bizProjectTemplateOverride{}
+	}
+	st.disk.ProjectTemplates[id] = ov
+	if ov.Custom {
+		if st.disk.DomainEnabled == nil {
+			st.disk.DomainEnabled = map[string]bool{}
+		}
+		if _, exists := st.disk.DomainEnabled[id]; !exists {
+			st.disk.DomainEnabled[id] = true
+		}
+	}
+	return s.bizSaveLocked(st)
+}
+
+func (s *Shell) bizResetOrDeleteProjectTemplate(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	st := bizExt(s)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s.bizLoadLocked(st)
+	if st.disk.ProjectTemplates != nil {
+		if ov, ok := st.disk.ProjectTemplates[id]; ok && ov.Custom && st.disk.DomainEnabled != nil {
+			delete(st.disk.DomainEnabled, id)
+		}
+		delete(st.disk.ProjectTemplates, id)
+	}
 	return s.bizSaveLocked(st)
 }
 

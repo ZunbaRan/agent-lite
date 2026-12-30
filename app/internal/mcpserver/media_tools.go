@@ -3,10 +3,13 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	"agentlite/internal/artifact"
+	"agentlite/internal/modules/oabridge"
 )
 
 type deliveryInput struct {
@@ -49,7 +52,7 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 	rec := artifact.DeliveryRecord{SessionID: inv.SessionID, Role: "assistant", EntryID: inv.TurnID, ToolCallID: inv.ToolCallID, Caption: in.Caption}
 	var err error
 	if in.Path != "" {
-		roots := s.allowedRootsFor(inv)
+		roots := s.deliverRootsFor(inv)
 		if len(roots) == 0 {
 			return fail("workspace root is not configured")
 		}
@@ -57,9 +60,9 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 		// cleaning, opens via os.Root and already calls RecordDelivery once.
 		imported := false
 		for _, root := range roots {
-			var impErr error
-			rec, impErr = s.artifactSvc.ImportWorkspaceFile(root, in.Path, rec)
+			importedRec, impErr := s.artifactSvc.ImportWorkspaceFile(root, in.Path, rec)
 			if impErr == nil {
+				rec = importedRec
 				imported = true
 				err = nil
 				break
@@ -67,16 +70,25 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 			err = impErr
 		}
 		if !imported {
-			return fail("cannot import workspace file")
+			if studioRec, ok := s.tryDeliverStudioFolder(inv, roots, in.Path, rec); ok {
+				rec = studioRec
+				err = nil
+			} else {
+				return fail("cannot import workspace file")
+			}
 		}
 	} else {
-		if _, err = s.scopedArtifact(inv, in.ArtifactID); err != nil {
-			return fail("%v", err)
-		}
-		rec.Kind, rec.ArtifactID, rec.RevisionID = artifact.DeliveryArtifact, in.ArtifactID, in.RevisionID
-		rec, err = s.artifactSvc.RecordDelivery(rec)
-		if err != nil {
-			return fail("%v", err)
+		if studioRec, ok := s.tryDeliverExternalOrStudioID(inv, in.ArtifactID, rec); ok {
+			rec = studioRec
+		} else {
+			if _, err = s.scopedArtifact(inv, in.ArtifactID); err != nil {
+				return fail("%v", err)
+			}
+			rec.Kind, rec.ArtifactID, rec.RevisionID = artifact.DeliveryArtifact, in.ArtifactID, in.RevisionID
+			rec, err = s.artifactSvc.RecordDelivery(rec)
+			if err != nil {
+				return fail("%v", err)
+			}
 		}
 	}
 	if s.deliveryHandler != nil {
@@ -91,6 +103,142 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 	}
 	receipt, _ := json.Marshal(map[string]string{"delivery_id": rec.ID, "kind": rec.Kind, "name": name, "artifact_id": rec.ArtifactID})
 	return textResult(string(receipt), nil)
+}
+
+func (s *Server) deliverRootsFor(inv Invocation) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	add(inv.WorkDir)
+	if s.allowedRootsResolver != nil && strings.TrimSpace(inv.SessionID) != "" {
+		for _, r := range s.allowedRootsResolver(inv.SessionID) {
+			add(r)
+		}
+	}
+	if len(out) == 0 && s.memStore != nil {
+		add(s.memStore.Root())
+	}
+	return out
+}
+
+func (s *Server) tryDeliverStudioFolder(inv Invocation, roots []string, rawPath string, meta artifact.DeliveryRecord) (artifact.DeliveryRecord, bool) {
+	for _, seg := range strings.FieldsFunc(rawPath, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return artifact.DeliveryRecord{}, false
+		}
+	}
+	for _, root := range roots {
+		rootAbs, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		relName := rawPath
+		if filepath.IsAbs(relName) {
+			relName, err = filepath.Rel(rootAbs, relName)
+			if err != nil {
+				continue
+			}
+		}
+		if !filepath.IsLocal(relName) || strings.Contains(relName, ":") {
+			continue
+		}
+		osRoot, err := os.OpenRoot(rootAbs)
+		if err != nil {
+			continue
+		}
+		fi, statErr := osRoot.Stat(relName)
+		_ = osRoot.Close()
+		if statErr != nil || !fi.IsDir() {
+			continue
+		}
+		absDir := filepath.Join(rootAbs, relName)
+		typ := strings.ToLower(strings.TrimSpace(oabridge.DetectType(absDir)))
+		if typ == "" {
+			continue
+		}
+		bridge := s.ensureStudioBridge()
+		openRes, err := bridge.Open(oabridge.OpenRequest{Root: absDir, Type: typ, SessionID: inv.SessionID})
+		if err != nil {
+			continue
+		}
+		title := strings.TrimSpace(openRes.Title)
+		if title == "" {
+			title = filepath.Base(absDir)
+		}
+		meta.Kind = artifact.DeliveryArtifact
+		meta.ArtifactID = studioDeliveryArtifactID(typ, openRes.Root)
+		meta.Name = title
+		meta.MIME = "application/x-agentlite-studio+" + typ
+		saved, err := s.artifactSvc.RecordDelivery(meta)
+		if err != nil {
+			return artifact.DeliveryRecord{}, false
+		}
+		s.studioMu.Lock()
+		cb := s.onStudioOpened
+		s.studioMu.Unlock()
+		if cb != nil {
+			cb(inv.SessionID, openRes)
+		}
+		return saved, true
+	}
+	return artifact.DeliveryRecord{}, false
+}
+
+func (s *Server) tryDeliverExternalOrStudioID(inv Invocation, rawID string, meta artifact.DeliveryRecord) (artifact.DeliveryRecord, bool) {
+	id := strings.TrimSpace(rawID)
+	roots := s.deliverRootsFor(inv)
+	if strings.HasPrefix(id, "art_") {
+		bridge := s.ensureStudioBridge()
+		for _, item := range bridge.ListOpen() {
+			if item.ID == id && (len(roots) == 0 || isPathWithinAllowedRoots(item.Root, roots)) {
+				typ := strings.ToLower(strings.TrimSpace(item.Type))
+				if typ == "" {
+					typ = "project"
+				}
+				title := strings.TrimSpace(item.Title)
+				if title == "" {
+					title = filepath.Base(item.Root)
+				}
+				meta.Kind = artifact.DeliveryArtifact
+				meta.ArtifactID = studioDeliveryArtifactID(typ, item.Root)
+				meta.Name = title
+				meta.MIME = "application/x-agentlite-studio+" + typ
+				saved, err := s.artifactSvc.RecordDelivery(meta)
+				if err != nil {
+					return artifact.DeliveryRecord{}, false
+				}
+				s.studioMu.Lock()
+				cb := s.onStudioOpened
+				s.studioMu.Unlock()
+				if cb != nil {
+					cb(inv.SessionID, item)
+				}
+				return saved, true
+			}
+		}
+		return artifact.DeliveryRecord{}, false
+	}
+	if strings.HasPrefix(id, "studio:") {
+		rest := strings.TrimPrefix(id, "studio:")
+		_, rootPath, ok := strings.Cut(rest, ":")
+		if !ok || strings.TrimSpace(rootPath) == "" {
+			return artifact.DeliveryRecord{}, false
+		}
+		return s.tryDeliverStudioFolder(inv, roots, rootPath, meta)
+	}
+	return artifact.DeliveryRecord{}, false
 }
 
 func (s *Server) artifactComment(ctx context.Context, in commentInput) (*Result, any, error) {

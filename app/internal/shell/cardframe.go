@@ -525,6 +525,7 @@ func (p *cardPane) view() {
 	c := ui.Current()
 	s := p.current.s
 	s.attachView(c)
+	s.trackCardPane(c, p)
 	c.SetTheme(theme.Pieces())
 	c.Root().Style(style.Background(style.Transparent))
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
@@ -780,7 +781,6 @@ func (f *fragment) cardShellView(motion string, run uint64) {
 }
 
 func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
-	c := ui.Current()
 	s := f.s
 	bp, _ := s.findBlueprint(f.id)
 	seed := f.seed()
@@ -814,7 +814,7 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 			b := ui.Row().Key("agb").Style(style.Gap(6), style.Align(style.Center), style.Padding(2, 8, 2, 6), style.Radius(999), style.Background(bg))
 			s.enter(b, "f:"+f.inst+":agb", posePopIn, style.Transform{}, curve(curveSpring, 400))
 			b.Children(func() {
-				theme.Mark(4.5, true, c.Now())
+				s.renderAgentActivityOrb("agb-orb", "", 16)
 				ui.Text(label).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
 			})
 		}

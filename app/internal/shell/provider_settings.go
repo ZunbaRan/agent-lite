@@ -72,11 +72,17 @@ type ProviderAuthBridge interface {
 	AntigravityRefresh(accountID string) (AntigravityACPAccount, error)
 }
 
+// antigravityQuotaSummaryBridge is an optional extension implemented by PiGoProviderBridge
+// to surface non-percentage quota summaries (e.g. Google Workspace Gemini Teams Quota).
+type antigravityQuotaSummaryBridge interface {
+	AntigravityQuotaSummary(accountID string) string
+}
+
 type providerProtocolOption struct {
-	ID          string
-	ShortLabel  string
-	FullLabel   string
-	EndpointPh  string
+	ID         string
+	ShortLabel string
+	FullLabel  string
+	EndpointPh string
 }
 
 var providerProtocolOptions = []providerProtocolOption{
@@ -110,10 +116,10 @@ type providerUIState struct {
 	busy map[string]bool
 
 	// DeepSeek secondary page transient state
-	dsKeyDraft   string
-	dsShowKey    bool
-	dsNotice     string
-	dsError      string
+	dsKeyDraft string
+	dsShowKey  bool
+	dsNotice   string
+	dsError    string
 
 	// Custom API form draft state
 	draftEditingID   string // "" when creating new
@@ -142,18 +148,20 @@ type providerUIState struct {
 	lastOpenedAuthURL   string
 
 	// Antigravity ACP transient UI state
-	acpChallenges      map[string]*AuthChallenge // accountID -> active challenge
-	acpNotice          string
-	acpError           string
-	acpConfirmOutID    string
-	acpConfirmDelID    string
-	acpAddingProfile   bool
-	acpNewLabel        string
-	acpNewConfigDir    string
-	acpAdvancedOpen    bool
-	acpCmdDraft        string
-	acpArgsDraft       string
-	acpAdvancedSynced  bool
+	acpChallenges     map[string]*AuthChallenge // accountID -> active challenge
+	acpRefreshedAt    map[string]time.Time      // accountID -> last in-session live quota check
+	acpQuotaSummary   map[string]string         // accountID -> Workspace / non-percentage summary
+	acpNotice         string
+	acpError          string
+	acpConfirmOutID   string
+	acpConfirmDelID   string
+	acpAddingProfile  bool
+	acpNewLabel       string
+	acpNewConfigDir   string
+	acpAdvancedOpen   bool
+	acpCmdDraft       string
+	acpArgsDraft      string
+	acpAdvancedSynced bool
 
 	// Claude Subscription transient UI state
 	claudeChallenge  *AuthChallenge
@@ -198,13 +206,15 @@ func providerUI(s *Shell) *providerUIState {
 	st, ok := providerUIMap[s]
 	if !ok {
 		st = &providerUIState{
-			draftProtocol: "openai-completions",
-			acpChallenges: map[string]*AuthChallenge{},
-			busy:          map[string]bool{},
-			akShow:        map[string]bool{},
-			akNotice:      map[string]string{},
-			akError:       map[string]string{},
-			proxyMode:     "system",
+			draftProtocol:   "openai-completions",
+			acpChallenges:   map[string]*AuthChallenge{},
+			acpRefreshedAt:  map[string]time.Time{},
+			acpQuotaSummary: map[string]string{},
+			busy:            map[string]bool{},
+			akShow:          map[string]bool{},
+			akNotice:        map[string]string{},
+			akError:         map[string]string{},
+			proxyMode:       "system",
 		}
 		providerUIMap[s] = st
 	}
@@ -261,9 +271,19 @@ func effectiveOpenAIState(st Settings) ProviderOAuthState {
 }
 
 func effectiveACPAccounts(st Settings, s *Shell) []AntigravityACPAccount {
+	now := time.Now()
 	accs := append([]AntigravityACPAccount(nil), st.AntigravityACP.Accounts...)
 	hasGlobal := false
 	for i := range accs {
+		if len(accs[i].Quota) > 0 {
+			valid := filterValidQuotaBuckets(accs[i].Quota, now)
+			accs[i].Quota = valid
+			if len(valid) > 0 {
+				accs[i].QuotaPct = lowestRemainingPct(valid)
+			} else {
+				accs[i].QuotaPct = 0
+			}
+		}
 		if accs[i].IsGlobal || accs[i].ID == "global" {
 			accs[i].IsGlobal = true
 			if accs[i].ID == "" {
@@ -538,7 +558,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 		},
 		{
 			key: "prov-row-openai-auth", monogram: "OA",
-			title: s.tr("OpenAI Auth（ChatGPT Plan）", "OpenAI Auth (ChatGPT Plan)"),
+			title:    s.tr("OpenAI Auth（ChatGPT Plan）", "OpenAI Auth (ChatGPT Plan)"),
 			subtitle: oaSub, badgeText: oaBadge, badgeBg: oaBg, badgeFg: oaFg, extraMeta: oaMeta,
 			onClick: func() {
 				p.page = "openai-auth"
@@ -550,7 +570,7 @@ func (s *Shell) renderProvidersOverview(st Settings, p *providerUIState, host Su
 		},
 		{
 			key: "prov-row-antigravity-acp", monogram: "AG",
-			title: s.tr("Antigravity ACP（Google Auth）", "Antigravity ACP (Google Auth)"),
+			title:    s.tr("Antigravity ACP（Google Auth）", "Antigravity ACP (Google Auth)"),
 			subtitle: acpSub, badgeText: acpBadge, badgeBg: acpBg, badgeFg: acpFg, extraMeta: acpMeta,
 			onClick: func() {
 				p.page = "antigravity-acp"
@@ -848,7 +868,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 			if badID {
 				ui.Text(s.tr("仅支持小写字母、数字、- 和 _，且以字母或数字开头", "Use lowercase letters, digits, - or _")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
 			} else if reservedID {
-				ui.Text(s.tr("该 ID 是内置服务商的保留名称，请换一个（如 my-", "This ID is reserved for a built-in provider; pick another (e.g. my-") + idVal + s.tr("）", ")")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
+				ui.Text(s.tr("该 ID 是内置服务商的保留名称，请换一个（如 my-", "This ID is reserved for a built-in provider; pick another (e.g. my-")+idVal+s.tr("）", ")")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
 			} else if dupID {
 				ui.Text(s.tr("该服务商 ID 已存在", "Provider ID already exists")).Style(style.FontSize(10.5), style.TextColor(theme.ErrFg))
 			}
@@ -1187,7 +1207,7 @@ func (s *Shell) renderCustomProviderEditor(st Settings, p *providerUIState) {
 				})
 			}
 		} else if len(missing) > 0 {
-			ui.Text(s.tr("缺少：", "Missing: ") + strings.Join(missing, "、")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+			ui.Text(s.tr("缺少：", "Missing: ")+strings.Join(missing, "、")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 		}
 		ui.Spacer()
 		s.consoleQuietBtn("prov-save-discard", s.tr("放弃", "Discard"), func() {
@@ -1624,6 +1644,9 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 	}
 
 	activeAcc, hasActiveAcc := EffectiveActiveACPAccount(st)
+	// Ensure live `agy usage` quota is refreshed automatically whenever this card is opened
+	// if it has not been refreshed in the current process session or within 2 minutes.
+	s.ensureAntigravityQuotasFresh(accs, true)
 
 	upsertAccount := func(acc AntigravityACPAccount) {
 		next := append([]AntigravityACPAccount(nil), accs...)
@@ -1645,8 +1668,10 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(fmt.Sprintf(s.tr("Google 认证账号 (%d)", "Google Auth Accounts (%d)"), len(accs))).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
-			ui.Text(s.tr("通过 Antigravity ACP 走 Google OAuth 登录，支持默认全局账号与多个隔离的命名账号（如 Work / Personal）。", "Authenticate Antigravity ACP via Google OAuth with a Global account plus named isolated profiles.")).
-				Style(style.FontSize(11), style.TextColor(theme.Ink3))
+			ui.Text(s.tr(
+				"通过 Antigravity ACP 走 Google OAuth 登录（支持全局账号与多个隔离命名账号）。ACP 协议本身仅回传单轮 Token / 上下文用量，账号配额通过本机 `agy usage` 按模型组实时读取。",
+				"Sign in to Antigravity ACP via Google OAuth (Global + isolated named profiles). ACP itself reports per-turn tokens/context only; account quota is read live via local `agy usage` per model group.",
+			)).Style(style.FontSize(11), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 		})
 		s.consoleQuietBtn("prov-acp-add-acc", s.tr("+ 添加账号", "+ Add account"), func() {
 			p.acpAddingProfile = true
@@ -1905,18 +1930,27 @@ func (s *Shell) renderAntigravityACPView(st Settings, p *providerUIState) {
 
 			// Quota strip + clickable live-discovered model tags when connected
 			if acc.State == "connected" {
-				// Fill-to-remaining quota bars: the 5-hour and weekly windows `agy usage`
-				// reports, or the single remaining figure of an older profile.
-				switch {
-				case len(acc.Quota) > 0:
-					s.renderQuotaBars("prov-acp-quota-"+acc.ID, acc.Quota)
-				case acc.QuotaPct > 0:
-					s.renderQuotaBars("prov-acp-quota-"+acc.ID, []ProviderQuotaBucket{
+				validQuota := filterValidQuotaBuckets(acc.Quota, time.Now())
+				if len(validQuota) == 0 && len(acc.Quota) == 0 && acc.QuotaPct > 0 {
+					validQuota = []ProviderQuotaBucket{
 						quotaBucket(s.tr("额度余量", "Quota"), float64(100-min(100, acc.QuotaPct)), ""),
-					})
+					}
+				}
+				switch {
+				case len(validQuota) > 0:
+					s.renderQuotaBars("prov-acp-quota-"+acc.ID, validQuota)
 				case p.busy["acp-refresh:"+acc.ID]:
-					ui.Text(s.tr("正在读取 5 小时 / 每周额度…", "Reading 5-hour / weekly quota…")).
+					ui.Text(s.tr("正在通过 agy usage 读取模型组配额…", "Reading per-model-group quota via agy usage…")).
 						Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				default:
+					note := s.tr(
+						"未检测到个人 5 小时 / 每周百分比配额窗口：该账号可能采用 Google Workspace Team / AI Credits / PAYG / API Key 计费，或请在完成 `agy` 登录后点击「刷新」。",
+						"No personal 5-hour / weekly percentage quota window reported — this account may use Google Workspace Team / AI Credits / PAYG / API Key billing, or click Refresh after signing in to `agy`.",
+					)
+					if sum := strings.TrimSpace(p.acpQuotaSummary[acc.ID]); sum != "" {
+						note = sum + " — " + note
+					}
+					ui.Text(note).Style(style.FontSize(11), style.LineHeight(1.45), style.TextColor(theme.Ink3))
 				}
 				if len(acc.Models) > 0 {
 					curModel := strings.TrimSpace(st.Model)

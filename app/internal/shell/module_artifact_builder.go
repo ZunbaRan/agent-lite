@@ -548,7 +548,49 @@ func (s *Shell) destroyWindowBuilderWebViews(win *mygo.Window) {
 }
 
 func (s *Shell) renderWorkbenchBuilderApp(res appbuilder.OpenAppResult, all []appbuilder.OpenAppResult) {
-	s.renderBuilderSurface(s.console.win, "wb.preview", res, all)
+	s.renderBuilderSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("wb.preview"), res, all)
+}
+
+// openBuilderApp selects an app on the page scope belongs to, "" for the list.
+// A card keeps its own selection, so it never moves the Board's page.
+func (s *Shell) openBuilderApp(sc spatialScope, artifactID string) {
+	if sc.f != nil {
+		sc.set("builder.item", artifactID)
+		return
+	}
+	st := s.builderState()
+	st.mu.Lock()
+	if artifactID != "" {
+		st.boardAppID = artifactID
+	}
+	st.boardDetailOpen = artifactID != ""
+	st.boardGalleryForced = artifactID == ""
+	st.mu.Unlock()
+	s.invalidate()
+}
+
+// renderBuilderLiveView mounts the running app in win, without a toolbar.
+func (s *Shell) renderBuilderLiveView(win *mygo.Window, slot string, res appbuilder.OpenAppResult, lanInfo appbuilder.LANShareStatus) {
+	if wv, err := s.builderWebViewFor(win, slot, res); err == nil && wv != nil {
+		ui.WebView(wv).Key("ab-wv-"+slot+"-"+res.ArtifactID).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		)
+		return
+	}
+
+	ui.Column().Key("ab-headless-"+res.ArtifactID).Style(
+		style.Width(style.Fill), style.Grow(1), style.Padding(18), style.Gap(8),
+	).Children(func() {
+		ui.Text(fmt.Sprintf("%s (v%d · %s)", res.Title, res.RevisionNumber, res.DataSpaceID)).Style(
+			style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
+		)
+		ui.Text(res.ViewURL).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
+		if lanInfo.Enabled {
+			ui.Text("LAN: " + lanInfo.URL).Style(
+				style.Font(mono), style.FontSize(11.5), style.TextColor(theme.OkFg),
+			)
+		}
+	})
 }
 
 func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuilder.OpenAppResult, all []appbuilder.OpenAppResult) {
@@ -558,12 +600,23 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 	if srv != nil {
 		lanInfo, _ = srv.GetLANShare(res.ArtifactID)
 	}
-	isBoard := slot == "board.builder"
+	// A torn-out card's slot carries its instance after the base name.
+	isBoard := strings.HasPrefix(slot, "board.builder")
+	sc := s.captureSpatialScope()
 
 	ui.Column().Key("builder-surface-"+slot+"-"+res.ArtifactID).Style(
 		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0),
 		style.Background(lk.Canvas),
 	).Children(func() {
+		if sc.compact {
+			var back func()
+			if isBoard {
+				back = func() { s.openBuilderApp(sc, "") }
+			}
+			s.compactItemHeader("ab-compact-hd", s.tr("← 列表", "← List"), res.Title, back, nil, microAppSurfaceID(res))
+			s.renderBuilderLiveView(win, slot, res, lanInfo)
+			return
+		}
 		ui.Row().Key("builder-toolbar-"+res.ArtifactID).Style(
 			style.Width(style.Fill), style.Padding(6, 10), style.Gap(6),
 			style.Align(style.Center), style.Wrap(true), style.NoShrink(true),
@@ -578,14 +631,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 					style.Cursor(style.CursorPointer), style.NoShrink(true),
 				).Children(func() {
 					ui.Text(backLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
-				}).OnClick(func() {
-					st := s.builderState()
-					st.mu.Lock()
-					st.boardDetailOpen = false
-					st.boardGalleryForced = true
-					st.mu.Unlock()
-					s.invalidate()
-				})
+				}).OnClick(func() { s.openBuilderApp(sc, "") })
 			}
 
 			s.consolePill(fmt.Sprintf("微应用 v%d", res.RevisionNumber), lk.Identity.Container, lk.Identity.OnContainer)
@@ -640,7 +686,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 
 			ui.Spacer()
 
-			if slot == "wb.preview" && s.hasTraditionalWorkbenchDoc(s.activeSessID()) {
+			if strings.HasPrefix(slot, "wb.preview") && s.hasTraditionalWorkbenchDoc(s.activeSessID()) {
 				backText := s.tr("返回文件预览", "Back to File")
 				ui.Box().Key("ab-back-file-"+res.ArtifactID).Role(ui.RoleButton).Label(backText).Style(
 					style.Padding(3, 8), style.Radius(8), style.Background(theme.SurfaceContainer),
@@ -713,26 +759,7 @@ func (s *Shell) renderBuilderSurface(win *mygo.Window, slot string, res appbuild
 			})
 		})
 
-		if wv, err := s.builderWebViewFor(win, slot, res); err == nil && wv != nil {
-			ui.WebView(wv).Key("ab-wv-"+slot+"-"+res.ArtifactID).Style(
-				style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
-			)
-			return
-		}
-
-		ui.Column().Key("ab-headless-"+res.ArtifactID).Style(
-			style.Width(style.Fill), style.Grow(1), style.Padding(18), style.Gap(8),
-		).Children(func() {
-			ui.Text(fmt.Sprintf("%s (v%d · %s)", res.Title, res.RevisionNumber, res.DataSpaceID)).Style(
-				style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
-			)
-			ui.Text(res.ViewURL).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
-			if lanInfo.Enabled {
-				ui.Text("LAN: " + lanInfo.URL).Style(
-					style.Font(mono), style.FontSize(11.5), style.TextColor(theme.OkFg),
-				)
-			}
-		})
+		s.renderBuilderLiveView(win, slot, res, lanInfo)
 	})
 }
 
@@ -768,6 +795,14 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 		selID = apps[0].ArtifactID
 	}
 	showDetail := len(apps) > 0 && !galleryForced && (detailOpen || len(apps) == 1)
+	sc := s.captureSpatialScope()
+	if own, ok := sc.local("builder.item"); ok {
+		selID, showDetail = own, own != ""
+	}
+	if sc.compact {
+		s.renderCompactBuilderPage(sc, apps, selID, showDetail, filterMode)
+		return
+	}
 
 	lk := curLook()
 	accent := s.consoleAccent()
@@ -802,7 +837,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 					style.Radius(12), style.BorderWidth(1), style.BorderColor(theme.Line),
 					style.Overflow(style.Clip),
 				).Children(func() {
-					s.renderBuilderSurface(s.console.win, "board.builder", activeRes, apps)
+					s.renderBuilderSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("board.builder"), activeRes, apps)
 				})
 				return
 			}
@@ -841,24 +876,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 			})
 		})
 
-		q := strings.ToLower(strings.TrimSpace(s.strSig("ab:gallery:q", &st.galleryQuery).Peek()))
-		var filtered []appbuilder.OpenAppResult
-		for _, item := range apps {
-			if filterMode == "primary" && item.IsEmbeddedChild {
-				continue
-			}
-			if filterMode == "embedded" && !item.IsEmbeddedChild {
-				continue
-			}
-			sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
-			if q != "" &&
-				!strings.Contains(strings.ToLower(item.Title), q) &&
-				!strings.Contains(strings.ToLower(item.AppID), q) &&
-				!strings.Contains(strings.ToLower(sessTitle), q) {
-				continue
-			}
-			filtered = append(filtered, item)
-		}
+		filtered := s.filterBuilderApps(apps, filterMode)
 
 		ui.ScrollView().Key("ab-gallery-scroll").TrackScroll(s.consoleScrollState("ab:gallery")).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
@@ -874,14 +892,7 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 					item := item
 					sessTitle, hasSess := s.sessionProvenanceInfo(item.SessionID)
 					lanSt, _ := srv.GetLANShare(item.ArtifactID)
-					openThis := func() {
-						st.mu.Lock()
-						st.boardAppID = item.ArtifactID
-						st.boardDetailOpen = true
-						st.boardGalleryForced = false
-						st.mu.Unlock()
-						s.invalidate()
-					}
+					openThis := func() { s.openBuilderApp(sc, item.ArtifactID) }
 
 					ui.Row().Key("ab-card-"+item.ArtifactID).Style(
 						style.Width(style.Fill), style.Padding(12, 14), style.Radius(12), style.Gap(12),
@@ -977,6 +988,91 @@ func (s *Shell) renderArtifactBuilderBoardPage() {
 								s.invalidate()
 							})
 						})
+					})
+				}
+			})
+		})
+	})
+}
+
+// filterBuilderApps applies the gallery's kind filter and search text.
+func (s *Shell) filterBuilderApps(apps []appbuilder.OpenAppResult, filterMode string) []appbuilder.OpenAppResult {
+	st := s.builderState()
+	q := strings.ToLower(strings.TrimSpace(s.strSig("ab:gallery:q", &st.galleryQuery).Peek()))
+	var filtered []appbuilder.OpenAppResult
+	for _, item := range apps {
+		if filterMode == "primary" && item.IsEmbeddedChild {
+			continue
+		}
+		if filterMode == "embedded" && !item.IsEmbeddedChild {
+			continue
+		}
+		sessTitle, _ := s.sessionProvenanceInfo(item.SessionID)
+		if q != "" &&
+			!strings.Contains(strings.ToLower(item.Title), q) &&
+			!strings.Contains(strings.ToLower(item.AppID), q) &&
+			!strings.Contains(strings.ToLower(sessTitle), q) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+// renderCompactBuilderPage is the page in a card narrower than 768px: the app
+// list, or one app full-bleed.
+func (s *Shell) renderCompactBuilderPage(sc spatialScope, apps []appbuilder.OpenAppResult, selID string, showDetail bool, filterMode string) {
+	if showDetail {
+		for _, res := range apps {
+			if res.ArtifactID == selID {
+				s.renderBuilderSurface(s.activeSurfaceWindow(), s.activeSurfaceInstanceKey("board.builder"), res, apps)
+				return
+			}
+		}
+	}
+	st := s.builderState()
+	ui.Column().Key("ab-compact-list").Style(
+		style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(8),
+	).Children(func() {
+		if len(apps) == 0 {
+			emptyState(s.tr("还没有微应用。在对话中让 Agent 构建一个。", "No micro-apps yet. Ask the Agent to build one."))
+			return
+		}
+		s.bindInput("ab:gallery:q", &st.galleryQuery, func(string) { s.invalidate() }).
+			Placeholder(s.tr("搜索微应用…", "Search micro-apps…")).
+			Key("ab-compact-search").Style(style.Width(style.Fill), style.NoShrink(true), s.consoleInputStyle())
+		modes := []string{"all", "primary", "embedded"}
+		active := 0
+		for i, m := range modes {
+			if m == filterMode {
+				active = i
+			}
+		}
+		s.consoleFilterChips("ab-compact-filter", []string{
+			s.tr("全部", "All"), s.tr("独立主应用", "Primary Apps"), s.tr("嵌套子微件", "Sub-Widgets"),
+		}, active, func(i int) {
+			st.mu.Lock()
+			st.galleryFilter = modes[i]
+			st.mu.Unlock()
+			s.invalidate()
+		})
+		filtered := s.filterBuilderApps(apps, filterMode)
+		if len(filtered) == 0 {
+			fine(s.tr("没有匹配的微应用。", "No matching micro-apps."))
+			return
+		}
+		ui.ScrollView().Key("ab-compact-scroll").TrackScroll(s.consoleScrollState(sc.scrollKey("ab:compact"))).Style(
+			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+		).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(0, 0, 12, 0)).Children(func() {
+				for _, item := range filtered {
+					item := item
+					meta := fmt.Sprintf("v%d", item.RevisionNumber)
+					if ts := formatArtifactShortTime(item.UpdatedAt); ts != "" {
+						meta += " · " + ts
+					}
+					s.compactGalleryRow("ab-compact-"+item.ArtifactID, lucide.Layers(), item.Title, meta, microAppSurfaceID(item), func() {
+						s.openBuilderApp(sc, item.ArtifactID)
 					})
 				}
 			})

@@ -13,6 +13,7 @@ import (
 	"agentlite/internal/hybrid/wire"
 	"agentlite/internal/project"
 	"agentlite/internal/promptlayer"
+	"agentlite/internal/sandboxrun"
 	"agentlite/internal/thread"
 )
 
@@ -107,7 +108,17 @@ func (s *Server) openThread(_ context.Context, t thread.Thread) (agent.Backend, 
 	if err != nil {
 		return nil, nil, err
 	}
+	envScope := "thread:" + t.ID
+	if t.AnchorProject != "" {
+		envScope = "project:" + t.AnchorProject
+	}
 	cwd, err := ten.h.SyncedWorkDir(t.ID)
+	if t.SyncMode != control.SyncModeDevice && s.sandbox != nil {
+		if envWork, _, eerr := s.sandbox.EnsureDir(t.UID, envScope); eerr == nil && envWork != "" {
+			cwd = envWork
+			err = nil
+		}
+	}
 	if err != nil {
 		release()
 		return nil, nil, control.ErrInternal(err.Error())
@@ -148,7 +159,24 @@ func (s *Server) openThread(_ context.Context, t thread.Thread) (agent.Backend, 
 			return content, isErr, nil
 		})
 	} else {
-		opts.RoutedBuiltins = exec.GuardedCodingTools(cwd, guard)
+		opts.RoutedBuiltins = exec.SandboxedCodingTools(cwd, guard, func(ctx context.Context, command string, timeoutSec int) (string, bool, error) {
+			var roDirs, denyDirs []string
+			if t.AnchorProject != "" {
+				if pDir, _, perr := s.shared.ProjectDir(a, t.AnchorProject); perr == nil && pDir != "" {
+					roDirs = append(roDirs, pDir)
+					denyDirs = append(denyDirs, filepath.Join(pDir, "_meta"))
+				}
+			}
+			return s.sandbox.RunBash(ctx, sandboxrun.RunRequest{
+				UID:            t.UID,
+				Scope:          envScope,
+				Command:        command,
+				CwdOverride:    cwd,
+				ExtraReadOnly:  roDirs,
+				ExtraDenied:    denyDirs,
+				TimeoutSeconds: timeoutSec,
+			})
+		})
 	}
 	b, err := ten.h.NewSyncedBackend(opts)
 	if err != nil {
@@ -163,7 +191,9 @@ func (s *Server) openThread(_ context.Context, t thread.Thread) (agent.Backend, 
 // The coding tools of a device thread run on the device, under its guard.
 func (s *Server) threadToolGuard(a project.Actor, t thread.Thread, ten *Tenant, cwd string) func(string, map[string]any) (bool, string) {
 	workspace := control.ResolveWorkspaceDir(ten.Dir, true)
-	tenant := tenantToolGuard(workspace, s.opts.ServerShell)
+	envsRoot := filepath.Join(ten.Dir, "envs")
+	shellReady := s.opts.ServerShell && s.sandbox.Active()
+	tenant := tenantToolGuardWithRoots([]string{workspace, envsRoot}, shellReady)
 	return func(tool string, input map[string]any) (bool, string) {
 		name := strings.ToLower(strings.TrimSpace(tool))
 		if t.SyncMode == control.SyncModeDevice {

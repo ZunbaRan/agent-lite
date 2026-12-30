@@ -835,10 +835,7 @@ func (s *Shell) teamMetaControls(p memory.ProjectMeta, scope string) {
 		}
 		return
 	}
-	if !s.teamConnected() || scope == "isolated" {
-		return
-	}
-	s.consoleTintedBtn("pd-publish-btn", s.tr("发布到团队服务器", "Publish to Team Server"), func() { s.teamPublishProject(p) })
+	// Local projects are permanently fixed on the Local Runner and never convert to Cloud.
 }
 
 // teamUsers returns the server's user directory for the member picker, from a

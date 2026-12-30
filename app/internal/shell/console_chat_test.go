@@ -331,12 +331,27 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 		t.Fatalf("expected active workbench ActiveWorkDir=%q, got %q", pickedDir, got)
 	}
 
-	// Switch back to main chat and delete the side chat via inline delete button.
+	// Switch back to main chat and delete the side chat via inline two-step confirmation.
 	e.s.switchSession(mainSessionID)
 	e.s.consoleSwitchView(cViewChat)
 	settle(ct)
 	if err := ct.Click("删除会话 需求对齐旁聊"); err != nil {
 		t.Fatalf("click inline side chat delete: %v", err)
+	}
+	settle(ct)
+	// First click only arms confirmation; side chat must still exist.
+	found := false
+	for _, srec := range e.s.regularSideSessions() {
+		if srec.ID == sideID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected side chat %q to remain after first delete click", sideID)
+	}
+	if err := ct.Click("确认删除"); err != nil {
+		t.Fatalf("confirm inline side chat delete: %v", err)
 	}
 	settle(ct)
 	for _, srec := range e.s.regularSideSessions() {

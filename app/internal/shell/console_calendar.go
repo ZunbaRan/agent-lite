@@ -1760,16 +1760,29 @@ func (s *Shell) renderLanOfficeAgendaEventRow(ve *viewsExtState, cu *consoleCalU
 		s.consoleGhostBtn("cev-edit-"+ev.ID, s.tr("编辑", "Edit"), func() {
 			s.openEditCalendarEventInspector(ve, cu, ev)
 		})
-		s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
-			if s.data != nil && s.data.Calendar != nil {
-				_, _ = s.data.Calendar.Delete([]string{ev.ID})
+		cevConfirmKey := "cev:" + ev.ID
+		if s.isDeleteConfirmArmed(cevConfirmKey) {
+			s.renderInlineDeleteConfirmPills("cev-del-"+ev.ID, s.tr("确认删除", "Delete"), true, func() {
+				s.console.deleteConfirmKey = ""
+				if s.data == nil || s.data.Calendar == nil {
+					s.viewsSetNotice(s.tr("删除日程失败：存储不可用", "Failed to delete event: store unavailable"))
+					return
+				}
+				if _, err := s.data.Calendar.Delete([]string{ev.ID}); err != nil {
+					s.viewsSetNotice(s.tr("删除日程失败：", "Failed to delete event: ") + err.Error())
+					return
+				}
 				if cu.selectedEventID == ev.ID {
 					cu.selectedEventID = ""
 					cu.inspectorMode = ""
 				}
-				s.invalidate()
-			}
-		})
+				s.viewsSetNotice(s.tr("已删除日程：", "Deleted event: ") + ev.Title)
+			})
+		} else {
+			s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
+				s.armDeleteConfirm(cevConfirmKey)
+			})
+		}
 	}).OnClick(func() {
 		s.openViewCalendarEventInspector(cu, ev)
 	})

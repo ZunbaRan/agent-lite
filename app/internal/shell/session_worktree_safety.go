@@ -219,13 +219,6 @@ func (s *Shell) cleanupSessionWorktree(rec SessionRecord) (sessionWorktreeCleanu
 		}
 	} else {
 		backup, err := mgr.RemoveWithBackupResult(repoDir, wtPath)
-		if errors.Is(err, worktree.ErrOutsideBaseDir) {
-			// Not a worktree this app manages: leave it (and its branch,
-			// which is still checked out there) untouched on disk.
-			log.Printf("sessions: leaving unmanaged worktree %s in place", wtPath)
-			res.keptWorktree = wtPath
-			return res, nil
-		}
 		if err != nil {
 			return res, err
 		}
@@ -296,7 +289,7 @@ func (s *Shell) requestDeleteSideChat(id string, toConsole bool) {
 // session's trash icons: the same worktree risk check and second-click
 // confirmation, finishing with deleteWorkbenchSession. Main thread only.
 func (s *Shell) requestDeleteWorkbenchSession(id string) {
-	s.requestRiskCheckedDelete(id, true, func() { s.deleteWorkbenchSession(id) })
+	s.requestRiskCheckedDelete(id, true, func() { _, _ = s.deleteWorkbenchSession(id) })
 }
 
 // requestRiskCheckedDelete runs finish at once for a session without a
@@ -358,9 +351,18 @@ func (s *Shell) requestRiskCheckedDelete(id string, toConsole bool, finish func(
 // finishDeleteSideChat deletes id and echoes the result in the Console when
 // the request came from there. Main thread only.
 func (s *Shell) finishDeleteSideChat(id string, toConsole bool) {
-	msg, ok := s.deleteSideChatResult(id)
-	if toConsole && ok {
-		s.consoleToast(msg)
+	backupPath, err := s.deleteSideChat(id)
+	if !toConsole {
+		return
+	}
+	if err != nil {
+		s.consoleToast(s.tr("删除会话失败：", "Failed to delete chat: ") + err.Error())
+		return
+	}
+	if backupPath != "" {
+		s.consoleToast(fmt.Sprintf(s.tr("已删除会话（未提交改动已备份至 %s）", "Chat deleted (backup saved: %s)"), backupPath))
+	} else {
+		s.consoleToast(s.tr("已删除会话", "Chat deleted"))
 	}
 }
 

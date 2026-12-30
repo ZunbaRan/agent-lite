@@ -590,7 +590,14 @@ func TestConsoleHubViewsIdeasTasksCalendarSkillsResources(t *testing.T) {
 		t.Fatalf("calendar missing created event")
 	}
 	if err := ct.Click("删除"); err != nil {
-		t.Fatalf("delete calendar event: %v", err)
+		t.Fatalf("arm calendar event delete: %v", err)
+	}
+	settle(ct)
+	if len(e.data.Calendar.List()) != 1 {
+		t.Fatalf("expected calendar event to remain before confirmation")
+	}
+	if err := ct.Click("确认删除"); err != nil {
+		t.Fatalf("confirm calendar event delete: %v", err)
 	}
 	settle(ct)
 	if len(e.data.Calendar.List()) != 0 {

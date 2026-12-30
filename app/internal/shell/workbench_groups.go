@@ -335,16 +335,34 @@ func (s *Shell) renderWorkbenchRow(wb SessionRecord, q string) {
 			s.invalidate()
 		})
 		s.renderHoldCmdBadge(wbSlot)
-		ui.Box().Key("c-wbs-del-"+wb.ID).Style(
-			style.Width(20), style.Height(20), style.Radius(999),
-			style.Opacity(0), style.GroupHover(style.Opacity(1)),
-			style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-			style.Cursor(style.CursorPointer), style.NoShrink(true),
-		).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
-			ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-		}).OnClick(func() {
-			s.requestDeleteWorkbenchSession(wb.ID)
-		})
+		wbConfirmKey := "wb:" + wb.ID
+		if !s.isDeleteConfirmArmed(wbConfirmKey) {
+			ui.Box().Key("c-wbs-del-"+wb.ID).Style(
+				style.Width(20), style.Height(20), style.Radius(999),
+				style.Opacity(0), style.GroupHover(style.Opacity(1)),
+				style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+				ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+			}).OnClick(func() {
+				s.armDeleteConfirm(wbConfirmKey)
+			})
+		}
 	})
+	if s.isDeleteConfirmArmed("wb:" + wb.ID) {
+		s.renderSidebarDeleteConfirmBar("c-wbs-del-"+wb.ID, s.worktreeDeleteWarning(wb), func() {
+			s.console.deleteConfirmKey = ""
+			backupPath, err := s.deleteWorkbenchSession(wb.ID)
+			if err != nil {
+				s.consoleToast(s.tr("删除工作台失败：", "Failed to delete workbench: ") + err.Error())
+				return
+			}
+			if backupPath != "" {
+				s.consoleToast(fmt.Sprintf(s.tr("已删除工作台（未提交改动已备份至 %s）", "Workbench deleted (backup saved: %s)"), backupPath))
+			} else {
+				s.consoleToast(s.tr("已删除工作台会话", "Workbench deleted"))
+			}
+		})
+	}
 	s.renderSidebarChildTree(wb.ID, 1, q)
 }

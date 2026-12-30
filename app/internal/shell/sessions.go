@@ -1900,6 +1900,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 // switchSession switches the active chat panel to the permanent Main Chat or
 // any existing Side Chat WITHOUT aborting running turns in concurrent mode.
 func (s *Shell) switchSession(id string) {
+	s.console.deleteConfirmKey = ""
 	if id == "" {
 		id = mainSessionID
 	}
@@ -1918,6 +1919,7 @@ func (s *Shell) switchSession(id string) {
 	if target == nil {
 		return
 	}
+	s.console.deleteConfirmKey = ""
 	s.recordSessionNavVisit(id)
 	// Remember the outgoing Bot session before leaving it (e.g. before entering a workbench).
 	s.rememberBotSession(s.activeSession())
@@ -2148,21 +2150,13 @@ func (s *Shell) switchSession(id string) {
 // deleteSideChat deletes a Side Chat thread and closes its dedicated runtime.
 // Unbound side chats NEVER precipitate into any Project; bound side chats with
 // >= 4 turns may quietly distill takeaways into their mounted Project.
-func (s *Shell) deleteSideChat(id string) {
-	s.deleteSideChatResult(id)
-}
-
-// deleteSideChatResult deletes id and returns the notice shown to the user
-// and whether the session was deleted. A session whose worktree cannot be
-// backed up is NOT deleted (the worktree and the record are kept and the
-// notice says why). Main thread only.
-func (s *Shell) deleteSideChatResult(id string) (string, bool) {
+func (s *Shell) deleteSideChat(id string) (string, error) {
 	if id == "" || id == mainSessionID {
-		return "", false
+		return "", fmt.Errorf("cannot delete main session")
 	}
 	idx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == id })
 	if idx < 0 {
-		return "", false
+		return "", fmt.Errorf("session not found: %s", id)
 	}
 	rec := s.sess.records[idx]
 	mounts := normalizedMounts(&rec)
@@ -2171,18 +2165,17 @@ func (s *Shell) deleteSideChatResult(id string) (string, bool) {
 	// The worktree goes first: if its work cannot be backed up, nothing else
 	// about the session is torn down.
 	s.closeSessionRuntime(id)
+	var backupPatchPath string
 	wtNote := ""
 	if strings.TrimSpace(rec.WorktreePath) != "" {
 		cleanup, err := s.cleanupSessionWorktree(rec)
+		backupPatchPath = cleanup.patchPath
 		if err != nil {
 			msg := fmt.Sprintf(s.tr("未删除旁聊：worktree 备份失败，已保留 %s（%v）", "Side chat not deleted: worktree backup failed, kept %s (%v)"), rec.WorktreePath, err)
 			log.Printf("sessions: %s", msg)
 			s.notifyWorkspaceCard(msg)
-			if s.IsConsoleVisible() {
-				s.consoleToast(msg)
-			}
 			s.invalidate()
-			return msg, false
+			return backupPatchPath, err
 		}
 		wtNote = cleanup.describe(s)
 	}
@@ -2278,30 +2271,43 @@ func (s *Shell) deleteSideChatResult(id string) (string, bool) {
 	delete(s.sess.compactStartToasted, id)
 	delete(s.sess.compactEndToasted, id)
 	s.syncLegacyCompactionMirror()
+	var cleanupErr error
 	if rec.SessionFile != "" {
-		_ = os.Remove(rec.SessionFile)
+		if err := os.Remove(rec.SessionFile); err != nil && !os.IsNotExist(err) {
+			cleanupErr = err
+		}
 	}
 	// Remove orphaned <workspace>/sessions/<id>/ directory cleanly.
 	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
 		if slug := memory.SanitizeSlug(id); slug != "" && slug != mainSessionID {
-			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug))
+			if err := os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug)); err != nil && cleanupErr == nil {
+				cleanupErr = err
+			}
 		}
 		if id != "" && id != mainSessionID && !strings.ContainsAny(id, "/\\") && id != "." && id != ".." {
-			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", id))
+			if err := os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", id)); err != nil && cleanupErr == nil {
+				cleanupErr = err
+			}
 		}
 	}
 	// Remove orphaned SQLite transcript rows from state.db.
 	if s.sessDB != nil {
-		_, _ = s.sessDB.DeleteSession(id)
+		if _, err := s.sessDB.DeleteSession(id); err != nil && cleanupErr == nil {
+			cleanupErr = err
+		}
 	}
 	s.saveSessions()
+	if cleanupErr != nil {
+		s.invalidate()
+		return backupPatchPath, cleanupErr
+	}
 	msg := s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)")
 	if wtNote != "" {
 		msg += s.tr("；", "; ") + wtNote
 	}
 	s.notifyWorkspaceCard(msg)
 	s.invalidate()
-	return msg, true
+	return backupPatchPath, nil
 }
 
 func (s *Shell) notifyWorkspaceCard(msg string) {

@@ -1002,12 +1002,22 @@ func (s *Shell) consoleAutomationsView() {
 															s.openEditAutomation(st, sc)
 														})
 													}
-													s.consoleMutedGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), true, func() {
-														if err := s.automationsDelete(sc.ID); err != nil {
-															st.lastErr = err.Error()
-															s.invalidate()
-														}
-													})
+													autoConfirmKey := "auto:" + sc.ID
+													if s.isDeleteConfirmArmed(autoConfirmKey) {
+														s.renderInlineDeleteConfirmPills("auto-del-"+sc.ID, s.tr("确认删除", "Delete"), true, func() {
+															s.console.deleteConfirmKey = ""
+															if err := s.automationsDelete(sc.ID); err != nil {
+																st.lastErr = err.Error()
+																s.viewsSetNotice(s.tr("删除定时任务失败：", "Failed to delete schedule: ") + err.Error())
+																return
+															}
+															s.viewsSetNotice(s.tr("已删除定时任务：", "Deleted schedule: ") + sc.Title)
+														})
+													} else {
+														s.consoleMutedGhostBtn("auto-del-"+sc.ID, s.tr("删除", "Delete"), true, func() {
+															s.armDeleteConfirm(autoConfirmKey)
+														})
+													}
 												})
 											})
 

@@ -802,9 +802,11 @@ func (s *Shell) CreateBotGroupSession(req botroom.CreateGroupRequest) (botroom.G
 // DeleteBotGroupSession dissolves a Multi-Bot room and removes its Board session.
 func (s *Shell) DeleteBotGroupSession(groupID string) error {
 	if s.botSvc == nil {
-		return nil
+		return fmt.Errorf("bot service unavailable")
 	}
-	_ = s.botSvc.Rooms.DissolveGroup(groupID)
+	if err := s.botSvc.Rooms.DissolveGroup(groupID); err != nil {
+		return err
+	}
 	sid := groupSessionID(groupID)
 	if s.sess.activeID == sid {
 		s.switchSession(mainSessionID)
@@ -1323,18 +1325,30 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 				})
 
 				s.renderHoldCmdBadge(botSlot)
-				ui.Box().Key("c-bot-del-"+bp.ID).Style(
-					style.Width(18), style.Height(18), style.Radius(999),
-					style.Opacity(0), style.GroupHover(style.Opacity(1)),
-					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除 Bot %s", "Delete Bot %s"), bp.Name)).Children(func() {
-					ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-				}).OnClick(func() {
-					_ = s.DeleteSpecialistBotSession(bp.ID)
+				botConfirmKey := "bot:" + bp.ID
+				if !s.isDeleteConfirmArmed(botConfirmKey) {
+					ui.Box().Key("c-bot-del-"+bp.ID).Style(
+						style.Width(18), style.Height(18), style.Radius(999),
+						style.Opacity(0), style.GroupHover(style.Opacity(1)),
+						style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除 Bot %s", "Delete Bot %s"), bp.Name)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+						ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+					}).OnClick(func() {
+						s.armDeleteConfirm(botConfirmKey)
+					})
+				}
+			})
+			if s.isDeleteConfirmArmed("bot:" + bp.ID) {
+				s.renderSidebarDeleteConfirmBar("c-bot-del-"+bp.ID, "", func() {
+					s.console.deleteConfirmKey = ""
+					if err := s.DeleteSpecialistBotSession(bp.ID); err != nil {
+						s.consoleToast(s.tr("删除 Bot 失败：", "Failed to delete Bot: ") + err.Error())
+						return
+					}
 					s.consoleToast(s.tr("已删除专职 Bot", "Specialist Bot deleted"))
 				})
-			})
+			}
 		}
 
 		for gIdx, grp := range groups {
@@ -1393,18 +1407,30 @@ func (s *Shell) renderSubrailBotsAndGroupsSection(q string) {
 				})
 
 				s.renderHoldCmdBadge(grpSlot)
-				ui.Box().Key("c-grp-del-"+grp.ID).Style(
-					style.Width(18), style.Height(18), style.Radius(999),
-					style.Opacity(0), style.GroupHover(style.Opacity(1)),
-					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("解散群聊 %s", "Dissolve group %s"), grp.Name)).Children(func() {
-					ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-				}).OnClick(func() {
-					_ = s.DeleteBotGroupSession(grp.ID)
+				grpConfirmKey := "grp:" + grp.ID
+				if !s.isDeleteConfirmArmed(grpConfirmKey) {
+					ui.Box().Key("c-grp-del-"+grp.ID).Style(
+						style.Width(18), style.Height(18), style.Radius(999),
+						style.Opacity(0), style.GroupHover(style.Opacity(1)),
+						style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("解散群聊 %s", "Dissolve group %s"), grp.Name)).Tooltip(s.tr("解散", "Dissolve")).Children(func() {
+						ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+					}).OnClick(func() {
+						s.armDeleteConfirm(grpConfirmKey)
+					})
+				}
+			})
+			if s.isDeleteConfirmArmed("grp:" + grp.ID) {
+				s.renderSidebarDeleteConfirmBar("c-grp-del-"+grp.ID, "", func() {
+					s.console.deleteConfirmKey = ""
+					if err := s.DeleteBotGroupSession(grp.ID); err != nil {
+						s.consoleToast(s.tr("解散群聊失败：", "Failed to dissolve group: ") + err.Error())
+						return
+					}
 					s.consoleToast(s.tr("已解散 Bot 群聊", "Bot group dissolved"))
 				})
-			})
+			}
 		}
 	})
 }
@@ -2320,13 +2346,24 @@ func (s *Shell) consoleSettingsBotsTab() {
 					s.consoleQuietBtn("cset-bot-open-chat", s.tr("进入对话 →", "Open Chat →"), func() {
 						s.OpenBotOrGroupInBoard(bp.ID)
 					})
-					s.consoleMutedGhostBtn("cset-bot-del", s.tr("删除 Bot", "Delete Bot"), true, func() {
-						delName := bp.Name
-						_ = s.DeleteSpecialistBotSession(bp.ID)
-						bu.settingsBotID = ""
-						bu.cfgBotID = ""
-						s.viewsSetNotice(s.tr("已删除专职 Bot：", "Deleted Bot: ") + delName)
-					})
+					csetConfirmKey := "cset-bot:" + bp.ID
+					if s.isDeleteConfirmArmed(csetConfirmKey) {
+						s.renderInlineDeleteConfirmPills("cset-bot-del", s.tr("确认删除", "Delete"), true, func() {
+							s.console.deleteConfirmKey = ""
+							delName := bp.Name
+							if err := s.DeleteSpecialistBotSession(bp.ID); err != nil {
+								s.viewsSetNotice(s.tr("删除 Bot 失败：", "Failed to delete Bot: ") + err.Error())
+								return
+							}
+							bu.settingsBotID = ""
+							bu.cfgBotID = ""
+							s.viewsSetNotice(s.tr("已删除专职 Bot：", "Deleted Bot: ") + delName)
+						})
+					} else {
+						s.consoleMutedGhostBtn("cset-bot-del", s.tr("删除 Bot", "Delete Bot"), true, func() {
+							s.armDeleteConfirm(csetConfirmKey)
+						})
+					}
 				})
 			})
 

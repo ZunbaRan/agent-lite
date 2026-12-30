@@ -2531,17 +2531,30 @@ func (s *Shell) consoleIdeasView() {
 									}
 									s.viewsSetNotice(s.tr("已恢复点子：", "Restored idea: ") + id.Title)
 								})
-								ui.Row().Key("idea-del-"+id.ID).Style(
-									style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
-									style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
-								).Role(ui.RoleButton).Label(s.tr("删除", "Delete")).Children(func() {
-									ui.Text(s.tr("删除", "Delete")).Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
-								}).OnClick(func() {
-									if s.data != nil && s.data.Ideas != nil {
-										_ = s.data.Ideas.Delete(id.ID)
-									}
-									s.viewsSetNotice(s.tr("已彻底删除点子：", "Permanently deleted: ") + id.Title)
-								})
+								ideaConfirmKey := "idea:" + id.ID
+								if s.isDeleteConfirmArmed(ideaConfirmKey) {
+									s.renderInlineDeleteConfirmPills("idea-del-"+id.ID, s.tr("确认删除", "Delete"), false, func() {
+										s.console.deleteConfirmKey = ""
+										if s.data == nil || s.data.Ideas == nil {
+											s.viewsSetNotice(s.tr("删除点子失败：存储不可用", "Failed to delete idea: store unavailable"))
+											return
+										}
+										if err := s.data.Ideas.Delete(id.ID); err != nil {
+											s.viewsSetNotice(s.tr("删除点子失败：", "Failed to delete idea: ") + err.Error())
+											return
+										}
+										s.viewsSetNotice(s.tr("已彻底删除点子：", "Permanently deleted: ") + id.Title)
+									})
+								} else {
+									ui.Row().Key("idea-del-"+id.ID).Style(
+										style.Height(30), style.Padding(0, 12), style.Radius(999), style.Align(style.Center),
+										style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+									).Role(ui.RoleButton).Label(s.tr("删除", "Delete")).Children(func() {
+										ui.Text(s.tr("删除", "Delete")).Style(style.FontSize(lk.Type.Meta), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+									}).OnClick(func() {
+										s.armDeleteConfirm(ideaConfirmKey)
+									})
+								}
 								return
 							}
 
@@ -2791,10 +2804,25 @@ func (s *Shell) consoleTasksView() {
 								}
 							})
 						}
-						s.consoleQuietBtn("sc-del-"+sc.ID, s.tr("删除", "Delete"), func() {
-							_ = s.data.Schedules.Delete(sc.ID)
-							s.invalidate()
-						})
+						scConfirmKey := "sc:" + sc.ID
+						if s.isDeleteConfirmArmed(scConfirmKey) {
+							s.renderInlineDeleteConfirmPills("sc-del-"+sc.ID, s.tr("确认删除", "Delete"), false, func() {
+								s.console.deleteConfirmKey = ""
+								if s.data == nil || s.data.Schedules == nil {
+									s.viewsSetNotice(s.tr("删除定时任务失败：存储不可用", "Failed to delete schedule: store unavailable"))
+									return
+								}
+								if err := s.data.Schedules.Delete(sc.ID); err != nil {
+									s.viewsSetNotice(s.tr("删除定时任务失败：", "Failed to delete schedule: ") + err.Error())
+									return
+								}
+								s.viewsSetNotice(s.tr("已删除定时任务：", "Deleted schedule: ") + sc.Title)
+							})
+						} else {
+							s.consoleQuietBtn("sc-del-"+sc.ID, s.tr("删除", "Delete"), func() {
+								s.armDeleteConfirm(scConfirmKey)
+							})
+						}
 					})
 				}
 			})
@@ -3006,10 +3034,25 @@ func (s *Shell) consoleCalendarView() {
 						}
 						s.consolePill(catLbl, catBg, catFg)
 					}
-					s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
-						_, _ = s.data.Calendar.Delete([]string{ev.ID})
-						s.invalidate()
-					})
+					cevConfirmKey := "cev:" + ev.ID
+					if s.isDeleteConfirmArmed(cevConfirmKey) {
+						s.renderInlineDeleteConfirmPills("cev-del-"+ev.ID, s.tr("确认删除", "Delete"), true, func() {
+							s.console.deleteConfirmKey = ""
+							if s.data == nil || s.data.Calendar == nil {
+								s.viewsSetNotice(s.tr("删除日程失败：存储不可用", "Failed to delete event: store unavailable"))
+								return
+							}
+							if _, err := s.data.Calendar.Delete([]string{ev.ID}); err != nil {
+								s.viewsSetNotice(s.tr("删除日程失败：", "Failed to delete event: ") + err.Error())
+								return
+							}
+							s.viewsSetNotice(s.tr("已删除日程：", "Deleted event: ") + ev.Title)
+						})
+					} else {
+						s.consoleGhostBtn("cev-del-"+ev.ID, s.tr("删除", "Delete"), func() {
+							s.armDeleteConfirm(cevConfirmKey)
+						})
+					}
 				})
 			}
 

@@ -515,10 +515,31 @@ func (f *fragment) bgTasksView() {
 									s.invalidate()
 								})
 							}
-							mini("del-"+sc.ID, s.tr("删除", "Delete")).OnClick(func() {
-								_ = s.data.Schedules.Delete(sc.ID)
-								s.invalidate()
-							})
+							bgscConfirmKey := "bgsc:" + sc.ID
+							if s.isDeleteConfirmArmed(bgscConfirmKey) {
+								s.renderInlineDeleteConfirmPills("del-"+sc.ID, s.tr("确认删除", "Delete"), true, func() {
+									s.console.deleteConfirmKey = ""
+									if s.data == nil || s.data.Schedules == nil {
+										msg := s.tr("删除定时任务失败：存储不可用", "Failed to delete schedule: store unavailable")
+										s.consoleToast(msg)
+										s.toast(msg)
+										return
+									}
+									if err := s.data.Schedules.Delete(sc.ID); err != nil {
+										msg := s.tr("删除定时任务失败：", "Failed to delete schedule: ") + err.Error()
+										s.consoleToast(msg)
+										s.toast(msg)
+										return
+									}
+									msg := s.tr("已删除定时任务：", "Deleted schedule: ") + sc.Title
+									s.consoleToast(msg)
+									s.toast(msg)
+								})
+							} else {
+								mini("del-"+sc.ID, s.tr("删除", "Delete")).OnClick(func() {
+									s.armDeleteConfirm(bgscConfirmKey)
+								})
+							}
 						})
 					})
 				}

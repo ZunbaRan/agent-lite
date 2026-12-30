@@ -3724,7 +3724,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 				}).OnPaste(func(text string) bool {
 					return s.TryPasteComposerAttachmentWithText(text)
 				}).OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen) {
+					if k.Key == ui.KeyEscape && (ext.slashPopOpen || ext.ctxPickerOpen || ext.modelPopOpen || s.console.wbDetailsOpen || s.console.deleteConfirmKey != "") {
 						s.closeConsoleOverlays()
 						s.invalidate()
 						return true

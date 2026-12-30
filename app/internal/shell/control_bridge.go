@@ -790,7 +790,9 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 		}
 		switch rec.Kind {
 		case "workbench":
-			b.s.deleteWorkbenchSession(resolvedID)
+			if _, err := b.s.deleteWorkbenchSession(resolvedID); err != nil {
+				retErr = control.ErrInternal(err.Error())
+			}
 		case "bot":
 			if err := b.s.DeleteSpecialistBotSession(rec.BotID); err != nil {
 				retErr = control.ErrInternal(err.Error())
@@ -800,7 +802,9 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 				retErr = control.ErrInternal(err.Error())
 			}
 		default:
-			b.s.deleteSideChat(resolvedID)
+			if _, err := b.s.deleteSideChat(resolvedID); err != nil {
+				retErr = control.ErrInternal(err.Error())
+			}
 		}
 	})
 	if retErr != nil {

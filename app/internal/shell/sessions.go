@@ -1668,6 +1668,7 @@ func (s *Shell) startSideChat(title, eventSlug string, workDir ...string) {
 // switchSession switches the active chat panel to the permanent Main Chat or
 // any existing Side Chat WITHOUT aborting running turns in concurrent mode.
 func (s *Shell) switchSession(id string) {
+	s.console.deleteConfirmKey = ""
 	if id == "" {
 		id = mainSessionID
 	}
@@ -1912,13 +1913,13 @@ func (s *Shell) switchSession(id string) {
 // deleteSideChat deletes a Side Chat thread and closes its dedicated runtime.
 // Unbound side chats NEVER precipitate into any Project; bound side chats with
 // >= 4 turns may quietly distill takeaways into their mounted Project.
-func (s *Shell) deleteSideChat(id string) {
+func (s *Shell) deleteSideChat(id string) (string, error) {
 	if id == "" || id == mainSessionID {
-		return
+		return "", fmt.Errorf("cannot delete main session")
 	}
 	idx := slices.IndexFunc(s.sess.records, func(r SessionRecord) bool { return r.ID == id })
 	if idx < 0 {
-		return
+		return "", fmt.Errorf("session not found: %s", id)
 	}
 	rec := s.sess.records[idx]
 	mounts := normalizedMounts(&rec)
@@ -1992,8 +1993,14 @@ func (s *Shell) deleteSideChat(id string) {
 	}
 
 	s.closeSessionRuntime(id)
+	var backupPatchPath string
 	if wtPath := strings.TrimSpace(rec.WorktreePath); wtPath != "" {
-		s.cleanupSessionWorktree(rec)
+		var wtErr error
+		backupPatchPath, wtErr = s.cleanupSessionWorktree(rec)
+		if wtErr != nil {
+			s.invalidate()
+			return backupPatchPath, wtErr
+		}
 	}
 	wasActive := s.sess.activeID == id
 	if wasActive {
@@ -2012,31 +2019,45 @@ func (s *Shell) deleteSideChat(id string) {
 	delete(s.sess.compactStartToasted, id)
 	delete(s.sess.compactEndToasted, id)
 	s.syncLegacyCompactionMirror()
+	var cleanupErr error
 	if rec.SessionFile != "" {
-		_ = os.Remove(rec.SessionFile)
+		if err := os.Remove(rec.SessionFile); err != nil && !os.IsNotExist(err) {
+			cleanupErr = err
+		}
 	}
 	// Remove orphaned <workspace>/sessions/<id>/ directory cleanly.
 	if s.mem != nil && strings.TrimSpace(s.mem.Root()) != "" {
 		if slug := memory.SanitizeSlug(id); slug != "" && slug != mainSessionID {
-			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug))
+			if err := os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", slug)); err != nil && cleanupErr == nil {
+				cleanupErr = err
+			}
 		}
 		if id != "" && id != mainSessionID && !strings.ContainsAny(id, "/\\") && id != "." && id != ".." {
-			_ = os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", id))
+			if err := os.RemoveAll(filepath.Join(s.mem.Root(), "sessions", id)); err != nil && cleanupErr == nil {
+				cleanupErr = err
+			}
 		}
 	}
 	// Remove orphaned SQLite transcript rows from state.db.
 	if s.sessDB != nil {
-		_, _ = s.sessDB.DeleteSession(id)
+		if _, err := s.sessDB.DeleteSession(id); err != nil && cleanupErr == nil {
+			cleanupErr = err
+		}
 	}
 	s.saveSessions()
+	if cleanupErr != nil {
+		s.invalidate()
+		return backupPatchPath, cleanupErr
+	}
 	s.notifyWorkspaceCard(s.tr("已删除旁聊（沉淀记忆已保留）", "Side chat deleted (saved memory kept)"))
 	s.invalidate()
+	return backupPatchPath, nil
 }
 
-func (s *Shell) cleanupSessionWorktree(rec SessionRecord) {
+func (s *Shell) cleanupSessionWorktree(rec SessionRecord) (string, error) {
 	wtPath := strings.TrimSpace(rec.WorktreePath)
 	if wtPath == "" {
-		return
+		return "", nil
 	}
 	base := ""
 	if strings.TrimSpace(s.agentDir) != "" {
@@ -2070,10 +2091,18 @@ func (s *Shell) cleanupSessionWorktree(rec SessionRecord) {
 	if repoDir == "" {
 		repoDir = wtPath
 	}
-	_, _ = mgr.RemoveWithBackup(repoDir, wtPath)
-	if br := strings.TrimSpace(rec.WorktreeBranch); strings.HasPrefix(br, "agentlite/") {
-		_ = exec.Command("git", "-C", repoDir, "branch", "-D", br).Run()
+	backupPatchPath, err := mgr.RemoveWithBackup(repoDir, wtPath)
+	if err != nil {
+		return backupPatchPath, err
 	}
+	if br := strings.TrimSpace(rec.WorktreeBranch); strings.HasPrefix(br, "agentlite/") {
+		if err := exec.Command("git", "-C", repoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+br).Run(); err == nil {
+			if out, err := exec.Command("git", "-C", repoDir, "branch", "-D", br).CombinedOutput(); err != nil {
+				return backupPatchPath, fmt.Errorf("remove branch %s: %w (%s)", br, err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return backupPatchPath, nil
 }
 
 func (s *Shell) notifyWorkspaceCard(msg string) {

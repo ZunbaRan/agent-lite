@@ -94,6 +94,7 @@ type consoleState struct {
 	searchInput      string
 	renamingSessID   string
 	renameDraft      string
+	deleteConfirmKey string
 
 	// Projects & developer-owned business slot state
 	projectFilter      string // "all" | "shared" | "personal"
@@ -317,6 +318,7 @@ func (s *Shell) closeConsoleOverlays() {
 	s.console.newWBOpen = false
 	s.console.reviewConfirmID = 0
 	s.console.renamingSessID = ""
+	s.console.deleteConfirmKey = ""
 	wbE := wbExt(s)
 	wbE.modelPopOpen = false
 	wbE.ctxPickerOpen = false
@@ -593,19 +595,121 @@ func (s *Shell) consoleSwitchView(view string) {
 	s.invalidate()
 }
 
-func (s *Shell) deleteWorkbenchSession(id string) {
+func (s *Shell) isDeleteConfirmArmed(key string) bool {
+	return key != "" && s.console.deleteConfirmKey == key
+}
+
+func (s *Shell) armDeleteConfirm(key string) {
+	s.console.deleteConfirmKey = key
+	s.invalidate()
+}
+
+func (s *Shell) clearDeleteConfirm() {
+	if s.console.deleteConfirmKey != "" {
+		s.console.deleteConfirmKey = ""
+		s.invalidate()
+	}
+}
+
+func (s *Shell) worktreeDeleteWarning(rec SessionRecord) string {
+	if strings.TrimSpace(rec.WorktreePath) == "" {
+		return ""
+	}
+	if br := strings.TrimSpace(rec.WorktreeBranch); br != "" {
+		return fmt.Sprintf(s.tr("将同时移除 git worktree 与分支 %s", "Will also remove git worktree & branch %s"), br)
+	}
+	return s.tr("将同时移除关联的 git worktree 与分支", "Will also remove attached git worktree & branch")
+}
+
+// renderSidebarDeleteConfirmBar renders compact inline Keep and Confirm controls
+// (plus an optional worktree warning) directly below an unclipped sidebar item row.
+func (s *Shell) renderSidebarDeleteConfirmBar(keyPrefix, warning string, onConfirm func()) {
+	ui.Column().Key(keyPrefix+"-bar").Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Padding(5, 8), style.Margin(2, 0, 2, 0),
+		style.Radius(10), style.Gap(4), style.Background(theme.SurfaceContainer),
+		style.BorderWidth(1), style.BorderColor(theme.ErrBg),
+	).Children(func() {
+		if strings.TrimSpace(warning) != "" {
+			ui.Text(warning).Style(
+				style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.ErrFg),
+				style.LineHeight(1.3), style.Width(style.Fill), style.MinWidth(0),
+			)
+		}
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6)).Children(func() {
+			ui.Text(s.tr("确认删除？", "Delete?")).Style(
+				style.FontSize(11), style.FontWeight(600), style.TextColor(theme.ErrFg),
+				style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+			)
+			ui.Row().Key(keyPrefix+"-keep").Style(
+				style.Height(22), style.Padding(0, 8), style.Radius(999), style.Align(style.Center),
+				style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(theme.Outline),
+				style.Hover(style.Background(theme.SurfaceHigh)),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("保留", "Keep")).Tooltip(s.tr("取消删除", "Keep")).Children(func() {
+				ui.Text(s.tr("保留", "Keep")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+			}).OnClick(func() {
+				s.clearDeleteConfirm()
+			})
+			ui.Row().Key(keyPrefix+"-ok").Style(
+				style.Height(22), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+				style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("确认删除", "Confirm delete")).Tooltip(s.tr("确认删除", "Confirm delete")).Children(func() {
+				ui.Text(s.tr("确认删除", "Delete")).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+			}).OnClick(onConfirm)
+		})
+	})
+}
+
+// renderInlineDeleteConfirmPills renders inline Keep + Confirm controls styled with
+// theme.ErrBg and theme.ErrFg (matching provider_settings.go) for card action bars.
+func (s *Shell) renderInlineDeleteConfirmPills(keyPrefix, confirmLabel string, compact bool, onConfirm func()) {
+	if confirmLabel == "" {
+		confirmLabel = s.tr("确认删除", "Delete")
+	}
+	h := float32(30)
+	padH := float32(12)
+	fs := float32(12)
+	if compact {
+		h = 26
+		padH = 10
+		fs = 11.5
+	}
+	ui.Row().Key(keyPrefix+"-confirm-wrap").Style(style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+		ui.Row().Key(keyPrefix+"-keep").Style(
+			style.Height(h), style.Padding(0, padH), style.Radius(999), style.Align(style.Center),
+			style.Background(style.Transparent), style.BorderWidth(1), style.BorderColor(theme.Outline),
+			style.Hover(style.Background(theme.SurfaceHigh)),
+			style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(s.tr("保留", "Keep")).Tooltip(s.tr("取消删除", "Keep")).Children(func() {
+			ui.Text(s.tr("保留", "Keep")).Style(style.FontSize(fs), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+		}).OnClick(func() {
+			s.clearDeleteConfirm()
+		})
+		ui.Row().Key(keyPrefix+"-ok").Style(
+			style.Height(h), style.Padding(0, padH), style.Radius(999), style.Align(style.Center),
+			style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
+		).Role(ui.RoleButton).Label(confirmLabel).Tooltip(confirmLabel).Children(func() {
+			ui.Text(confirmLabel).Style(style.FontSize(fs), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
+		}).OnClick(onConfirm)
+	})
+}
+
+func (s *Shell) deleteWorkbenchSession(id string) (string, error) {
 	if id == "" || id == mainSessionID {
-		return
+		return "", fmt.Errorf("cannot delete main session")
 	}
 	s.closeAllPTYTabsForSession(id)
+	backupPatchPath, err := s.deleteSideChat(id)
+	if err != nil {
+		return backupPatchPath, err
+	}
 	_ = s.bizDeleteWorkbenchDir(id)
 	delete(s.console.drafts, id)
 	if s.console.renamingSessID == id {
 		s.console.renamingSessID = ""
 	}
-	s.deleteSideChat(id)
 	s.wbInvalidateGitCache()
-	s.consoleToast(s.tr("已删除工作台会话", "Workbench deleted"))
+	return backupPatchPath, nil
 }
 
 func (s *Shell) renameWorkbenchSession(id, newTitle string) bool {
@@ -711,7 +815,7 @@ func (s *Shell) ConsoleView() {
 		wbE := wbExt(s)
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 			s.console.feedOpen || s.console.newWBOpen || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
-			s.console.renamingSessID != "" || iaExt(s).modelPopOpen ||
+			s.console.renamingSessID != "" || s.console.deleteConfirmKey != "" || iaExt(s).modelPopOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
 			s.invalidate()
@@ -1894,17 +1998,36 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 												s.invalidate()
 											})
 											s.renderHoldCmdBadge(wbSlot)
-											ui.Box().Key("c-wbs-del-"+wb.ID).Style(
-												style.Width(18), style.Height(18), style.Radius(999),
-												style.Opacity(0), style.GroupHover(style.Opacity(1)),
-												style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-												style.Cursor(style.CursorPointer), style.NoShrink(true),
-											).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
-												ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-											}).OnClick(func() {
-												s.deleteWorkbenchSession(wb.ID)
-											})
+											wbConfirmKey := "wb:" + wb.ID
+											wbArmed := s.isDeleteConfirmArmed(wbConfirmKey)
+											if !wbArmed {
+												ui.Box().Key("c-wbs-del-"+wb.ID).Style(
+													style.Width(18), style.Height(18), style.Radius(999),
+													style.Opacity(0), style.GroupHover(style.Opacity(1)),
+													style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+													style.Cursor(style.CursorPointer), style.NoShrink(true),
+												).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除工作台 %s", "Delete workbench %s"), wb.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+													ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+												}).OnClick(func() {
+													s.armDeleteConfirm(wbConfirmKey)
+												})
+											}
 										})
+										if s.isDeleteConfirmArmed("wb:" + wb.ID) {
+											s.renderSidebarDeleteConfirmBar("c-wbs-del-"+wb.ID, s.worktreeDeleteWarning(wb), func() {
+												s.console.deleteConfirmKey = ""
+												backupPath, err := s.deleteWorkbenchSession(wb.ID)
+												if err != nil {
+													s.consoleToast(s.tr("删除工作台失败：", "Failed to delete workbench: ") + err.Error())
+													return
+												}
+												if backupPath != "" {
+													s.consoleToast(fmt.Sprintf(s.tr("已删除工作台（未提交改动已备份至 %s）", "Workbench deleted (backup saved: %s)"), backupPath))
+												} else {
+													s.consoleToast(s.tr("已删除工作台会话", "Workbench deleted"))
+												}
+											})
+										}
 										s.renderSidebarChildTree(wb.ID, 1, q)
 									}
 								})
@@ -1964,18 +2087,35 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 							})
 
 							s.renderHoldCmdBadge(sideSlot)
-							ui.Box().Key("c-side-del-"+side.ID).Style(
-								style.Width(20), style.Height(20), style.Radius(999),
-								style.Opacity(0), style.GroupHover(style.Opacity(1)),
-								style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-								style.Cursor(style.CursorPointer), style.NoShrink(true),
-							).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除会话 %s", "Delete chat %s"), side.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
-								ui.Icon(iconTrash).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-							}).OnClick(func() {
-								s.deleteSideChat(side.ID)
-								s.consoleToast(s.tr("已删除会话", "Chat deleted"))
-							})
+							sideConfirmKey := "side:" + side.ID
+							if !s.isDeleteConfirmArmed(sideConfirmKey) {
+								ui.Box().Key("c-side-del-"+side.ID).Style(
+									style.Width(20), style.Height(20), style.Radius(999),
+									style.Opacity(0), style.GroupHover(style.Opacity(1)),
+									style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+									style.Cursor(style.CursorPointer), style.NoShrink(true),
+								).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除会话 %s", "Delete chat %s"), side.Title)).Tooltip(s.tr("删除", "Delete")).Children(func() {
+									ui.Icon(iconTrash).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+								}).OnClick(func() {
+									s.armDeleteConfirm(sideConfirmKey)
+								})
+							}
 						})
+						if s.isDeleteConfirmArmed("side:" + side.ID) {
+							s.renderSidebarDeleteConfirmBar("c-side-del-"+side.ID, s.worktreeDeleteWarning(side), func() {
+								s.console.deleteConfirmKey = ""
+								backupPath, err := s.deleteSideChat(side.ID)
+								if err != nil {
+									s.consoleToast(s.tr("删除会话失败：", "Failed to delete chat: ") + err.Error())
+									return
+								}
+								if backupPath != "" {
+									s.consoleToast(fmt.Sprintf(s.tr("已删除会话（未提交改动已备份至 %s）", "Chat deleted (backup saved: %s)"), backupPath))
+								} else {
+									s.consoleToast(s.tr("已删除会话", "Chat deleted"))
+								}
+							})
+						}
 					}
 				})
 			})
@@ -2057,22 +2197,41 @@ func (s *Shell) renderSidebarChildTree(parentID string, depth int, q string) {
 					}
 				})
 
-				ui.Box().Key("c-child-del-"+ch.ID).Style(
-					style.Width(18), style.Height(18), style.Radius(999),
-					style.Opacity(0), style.GroupHover(style.Opacity(1)),
-					style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除子会话 %s", "Delete child session %s"), ch.Title)).Tooltip(s.tr("删除此子会话", "Delete child session")).Children(func() {
-					ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
-				}).OnClick(func() {
-					if ch.Kind == "workbench" {
-						s.deleteWorkbenchSession(ch.ID)
-					} else {
-						s.deleteSideChat(ch.ID)
-					}
-					s.consoleToast(s.tr("已删除子会话", "Child session deleted"))
-				})
+				childConfirmKey := "child:" + ch.ID
+				if !s.isDeleteConfirmArmed(childConfirmKey) {
+					ui.Box().Key("c-child-del-"+ch.ID).Style(
+						style.Width(18), style.Height(18), style.Radius(999),
+						style.Opacity(0), style.GroupHover(style.Opacity(1)),
+						style.Hover(style.Opacity(1), style.Background(theme.SurfaceContainer)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(fmt.Sprintf(s.tr("删除子会话 %s", "Delete child session %s"), ch.Title)).Tooltip(s.tr("删除此子会话", "Delete child session")).Children(func() {
+						ui.Icon(iconTrash).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+					}).OnClick(func() {
+						s.armDeleteConfirm(childConfirmKey)
+					})
+				}
 			})
+			if s.isDeleteConfirmArmed("child:" + ch.ID) {
+				s.renderSidebarDeleteConfirmBar("c-child-del-"+ch.ID, s.worktreeDeleteWarning(ch), func() {
+					s.console.deleteConfirmKey = ""
+					var backupPath string
+					var err error
+					if ch.Kind == "workbench" {
+						backupPath, err = s.deleteWorkbenchSession(ch.ID)
+					} else {
+						backupPath, err = s.deleteSideChat(ch.ID)
+					}
+					if err != nil {
+						s.consoleToast(s.tr("删除子会话失败：", "Failed to delete child session: ") + err.Error())
+						return
+					}
+					if backupPath != "" {
+						s.consoleToast(fmt.Sprintf(s.tr("已删除子会话（未提交改动已备份至 %s）", "Child session deleted (backup saved: %s)"), backupPath))
+					} else {
+						s.consoleToast(s.tr("已删除子会话", "Child session deleted"))
+					}
+				})
+			}
 			s.renderSidebarChildTree(ch.ID, depth+1, q)
 		}
 	})

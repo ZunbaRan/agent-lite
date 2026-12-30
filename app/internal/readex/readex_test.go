@@ -650,3 +650,44 @@ func TestExtractSectionContext(t *testing.T) {
 		}
 	}
 }
+
+func TestCardBoundsAndSizePersistence(t *testing.T) {
+	svc, ws := openWithWorkspace(t, Workspace{Title: "Resize Persistence"})
+	card, err := svc.CreateCard(FollowUpCard{
+		WorkspaceID: ws.ID,
+		Title:       "每月定投是什么意思呢",
+		SourceKind:  SourceSelection,
+		State:       CardOpen,
+		Placement:   PlacementFloating,
+		FloatX:      140,
+		FloatY:      90,
+		FloatW:      460,
+		FloatH:      380,
+	})
+	if err != nil {
+		t.Fatalf("CreateCard with FloatW/FloatH: %v", err)
+	}
+	if card.FloatW != 460 || card.FloatH != 380 {
+		t.Fatalf("got FloatW=%v FloatH=%v, want 460x380", card.FloatW, card.FloatH)
+	}
+
+	updated, err := svc.SetCardBounds(card.ID, 200, 120, 580, 470)
+	if err != nil {
+		t.Fatalf("SetCardBounds: %v", err)
+	}
+	if updated.FloatX != 200 || updated.FloatY != 120 || updated.FloatW != 580 || updated.FloatH != 470 {
+		t.Fatalf("SetCardBounds mismatch: %+v", updated)
+	}
+
+	resized, err := svc.SetCardSize(card.ID, 0, 0)
+	if err != nil {
+		t.Fatalf("SetCardSize reset: %v", err)
+	}
+	if resized.FloatW != 0 || resized.FloatH != 0 || resized.FloatX != 200 || resized.FloatY != 120 {
+		t.Fatalf("SetCardSize should reset W/H while keeping X/Y: %+v", resized)
+	}
+
+	if _, err := svc.SetCardBounds(card.ID, 0, 0, -10, 100); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("expected ErrInvalid on negative width, got %v", err)
+	}
+}

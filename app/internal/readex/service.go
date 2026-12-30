@@ -49,7 +49,7 @@ const (
 	workspaceCols = "id,title,project_id,doc_title,doc_markdown,doc_artifact_id,doc_revision_id,base_session_id,base_entry_id,layout_mode,active_lab_id,version,created,updated"
 	labTabCols    = "id,workspace_id,title,source,artifact_id,revision_id,origin_entry_id,live_values_json,ord,updated"
 	snapshotCols  = "id,workspace_id,lab_id,lab_title,values_json,summary,section_heading,created"
-	cardCols      = "id,workspace_id,session_id,title,source_kind,quote_text,section_heading,snapshot_id,state,pinned,ord,placement,anchor_y,float_x,float_y,written_in,created,updated"
+	cardCols      = "id,workspace_id,session_id,title,source_kind,quote_text,section_heading,snapshot_id,state,pinned,ord,placement,anchor_y,float_x,float_y,float_w,float_h,written_in,created,updated"
 	revisionCols  = "id,workspace_id,version,title,doc_title,doc_markdown,labs_json,note,created"
 )
 
@@ -106,7 +106,7 @@ func scanCard(row scanner) (FollowUpCard, error) {
 		&c.ID, &c.WorkspaceID, &c.SessionID, &c.Title,
 		&c.SourceKind, &c.QuoteText, &c.SectionHeading, &c.SnapshotID,
 		&c.State, &pinnedInt, &c.Order,
-		&c.Placement, &c.AnchorY, &c.FloatX, &c.FloatY, &writtenInt,
+		&c.Placement, &c.AnchorY, &c.FloatX, &c.FloatY, &c.FloatW, &c.FloatH, &writtenInt,
 		&created, &updated,
 	)
 	if err != nil {
@@ -715,7 +715,7 @@ func (s *Service) CreateCard(card FollowUpCard) (FollowUpCard, error) {
 			card.Placement = PlacementDocked
 		}
 	}
-	if !ValidPlacement(card.Placement) || !finiteCoords(card.AnchorY, card.FloatX, card.FloatY) {
+	if !ValidPlacement(card.Placement) || !finiteCoords(card.AnchorY, card.FloatX, card.FloatY, card.FloatW, card.FloatH) || card.FloatW < 0 || card.FloatH < 0 {
 		return FollowUpCard{}, ErrInvalid
 	}
 
@@ -741,11 +741,11 @@ func (s *Service) CreateCard(card FollowUpCard) (FollowUpCard, error) {
 		}
 		t := now()
 		_, e := tx.Exec(
-			"INSERT INTO follow_up_cards("+cardCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO follow_up_cards("+cardCols+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 			card.ID, card.WorkspaceID, card.SessionID, card.Title,
 			card.SourceKind, card.QuoteText, card.SectionHeading, card.SnapshotID,
 			card.State, boolInt(card.Pinned), ord,
-			card.Placement, card.AnchorY, card.FloatX, card.FloatY, boolInt(card.WrittenIn),
+			card.Placement, card.AnchorY, card.FloatX, card.FloatY, card.FloatW, card.FloatH, boolInt(card.WrittenIn),
 			t.UnixNano(), t.UnixNano(),
 		)
 		if e != nil {
@@ -844,6 +844,46 @@ func (s *Service) SetCardPlacement(cardID, placement string, floatX, floatY, anc
 		res, e := tx.Exec(
 			"UPDATE follow_up_cards SET placement=?, float_x=?, float_y=?, anchor_y=?, updated=? WHERE id=?",
 			placement, floatX, floatY, anchorY, now().UnixNano(), cardID,
+		)
+		if e = affected(res, e); e != nil {
+			return e
+		}
+		out, e = getCard(tx, cardID)
+		return e
+	})
+	return out, err
+}
+
+// SetCardBounds updates a floating card's position and custom dimensions (0 = default/auto).
+func (s *Service) SetCardBounds(cardID string, floatX, floatY, floatW, floatH float64) (FollowUpCard, error) {
+	if cardID == "" || !finiteCoords(floatX, floatY, floatW, floatH) || floatW < 0 || floatH < 0 {
+		return FollowUpCard{}, ErrInvalid
+	}
+	var out FollowUpCard
+	err := s.store.write(func(tx *sql.Tx) error {
+		res, e := tx.Exec(
+			"UPDATE follow_up_cards SET placement=?, float_x=?, float_y=?, float_w=?, float_h=?, updated=? WHERE id=?",
+			PlacementFloating, floatX, floatY, floatW, floatH, now().UnixNano(), cardID,
+		)
+		if e = affected(res, e); e != nil {
+			return e
+		}
+		out, e = getCard(tx, cardID)
+		return e
+	})
+	return out, err
+}
+
+// SetCardSize updates a card's custom dimensions (0 = default/auto) without changing its placement.
+func (s *Service) SetCardSize(cardID string, floatW, floatH float64) (FollowUpCard, error) {
+	if cardID == "" || !finiteCoords(floatW, floatH) || floatW < 0 || floatH < 0 {
+		return FollowUpCard{}, ErrInvalid
+	}
+	var out FollowUpCard
+	err := s.store.write(func(tx *sql.Tx) error {
+		res, e := tx.Exec(
+			"UPDATE follow_up_cards SET float_w=?, float_h=?, updated=? WHERE id=?",
+			floatW, floatH, now().UnixNano(), cardID,
 		)
 		if e = affected(res, e); e != nil {
 			return e

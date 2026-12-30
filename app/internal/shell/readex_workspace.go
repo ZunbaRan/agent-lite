@@ -215,6 +215,17 @@ func (s *Shell) newReadexPane(ws readex.Workspace, tabs []readex.LabTab, sc spat
 	v := &readexPane{s: s, st: st, ws: ws, tabs: tabs, sc: sc, key: sc.scrollKey(ws.ID), gen: st.paneGen}
 	if svc := s.ReadexService(); svc != nil && ws.ID != "" {
 		v.cards, _ = svc.ListCards(ws.ID)
+		if st.cardGeoms == nil {
+			st.cardGeoms = map[string]*ui.Signal[readexCardGeom]{}
+		}
+		for _, c := range v.cards {
+			st.cardGeoms[c.ID] = ui.NewSignal(readexCardGeom{
+				X: float32(c.FloatX),
+				Y: float32(c.FloatY),
+				W: float32(c.FloatW),
+				H: float32(c.FloatH),
+			})
+		}
 	}
 	return v
 }
@@ -233,6 +244,40 @@ func (v *readexPane) activeTab() (readex.LabTab, bool) {
 
 func (v *readexPane) docScroll() *ui.ScrollState {
 	return v.s.consoleScrollState(v.sc.scrollKey("rx-doc:" + v.ws.ID))
+}
+
+// measuredSize reads el.Size() reactively while caching the last non-zero measurement
+// per pane slot so Frame 1 of any workspace rebuild never sees {0, 0} and flashes
+// floating/open card MaxHeight down to 90px.
+func (v *readexPane) measuredSize(slot string, el ui.Element, fallback ui.Size) func() ui.Size {
+	r := el.Size()
+	k := v.key + ":" + slot
+	if v.st.paneSizes == nil {
+		v.st.paneSizes = map[string]ui.Size{}
+	}
+	ui.Watch(r.Get, func(sz, _ ui.Size) {
+		if sz.Width > 0 && sz.Height > 0 {
+			v.st.paneSizes[k] = sz
+		}
+	})
+	return func() ui.Size {
+		if sz := r.Get(); sz.Width > 0 && sz.Height > 0 {
+			return sz
+		}
+		if cached, ok := v.st.paneSizes[k]; ok && cached.Width > 0 && cached.Height > 0 {
+			return cached
+		}
+		return fallback
+	}
+}
+
+func (v *readexPane) updateCachedCard(updated readex.FollowUpCard) {
+	for i := range v.cards {
+		if v.cards[i].ID == updated.ID {
+			v.cards[i] = updated
+			return
+		}
+	}
 }
 
 // layout is the pane's split, reading or lab mode. A floating card keeps its
@@ -1015,6 +1060,11 @@ const (
 	readexCapsuleGap   = float32(40)
 	readexBubbleGap    = float32(28)
 	readexDragMinDist2 = float32(16) // 4px, squared
+
+	readexCardDefaultW = float32(408)
+	readexCardMinW     = float32(300)
+	readexCardMaxW     = float32(880)
+	readexCardMinH     = float32(230)
 )
 
 // hasRestingAnchoredCards reports whether a card rests beside its passage and
@@ -1056,11 +1106,12 @@ func (v *readexPane) renderReadingPane() {
 		style.Background(theme.SurfaceLowest),
 	)
 	stage.Children(func() {
+		stageSz := v.measuredSize("read-stage", stage, ui.Size{Width: 720, Height: 760})
 		size := stage.Size()
 		// The pane is built again whenever a card or the lab changes.
 		resting := !v.sc.compact && v.hasRestingAnchoredCards()
 		ticks := v.railHasTicks()
-		wide := ui.NewMemo(func() bool { return resting && size.Get().Width >= readexWideStageW })
+		wide := ui.NewMemo(func() bool { return resting && stageSz().Width >= readexWideStageW })
 		railW := ui.NewMemo(func() float32 {
 			switch {
 			case resting && !wide.Get():
@@ -1075,7 +1126,7 @@ func (v *readexPane) renderReadingPane() {
 			if ticks {
 				v.renderRail(size, railW)
 			}
-			v.renderAnchoredCards(size, wide, railW)
+			v.renderAnchoredCards(stageSz, wide, railW)
 			v.renderDockedOpenCard(stage, railW.Get)
 		}
 		v.renderPopover(size, railW)
@@ -1707,14 +1758,19 @@ func (v *readexPane) sendCardHome(card readex.FollowUpCard) {
 	if _, err := svc.SetCardPlacement(card.ID, home, 0, 0, card.AnchorY); err != nil {
 		v.s.consoleToast(err.Error())
 	}
+	v.st.setCardGeomXY(card.ID, 0, 0)
 	v.st.bumpWorkspaceRev()
 }
 
 // dragCard lets handle move box, the card it belongs to, over both panes. The
 // returned function reports whether the last press dragged, so that the click
-// ending it is not taken as one.
+// ending it is not taken as one. Already-floating cards update their reactive
+// geometry signal directly and persist on release with 0 workspace rebuilds
+// (preventing ScrollView/math/Lab tear-down flashes).
 func (v *readexPane) dragCard(handle, box ui.Element, card readex.FollowUpCard) func() bool {
 	st := v.st
+	geomSig := st.ensureCardGeomSig(card)
+	isFloating := card.Placement == readex.PlacementFloating
 	var down, dragging, moved bool
 	var start, origin ui.Point
 	handle.OnPointer(func(ev ui.PointerEvent) {
@@ -1726,7 +1782,12 @@ func (v *readexPane) dragCard(handle, box ui.Element, card readex.FollowUpCard) 
 			moved = false
 			b, in := box.Bounds(), v.body.Bounds()
 			down, dragging = true, false
-			start, origin = ev.Window, ui.Point{X: b.X - in.X, Y: b.Y - in.Y}
+			ox, oy := b.X-in.X, b.Y-in.Y
+			if isFloating && (b.W == 0 || in.W == 0) {
+				g := geomSig.Peek()
+				ox, oy = g.X, g.Y
+			}
+			start, origin = ev.Window, ui.Point{X: ox, Y: oy}
 		case ui.PointerMove:
 			dx, dy := ev.Window.X-start.X, ev.Window.Y-start.Y
 			if !down || !dragging && dx*dx+dy*dy <= readexDragMinDist2 {
@@ -1734,26 +1795,64 @@ func (v *readexPane) dragCard(handle, box ui.Element, card readex.FollowUpCard) 
 			}
 			dragging, moved = true, true
 			in := v.body.Bounds()
-			st.dragSig.Set(readexCardDrag{
-				Gen: v.gen, CardID: card.ID,
-				X: min(max(origin.X+dx, 0), max(in.W-60, 0)),
-				Y: min(max(origin.Y+dy, 0), max(in.H-36, 0)),
-			})
+			nx := origin.X + dx
+			ny := origin.Y + dy
+			if in.W > 0 {
+				nx = min(max(nx, 0), max(in.W-60, 0))
+			} else {
+				nx = max(nx, 0)
+			}
+			if in.H > 0 {
+				ny = min(max(ny, 0), max(in.H-36, 0))
+			} else {
+				ny = max(ny, 0)
+			}
+			if isFloating {
+				cur := geomSig.Peek()
+				cur.X, cur.Y = nx, ny
+				geomSig.Set(cur)
+			} else {
+				st.dragSig.Set(readexCardDrag{
+					Gen: v.gen, CardID: card.ID,
+					X: nx, Y: ny,
+					DX: nx - origin.X, DY: ny - origin.Y,
+				})
+			}
 		case ui.PointerRelease:
 			if down && dragging {
-				d := st.dragSig.Peek()
-				if svc := v.s.ReadexService(); svc != nil {
-					if _, err := svc.SetCardPlacement(card.ID, readex.PlacementFloating, float64(d.X), float64(d.Y), card.AnchorY); err != nil {
-						v.s.consoleToast(err.Error())
+				if isFloating {
+					g := geomSig.Peek()
+					if svc := v.s.ReadexService(); svc != nil {
+						if updated, err := svc.SetCardPlacement(card.ID, readex.PlacementFloating, float64(g.X), float64(g.Y), card.AnchorY); err != nil {
+							v.s.consoleToast(err.Error())
+						} else {
+							v.updateCachedCard(updated)
+						}
 					}
+				} else {
+					d := st.dragSig.Peek()
+					st.setCardGeomXY(card.ID, d.X, d.Y)
+					if svc := v.s.ReadexService(); svc != nil {
+						if updated, err := svc.SetCardPlacement(card.ID, readex.PlacementFloating, float64(d.X), float64(d.Y), card.AnchorY); err != nil {
+							v.s.consoleToast(err.Error())
+						} else {
+							v.updateCachedCard(updated)
+						}
+					}
+					st.dragSig.Set(readexCardDrag{})
+					st.bumpWorkspaceRev()
 				}
-				st.dragSig.Set(readexCardDrag{})
-				st.bumpWorkspaceRev()
 			}
 			down, dragging = false, false
 		case ui.PointerCancel:
 			if dragging {
-				st.dragSig.Set(readexCardDrag{})
+				if isFloating {
+					cur := geomSig.Peek()
+					cur.X, cur.Y = origin.X, origin.Y
+					geomSig.Set(cur)
+				} else {
+					st.dragSig.Set(readexCardDrag{})
+				}
 			}
 			down, dragging = false, false
 		}
@@ -1847,7 +1946,7 @@ func (v *readexPane) anchoredByY() []readex.FollowUpCard {
 // renderAnchoredCards keeps each card level with its passage as the text
 // scrolls: capsules in the margin, or numbered bubbles in the rail when the
 // pane is too narrow for one.
-func (v *readexPane) renderAnchoredCards(size ui.Reader[ui.Size], wide *ui.Memo[bool], railW *ui.Memo[float32]) {
+func (v *readexPane) renderAnchoredCards(stageSz func() ui.Size, wide *ui.Memo[bool], railW *ui.Memo[float32]) {
 	cards := v.anchoredByY()
 	if len(cards) == 0 {
 		return
@@ -1881,13 +1980,28 @@ func (v *readexPane) renderAnchoredCards(size ui.Reader[ui.Size], wide *ui.Memo[
 		if card.State != readex.CardOpen {
 			continue
 		}
+		card := card
+		geomSig := v.st.ensureCardGeomSig(card)
 		var box ui.Element
 		boxH := ui.NewSignal(float32(0))
-		box = v.renderOpenCard(card, func() float32 { return min(285, max(size.Get().Height-190, 90)) },
+		box = v.renderOpenCard(card, func() float32 { return min(285, max(stageSz().Height-190, 90)) }, stageSz,
 			style.Position(style.Absolute), style.ZIndex(20), besideRail,
-			style.Width(func() float32 { return min(392, max(size.Get().Width-railW.Get()-16, 220)) }),
+			style.Dynamic(func() style.Attr {
+				g := geomSig.Get()
+				ssz := stageSz()
+				availW := max(ssz.Width-railW.Get()-16, 220)
+				w := min(float32(392), availW)
+				if g.W >= 220 {
+					w = min(max(g.W, 220), min(readexCardMaxW, availW))
+				}
+				if g.H > 0 {
+					maxH := max(ssz.Height-16, readexCardMinH)
+					return style.Of(style.Width(w), style.Height(min(max(g.H, readexCardMinH), maxH)))
+				}
+				return style.Width(w)
+			}),
 			style.Top(func() float32 {
-				return readexOpenCardTop(float32(card.AnchorY)-scroll.Y(), boxH.Get(), size.Get().Height)
+				return readexOpenCardTop(float32(card.AnchorY)-scroll.Y(), boxH.Get(), stageSz().Height)
 			}),
 		)
 		got := box.Size()
@@ -1995,14 +2109,29 @@ func (v *readexPane) renderRail(size ui.Reader[ui.Size], railW *ui.Memo[float32]
 // renderDockedOpenCard shows the open docked card over the bottom of stage,
 // right above the tray and the composer. railW is the rail's width in it.
 func (v *readexPane) renderDockedOpenCard(stage ui.Element, railW func() float32) {
-	size := stage.Size()
+	stageSz := v.measuredSize("dock-stage", stage, ui.Size{Width: 720, Height: 760})
 	for i, card := range v.cardsPlaced(readex.PlacementDocked) {
 		if card.State != readex.CardOpen {
 			continue
 		}
-		v.renderOpenCard(card, func() float32 { return max(size.Get().Height*0.58-150, 90) },
+		card := card
+		geomSig := v.st.ensureCardGeomSig(card)
+		v.renderOpenCard(card, func() float32 { return max(stageSz().Height*0.58-150, 90) }, stageSz,
 			style.Position(style.Absolute), style.ZIndex(22+i), style.Bottom(8), style.Left(14),
-			style.Width(func() float32 { return min(560, max(size.Get().Width-railW()-28, 220)) }),
+			style.Dynamic(func() style.Attr {
+				g := geomSig.Get()
+				ssz := stageSz()
+				availW := max(ssz.Width-railW()-28, 220)
+				w := min(float32(560), availW)
+				if g.W >= 220 {
+					w = min(max(g.W, 220), min(readexCardMaxW, availW))
+				}
+				if g.H > 0 {
+					maxH := max(ssz.Height-16, readexCardMinH)
+					return style.Of(style.Width(w), style.Height(min(max(g.H, readexCardMinH), maxH)))
+				}
+				return style.Width(w)
+			}),
 		)
 	}
 }
@@ -2011,16 +2140,18 @@ func (v *readexPane) renderDockedOpenCard(stage ui.Element, railW func() float32
 // the ghost of a capsule being pulled out.
 func (v *readexPane) renderFloatingCards() {
 	st := v.st
-	size := v.body.Size()
+	bodySz := v.measuredSize("body", v.body, ui.Size{Width: 1200, Height: 780})
 	place := func(card readex.FollowUpCard) style.Attr {
+		geomSig := st.ensureCardGeomSig(card)
 		return style.Of(
 			style.Position(style.Absolute), style.ZIndex(40),
 			style.Dynamic(func() style.Attr {
-				x, y := float32(card.FloatX), float32(card.FloatY)
+				g := geomSig.Get()
+				x, y := g.X, g.Y
 				if d := st.dragSig.Get(); d.Gen == v.gen && d.CardID == card.ID {
 					x, y = d.X, d.Y
 				}
-				if sz := size.Get(); sz.Width > 0 { // the window may be smaller than when it was placed
+				if sz := bodySz(); sz.Width > 0 { // the window may be smaller than when it was placed
 					x, y = min(x, max(sz.Width-60, 0)), min(y, max(sz.Height-36, 0))
 				}
 				return style.Of(style.Left(max(x, 0)), style.Top(max(y, 0)))
@@ -2028,8 +2159,29 @@ func (v *readexPane) renderFloatingCards() {
 		)
 	}
 	for _, card := range v.cardsPlaced(readex.PlacementFloating) {
+		card := card
 		if card.State == readex.CardOpen {
-			v.renderOpenCard(card, func() float32 { return min(320, max(size.Get().Height-190, 90)) }, place(card), style.Width(392))
+			geomSig := st.ensureCardGeomSig(card)
+			v.renderOpenCard(card,
+				func() float32 { return min(360, max(bodySz().Height-175, 120)) },
+				bodySz,
+				place(card),
+				style.Dynamic(func() style.Attr {
+					g := geomSig.Get()
+					bsz := bodySz()
+					maxW := max(bsz.Width-16, readexCardMinW)
+					w := g.W
+					if w < readexCardMinW {
+						w = readexCardDefaultW
+					}
+					w = min(w, min(readexCardMaxW, maxW))
+					if g.H > 0 {
+						maxH := max(bsz.Height-16, readexCardMinH)
+						return style.Of(style.Width(w), style.Height(min(max(g.H, readexCardMinH), maxH)))
+					}
+					return style.Width(w)
+				}),
+			)
 		} else {
 			v.renderCapsule(card, place(card), style.MaxWidth(220))
 		}
@@ -2041,25 +2193,37 @@ func (v *readexPane) renderFloatingCards() {
 		return ""
 	}, func(id string) {
 		for _, card := range v.cards {
-			if card.ID == id && card.Placement != readex.PlacementFloating {
+			if card.ID == id && card.Placement != readex.PlacementFloating && card.State != readex.CardOpen {
 				v.capsuleLook("rx-ghost-"+card.ID, card, place(card), style.MaxWidth(220), style.Opacity(0.92)).IgnoreInput(true)
 			}
 		}
 	})
 }
 
-// renderOpenCard is an expanded card. bodyMaxH bounds its messages.
-func (v *readexPane) renderOpenCard(card readex.FollowUpCard, bodyMaxH func() float32, place ...style.Attr) ui.Element {
+// renderOpenCard is an expanded card. bodyMaxH bounds its messages until the
+// user stretches the card's height via its edge or corner resize handles.
+func (v *readexPane) renderOpenCard(card readex.FollowUpCard, bodyMaxH func() float32, stageSz func() ui.Size, place ...style.Attr) ui.Element {
 	s, st := v.s, v.st
 	lk := curLook()
 	accent := s.consoleAccent()
 	floating := card.Placement == readex.PlacementFloating
+	geomSig := st.ensureCardGeomSig(card)
 
 	box := ui.Column().Key("rx-fcard-open-"+card.ID).Style(
 		style.Radius(16), style.Overflow(style.Clip),
 		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(accent.Primary.Alpha(0.32)),
 		style.Shadow(theme.Elev3), style.Of(place...),
 	)
+	if !floating {
+		// When an open anchored/docked card is dragged out into floating, glide
+		// the full open card smoothly under the pointer instead of freezing it.
+		box.Style(ui.LivePose(func() style.Transform {
+			if d := st.dragSig.Get(); d.Gen == v.gen && d.CardID == card.ID {
+				return style.Transform{X: d.DX, Y: d.DY}
+			}
+			return style.Transform{}
+		}))
+	}
 	box.Children(func() {
 		btn := func(key, label string, icon *ui.SVG, fg style.Color, onClick func()) {
 			iconBtn(key+card.ID, label, icon, iconStyle{size: 24, iconPx: 12, fg: fg, hover: theme.SurfaceHigh}).OnClick(onClick)
@@ -2110,7 +2274,13 @@ func (v *readexPane) renderOpenCard(card readex.FollowUpCard, bodyMaxH func() fl
 		s.renderReadexCardAnchor(v.ws, v.tabs, card, v.sc)
 
 		ui.ScrollView().Key("rx-fc-sv-"+card.ID).TrackScroll(s.consoleScrollState(v.sc.scrollKey("rx-card:"+card.ID))).Style(
-			style.Width(style.Fill), style.MaxHeight(bodyMaxH), style.MinHeight(64),
+			style.Width(style.Fill), style.MinHeight(64),
+			style.Dynamic(func() style.Attr {
+				if geomSig.Get().H > 0 {
+					return style.Of(style.Grow(1), style.MinHeight(64))
+				}
+				return style.MaxHeight(bodyMaxH())
+			}),
 		).Children(func() {
 			sig := st.cardSignal(card.SessionID)
 			ui.Dynamic(func() {
@@ -2120,8 +2290,172 @@ func (v *readexPane) renderOpenCard(card readex.FollowUpCard, bodyMaxH func() fl
 		})
 		s.renderReadexCardActions(v.ws, v.tabs, card)
 		s.renderReadexCardComposer(card)
+		v.attachOpenCardResizeHandles(box, card, geomSig, stageSz)
 	})
 	return box
+}
+
+// attachOpenCardResizeHandles mounts 120Hz zero-rebuild edge and corner resize
+// zones (plus a subtle bottom-right diagonal resize grip; double-click resets
+// auto-fit dimensions) on an open FollowUpCard.
+func (v *readexPane) attachOpenCardResizeHandles(box ui.Element, card readex.FollowUpCard, geomSig *ui.Signal[readexCardGeom], stageSz func() ui.Size) {
+	floating := card.Placement == readex.PlacementFloating
+	anchored := card.Placement == readex.PlacementAnchored
+	docked := card.Placement == readex.PlacementDocked
+
+	bindHandle := func(key string, dirX, dirY int, cursor style.CursorShape, pos style.Attr, drawGrip bool) {
+		var down, resizing bool
+		var startPt ui.Point
+		var startG readexCardGeom
+		h := ui.Box().Key("rx-fc-rsz-" + key + "-" + card.ID).Style(
+			style.Position(style.Absolute), style.Cursor(cursor), pos,
+		)
+		if drawGrip {
+			h.Role(ui.RoleButton).Label(v.s.tr("调整卡片尺寸", "Resize card"))
+			h.Tooltip(v.s.tr("拖动调整卡片尺寸，双击恢复默认大小", "Drag to resize card, double-click to reset size"))
+			h.Draw(func(p *ui.Painter, r ui.Rect) {
+				col := theme.Ink3.Alpha(0.46)
+				var grip ui.Path
+				grip.Cap(ui.RoundCap)
+				// Two clean diagonal grip strokes tucked into the rounded bottom-right corner.
+				grip.MoveTo(r.X+r.W-4.5, r.Y+r.H-9.5).LineTo(r.X+r.W-9.5, r.Y+r.H-4.5)
+				grip.MoveTo(r.X+r.W-3.5, r.Y+r.H-6.0).LineTo(r.X+r.W-6.0, r.Y+r.H-3.5)
+				p.StrokePath(&grip, 1.35, col)
+			})
+		}
+		h.OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button != 0 {
+					return
+				}
+				if drawGrip && ev.Clicks == 2 {
+					cur := geomSig.Peek()
+					cur.W, cur.H = 0, 0
+					geomSig.Set(cur)
+					if svc := v.s.ReadexService(); svc != nil {
+						if updated, err := svc.SetCardSize(card.ID, 0, 0); err == nil {
+							v.updateCachedCard(updated)
+						}
+					}
+					return
+				}
+				b, in := box.Bounds(), v.body.Bounds()
+				cur := geomSig.Peek()
+				startG = cur
+				if floating {
+					if b.W > 0 && in.W > 0 {
+						startG.X, startG.Y = b.X-in.X, b.Y-in.Y
+					}
+				}
+				if b.W > 0 {
+					startG.W = b.W
+				} else if startG.W < readexCardMinW {
+					startG.W = readexCardDefaultW
+				}
+				if b.H > 0 {
+					startG.H = b.H
+				} else if startG.H < readexCardMinH {
+					startG.H = 320
+				}
+				down, resizing = true, false
+				startPt = ev.Window
+			case ui.PointerMove:
+				if !down {
+					return
+				}
+				dx, dy := ev.Window.X-startPt.X, ev.Window.Y-startPt.Y
+				if !resizing && dx*dx+dy*dy <= 4 {
+					return
+				}
+				resizing = true
+				ssz := stageSz()
+				maxW := min(readexCardMaxW, max(ssz.Width-20, readexCardMinW))
+				maxH := max(ssz.Height-20, readexCardMinH)
+
+				next := geomSig.Peek()
+				if dirX != 0 {
+					rawW := startG.W + float32(dirX)*dx
+					nw := min(max(rawW, readexCardMinW), maxW)
+					if floating && dirX < 0 {
+						nx := startG.X + (startG.W - nw)
+						if nx < 0 {
+							nw = min(startG.X+startG.W, maxW)
+							nx = 0
+						}
+						next.X = nx
+					}
+					next.W = nw
+				}
+				if dirY != 0 {
+					rawH := startG.H + float32(dirY)*dy
+					nh := min(max(rawH, readexCardMinH), maxH)
+					if floating && dirY < 0 {
+						ny := startG.Y + (startG.H - nh)
+						if ny < 0 {
+							nh = min(startG.Y+startG.H, maxH)
+							ny = 0
+						}
+						next.Y = ny
+					}
+					next.H = nh
+				}
+				geomSig.Set(next)
+			case ui.PointerRelease:
+				if down && resizing {
+					g := geomSig.Peek()
+					if svc := v.s.ReadexService(); svc != nil {
+						var (
+							updated readex.FollowUpCard
+							err     error
+						)
+						if floating {
+							updated, err = svc.SetCardBounds(card.ID, float64(g.X), float64(g.Y), float64(g.W), float64(g.H))
+						} else {
+							updated, err = svc.SetCardSize(card.ID, float64(g.W), float64(g.H))
+						}
+						if err != nil {
+							v.s.consoleToast(err.Error())
+						} else {
+							v.updateCachedCard(updated)
+						}
+					}
+				}
+				down, resizing = false, false
+			case ui.PointerCancel:
+				if resizing {
+					geomSig.Set(startG)
+				}
+				down, resizing = false, false
+			}
+		})
+	}
+
+	const edge = float32(5)
+	const corner = float32(13)
+	switch {
+	case floating:
+		bindHandle("n", 0, -1, style.CursorResizeNS, style.Of(style.Top(0), style.Left(corner), style.Right(corner), style.Height(edge), style.ZIndex(5)), false)
+		bindHandle("s", 0, 1, style.CursorResizeNS, style.Of(style.Bottom(0), style.Left(corner), style.Right(corner), style.Height(edge), style.ZIndex(5)), false)
+		bindHandle("w", -1, 0, style.CursorResizeEW, style.Of(style.Left(0), style.Top(corner), style.Bottom(corner), style.Width(edge), style.ZIndex(5)), false)
+		bindHandle("e", 1, 0, style.CursorResizeEW, style.Of(style.Right(0), style.Top(corner), style.Bottom(corner), style.Width(edge), style.ZIndex(5)), false)
+		bindHandle("nw", -1, -1, style.CursorResizeNWSE, style.Of(style.Top(0), style.Left(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), false)
+		bindHandle("ne", 1, -1, style.CursorResizeNESW, style.Of(style.Top(0), style.Right(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), false)
+		bindHandle("sw", -1, 1, style.CursorResizeNESW, style.Of(style.Bottom(0), style.Left(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), false)
+		bindHandle("se", 1, 1, style.CursorResizeNWSE, style.Of(style.Bottom(0), style.Right(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), true)
+	case anchored:
+		// Right-anchored card: left edge & bottom-left corner widen leftward; bottom & bottom-right stretch downward.
+		bindHandle("w", -1, 0, style.CursorResizeEW, style.Of(style.Left(0), style.Top(corner), style.Bottom(corner), style.Width(edge), style.ZIndex(5)), false)
+		bindHandle("s", 0, 1, style.CursorResizeNS, style.Of(style.Bottom(0), style.Left(corner), style.Right(corner), style.Height(edge), style.ZIndex(5)), false)
+		bindHandle("sw", -1, 1, style.CursorResizeNESW, style.Of(style.Bottom(0), style.Left(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), false)
+		bindHandle("se", 0, 1, style.CursorResizeNS, style.Of(style.Bottom(0), style.Right(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), true)
+	case docked:
+		// Bottom-left docked card: right edge, top edge, top-right & bottom-right corners resize smoothly.
+		bindHandle("n", 0, -1, style.CursorResizeNS, style.Of(style.Top(0), style.Left(corner), style.Right(corner), style.Height(edge), style.ZIndex(5)), false)
+		bindHandle("e", 1, 0, style.CursorResizeEW, style.Of(style.Right(0), style.Top(corner), style.Bottom(corner), style.Width(edge), style.ZIndex(5)), false)
+		bindHandle("ne", 1, -1, style.CursorResizeNESW, style.Of(style.Top(0), style.Right(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), false)
+		bindHandle("se", 1, 0, style.CursorResizeEW, style.Of(style.Bottom(0), style.Right(0), style.Width(corner), style.Height(corner), style.ZIndex(6)), true)
+	}
 }
 
 // readexCardReply is the last finished answer of a card, "" before the first.
@@ -2445,7 +2779,7 @@ func (s *Shell) renderReadexCardAnchor(ws readex.Workspace, tabs []readex.LabTab
 		if snap, err := svc.GetSnapshot(card.SnapshotID); err == nil {
 			ui.Row().Style(
 				style.Width(style.Fill), style.Padding(6, 12), style.Gap(6), style.Align(style.Center),
-				style.Background(accent.Container.Alpha(0.45)),
+				style.Background(accent.Container.Alpha(0.45)), style.NoShrink(true),
 			).Children(func() {
 				ui.Text("🎛 "+snap.Summary).Style(
 					style.Font(mono), style.FontSize(11), style.TextColor(accent.OnContainer),
@@ -2462,7 +2796,7 @@ func (s *Shell) renderReadexCardAnchor(ws readex.Workspace, tabs []readex.LabTab
 			prefix = "∑ "
 		}
 		ui.Row().Style(
-			style.Width(style.Fill), style.Padding(6, 12), style.Background(theme.SurfaceLow),
+			style.Width(style.Fill), style.Padding(6, 12), style.Background(theme.SurfaceLow), style.NoShrink(true),
 		).Children(func() {
 			ui.Text(prefix+truncateRunes(strings.ReplaceAll(card.QuoteText, "\n", " "), 64, "…")).Style(
 				style.FontSize(11), style.TextColor(theme.Ink3), style.SingleLine(true),
@@ -2487,8 +2821,8 @@ func (s *Shell) renderReadexCardComposer(card readex.FollowUpCard) {
 		s.sendReadexCardTurn(card.SessionID, txt, "")
 	}
 	ui.Row().Style(
-		style.Width(style.Fill), style.Padding(7, 10), style.Gap(6), style.Align(style.Center),
-		style.BorderWidth(1, 0, 0, 0), style.BorderColor(lk.Divider),
+		style.Width(style.Fill), style.Padding(7, 14, 9, 10), style.Gap(6), style.Align(style.Center),
+		style.BorderWidth(1, 0, 0, 0), style.BorderColor(lk.Divider), style.NoShrink(true),
 	).Children(func() {
 		s.bindInput(inKey, &draft, func(v string) { st.cardDrafts[card.ID] = v }).
 			Placeholder(s.tr("在此悬浮卡内继续追问…", "Follow up in this card…")).

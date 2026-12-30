@@ -1028,3 +1028,70 @@ func TestReadexDocHelpers(t *testing.T) {
 		}
 	}
 }
+
+func TestReadexFloatingCardDragAndResizeZeroWorkspaceRebuilds(t *testing.T) {
+	e, ct, ws, _ := openReadexUXWorkspace(t)
+	svc := e.s.ReadexService()
+
+	id := e.s.spawnReadexFollowUpCard(ws, readexCardSpawnSpec{
+		Title:      "每月定投是什么意思呢",
+		SourceKind: readex.SourceSelection,
+		QuoteText:  "振幅",
+		Placement:  readex.PlacementFloating,
+	})
+	_, err := svc.SetCardPlacement(id, readex.PlacementFloating, 180, 90, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := e.s.readexState()
+	st.bumpWorkspaceRev()
+	settle(ct)
+
+	// 1. Dragging an already-floating open card MUST NOT bump wsRevSig (which
+	// previously rebuilt the workspace and collapsed card height to 90px for 1 frame).
+	revBeforeDrag := st.wsRevSig.Peek()
+	head := mustFind(t, ct, "收回原处")
+	grip := ui.Point{X: head.X - 24, Y: head.Center().Y}
+	beforeCard := readexCardByID(t, e, id)
+	dragBy(ct, grip, 64, 42)
+	settle(ct)
+
+	if gotRev := st.wsRevSig.Peek(); gotRev != revBeforeDrag {
+		t.Fatalf("dragging an already-floating card must NOT trigger wsRevSig rebuild (flash regression): %d -> %d", revBeforeDrag, gotRev)
+	}
+	afterDrag := readexCardByID(t, e, id)
+	if math.Abs(afterDrag.FloatX-(beforeCard.FloatX+64)) > 2 || math.Abs(afterDrag.FloatY-(beforeCard.FloatY+42)) > 2 {
+		t.Fatalf("expected floating card dragged by (+64,+42) from (%.0f,%.0f), got (%.0f,%.0f)",
+			beforeCard.FloatX, beforeCard.FloatY, afterDrag.FloatX, afterDrag.FloatY)
+	}
+
+	// 2. Stretching via the bottom-right resize handle widens and heightens the
+	// floating card live with ZERO wsRevSig rebuilds and persists FloatW/FloatH.
+	rszHandle := mustFind(t, ct, "调整卡片尺寸")
+	revBeforeResize := st.wsRevSig.Peek()
+	dragBy(ct, rszHandle.Center(), 140, 110)
+	settle(ct)
+
+	if gotRev := st.wsRevSig.Peek(); gotRev != revBeforeResize {
+		t.Fatalf("resizing floating card must NOT trigger wsRevSig rebuild: %d -> %d", revBeforeResize, gotRev)
+	}
+	afterResize := readexCardByID(t, e, id)
+	if afterResize.FloatW < float64(readexCardDefaultW)+120 || afterResize.FloatH < 260 {
+		t.Fatalf("expected stretched FloatW >= %.0f and FloatH >= 260 persisted in SQLite, got FloatW=%.1f FloatH=%.1f",
+			readexCardDefaultW+120, afterResize.FloatW, afterResize.FloatH)
+	}
+
+	// 3. Double-clicking the bottom-right resize grip resets custom W/H back to auto-fit (0, 0).
+	rszHandle2 := mustFind(t, ct, "调整卡片尺寸")
+	ct.ClickCount(rszHandle2.Center(), 1)
+	ct.ClickCount(rszHandle2.Center(), 2)
+	settle(ct)
+	afterReset := readexCardByID(t, e, id)
+	if afterReset.FloatW != 0 || afterReset.FloatH != 0 {
+		t.Fatalf("expected double-click on resize grip to reset FloatW/FloatH to 0, got %.1fx%.1f",
+			afterReset.FloatW, afterReset.FloatH)
+	}
+	if writes := ct.OwnedWrites(); len(writes) > 0 {
+		t.Fatalf("unexpected signal writes during component body/effect: %v", writes)
+	}
+}

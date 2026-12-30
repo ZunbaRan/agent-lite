@@ -76,6 +76,8 @@ var addedColumns = []struct{ table, column, def string }{
 	{"follow_up_cards", "anchor_y", "REAL NOT NULL DEFAULT 0"},
 	{"follow_up_cards", "float_x", "REAL NOT NULL DEFAULT 0"},
 	{"follow_up_cards", "float_y", "REAL NOT NULL DEFAULT 0"},
+	{"follow_up_cards", "float_w", "REAL NOT NULL DEFAULT 0"},
+	{"follow_up_cards", "float_h", "REAL NOT NULL DEFAULT 0"},
 	{"follow_up_cards", "written_in", "INTEGER NOT NULL DEFAULT 0"},
 }
 
@@ -256,6 +258,8 @@ CREATE TABLE IF NOT EXISTS follow_up_cards (
 	anchor_y        REAL NOT NULL DEFAULT 0,
 	float_x         REAL NOT NULL DEFAULT 0,
 	float_y         REAL NOT NULL DEFAULT 0,
+	float_w         REAL NOT NULL DEFAULT 0,
+	float_h         REAL NOT NULL DEFAULT 0,
 	written_in      INTEGER NOT NULL DEFAULT 0,
 	created         INTEGER NOT NULL,
 	updated         INTEGER NOT NULL

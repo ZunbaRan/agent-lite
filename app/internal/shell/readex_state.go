@@ -61,6 +61,14 @@ type readexCardDrag struct {
 	Gen    uint64 // pane build the drag began in; a later build ignores it
 	CardID string
 	X, Y   float32
+	DX, DY float32
+}
+
+// readexCardGeom holds live reactive position and custom dimensions for an open
+// or floating FollowUpCard so drag and resize run at 120Hz with 0 workspace rebuilds.
+type readexCardGeom struct {
+	X, Y float32
+	W, H float32 // 0 = auto/default
 }
 
 // readexLinkUndo is what a lab:// link in the text replaced.
@@ -95,6 +103,8 @@ type readexShellState struct {
 	attachSig       *ui.Signal[uint64] // labAttach
 	popoverSig      *ui.Signal[*readexPopover]
 	dragSig         *ui.Signal[readexCardDrag]
+	cardGeoms       map[string]*ui.Signal[readexCardGeom]
+	paneSizes       map[string]ui.Size
 	splitSigs       map[string]*ui.Signal[float32]
 	composerRewrite map[string]bool
 	composerFocus   string                    // pane whose composer takes the focus as it is built
@@ -147,6 +157,8 @@ func (s *Shell) readexState() *readexShellState {
 			attachSig:       ui.NewSignal(uint64(0)),
 			popoverSig:      ui.NewSignal[*readexPopover](nil),
 			dragSig:         ui.NewSignal(readexCardDrag{}),
+			cardGeoms:       map[string]*ui.Signal[readexCardGeom]{},
+			paneSizes:       map[string]ui.Size{},
 			splitSigs:       map[string]*ui.Signal[float32]{},
 			composerRewrite: map[string]bool{},
 			labAttach:       map[string]string{},
@@ -256,6 +268,54 @@ func (st *readexShellState) bumpDirtySignal() {
 
 func (st *readexShellState) bumpWorkspaceRev() {
 	st.wsRevSig.Set(st.wsRevSig.Peek() + 1)
+}
+
+func (st *readexShellState) ensureCardGeomSig(card readex.FollowUpCard) *ui.Signal[readexCardGeom] {
+	if st.cardGeoms == nil {
+		st.cardGeoms = map[string]*ui.Signal[readexCardGeom]{}
+	}
+	sig := st.cardGeoms[card.ID]
+	if sig == nil {
+		sig = ui.NewSignal(readexCardGeom{
+			X: float32(card.FloatX),
+			Y: float32(card.FloatY),
+			W: float32(card.FloatW),
+			H: float32(card.FloatH),
+		})
+		st.cardGeoms[card.ID] = sig
+	}
+	return sig
+}
+
+func (st *readexShellState) setCardGeom(cardID string, g readexCardGeom) {
+	if st.cardGeoms == nil {
+		st.cardGeoms = map[string]*ui.Signal[readexCardGeom]{}
+	}
+	if sig := st.cardGeoms[cardID]; sig != nil {
+		if sig.Peek() != g {
+			sig.Set(g)
+		}
+		return
+	}
+	st.cardGeoms[cardID] = ui.NewSignal(g)
+}
+
+func (st *readexShellState) setCardGeomXY(cardID string, x, y float32) {
+	var cur readexCardGeom
+	if sig := st.cardGeoms[cardID]; sig != nil {
+		cur = sig.Peek()
+	}
+	cur.X, cur.Y = x, y
+	st.setCardGeom(cardID, cur)
+}
+
+func (st *readexShellState) setCardGeomSize(cardID string, w, h float32) {
+	var cur readexCardGeom
+	if sig := st.cardGeoms[cardID]; sig != nil {
+		cur = sig.Peek()
+	}
+	cur.W, cur.H = w, h
+	st.setCardGeom(cardID, cur)
 }
 
 func (st *readexShellState) bumpComposer() {

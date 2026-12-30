@@ -108,6 +108,8 @@ type FollowUpCard struct {
 	AnchorY        float64   `json:"anchor_y"`
 	FloatX         float64   `json:"float_x"`
 	FloatY         float64   `json:"float_y"`
+	FloatW         float64   `json:"float_w,omitempty"`
+	FloatH         float64   `json:"float_h,omitempty"`
 	WrittenIn      bool      `json:"written_in"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`

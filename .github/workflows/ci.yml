@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  core-and-windows:
+    name: Core Tests (Linux), Studio Verify & Windows Cross-Compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout agent-lite
+        uses: actions/checkout@v4
+        with:
+          path: agent-lite
+
+      - name: Checkout sibling pi-go
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent-lite/app/go.mod
+          cache-dependency-path: |
+            agent-lite/app/go.sum
+            pi-go/go.sum
+
+      - name: Verify Artifact Studio zero-bloat and size budget
+        working-directory: agent-lite
+        run: ./scripts/build-artifact-studio.sh --verify
+
+      - name: Core MCP budget & multi-bot runtime unit tests
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v -run TestCoreMCPSchemaBudget ./internal/mcpserver
+          go test ./internal/mcpserver ./internal/agent/... ./internal/botcoord/... ./internal/botpool/... ./internal/botroom/... ./internal/botroster/... ./internal/memory/... ./internal/modules/...
+
+      - name: Cross-compile Windows amd64
+        working-directory: agent-lite/app
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+  macos-shell:
+    name: macOS App Build, Vet & Shell Regression
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout agent-lite
+        uses: actions/checkout@v4
+        with:
+          path: agent-lite
+
+      - name: Checkout sibling pi-go
+        uses: actions/checkout@v4
+        with:
+          repository: ZunbaRan/pi-go
+          path: pi-go
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: agent-lite/app/go.mod
+          cache-dependency-path: |
+            agent-lite/app/go.sum
+            pi-go/go.sum
+
+      - name: Build full macOS application
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+
+      - name: Run mygo vet
+        working-directory: agent-lite/app
+        run: go tool mygo vet .
+
+      - name: Run Multi-Bot & Shell hygiene regression tests
+        working-directory: agent-lite/app
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v -run "TestMachineIdentitySetupAnd3x3RoutingGuards|TestBoardMultiBotUIAndLiveControlBridgeParity" ./internal/shell

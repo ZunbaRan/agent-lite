@@ -30,7 +30,7 @@ const (
 	scryptR    = 8
 	scryptP    = 1
 
-	minPasswordRunes = 8
+	minPasswordRunes = 1
 	maxPasswordBytes = 256
 
 	// Attempts on one account from all addresses together, per
@@ -52,7 +52,7 @@ func derivePassword(pw string, salt []byte, logN, r, p, keyLen int) ([]byte, err
 
 func checkPassword(pw string) error {
 	if utf8.RuneCountInString(pw) < minPasswordRunes {
-		return control.ErrInvalidArg(fmt.Sprintf("a password needs at least %d characters", minPasswordRunes))
+		return control.ErrInvalidArg("a password cannot be empty")
 	}
 	if len(pw) > maxPasswordBytes {
 		return control.ErrInvalidArg(fmt.Sprintf("a password can be at most %d bytes long", maxPasswordBytes))
@@ -272,7 +272,8 @@ func (s *Server) setPassword(actor *identity, req control.ServerPasswordRequest,
 	if err != nil {
 		return control.ServerUser{}, err
 	}
-	if own && stored != "" {
+	initialSuperAdmin := own && u.Handle == SuperAdminHandle && s.hasInitialAdminPasswordFile()
+	if own && stored != "" && !(initialSuperAdmin && req.Current == "") {
 		giveBack, ok := s.takeAttempt("password:"+uid, redeemFailureLimit)
 		if !ok {
 			return control.ServerUser{}, tooManyAttempts()

@@ -215,6 +215,25 @@ func TestExtendedModuleSPIsBlobsAgentUIAndLANCollab(t *testing.T) {
 		t.Fatalf("DialWS same-origin gateway LAN room: %v", err)
 	}
 	defer ws.Close()
+	wsDeadline := time.AfterFunc(5*time.Second, func() { _ = ws.Close() })
+	defer wsDeadline.Stop()
+
+	// Wait for the server's initial "hello" frame first so the peer is
+	// guaranteed registered in room.peers before we broadcast agent_act.
+	gotHello := false
+	for i := 0; i < 4; i++ {
+		helloRaw, rerr := ws.ReadMessage()
+		if rerr != nil {
+			t.Fatalf("ws.ReadMessage(hello): %v", rerr)
+		}
+		if strings.Contains(string(helloRaw), `"type":"hello"`) {
+			gotHello = true
+			break
+		}
+	}
+	if !gotHello {
+		t.Fatal("expected initial hello frame over Gateway same-origin WebSocket")
+	}
 
 	// Broadcast Agent activity via /v1/agent/activity and verify WS receives it!
 	resp, raw = doAuth(http.MethodPost, "/v1/agent/activity", map[string]any{

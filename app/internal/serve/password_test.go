@@ -104,14 +104,14 @@ func TestAccountsAndPasswords(t *testing.T) {
 		return res, err
 	}
 
-	// ---- The bootstrap code can set the first admin's password ----
+	// ---- The bootstrap code can set the first admin's password (including simple passwords like 123456) ----
 	code := srv.BootstrapCode()
-	err := post(anon, "/v2/auth/redeem", control.ServerRedeemRequest{Code: code, Handle: "ada", Password: "short"}, nil)
+	err := post(anon, "/v2/auth/redeem", control.ServerRedeemRequest{Code: code, Handle: "ada", Password: strings.Repeat("x", maxPasswordBytes+1)}, nil)
 	if status(err) != http.StatusBadRequest {
-		t.Fatalf("a short password = %v, want 400", err)
+		t.Fatalf("an oversized password = %v, want 400", err)
 	}
-	admin := redeem(t, srv, control.ServerRedeemRequest{Code: code, DisplayName: "Ada", Handle: "ada", DeviceID: "d-ada-1", Password: "ada-password"})
-	second, err := login("@Ada", "ada-password", "d-ada-2")
+	admin := redeem(t, srv, control.ServerRedeemRequest{Code: code, DisplayName: "Ada", Handle: "ada", DeviceID: "d-ada-1", Password: "123456"})
+	second, err := login("@Ada", "123456", "d-ada-2")
 	if err != nil || second.UID != admin.UID || second.Role != "admin" || second.DeviceID != "d-ada-2" || second.Token == admin.Token {
 		t.Fatalf("a second device: %v %+v", err, second)
 	}
@@ -119,13 +119,13 @@ func TestAccountsAndPasswords(t *testing.T) {
 	if err := post(adminCli, "/v2/auth/password", control.ServerPasswordRequest{Current: "nope-nope", New: "ada-password-2"}, nil); status(err) != http.StatusForbidden {
 		t.Fatalf("wrong current password = %v, want 403", err)
 	}
-	if err := post(adminCli, "/v2/auth/password", control.ServerPasswordRequest{Current: "ada-password", New: "ada-password-2"}, nil); err != nil {
+	if err := post(adminCli, "/v2/auth/password", control.ServerPasswordRequest{Current: "123456", New: "ada-password-2"}, nil); err != nil {
 		t.Fatalf("change own password: %v", err)
 	}
 	if _, err := clientFor(t, srv, second.Token).Do(ctx, http.MethodGet, "/v2/auth/whoami", nil, nil); err != nil {
 		t.Fatalf("changing the password signed another device out: %v", err)
 	}
-	if _, err := login("ada", "ada-password", "d-x"); status(err) != http.StatusUnauthorized {
+	if _, err := login("ada", "123456", "d-x"); status(err) != http.StatusUnauthorized {
 		t.Fatalf("the old password = %v, want 401", err)
 	}
 
@@ -142,10 +142,10 @@ func TestAccountsAndPasswords(t *testing.T) {
 		t.Fatalf("an account without a password gets a code: %v %+v", err, cid)
 	}
 	for name, req := range map[string]control.ServerUserCreateRequest{
-		"taken handle":   {Handle: "bob", Password: "bob-password"},
-		"no handle":      {Password: "bob-password"},
-		"unknown role":   {Handle: "dan", Role: "owner"},
-		"short password": {Handle: "dan", Password: "1234567"},
+		"taken handle":       {Handle: "bob", Password: "bob-password"},
+		"no handle":          {Password: "bob-password"},
+		"unknown role":       {Handle: "dan", Role: "owner"},
+		"oversized password": {Handle: "dan", Password: strings.Repeat("x", maxPasswordBytes+1)},
 	} {
 		if err := post(adminCli, "/v2/users", req, nil); status(err) != http.StatusBadRequest {
 			t.Errorf("%s = %v, want 400", name, err)

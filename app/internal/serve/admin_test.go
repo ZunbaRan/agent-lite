@@ -183,15 +183,37 @@ func TestSuperAdminBootstrapAndGlobalOverview(t *testing.T) {
 		t.Fatalf("expected CallerRole=owner after admin join, got %+v", ov.Projects[0])
 	}
 
-	// 6. Changing @admin's own password deletes initial-admin-password from disk.
+	// 6. Changing @admin's own password while initial-admin-password is active accepts simple passwords (e.g. "123456")
+	// directly without re-typing Current, deletes initial-admin-password from disk, and requires Current thereafter.
 	var updatedUser control.ServerUser
 	if _, err := adminCli.Do(context.Background(), http.MethodPost, "/v2/auth/password", control.ServerPasswordRequest{
-		Current: boot.Password,
-		New:     "new-super-admin-pass-2026",
+		New: "123456",
 	}, &updatedUser); err != nil {
-		t.Fatalf("change @admin password: %v", err)
+		t.Fatalf("change @admin initial password to 123456: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, InitialAdminPasswordFile)); !os.IsNotExist(err) {
 		t.Fatalf("expected initial-admin-password removed after custom password save, stat err=%v", err)
+	}
+	var adminRelogin control.ServerRedeemResponse
+	if _, err := pubCli.Do(context.Background(), http.MethodPost, "/v2/auth/login", control.ServerLoginRequest{
+		Handle:     "@admin",
+		Password:   "123456",
+		DeviceID:   "d-web-superadmin02",
+		DeviceName: "Admin Browser 2",
+		Platform:   "web",
+	}, &adminRelogin); err != nil {
+		t.Fatalf("@admin login with 123456 failed: %v", err)
+	}
+	// Once initial-admin-password is gone, changing password without Current is rejected (403).
+	if _, err := adminCli.Do(context.Background(), http.MethodPost, "/v2/auth/password", control.ServerPasswordRequest{
+		New: "654321",
+	}, &updatedUser); err == nil {
+		t.Fatal("expected 403 when changing custom @admin password without Current")
+	}
+	if _, err := adminCli.Do(context.Background(), http.MethodPost, "/v2/auth/password", control.ServerPasswordRequest{
+		Current: "123456",
+		New:     "654321",
+	}, &updatedUser); err != nil {
+		t.Fatalf("change @admin custom password with Current: %v", err)
 	}
 }

@@ -598,7 +598,7 @@ func (s *Shell) renderTeamClientCard(host SurfaceHost) {
 			s.teamFieldRow(teamKeyConnCode, s.tr("邀请码", "Invite code"), "AL-XXXX-XXXX-XXXX", &u.codeDraft, s.teamActConnect)
 			s.teamFieldRow(teamKeyConnName, s.tr("显示昵称", "Display name"), s.tr("留空使用系统用户名", "Empty: your system user name"), &u.displayDraft, s.teamActConnect)
 			s.teamFieldRow(teamKeyConnHandle, "@handle", s.tr("留空按昵称生成（小写字母、数字、下划线）", "Empty: derived from the name (a-z, 0-9, _)"), &u.handleDraft, s.teamActConnect)
-			s.teamPasswordRow(teamKeyConnPass, s.tr("登录密码", "Password"), s.tr("可选，至少 8 位；用于在其他设备登录", "Optional, 8+ characters; signs in your other devices"), &u.passDraft, s.teamActConnect)
+			s.teamPasswordRow(teamKeyConnPass, s.tr("登录密码", "Password"), s.tr("可选（如 123456）；用于在其他设备登录", "Optional; signs in your other devices"), &u.passDraft, s.teamActConnect)
 			if s.strSig(teamKeyConnPass, &u.passDraft).Get() != "" {
 				s.teamPlainHTTPNote(s.strSig(teamKeyConnURL, &u.urlDraft).Get())
 			}

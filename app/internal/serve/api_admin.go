@@ -61,6 +61,14 @@ func (s *Server) initialAdminPasswordPath() string {
 	return filepath.Join(s.dataDir, InitialAdminPasswordFile)
 }
 
+func (s *Server) hasInitialAdminPasswordFile() bool {
+	if s == nil || s.dataDir == "" {
+		return false
+	}
+	_, err := os.Stat(s.initialAdminPasswordPath())
+	return err == nil
+}
+
 func (s *Server) removeInitialAdminPasswordFile() {
 	if s == nil || s.dataDir == "" {
 		return
@@ -377,7 +385,6 @@ func (s *Server) adminOverview(caller identity) (AdminOverviewResponse, error) {
 	now := s.now()
 	st := s.StatusSnapshot()
 	diskBytes, diskAt := cachedDirBytes(s.dataDir, now)
-	_, initStatErr := os.Stat(s.initialAdminPasswordPath())
 
 	sum := AdminOverviewSummary{
 		ServerID:              s.meta.ServerID,
@@ -393,7 +400,7 @@ func (s *Server) adminOverview(caller identity) (AdminOverviewResponse, error) {
 		LoadedTenants:         st.LoadedTenants,
 		DataDirBytes:          diskBytes,
 		DiskMeasuredAt:        diskAt,
-		InitialPasswordActive: initStatErr == nil,
+		InitialPasswordActive: s.hasInitialAdminPasswordFile(),
 	}
 	s.lifeMu.Lock()
 	if !s.startedAt.IsZero() {

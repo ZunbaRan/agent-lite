@@ -20,7 +20,7 @@ const (
 	teamKeyOwnCurrent = "team:own:current"
 	teamKeyOwnNew     = "team:own:new"
 
-	teamMinPassword = 8 // the server checks it again
+	teamMinPassword = 1 // non-empty password; simple test passwords like 123456 are allowed
 )
 
 // teamAccountsUI is part of teamUIState: only the UI thread touches it.
@@ -72,7 +72,7 @@ func (s *Shell) teamNewUserDraft(card string) *teamNewUserDraft {
 // teamPasswordProblem says what is wrong with a new password, or "".
 func (s *Shell) teamPasswordProblem(pw string) string {
 	if utf8.RuneCountInString(pw) < teamMinPassword {
-		return s.tr("密码至少需要 8 个字符", "A password needs at least 8 characters")
+		return s.tr("请填写密码", "Enter a password")
 	}
 	return ""
 }
@@ -277,7 +277,7 @@ func (s *Shell) renderTeamNewUser(card string) {
 	).Children(func() {
 		s.teamFieldRow(key+":handle", s.tr("账号", "Account"), s.tr("@handle（小写字母、数字、下划线）", "@handle (a-z, 0-9, _)"), &d.handle, submit)
 		s.teamFieldRow(key+":name", s.tr("昵称", "Name"), s.tr("留空使用 @handle", "Empty: the @handle"), &d.name, submit)
-		s.teamPasswordRow(key+":password", s.tr("初始密码", "Password"), s.tr("至少 8 位；留空则生成一次性登录码", "8+ characters; empty: a single-use sign-in code"), &d.password, submit)
+		s.teamPasswordRow(key+":password", s.tr("初始密码", "Password"), s.tr("如 123456；留空则生成一次性登录码", "Optional; empty: a single-use sign-in code"), &d.password, submit)
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			s.teamRoleSegment(key+"-role", d.role, func(role string) {
 				d.role = role
@@ -321,7 +321,7 @@ func (s *Shell) renderTeamAccountPanel(key, card string, usr control.ServerUser,
 				}
 			})
 		}
-		s.teamPasswordRow(teamKeyResetPass, s.tr("新密码", "New password"), s.tr("至少 8 位", "8+ characters"), &a.resetDraft, reset)
+		s.teamPasswordRow(teamKeyResetPass, s.tr("新密码", "New password"), s.tr("输入新密码（如 123456）", "Enter new password"), &a.resetDraft, reset)
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Text(s.tr("重置后，该账号的其他设备都需要重新登录。", "After a reset the account's other devices have to sign in again.")).
 				Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Grow(1), style.MinWidth(0))
@@ -356,7 +356,7 @@ func (s *Shell) renderTeamOwnPassword(hasPassword bool) {
 		if hasPassword {
 			s.teamPasswordRow(teamKeyOwnCurrent, s.tr("当前密码", "Current"), "", &a.ownCurrent, submit)
 		}
-		s.teamPasswordRow(teamKeyOwnNew, s.tr("新密码", "New password"), s.tr("至少 8 位", "8+ characters"), &a.ownNew, submit)
+		s.teamPasswordRow(teamKeyOwnNew, s.tr("新密码", "New password"), s.tr("输入新密码（如 123456）", "Enter new password"), &a.ownNew, submit)
 		s.teamPlainHTTPNote(s.team.ui.conn.URL)
 		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Spacer()

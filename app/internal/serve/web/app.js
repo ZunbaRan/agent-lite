@@ -12,6 +12,7 @@
   var managing = ""; // uid of the account whose controls are open
   var loginMode = true; // the sign-in card shows the account form, not the code form
   var adminTab = "admin"; // "admin" (Global Super Admin) | "space" (My Workspace)
+  var initialAdminPwActive = false;
   var open = null; // the synced thread on screen: { id, seq, timer, node, busy }
 
   function $(id) { return document.getElementById(id); }
@@ -139,10 +140,11 @@
     $("app").hidden = true;
     $("me").hidden = true;
     $("init-pw-banner").hidden = true;
+    initialAdminPwActive = false;
     managing = "";
     clear($("user-out"));
     $("user-out").hidden = true;
-    ["user-form", "password-form", "login-form", "redeem-form"].forEach(function (id) { $(id).reset(); });
+    ["user-form", "password-form", "init-pw-form", "login-form", "redeem-form"].forEach(function (id) { if ($(id)) { $(id).reset(); } });
     $("signin").hidden = false;
     var defaultToAccount = info && info.has_password_auth ? true : (info && info.needs_bootstrap ? false : loginMode);
     showSignInTab(defaultToAccount);
@@ -256,11 +258,22 @@
   $("view-admin-btn").addEventListener("click", function () { setPerspective("admin"); });
   $("view-space-btn").addEventListener("click", function () { setPerspective("space"); });
   $("refresh-now-btn").addEventListener("click", function () { refresh(); });
-  $("jump-password-btn").addEventListener("click", function () {
-    var card = $("password-card");
-    if (card && card.scrollIntoView) { card.scrollIntoView({ behavior: "smooth" }); }
-    $("own-password").focus();
-  });
+  if ($("init-pw-form")) {
+    $("init-pw-form").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      notice("");
+      var pw = $("init-pw-input").value;
+      if (!pw) { return; }
+      api("POST", "/v2/auth/password", { new_password: pw }).then(function () {
+        $("init-pw-form").reset();
+        initialAdminPwActive = false;
+        $("init-pw-banner").hidden = true;
+        notice("Password saved.");
+        loadUsers();
+        loadAdminOverview();
+      }).catch(fail);
+    });
+  }
 
   // ---------- Signed in ----------
 
@@ -324,7 +337,12 @@
     api("GET", "/v2/admin/overview").then(function (ov) {
       if (!me || me.role !== "admin" || !ov) { return; }
       var s = ov.summary || {};
-      $("init-pw-banner").hidden = !(me.handle === "admin" && s.initial_password_active);
+      initialAdminPwActive = !!(me.handle === "admin" && s.initial_password_active);
+      $("init-pw-banner").hidden = !initialAdminPwActive;
+      if (me.handle === "admin") {
+        $("current-password-row").hidden = initialAdminPwActive;
+        $("current-password").required = !initialAdminPwActive;
+      }
 
       var kpis = $("admin-kpis");
       clear(kpis);
@@ -459,7 +477,7 @@
     var input = el("input");
     input.type = "password";
     input.required = true;
-    input.minLength = 8;
+    input.minLength = 1;
     input.maxLength = 256;
     input.autocomplete = "new-password";
     label.appendChild(input);
@@ -557,8 +575,9 @@
           memberList.appendChild(renderUserRow(u, false));
         }
         if (u.uid === me.uid) {
-          $("current-password-row").hidden = !u.has_password;
-          $("current-password").required = !!u.has_password;
+          var needCurrent = !!u.has_password && !(me.handle === "admin" && initialAdminPwActive);
+          $("current-password-row").hidden = !needCurrent;
+          $("current-password").required = needCurrent;
         }
       });
       if (!users || !users.length) {

@@ -57,7 +57,7 @@
         </label>
       </div>
       <label>Password
-        <input id="new-password" name="new_password" type="password" minlength="8" maxlength="256" placeholder="optional, 8 characters or more" autocomplete="new-password">
+        <input id="new-password" name="new_password" type="password" maxlength="256" placeholder="optional, e.g. 123456" autocomplete="new-password">
       </label>
       <p class="muted small">Name and handle are used when the code creates your account. A code that adds a device to an existing account ignores them. With a password you can sign in on other devices without a code.</p>
       <button class="btn primary" type="submit">Join</button>
@@ -88,7 +88,10 @@
         <strong>Initial Super Admin password active</strong>
         <span class="sub">This server still has an auto-generated <code>initial-admin-password</code> file on disk. Set your own custom password to remove it.</span>
       </div>
-      <button id="jump-password-btn" class="btn small primary" type="button">Set password</button>
+      <form id="init-pw-form" class="inline" style="margin-top:0">
+        <input id="init-pw-input" type="password" maxlength="256" placeholder="New password (e.g. 123456)" autocomplete="new-password" required>
+        <button class="btn small primary" type="submit">Set password</button>
+      </form>
     </div>
 
     <section class="card">
@@ -143,7 +146,7 @@
               <input id="user-name" maxlength="80" placeholder="optional" autocomplete="off">
             </label>
             <label>Initial password
-              <input id="user-password" type="password" minlength="8" maxlength="256" placeholder="empty: a single-use sign-in code" autocomplete="new-password">
+              <input id="user-password" type="password" maxlength="256" placeholder="empty: a single-use sign-in code" autocomplete="new-password">
             </label>
             <label>Role
               <select id="user-role">
@@ -252,7 +255,7 @@
           <input id="current-password" type="password" maxlength="256" autocomplete="current-password">
         </label>
         <label>New password
-          <input id="own-password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+          <input id="own-password" type="password" maxlength="256" placeholder="e.g. 123456" autocomplete="new-password" required>
         </label>
         <button class="btn" type="submit">Save password</button>
       </form>

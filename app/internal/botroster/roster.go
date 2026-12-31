@@ -62,6 +62,8 @@ type CreateBotRequest struct {
 	MCPStates      map[string]CapabilityState
 	SkillStates    map[string]CapabilityState
 	ScopeKey       string
+	Exposure       string
+	DailyExtLimit  int
 }
 
 // UpdateBotPatch specifies optional updates to an existing BotProfile.
@@ -80,6 +82,8 @@ type UpdateBotPatch struct {
 	MCPStates      map[string]CapabilityState
 	SkillStates    map[string]CapabilityState
 	ScopeKey       *string
+	Exposure       *string
+	DailyExtLimit  *int
 }
 
 // Options configures a Roster instance.
@@ -470,6 +474,10 @@ func (r *Roster) Create(req CreateBotRequest) (BotProfile, error) {
 	if id == MainBotID || req.Private {
 		runner = RunnerLocal
 	}
+	exposure := NormalizeExposure(req.Exposure)
+	if req.Private {
+		exposure = ExposureNone
+	}
 	bp := &BotProfile{
 		ID:             id,
 		Name:           name,
@@ -477,6 +485,8 @@ func (r *Roster) Create(req CreateBotRequest) (BotProfile, error) {
 		AvatarSeed:     seed,
 		Mascot:         NormalizeMascot(req.Mascot),
 		Runner:         runner,
+		Exposure:       exposure,
+		DailyExtLimit:  req.DailyExtLimit,
 		Role:           strings.TrimSpace(req.Role),
 		SystemPrompt:   strings.TrimSpace(req.SystemPrompt),
 		IsMain:         id == MainBotID,
@@ -564,10 +574,25 @@ func (r *Roster) Update(id string, patch UpdateBotPatch) (BotProfile, error) {
 				return BotProfile{}, err
 			}
 			bp.Private = true
+			bp.Exposure = ExposureNone
 			bp.WorkDir = privWS
 		} else if !*patch.Private && bp.Private {
 			bp.Private = false
 			bp.WorkDir = ""
+		}
+	}
+	if patch.Exposure != nil {
+		if bp.Private {
+			bp.Exposure = ExposureNone
+		} else {
+			bp.Exposure = NormalizeExposure(*patch.Exposure)
+		}
+	}
+	if patch.DailyExtLimit != nil {
+		if *patch.DailyExtLimit < 0 {
+			bp.DailyExtLimit = 0
+		} else {
+			bp.DailyExtLimit = *patch.DailyExtLimit
 		}
 	}
 	if patch.WorkDir != nil && !bp.Private {

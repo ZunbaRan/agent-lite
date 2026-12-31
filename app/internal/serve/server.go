@@ -663,6 +663,8 @@ func (s *Server) Handler() http.Handler {
 			s.handleEnvs(w, r)
 		case strings.HasPrefix(path, "/v2/blobs/"):
 			s.handleBlobs(w, r)
+		case path == "/v2/im" || strings.HasPrefix(path, "/v2/im/"):
+			s.handleIM(w, r) // also on a LAN host
 		case path == "/collab" || strings.HasPrefix(path, "/collab/"):
 			s.handleCollabWeb(w, r)
 		case strings.HasPrefix(path, "/v2/"):

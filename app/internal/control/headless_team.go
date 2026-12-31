@@ -335,8 +335,32 @@ type TeamDevice struct {
 	lnk      *link.Link    // runs while a server is connected
 	lnkStop  func()        // cancels the syncs the link started
 
-	hooks    DeviceHooks
-	executor *exec.LocalExecutor // created by Executor
+	hooks       DeviceHooks
+	executor    *exec.LocalExecutor // created by Executor
+	onIMChanged func(serverID, kind, id string, seq uint64)
+}
+
+// SetOnIMChanged registers an optional listener notified when the primary Team
+// Server WebSocket connects (kind == "") or delivers wire.KindIM / wire.KindIMKnocks.
+func (h *TeamDevice) SetOnIMChanged(fn func(serverID, kind, id string, seq uint64)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onIMChanged = fn
+	h.mu.Unlock()
+}
+
+func (h *TeamDevice) notifyIMChanged(serverID, kind, id string, seq uint64) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	fn := h.onIMChanged
+	h.mu.Unlock()
+	if fn != nil {
+		fn(serverID, kind, id, seq)
+	}
 }
 
 // NewTeamDevice returns the team side of the device whose data directory is

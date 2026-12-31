@@ -113,12 +113,17 @@ func (h *TeamDevice) connectProjects(cfg ServerClientConfig) {
 			defer cancel()
 			h.syncThreads(ctx)
 			_ = team.SyncAll(ctx)
+			h.notifyIMChanged(expectedServerID, "", "", 0)
 		},
 		OnChanged: func(c wire.Changed) {
 			ctx, cancel := context.WithTimeout(base, 2*time.Minute)
 			defer cancel()
 			if c.Kind == wire.KindThreads || c.Kind == wire.KindDevices {
 				h.syncThreads(ctx)
+				return
+			}
+			if c.Kind == wire.KindIM || c.Kind == wire.KindIMKnocks {
+				h.notifyIMChanged(expectedServerID, c.Kind, c.ID, c.Seq)
 				return
 			}
 			team.HandleChanged(ctx, c.Kind, c.ID, c.Seq)

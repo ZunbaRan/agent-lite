@@ -1100,7 +1100,9 @@ func (s *Shell) ConsoleView() {
 		case cViewModulePage:
 			s.consoleModulePageView()
 		default:
-			if s.isWorkbenchSessionActive() {
+			if s.isIMCenterActive() {
+				s.consoleIMCenterView()
+			} else if s.isWorkbenchSessionActive() {
 				s.consoleWorkbenchCenter(inSig, wbFocusSig)
 			} else {
 				s.consoleChatCenter(inSig, imFocusSig)
@@ -1253,6 +1255,7 @@ func (s *Shell) ConsoleView() {
 				}
 				s.consoleBotCreateModal()
 				s.consoleBotInspector()
+				s.consoleIMNewGroupModal()
 				if s.console.reviewConfirmID != 0 {
 					s.consoleReviewModal()
 				}
@@ -1330,6 +1333,7 @@ func (s *Shell) consoleTopBar() {
 							})
 						})
 					}).OnClick(func() {
+						imRT(s).subrailTab = "chats"
 						s.switchSession(mainSessionID)
 						s.consoleSwitchView(cViewChat)
 					})
@@ -1992,6 +1996,11 @@ func (s *Shell) consoleSubrail(searchSig *ui.Signal[string], rawQ string) {
 					}
 				})
 			})
+
+			if tabMode := s.renderSubrailIMModeTabs(); tabMode != "chats" {
+				s.renderIMSubrailBody(rawQ)
+				return
+			}
 
 			// Main Chat item (MD3 SecContainer pill indicator)
 			if mainMatches {
@@ -4280,6 +4289,9 @@ func (s *Shell) consoleRightDrawer() {
 			if s.hasBotConfigDrawerTab() {
 				tabBtn("botcfg", s.tr("Bot 配置", "Bot Config"), "")
 			}
+			if s.hasActiveIMExchangeDrawer() {
+				tabBtn("im-exchange", s.tr("交涉记录", "Liaison"), "")
+			}
 			if hasBTW {
 				btwBadge := ""
 				if len(sideTasks) > 0 {
@@ -4312,6 +4324,8 @@ func (s *Shell) consoleRightDrawer() {
 				switch tab {
 				case "botcfg":
 					s.consoleRightDrawerBotConfig()
+				case "im-exchange":
+					s.consoleRightDrawerIMExchange()
 				case "files":
 					s.consoleRightDrawerFiles()
 				case "todos":

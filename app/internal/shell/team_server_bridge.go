@@ -95,6 +95,8 @@ func (s *Shell) InitTeamClient() {
 		_ = control.SaveServerClient(dir, cfg)
 	}
 	s.syncTeamPeerLinksAndProjects()
+	_ = s.IMService()
+	s.SyncIMRuntimeHosts()
 	if !s.team.inline {
 		s.resumePersistedLANSharesAsync()
 	}
@@ -102,6 +104,7 @@ func (s *Shell) InitTeamClient() {
 
 // Close closes the TeamDevice link when the app quits.
 func (s *Shell) Close() {
+	s.closeIMRuntime()
 	s.stopEmbeddedLANProjectHost()
 	t := &s.team
 	t.mu.Lock()

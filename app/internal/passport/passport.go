@@ -37,8 +37,9 @@ const File = "passport.json"
 // Purposes of a signed challenge. A signature made for one purpose never
 // verifies for another.
 const (
-	PurposeRedeem = "redeem"    // POST /v2/auth/redeem
-	PurposeKnock  = "a2a-knock" // POST /a2a/knock
+	PurposeRedeem  = "redeem"    // POST /v2/auth/redeem
+	PurposeKnock   = "a2a-knock" // POST /a2a/knock
+	PurposeIMKnock = "im-knock"  // POST /v2/im/knock
 )
 
 const (

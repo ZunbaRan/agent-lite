@@ -179,6 +179,7 @@ type Server struct {
 	a2aPrivacyApproved func()
 	chatSessionCtrl    ChatSessionController
 	projThreadCtrl     ProjectThreadController
+	imCtrl             IMController
 	moduleCtrl         ModuleController
 	scriptStateMu      sync.Mutex
 	scriptState        *scriptcheck.StateStore
@@ -246,6 +247,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addArtifactBuilderTools()
 	s.addAppKitTools()
 	s.addBotCoordTools()
+	s.addIMTools()
 	return s
 }
 
@@ -291,6 +293,8 @@ var (
 	// retaining only pure workspace, child-thread, connector, and traditional Artifact tools.
 	workbenchExcludedStudioTools = map[string]bool{
 		"a2a_manage":       true,
+		"im_manage":        true,
+		"im_liaison":       true,
 		"inbox_manage":     true,
 		"ideas_manage":     true,
 		"calendar_manage":  true,
@@ -351,6 +355,7 @@ var (
 		"plugin_create":    true,
 		"plugin_uninstall": true,
 		"a2a_manage":       true,
+		"im_liaison":       true,
 		"inbox_manage":     true,
 		"ideas_manage":     true,
 		"calendar_manage":  true,

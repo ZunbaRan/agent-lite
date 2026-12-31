@@ -36,7 +36,20 @@ func ParseCapabilityState(raw string) CapabilityState {
 const (
 	RunnerLocal = "local"
 	RunnerCloud = "cloud"
+
+	ExposureNone     = "none"     // visible only to the owner on their own client
+	ExposureContacts = "contacts" // exposed as a contactable Bot card to teammates/contacts
 )
+
+// NormalizeExposure normalizes a Bot exposure policy ("none" default, or "contacts").
+func NormalizeExposure(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ExposureContacts, "public", "team", "shared":
+		return ExposureContacts
+	default:
+		return ExposureNone
+	}
+}
 
 // NormalizeRunner normalizes a Bot runner string ("local" default, or "cloud").
 func NormalizeRunner(raw string) string {
@@ -79,9 +92,25 @@ type BotProfile struct {
 	ScopeKey       string                     `json:"scope_key"`       // anti-contamination scope key (normalized WorkDir / tag)
 	Stopped        bool                       `json:"stopped,omitempty"`
 	Mascot         string                     `json:"mascot,omitempty"`
-	Runner         string                     `json:"runner,omitempty"` // "local" (default) | "cloud" (immutable after creation)
+	Runner         string                     `json:"runner,omitempty"`   // "local" (default) | "cloud" (immutable after creation)
+	Exposure       string                     `json:"exposure,omitempty"` // "none" (default) | "contacts" (Private forces "none")
+	DailyExtLimit  int                        `json:"daily_ext_limit,omitempty"`
 	CreatedAt      time.Time                  `json:"created_at"`
 	UpdatedAt      time.Time                  `json:"updated_at"`
+}
+
+// EffectiveExposure returns the Bot's active external exposure; Private bots
+// are strictly locked to ExposureNone.
+func (p BotProfile) EffectiveExposure() string {
+	if p.Private {
+		return ExposureNone
+	}
+	return NormalizeExposure(p.Exposure)
+}
+
+// IsExposedToContacts reports whether teammates/contacts may see and message this Bot.
+func (p BotProfile) IsExposedToContacts() bool {
+	return p.EffectiveExposure() == ExposureContacts
 }
 
 // IsCloudRunner reports whether this Bot executes on the Cloud Team Server.

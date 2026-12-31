@@ -167,3 +167,101 @@ CREATE INDEX IF NOT EXISTS idx_members_uid   ON project_members(uid);
 CREATE INDEX IF NOT EXISTS idx_snap_project  ON snapshots(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prop_project  ON proposals(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_threads_uid   ON threads(uid, updated_at DESC);
+
+-- ---------- IM (/v2/im/*, api_im.go) ----------
+-- Served by the team server and by a LAN host alike. Times in the im_*
+-- tables are Unix milliseconds.
+
+CREATE TABLE IF NOT EXISTS im_exposed_bots (                -- public business cards of the Bots a user exposes
+  uid          TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  bot_id       TEXT NOT NULL,
+  name         TEXT NOT NULL,
+  handle       TEXT NOT NULL,
+  role         TEXT NOT NULL DEFAULT '',
+  mascot       TEXT NOT NULL DEFAULT '',
+  avatar_seed  TEXT NOT NULL DEFAULT '',
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (uid, bot_id)
+);
+
+CREATE TABLE IF NOT EXISTS im_conversations (
+  id           TEXT PRIMARY KEY,              -- "dm-" or "imgrp-" + 10 lowercase base32 chars
+  kind         TEXT NOT NULL CHECK (kind IN ('dm','group')),
+  dm_key       TEXT NOT NULL DEFAULT '',      -- canonical key of a DM, '' for a group
+  title        TEXT NOT NULL DEFAULT '',
+  backing_project_id TEXT NOT NULL DEFAULT '',
+  created_by   TEXT NOT NULL,
+  last_seq     INTEGER NOT NULL DEFAULT 0,
+  last_preview TEXT NOT NULL DEFAULT '',
+  last_sender  TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS im_members (
+  conv_id      TEXT NOT NULL REFERENCES im_conversations(id) ON DELETE CASCADE,
+  seat_key     TEXT NOT NULL,                 -- "u:<uid>" | "b:<uid>:<bot_id>"
+  kind         TEXT NOT NULL CHECK (kind IN ('person','bot')),
+  uid          TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+  bot_id       TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  handle       TEXT NOT NULL DEFAULT '',
+  role         TEXT NOT NULL DEFAULT 'member',
+  read_seq     INTEGER NOT NULL DEFAULT 0,
+  joined_at    INTEGER NOT NULL,
+  PRIMARY KEY (conv_id, seat_key)
+);
+
+CREATE TABLE IF NOT EXISTS im_messages (
+  conv_id      TEXT NOT NULL REFERENCES im_conversations(id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,
+  msg_id       TEXT NOT NULL,                 -- the client's idempotency key
+  lane         TEXT NOT NULL DEFAULT 'chat',
+  kind         TEXT NOT NULL DEFAULT 'text',
+  sender_kind  TEXT NOT NULL DEFAULT 'person',
+  sender_uid   TEXT NOT NULL,
+  sender_person_id TEXT NOT NULL DEFAULT '',
+  sender_handle TEXT NOT NULL DEFAULT '',
+  sender_bot_id TEXT NOT NULL DEFAULT '',
+  sender_name  TEXT NOT NULL DEFAULT '',
+  body         TEXT NOT NULL DEFAULT '',
+  mentions_json TEXT NOT NULL DEFAULT '[]',
+  wake_targets_json TEXT NOT NULL DEFAULT '[]',
+  reply_to     TEXT NOT NULL DEFAULT '',
+  exchange_id  TEXT NOT NULL DEFAULT '',
+  hop          INTEGER NOT NULL DEFAULT 0,    -- derived by the server, 0 for a person
+  collab_json  TEXT NOT NULL DEFAULT '',
+  exchange_json TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  created_at   INTEGER NOT NULL,
+  PRIMARY KEY (conv_id, seq),
+  UNIQUE (conv_id, msg_id)
+);
+
+CREATE TABLE IF NOT EXISTS im_knocks (                      -- contact requests signed with a passport
+  id           TEXT PRIMARY KEY,              -- "knock-" + 24 lowercase base32 chars
+  person_id    TEXT NOT NULL,
+  device_id    TEXT NOT NULL DEFAULT '',
+  device_pub   TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  handle       TEXT NOT NULL DEFAULT '',
+  avatar_color TEXT NOT NULL DEFAULT '',
+  note         TEXT NOT NULL DEFAULT '',
+  callback_url TEXT NOT NULL DEFAULT '',
+  callback_tls_fp TEXT NOT NULL DEFAULT '',
+  remote_ip    TEXT NOT NULL DEFAULT '',
+  ecdh_pub     TEXT NOT NULL,                 -- the knocker's X25519 key; the token is sealed to it
+  status       TEXT NOT NULL DEFAULT 'pending',
+  host_x25519  TEXT NOT NULL DEFAULT '',
+  sealed_token TEXT NOT NULL DEFAULT '',
+  seal_nonce   TEXT NOT NULL DEFAULT '',
+  issued_uid   TEXT NOT NULL DEFAULT '',
+  issued_handle TEXT NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  decided_at   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_im_conv_dm      ON im_conversations(dm_key) WHERE dm_key <> '';
+CREATE INDEX IF NOT EXISTS idx_im_members_uid         ON im_members(uid, conv_id);
+CREATE INDEX IF NOT EXISTS idx_im_messages_exchange   ON im_messages(conv_id, exchange_id, seq);
+CREATE INDEX IF NOT EXISTS idx_im_knocks_person       ON im_knocks(person_id, device_id);

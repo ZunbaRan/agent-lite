@@ -162,9 +162,14 @@ func (s *Shell) syncTeamPeerLinksAndProjects() {
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			_ = t.SyncHost(ctx, serverID)
+			s.handleWireIMChanged(serverID, "", "")
 			s.onMain(func() { s.invalidate() })
 		},
 		func(serverID string, c wire.Changed) {
+			if c.Kind == wire.KindIM || c.Kind == wire.KindIMKnocks {
+				s.handleWireIMChanged(serverID, c.Kind, c.ID)
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			t.HandleChangedForHost(ctx, serverID, c.Kind, c.ID, c.Seq)

@@ -1047,6 +1047,10 @@ func dispatch(ctx context.Context, r *http.Request, path string, b Backend) (any
 			return b.ToggleMCP(ctx, parts[0], req.Enabled)
 		}
 
+	case path == "/v1/im" || strings.HasPrefix(path, "/v1/im/"):
+		data, _, err := dispatchIM(ctx, r, path, b)
+		return data, err
+
 	case strings.HasPrefix(path, "/v1/memory/rules/"):
 		parts := splitPath(strings.TrimPrefix(path, "/v1/memory/rules/"))
 		if len(parts) == 2 && parts[1] == "toggle" && m == http.MethodPost {

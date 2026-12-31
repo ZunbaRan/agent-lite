@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
@@ -83,8 +84,9 @@ func CompileBundle(bundle SourceBundle, distDir string) CompileResult {
 	}
 
 	avail := RuntimeAvailability(distDir)
+	var vfsMu sync.Mutex
 	usedExternals := map[string]bool{}
-	cssChunks := make([]string, 0)
+	cssByPath := map[string]string{}
 
 	// Synthesize a smart bootstrap wrapper around norm.Entry:
 	// - Auto-initializes Twind if available so Tailwind utility classes work out of the box!
@@ -209,7 +211,9 @@ if (__DefaultExport && __rootEl && __rootEl.childElementCount === 0 && !(__rootE
 							}},
 						}, nil
 					}
+					vfsMu.Lock()
 					usedExternals[spec] = true
+					vfsMu.Unlock()
 					return api.OnResolveResult{Path: spec, External: true}, nil
 				}
 
@@ -248,7 +252,9 @@ if (__DefaultExport && __rootEl && __rootEl.childElementCount === 0 && !(__rootE
 
 			build.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "vfs-css"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				cssText := norm.Files[args.Path]
-				cssChunks = append(cssChunks, fmt.Sprintf("/* %s */\n%s", args.Path, cssText))
+				vfsMu.Lock()
+				cssByPath[args.Path] = fmt.Sprintf("/* %s */\n%s", args.Path, cssText)
+				vfsMu.Unlock()
 				rawJSON, _ := json.Marshal(cssText)
 				shim := fmt.Sprintf(`
 (function(){
@@ -300,6 +306,16 @@ export default {};
 		return out
 	}
 
+	cssPaths := make([]string, 0, len(cssByPath))
+	for p := range cssByPath {
+		cssPaths = append(cssPaths, p)
+	}
+	sort.Strings(cssPaths)
+	cssChunks := make([]string, 0, len(cssPaths)+4)
+	for _, p := range cssPaths {
+		cssChunks = append(cssChunks, cssByPath[p])
+	}
+
 	for _, f := range res.OutputFiles {
 		if strings.HasSuffix(f.Path, ".css") {
 			cssChunks = append(cssChunks, string(f.Contents))
@@ -309,6 +325,9 @@ export default {};
 	}
 	for _, autoCSS := range []string{"styles.css", "style.css", "index.css", "app.css"} {
 		if rawCSS, ok := norm.Files[autoCSS]; ok {
+			if _, imported := cssByPath[autoCSS]; imported {
+				continue
+			}
 			marker := fmt.Sprintf("/* %s */", autoCSS)
 			already := false
 			for _, c := range cssChunks {

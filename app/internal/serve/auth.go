@@ -477,14 +477,15 @@ func (s *Server) CreateInvite(req InviteRequest) (control.ServerInvite, error) {
 }
 
 // ensureBootstrap mints the first-boot admin code while the server has no
-// user. The code of an earlier start cannot be shown again (only its hash is
-// stored), so each start without users replaces it.
+// personal user account (excluding the built-in @admin console account).
+// The code of an earlier start cannot be shown again (only its hash is stored),
+// so each start without personal users replaces it.
 func (s *Server) ensureBootstrap() error {
 	var code string
 	var expires time.Time
 	err := s.inTx(func(tx *sql.Tx) error {
 		var users int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE handle <> ?`, SuperAdminHandle).Scan(&users); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM invites WHERE kind = 'bootstrap'`); err != nil {
@@ -731,7 +732,7 @@ func (s *Server) redeem(req control.ServerRedeemRequest, caller *redeemCaller, o
 		default:
 			if kind == kindBootstrap {
 				var users int
-				if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
+				if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE handle <> ?`, SuperAdminHandle).Scan(&users); err != nil {
 					return err
 				}
 				if users > 0 {
@@ -1194,12 +1195,16 @@ func (s *Server) patchUser(actor identity, uid string, patch control.ServerUserP
 			}
 			out.Status = st
 		}
+		if out.Handle == SuperAdminHandle && out.Role != roleAdmin {
+			return control.ErrInvalidArg("the built-in @admin account must remain an admin")
+		}
 		if wasActiveAdmin && !(out.Role == roleAdmin && out.Status == statusActive) {
-			var admins int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active'`).Scan(&admins); err != nil {
+			var admins, personalAdmins int
+			if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN handle <> ? THEN 1 ELSE 0 END), 0) FROM users WHERE role = 'admin' AND status = 'active'`, SuperAdminHandle).
+				Scan(&admins, &personalAdmins); err != nil {
 				return err
 			}
-			if admins <= 1 {
+			if admins <= 1 || (out.Handle != SuperAdminHandle && personalAdmins <= 1) {
 				return control.ErrInvalidArg("the server must keep at least one active admin")
 			}
 		}

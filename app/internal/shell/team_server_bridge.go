@@ -484,3 +484,7 @@ func (b *ControlBridge) SaveProjectAutomation(ctx context.Context, projectID str
 func (b *ControlBridge) DeleteProjectAutomation(ctx context.Context, projectID, id string) (control.DeleteResponse, error) {
 	return b.teamDevice().DeleteProjectAutomation(ctx, projectID, id)
 }
+
+func (b *ControlBridge) ProjectWorkLog() (project.WorkLog, error) {
+	return b.teamDevice().ConnectedWorkLog()
+}

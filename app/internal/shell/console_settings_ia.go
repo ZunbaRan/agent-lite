@@ -87,6 +87,7 @@ type consoleIAState struct {
 	overviewPrompt string
 	modelPopOpen   bool
 	modelPopAnchor string // "overview" | "chat"
+	permPopAnchor  string // whose permission options are open (permAt…), or ""
 
 	// Inline MCP add form, custom Connector form & expanded Connector manifest drawer
 	connSubTab          string
@@ -417,6 +418,7 @@ func (s *Shell) NavigateToConsoleSetting(tab, settingID, returnView string) {
 	ia.highlightSettingID = settingID
 	ia.highlightSettingAt = time.Now()
 	ia.modelPopOpen = false
+	ia.permPopAnchor = ""
 	ia.settingsQuery = ""
 	s.setStr("console:set:query", &ia.settingsQuery, "")
 	ia.lastBreadcrumbItem = title

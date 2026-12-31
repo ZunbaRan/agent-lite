@@ -116,7 +116,7 @@ func (s *Server) addProjectThreadTools() {
 		SessionID       string `json:"session_id,omitempty" jsonschema:"Target sub-thread session_id for send / read / set_status. For work_claim / work_release: the thread that does the work (default: the caller)."`
 		Title           string `json:"title,omitempty" jsonschema:"Short task title for action=spawn, or the work item's title for work_claim."`
 		Prompt          string `json:"prompt,omitempty" jsonschema:"Self-contained task brief (spawn), follow-up reply (send), or durable lesson (memory_append)."`
-		Target          string `json:"target,omitempty" jsonschema:"Execution target for spawn: auto (default) | cloud (server environment) | local (user Mac computer; refused for Team Projects)."`
+		Target          string `json:"target,omitempty" jsonschema:"Execution target for spawn: auto (default) | cloud (server sandbox environment) | local (this member's Mac computer)."`
 		WorkDir         string `json:"work_dir,omitempty" jsonschema:"Optional local folder path when target=local."`
 		Status          string `json:"status,omitempty" jsonschema:"New status for set_status: waiting (Waiting on you) | idle | resolved. For work_release: open (default) | in_review | done."`
 		WaitReason      string `json:"wait_reason,omitempty" jsonschema:"1-line approval/question prompt shown under Waiting on you."`

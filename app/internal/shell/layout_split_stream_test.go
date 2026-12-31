@@ -466,7 +466,7 @@ func TestLayoutSplitPopovers(t *testing.T) {
 		flag  *bool
 		label string
 	}{
-		{&ext.modelPopOpen, "模型和权限"},
+		{&ext.modelPopOpen, "模型与思考深度"},
 		{&ext.ctxPickerOpen, "选择上下文"},
 		{&ext.slashPopOpen, "选择斜杠命令"},
 		{&ext.rewindModalOpen, "回退确认"},

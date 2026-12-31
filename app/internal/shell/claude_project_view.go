@@ -45,14 +45,18 @@ type claudeProjUIState struct {
 	newThreadTarget string // "auto" | "cloud" | "local"
 	newThreadDir    string
 
-	coordDrafts   map[string]string
-	subDrafts     map[string]string
-	localDirOpen  bool
-	localDirDraft string
+	coordDrafts    map[string]string
+	coordBtwMode   map[string]bool // project -> the next message becomes a thread
+	coordModelOpen bool            // the Coordinator's model & thinking options
+	subDrafts      map[string]string
+	localDirOpen   bool
+	localDirDraft  string
 
 	// Persistent focus & scroll states (NEVER recreated on s.invalidate()!)
 	coordFocusSig *ui.Signal[bool]
 	subFocusSig   *ui.Signal[bool]
+	coordInput    cockpitInput
+	subInput      cockpitInput
 	coordScroll   *ui.ScrollState
 	subScroll     *ui.ScrollState
 	lastCoordProj string
@@ -104,6 +108,7 @@ func cpUI(s *Shell) *claudeProjUIState {
 		newThreadTarget: ProjTargetAuto,
 		settingsTab:     "general",
 		coordDrafts:     map[string]string{},
+		coordBtwMode:    map[string]bool{},
 		subDrafts:       map[string]string{},
 		coordFocusSig:   ui.NewSignal(false),
 		subFocusSig:     ui.NewSignal(false),
@@ -296,7 +301,7 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 
 	ui.Column().Key("cp-left-main").Style(
 		style.Grow(11), style.MinWidth(340), style.Height(style.Fill), style.MinHeight(0),
-		style.Background(theme.Surface),
+		style.Background(theme.Surface), style.Position(style.Relative),
 	).Children(func() {
 		// Sub-header: Main Chat title + Coordinator model badge + quick "+ 新子线程"
 		ui.Row().Key("cp-main-hdr").Style(
@@ -310,7 +315,7 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 			ui.Text(hdr).Style(
 				style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink2),
 			)
-			s.consolePill(effModel+" · "+effThink, theme.SurfaceLow, theme.Ink3)
+			s.coordinatorModelChip(effModel, effThink)
 			ui.Spacer()
 			s.consoleQuietBtn("cp-quick-spawn", s.tr("+ 派发子线程", "+ New Thread"), func() {
 				st.rightTab = "threads"
@@ -419,25 +424,75 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 		curDraft := st.coordDrafts[p.ID]
 		inSig := s.strSig(draftKey, &curDraft)
 
-		sendMain := func(steer bool) {
+		setDraft := func(txt string) {
+			inSig.Set(txt)
+			st.coordDrafts[p.ID] = txt
+		}
+		btw := st.coordBtwMode[p.ID]
+		setBtw := func(on bool) {
+			st.coordBtwMode[p.ID] = on
+			st.coordFocusSig.Set(true) // the rebuild gives it the focus
+			s.invalidate()
+		}
+		// submitCoord is the one way out of this composer, for Enter and the
+		// button alike. The draft and its attachments go only once they are
+		// taken: after an error the user has them, and the mode, as they were.
+		submitCoord := func(steer bool) {
 			txt := strings.TrimSpace(inSig.Peek())
-			if txt == "" {
-				return
-			}
-			inSig.Set("")
-			st.coordDrafts[p.ID] = ""
-			if handled, fb := s.TryHandleProjectCoordinatorCommand(p.ID, txt); handled {
+			imgs, files := s.pendingAttachments(coordID)
+			media := promptMedia{imgs: imgs, files: files}
+			spinOff := btw
+			if isBtwCommand(txt) {
+				txt, spinOff = strings.TrimSpace(txt[4:]), true
+				if txt == "" && media.empty() {
+					setDraft("")
+					setBtw(true)
+					return
+				}
+			} else if handled, fb := s.TryHandleProjectCoordinatorCommand(p.ID, txt); handled { // /fork takes no attachments
 				if fb != "" {
 					s.viewsSetNotice(fb)
 				}
+				setDraft("")
 				s.invalidate()
 				return
 			}
-			_ = s.SendToProjectCoordinator(p.ID, txt, steer)
+			if txt == "" && media.empty() {
+				return
+			}
+			typed := txt
+			if txt == "" {
+				txt = media.defaultText(s)
+			}
+			if spinOff {
+				fb, err := s.spawnBtwThread(p.ID, txt, media)
+				s.viewsSetNotice(fb)
+				if err != nil {
+					s.consoleToast(fb)
+					setDraft(typed)
+					setBtw(true)
+					return
+				}
+				st.coordBtwMode[p.ID] = false
+				if st.openThreadID == "" {
+					st.rightTab = "threads"
+				}
+			} else if err := s.sendToProjectCoordinator(p.ID, txt, steer, media); err != nil {
+				s.viewsSetNotice(err.Error())
+				s.invalidate()
+				return
+			}
+			setDraft("")
+			if !media.empty() {
+				s.setPendingAttachments(coordID, nil, nil)
+			}
 			st.coordScroll.ScrollTo(0, math.MaxFloat32)
+			s.invalidate()
 		}
 
-		ui.Column().Key("cp-comp-wrap").Style(
+		compWrap := ui.Column().Key("cp-comp-wrap")
+		compSize := compWrap.Size()
+		compWrap.Style(
 			style.Width(style.Fill), style.MaxWidth(720), style.Margin(0, style.AutoMargin),
 			style.Padding(6, 18, 14, 18), style.Gap(4), style.NoShrink(true),
 		).Children(func() {
@@ -457,38 +512,38 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 					return style.BorderColor(theme.Outline)
 				}),
 			).Children(func() {
-				ui.TextArea(inSig).Lines(1, 5).Placeholder(
-					s.tr("向项目主控提问或交代任务（支持一次发多条链接拆多线程、/btw 顺手派单、/fork 分叉）…", "Ask Coordinator or drop tasks… (/btw to spin off a thread, /fork to branch)"),
-				).OnChange(func() {
+				s.sessionPendingStrip("cp-coord", coordID)
+				placeholder := s.tr("向项目主控提问或交代任务（支持一次发多条链接拆多线程、/btw 顺手派单、/fork 分叉）…", "Ask Coordinator or drop tasks… (/btw to spin off a thread, /fork to branch)")
+				if btw {
+					placeholder = s.tr("输入要顺手拆成独立子线程推进的任务，Enter 立即派发（Esc 退出）…", "Type a side task to spin off in a new thread — Enter to dispatch (Esc to exit)…")
+				}
+				keepInput := s.keepCockpitInput(&st.coordInput, st.coordFocusSig, coordID)
+				coordTA := ui.TextArea(inSig).Lines(1, 5).Placeholder(placeholder).OnPaste(func(text string) bool {
+					return s.TryPasteComposerAttachmentForSession(coordID, text)
+				}).OnChange(func() {
 					st.coordDrafts[p.ID] = inSig.Peek()
 				}).OnTextKey(func(k ui.TextKey) bool {
-					if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd) {
-						txt := strings.TrimSpace(k.Text())
-						if txt != "" {
-							k.SetText("")
-							st.coordDrafts[p.ID] = ""
-							if handled, fb := s.TryHandleProjectCoordinatorCommand(p.ID, txt); handled {
-								if fb != "" {
-									s.viewsSetNotice(fb)
-								}
-								s.invalidate()
-								return true
-							}
-							_ = s.SendToProjectCoordinator(p.ID, txt, k.Mods == ui.Cmd)
-							st.coordScroll.ScrollTo(0, math.MaxFloat32)
-						}
+					switch {
+					case k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == ui.Cmd):
+						inSig.Set(k.Text())
+						submitCoord(k.Mods == ui.Cmd)
+						k.SetText(inSig.Peek())
+						return true
+					case btw && k.Mods == 0 && (k.Key == ui.KeyEscape || k.Key == ui.KeyBackspace && k.Text() == ""):
+						setBtw(false)
 						return true
 					}
 					return false
-				}).Key("cp-coord-ta-"+coordID).OnFocus(func(in bool) {
-					st.coordFocusSig.Set(in)
-				}).Style(
+				})
+				coordTA.Key("cp-coord-ta-"+coordID).Style(
 					style.Width(style.Fill), style.MinHeight(32), style.FontSize(13), style.LineHeight(1.45),
 					style.Background(style.Transparent), style.BorderWidth(0), style.Padding(2, 0),
 				)
+				keepInput(coordTA)
 
 				// Bottom toolbar inside Main Chat composer
 				ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					s.sessionUploadButton("cp-coord-upload", 24, coordID)
 					// Local folder pill (Claude Projects 04:15 "Local · Herk-2").
 					// A Team Project never uses a folder of this Mac.
 					if !team {
@@ -513,21 +568,26 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 						})
 					}
 
-					// Quick /btw chip
-					ui.Box().Key("cp-btw-chip").Style(
+					// One-shot "/btw" mode: the next message becomes a thread
+					btwLbl, btwBg, btwFg := "/btw", theme.SurfaceLow, theme.Ink2
+					btwTip := s.tr("顺手拆出独立子线程 (/btw)", "Spin off side thread (/btw)")
+					if btw {
+						btwLbl, btwBg, btwFg = s.tr("↗ 拆子线程 · /btw ×", "↗ New thread · /btw ×"), theme.SecContainer, theme.OnSecContainer
+						btwTip = s.tr("退出拆子线程模式 (Esc)", "Leave thread mode (Esc)")
+					}
+					ui.Box().Key("cp-btw-chip").KeepFocus().Style(
 						style.Height(24), style.Padding(0, 8), style.Radius(999),
-						style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
+						style.Background(btwBg), style.Hover(style.Background(theme.SurfaceHigh)),
 						style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer),
-					).Role(ui.RoleButton).Label("/btw").Tooltip(s.tr("顺手拆出独立子线程 (/btw)", "Spin off side thread (/btw)")).Children(func() {
-						ui.Text("/btw").Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2))
+					).Role(ui.RoleButton).Label(btwLbl).Tooltip(btwTip).Children(func() {
+						ui.Text(btwLbl).Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(btwFg), style.SingleLine(true))
 					}).OnClick(func() {
-						cur := strings.TrimSpace(inSig.Peek())
-						if !strings.HasPrefix(cur, "/btw") {
-							next := "/btw " + cur
-							inSig.Set(next)
-							st.coordDrafts[p.ID] = next
+						if cur := strings.TrimSpace(inSig.Peek()); !btw && isBtwCommand(cur) {
+							setDraft(strings.TrimSpace(cur[4:]))
 						}
+						setBtw(!btw)
 					})
+					s.permissionChip(permAtCoord, coordID, nil)
 
 					ui.Spacer()
 
@@ -537,13 +597,16 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 						})
 					}
 					ui.Dynamic(func() {
-						hasTxt := strings.TrimSpace(inSig.Get()) != ""
+						imgs, files := s.pendingAttachments(coordID)
+						hasTxt := strings.TrimSpace(inSig.Get()) != "" || len(imgs)+len(files) > 0
 						btnBg, btnFg := theme.SurfaceContainer, theme.Ink3
 						if hasTxt {
 							btnBg, btnFg = accent.Primary, accent.OnPrimary
 						}
 						lbl := s.tr("发送", "Send")
-						if running && hasTxt {
+						if btw {
+							lbl = s.tr("派发子线程", "Dispatch Thread")
+						} else if running && hasTxt {
 							lbl = s.tr("排队", "Queue")
 						}
 						ui.Box().Key("cp-coord-send").Style(
@@ -553,12 +616,21 @@ func (s *Shell) renderClaudeProjectMainChatPane(
 						).Role(ui.RoleButton).Label(lbl).Children(func() {
 							ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(btnFg))
 						}).OnClick(func() {
-							sendMain(false)
+							submitCoord(false)
 						})
 					})
 				})
 			})
 		})
+
+		if s.permPopOpen(permAtCoord) {
+			s.cockpitPopScrim("cp-main-scrim")
+			s.permissionPopover(permAtCoord, coordID, cockpitPopAbove(compSize))
+		}
+		if st.coordModelOpen {
+			s.cockpitPopScrim("cp-main-scrim")
+			s.coordinatorModelPopover(p.ID, effModel, effThink)
+		}
 	})
 }
 
@@ -653,14 +725,20 @@ func (s *Shell) renderClaudeProjectNeedsYouCard(projectID string, waiting []mcps
 
 func (s *Shell) renderClaudeProjectMessageItem(key string, m *message) {
 	accent := s.consoleAccent()
+	if m.confirm != nil {
+		// A tool call of this session waits for the answer given here.
+		s.consoleConfirmCard(m)
+		return
+	}
 	switch m.role {
 	case roleUser:
 		ui.Row().Key(key).Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
-			ui.Box().Style(
-				style.MaxWidth(520), style.Padding(9, 14), style.Radius(16),
+			ui.Column().Style(
+				style.MaxWidth(520), style.Padding(9, 14), style.Radius(16), style.Gap(6),
 				style.Background(accent.Container),
 			).Children(func() {
 				ui.Text(m.text).Style(style.FontSize(13), style.LineHeight(1.48), style.TextColor(accent.OnContainer))
+				s.projectMessageParts(m)
 			})
 		})
 	case roleNotice:
@@ -677,14 +755,17 @@ func (s *Shell) renderClaudeProjectMessageItem(key string, m *message) {
 		})
 	default:
 		txt := strings.TrimSpace(m.text)
-		if txt == "" {
+		if txt == "" && len(m.parts) == 0 {
 			return
 		}
-		if !m.done {
+		if txt != "" && !m.done {
 			txt += " ▍"
 		}
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			markdown.View(txt, s.wbMarkdownOpts())
+			if txt != "" {
+				markdown.View(txt, s.wbMarkdownOpts())
+			}
+			s.projectMessageParts(m)
 		})
 	}
 }
@@ -986,7 +1067,7 @@ func (s *Shell) renderClaudeProjectThreadsBoard(
 										})
 									})
 								}
-								if it.Status == ProjThreadResolved && (it.Target == ProjTargetCloud || !s.isPrimaryServerTeamProject(p.ID)) {
+								if it.Status == ProjThreadResolved {
 									s.consoleQuietBtn("cp-th-reopen-"+it.SessionID, s.tr("重新打开", "Reopen"), func() {
 										_, _ = s.SetProjectThreadStatus(context.Background(), mcpserver.ProjectThreadStatusRequest{
 											ProjectID: p.ID,
@@ -1033,7 +1114,7 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 	running := s.isSessionRunningLocked(subID)
 
 	ui.Column().Key("cp-sub-drill-"+subID).Style(
-		style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Background(theme.Surface),
+		style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Background(theme.Surface), style.Position(style.Relative),
 	).Children(func() {
 		// Drill-down header
 		ui.Row().Key("cp-sub-hdr").Style(
@@ -1100,10 +1181,6 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 					if m.role == roleAgent && m.provisional && m.done {
 						continue
 					}
-					if m.role == roleCard && m.confirm != nil {
-						s.consoleConfirmCard(m)
-						continue
-					}
 					s.renderClaudeProjectMessageItem(fmt.Sprintf("cpsm-%d-%d", m.id, i), m)
 				}
 				if running {
@@ -1126,28 +1203,35 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 			}
 		})
 
-		if s.isPrimaryServerTeamProject(p.ID) && th.Target != ProjTargetCloud {
-			ui.Text(s.tr("此对话在发布前运行于本机，现为只读记录；请派发新线程继续。", "This conversation ran on this Mac before the project was published. It is read-only now; start a new thread to continue.")).
-				Key("cp-sub-archived").Style(style.Padding(10, 14), style.FontSize(11.5), style.TextColor(theme.Ink3), style.NoShrink(true))
-			return
-		}
-
 		// Sub-thread in-place Reply composer
 		subKey := "cp:sub:in:" + subID
 		curSubDraft := st.subDrafts[subID]
 		subSig := s.strSig(subKey, &curSubDraft)
-		sendSub := func() {
+		submitSub := func() {
 			txt := strings.TrimSpace(subSig.Peek())
+			imgs, files := s.pendingAttachments(subID)
+			media := promptMedia{imgs: imgs, files: files}
 			if txt == "" {
+				if media.empty() {
+					return
+				}
+				txt = media.defaultText(s)
+			}
+			if !s.sendMediaToThreadFromUI(p.ID, subID, txt, media) {
 				return
 			}
 			subSig.Set("")
 			st.subDrafts[subID] = ""
-			s.sendToThreadFromUI(p.ID, subID, txt)
+			if !media.empty() {
+				s.setPendingAttachments(subID, nil, nil)
+			}
 			st.subScroll.ScrollTo(0, math.MaxFloat32)
+			s.invalidate()
 		}
 
-		ui.Box().Key("cp-sub-comp-wrap").Style(
+		compWrap := ui.Box().Key("cp-sub-comp-wrap")
+		compSize := compWrap.Size()
+		compWrap.Style(
 			style.Width(style.Fill), style.Padding(6, 12, 12, 12), style.NoShrink(true),
 		).Children(func() {
 			ui.Column().Key("cp-sub-comp").Style(
@@ -1161,41 +1245,45 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 					return style.BorderColor(theme.Outline)
 				}),
 			).Children(func() {
-				ui.TextArea(subSig).Lines(1, 4).
+				s.sessionPendingStrip("cp-sub", subID)
+				keepInput := s.keepCockpitInput(&st.subInput, st.subFocusSig, subID)
+				subTA := ui.TextArea(subSig).Lines(1, 4).
+					OnPaste(func(text string) bool { return s.TryPasteComposerAttachmentForSession(subID, text) }).
 					Placeholder(s.tr("在此子线程回复（例如 approve / 修改建议）…", "Reply in thread (e.g. approve / revision notes)…")).
 					OnChange(func() {
 						st.subDrafts[subID] = subSig.Peek()
 					}).
 					OnTextKey(func(k ui.TextKey) bool {
 						if k.Key == ui.KeyEnter && k.Mods == 0 {
-							txt := strings.TrimSpace(k.Text())
-							if txt != "" {
-								k.SetText("")
-								st.subDrafts[subID] = ""
-								s.sendToThreadFromUI(p.ID, subID, txt)
-								st.subScroll.ScrollTo(0, math.MaxFloat32)
-							}
+							subSig.Set(k.Text())
+							submitSub()
+							k.SetText(subSig.Peek())
 							return true
 						}
 						return false
-					}).
-					Key("cp-sub-ta-"+subID).
-					OnFocus(func(in bool) { st.subFocusSig.Set(in) }).
-					Style(
-						style.Width(style.Fill), style.MinHeight(28), style.FontSize(12.5),
-						style.Background(style.Transparent), style.BorderWidth(0),
-					)
+					})
+				subTA.Key("cp-sub-ta-"+subID).Style(
+					style.Width(style.Fill), style.MinHeight(28), style.FontSize(12.5),
+					style.Background(style.Transparent), style.BorderWidth(0),
+				)
+				keepInput(subTA)
 				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+					s.sessionUploadButton("cp-sub-upload", 24, subID)
+					s.permissionChip(permAtThread, subID, nil)
 					ui.Spacer()
 					if running {
 						s.consoleQuietBtn("cp-sub-abort", s.tr("停止", "Stop"), func() {
 							_, _ = s.StopChatSession(context.Background(), subID)
 						})
 					}
-					s.consolePrimaryBtn("cp-sub-send", s.tr("回复线程", "Reply"), sendSub)
+					s.consolePrimaryBtn("cp-sub-send", s.tr("回复线程", "Reply"), submitSub)
 				})
 			})
 		})
+		if s.permPopOpen(permAtThread) {
+			s.cockpitPopScrim("cp-sub-scrim")
+			s.permissionPopover(permAtThread, subID, cockpitPopAbove(compSize))
+		}
 	})
 }
 
@@ -1620,7 +1708,7 @@ func (s *Shell) renderClaudeProjectSettingsModal(p memory.ProjectMeta, cfg Claud
 				})
 				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
-				sv := ui.ScrollView().Key("cp-set-sv-" + st.settingsTab).TrackScroll(s.consoleScrollState("cp-set:"+p.ID+":"+st.settingsTab)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+				sv := ui.ScrollView().Key("cp-set-sv-"+st.settingsTab).TrackScroll(s.consoleScrollState("cp-set:"+p.ID+":"+st.settingsTab)).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
 				sv.Children(func() {
 					ui.Column().Style(style.Width(style.Fill), style.Padding(16, 20, 28, 20), style.Gap(16)).Children(func() {
 						switch st.settingsTab {
@@ -1866,7 +1954,7 @@ func (s *Shell) renderProjSettingsEnvironment(p memory.ProjectMeta, cfg ClaudePr
 	ui.Column().Style(style.Gap(8)).Children(func() {
 		ui.Text(s.tr("云端与默认环境 · Cloud environment", "Cloud environment")).Style(style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink))
 		if team {
-			ui.Text(s.tr("团队项目 100% 运行于服务端环境，不挂载任何成员的个人电脑目录与本机密钥", "Team projects run entirely on the server: no member's folders or local secrets are ever mounted.")).
+			ui.Text(s.tr("团队项目支持云端沙箱与本机线程混合派发；下方「你的电脑」受信目录与环境变量仅保存在你当前设备，不会同步给其他成员。", "Team projects support hybrid cloud sandbox + local Mac threads; your local folders and .env secrets below stay strictly on this device and are never shared with teammates.")).
 				Key("cp-env-team-note").Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink2))
 		}
 		ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
@@ -1917,17 +2005,12 @@ func (s *Shell) renderProjSettingsEnvironment(p memory.ProjectMeta, cfg ClaudePr
 			s.bindInput("cp:set:repourl", &st.setRepoURL, nil).
 				Placeholder(s.tr("Git 仓库 URL 或 owner/repo", "Git URL or owner/repo")).
 				Key("cp-set-repourl").Style(style.Grow(1), s.consoleInputStyle())
-			if !team {
-				s.bindInput("cp:set:repolocal", &st.setRepoLocal, nil).
-					Placeholder(s.tr("本地检出路径（可选）", "Local checkout path (optional)")).
-					Key("cp-set-repolocal").Style(style.Grow(1), s.consoleInputStyle())
-			}
+			s.bindInput("cp:set:repolocal", &st.setRepoLocal, nil).
+				Placeholder(s.tr("本地检出路径（可选）", "Local checkout path (optional)")).
+				Key("cp-set-repolocal").Style(style.Grow(1), s.consoleInputStyle())
 			s.consoleTintedBtn("cp-set-repoadd", s.tr("+ 添加", "+ Add"), func() {
 				u := strings.TrimSpace(s.strSig("cp:set:repourl", &st.setRepoURL).Peek())
-				lp := ""
-				if !team {
-					lp = strings.TrimSpace(s.strSig("cp:set:repolocal", &st.setRepoLocal).Peek())
-				}
+				lp := strings.TrimSpace(s.strSig("cp:set:repolocal", &st.setRepoLocal).Peek())
 				if u == "" && lp == "" {
 					return
 				}
@@ -1942,10 +2025,6 @@ func (s *Shell) renderProjSettingsEnvironment(p memory.ProjectMeta, cfg ClaudePr
 				s.invalidate()
 			})
 		})
-
-		if team {
-			return // no secrets of this device
-		}
 
 		// Secret Environment Variables (.env format -> project_env_secrets.json, 0600!)
 		ui.Text(s.tr("环境变量与密钥 · Environment variables (.env，独立加密存储不进 Git)", "Environment variables (.env, stored outside Git)")).
@@ -1970,9 +2049,6 @@ func (s *Shell) renderProjSettingsEnvironment(p memory.ProjectMeta, cfg ClaudePr
 		})
 	})
 
-	if team {
-		return // and none of its folders
-	}
 	ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
 
 	// 2. Your Computer & Trusted Local Folders (Claude Projects 09:50)

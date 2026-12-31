@@ -852,11 +852,15 @@ func (s *Shell) CheckChildSessionToolPolicy(sessionID, toolName string) (bool, s
 	return false, ""
 }
 
-func sessionSigs(rec *SessionRecord) (mountSig, wtSig string) {
+func (s *Shell) sessionSigs(rec *SessionRecord) (mountSig, wtSig string) {
 	mounts := normalizedMounts(rec)
 	mountSig = strings.Join(mounts, ",")
 	if rec != nil {
-		wtSig = strings.TrimSpace(rec.WorktreePath) + "|" + strings.TrimSpace(rec.WorktreeBranch) + "|" + strings.TrimSpace(rec.WorkDir) + "|" + strings.TrimSpace(rec.PermissionMode)
+		perm := strings.TrimSpace(rec.PermissionMode)
+		if rec.Kind == "workbench" { // its prompt states the tier, inherited or not
+			perm = s.wbPermissionMode(rec)
+		}
+		wtSig = strings.TrimSpace(rec.WorktreePath) + "|" + strings.TrimSpace(rec.WorktreeBranch) + "|" + strings.TrimSpace(rec.WorkDir) + "|" + perm
 	} else {
 		wtSig = "|||"
 	}
@@ -1304,7 +1308,7 @@ func (s *Shell) RestoreMainSession() {
 					if len(s.chat.msgs) == 0 && len(msgs) > 0 {
 						s.hydrateRestoredMessages(msgs)
 						s.sess.scopeSent = true
-						s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(s.mainSession())
+						s.sess.mountedSig, s.sess.worktreeSig = s.sessionSigs(s.mainSession())
 						if s.chat.sessionLang == "" {
 							s.chat.sessionLang = s.preferredLanguage()
 							s.uiChinese = s.chat.sessionLang == LangZH
@@ -1508,7 +1512,7 @@ func (s *Shell) chatScopePrefixFor(sessionID string) string {
 		rec = s.activeSession()
 	}
 	mounts := normalizedMounts(rec)
-	mountSig, wtSig := sessionSigs(rec)
+	mountSig, wtSig := s.sessionSigs(rec)
 	wtPath, wtBranch, workDir := "", "", ""
 	if rec != nil {
 		wtPath = strings.TrimSpace(rec.WorktreePath)
@@ -1540,7 +1544,7 @@ func (s *Shell) chatScopePrefixFor(sessionID string) string {
 			st = &cachedChatState{}
 			if rec != nil && rec.MsgCount > 0 {
 				st.scopeSent = true
-				st.mountedSig, st.worktreeSig = sessionSigs(rec)
+				st.mountedSig, st.worktreeSig = s.sessionSigs(rec)
 			}
 			s.sess.cache[sessID] = st
 		}
@@ -1969,7 +1973,7 @@ func (s *Shell) switchSession(id string) {
 		if target.MsgCount > 0 {
 			s.chat.sessionLang = s.preferredLanguage()
 			s.sess.scopeSent = true
-			s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(target)
+			s.sess.mountedSig, s.sess.worktreeSig = s.sessionSigs(target)
 		} else {
 			s.chat.sessionLang = ""
 			s.sess.scopeSent = false
@@ -2044,7 +2048,7 @@ func (s *Shell) switchSession(id string) {
 				if len(msgs) > 0 {
 					s.hydrateRestoredMessages(msgs)
 					s.sess.scopeSent = true
-					s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(target)
+					s.sess.mountedSig, s.sess.worktreeSig = s.sessionSigs(target)
 					if s.chat.sessionLang == "" {
 						s.chat.sessionLang = s.preferredLanguage()
 						s.uiChinese = s.chat.sessionLang == LangZH
@@ -2085,7 +2089,7 @@ func (s *Shell) switchSession(id string) {
 									return
 								}
 								s.sess.scopeSent = true
-								s.sess.mountedSig, s.sess.worktreeSig = sessionSigs(s.sessionByID(targetID))
+								s.sess.mountedSig, s.sess.worktreeSig = s.sessionSigs(s.sessionByID(targetID))
 								if s.chat.sessionLang == "" {
 									s.chat.sessionLang = s.preferredLanguage()
 									s.uiChinese = s.chat.sessionLang == LangZH

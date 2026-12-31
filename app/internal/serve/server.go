@@ -536,18 +536,23 @@ func (s *Server) StatusSnapshot() control.HostServerStatusResponse {
 
 // Info is the public description served at GET /v2/info.
 func (s *Server) Info() control.ServerInfo {
+	var pwUsers int
+	if !s.stopped && s.db != nil {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE status = 'active' AND password_hash <> ''`).Scan(&pwUsers)
+	}
 	return control.ServerInfo{
-		ServerID:       s.meta.ServerID,
-		Name:           s.meta.Name,
-		Version:        control.AppVersion,
-		LANURLs:        s.LANURLs(),
-		SecureLANURLs:  s.SecureLANURLs(),
-		TailscaleURLs:  s.TailscaleURLs(),
-		TLSFingerprint: s.tlsFP,
-		LANOnly:        s.opts.LANOnly,
-		SandboxDriver:  s.sandbox.DriverName(),
-		SandboxActive:  s.sandbox.Active(),
-		NeedsBootstrap: s.BootstrapCode() != "",
+		ServerID:        s.meta.ServerID,
+		Name:            s.meta.Name,
+		Version:         control.AppVersion,
+		LANURLs:         s.LANURLs(),
+		SecureLANURLs:   s.SecureLANURLs(),
+		TailscaleURLs:   s.TailscaleURLs(),
+		TLSFingerprint:  s.tlsFP,
+		LANOnly:         s.opts.LANOnly,
+		SandboxDriver:   s.sandbox.DriverName(),
+		SandboxActive:   s.sandbox.Active(),
+		NeedsBootstrap:  s.BootstrapCode() != "",
+		HasPasswordAuth: pwUsers > 0,
 	}
 }
 
@@ -931,6 +936,28 @@ func (s *Server) dispatchV2(r *http.Request, path string) (any, error) {
 		st := s.StatusSnapshot()
 		st.DataDir = "" // a path on the host is of no use to a remote admin
 		return st, nil
+
+	case "/v2/admin/overview":
+		if m != http.MethodGet {
+			return nil, methodNotAllowed(m)
+		}
+		if !id.admin() {
+			return nil, control.ErrForbidden("only an admin can read the global server overview")
+		}
+		return s.adminOverview(id)
+	}
+
+	if rest, ok := strings.CutPrefix(path, "/v2/admin/projects/"); ok && strings.HasSuffix(rest, "/join") {
+		pid := strings.TrimSuffix(rest, "/join")
+		if pid != "" && !strings.Contains(pid, "/") {
+			if m != http.MethodPost {
+				return nil, methodNotAllowed(m)
+			}
+			if !id.admin() {
+				return nil, control.ErrForbidden("only an admin can join any server project")
+			}
+			return s.adminJoinProject(id, pid)
+		}
 	}
 
 	if rest, ok := strings.CutPrefix(path, "/v2/auth/invites/"); ok && rest != "" && !strings.Contains(rest, "/") {

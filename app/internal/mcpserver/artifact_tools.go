@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"agentlite/internal/apps"
 	"agentlite/internal/artifact"
 	"agentlite/internal/card"
+	"agentlite/internal/project"
 )
 
 // SetArtifactCardOpener registers the Shell callback that re-pops a persisted
@@ -141,6 +143,30 @@ func (s *Server) addArtifactTools() {
 			var content []byte
 			if in.Content != nil {
 				content = []byte(*in.Content)
+			}
+			// On a Team Server tenant (or joined Team Project replica), route
+			// project-bound save_file writes through WriteProjectDeliverable so the
+			// file is stored in the shared Team Project (respecting CAS and viewer
+			// proposals) rather than an orphan local workspace shadow directory.
+			if pid := strings.TrimSpace(in.ProjectID); pid != "" && s.memStore != nil && project.TeamProjectID(s.memStore.ResolveProjectAlias(pid)) {
+				slug := s.memStore.ResolveProjectAlias(pid)
+				rel, _, err := s.memStore.WriteProjectDeliverable(slug, in.Filename, content, "")
+				if err != nil {
+					return s.projectWriteFailed(slug, err)
+				}
+				meta, _ := s.memStore.GetProject(slug)
+				absPath := filepath.Join(meta.Dir, filepath.FromSlash(rel))
+				fa := apps.FileArtifact{
+					ID:        "file-" + slug + "-" + filepath.Base(rel),
+					Name:      filepath.Base(rel),
+					Path:      absPath,
+					Ext:       strings.ToLower(filepath.Ext(rel)),
+					ProjectID: slug,
+					Size:      int64(len(content)),
+					Source:    "project_deliverable",
+				}
+				msg := fmt.Sprintf("已正式归档团队项目交付物：%s -> #%s/%s", fa.Name, s.projectTitle(slug), rel)
+				return textResult(msg, fa)
 			}
 			fa, err := s.Data.Artifacts.SaveFile(wsRoot, in.ProjectID, in.Filename, content)
 			if err != nil {

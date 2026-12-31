@@ -400,9 +400,13 @@ func TestAutomationsViewCRUDToggleRunAndRender(t *testing.T) {
 	}
 	settle(ct)
 
-	// 6. Delete first job via UI button
+	// 6. Delete first job via UI button (two-step inline confirmation)
 	if err := ct.Click("删除"); err != nil {
 		t.Fatalf("click 删除: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
 	}
 	settle(ct)
 	if len(e.data.Schedules.List(true)) != 1 {

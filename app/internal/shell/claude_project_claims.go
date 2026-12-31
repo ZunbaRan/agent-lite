@@ -95,7 +95,7 @@ func localWorkHolder() string { return "@" + localMember().Handle }
 // teamWorkLog returns the server side of a Team Project's board.
 func (s *Shell) teamWorkLog() (project.WorkLog, error) {
 	t := s.teamProjects()
-	if t == nil || !t.Connected() {
+	if t == nil || !t.AnyConnected() {
 		return nil, project.ErrOffline
 	}
 	return t, nil

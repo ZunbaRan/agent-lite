@@ -68,12 +68,13 @@ func (s *Server) addWikiAndScheduleTools() {
 
 	// 3. project_space (top-level mountable Project directories — PRD Chapter 5)
 	projectHandler := func(ctx context.Context, in struct {
-		Action        string `json:"action" jsonschema:"list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, bind_folder, unbind_folder, link_source, archive, or purge"`
+		Action        string `json:"action" jsonschema:"list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, write_deliverable, read_deliverable, list_deliverables, delete_deliverable, bind_folder, unbind_folder, link_source, archive, or purge"`
 		ID            string `json:"id,omitempty" jsonschema:"project slug ID"`
 		Title         string `json:"title,omitempty" jsonschema:"human title (for create) or label (for bind_folder/link_source)"`
 		Kind          string `json:"kind,omitempty" jsonschema:"matter, deal, research, or general"`
-		Description   string `json:"description,omitempty" jsonschema:"short description, markdown content, note text, or rules body"`
-		Filename      string `json:"filename,omitempty" jsonschema:"source filename, subpage name (issues/parties), or source rel_path"`
+		Description   string `json:"description,omitempty" jsonschema:"short description, markdown content, note text, deliverable body, or rules body"`
+		Content       string `json:"content,omitempty" jsonschema:"alias for description when writing markdown content or deliverable files"`
+		Filename      string `json:"filename,omitempty" jsonschema:"source filename, subpage name (issues/parties), deliverable path under deliverables/ (e.g. report.md or spec/api.md), or source rel_path"`
 		FolderPath    string `json:"folder_path,omitempty" jsonschema:"absolute local Mac folder path (for bind_folder/unbind_folder)"`
 		SourceProject string `json:"source_project,omitempty" jsonschema:"source project ID (for link_source cross-project reference)"`
 		Query         string `json:"query,omitempty" jsonschema:"optional keyword filter (for read_notes)"`
@@ -81,15 +82,19 @@ func (s *Server) addWikiAndScheduleTools() {
 		Limit         int    `json:"limit,omitempty" jsonschema:"max tail entries to return (for read_notes, default 20)"`
 	}) (*Result, any, error) {
 		act := strings.ToLower(strings.TrimSpace(in.Action))
-		if isBGWorker(ctx) && act != "list" && act != "read_notes" && act != "read_rules" && act != "read_subpage" {
+		if isBGWorker(ctx) && act != "list" && act != "read_notes" && act != "read_rules" && act != "read_subpage" && act != "read_deliverable" && act != "list_deliverables" {
 			return fail("background workers have read-only access to project_space (action=%q blocked)", act)
+		}
+		bodyText := in.Description
+		if strings.TrimSpace(in.Content) != "" && strings.TrimSpace(bodyText) == "" {
+			bodyText = in.Content
 		}
 		return s.handleProjectAction(ctx, projectActionReq{
 			Action:        act,
 			ID:            in.ID,
 			Title:         in.Title,
 			Kind:          in.Kind,
-			Content:       in.Description,
+			Content:       bodyText,
 			Filename:      in.Filename,
 			FolderPath:    in.FolderPath,
 			SourceProject: in.SourceProject,
@@ -781,6 +786,41 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 		}
 		return textResult(txt, map[string]any{"hash": h, "subpage": req.Filename})
 
+	case "write_deliverable":
+		rel, h, err := s.memStore.WriteProjectDeliverable(req.ID, req.Filename, []byte(req.Content), req.Hash)
+		if err != nil {
+			return s.projectWriteFailed(req.ID, err)
+		}
+		shortH := h
+		if len(shortH) > 12 {
+			shortH = shortH[:12]
+		}
+		return textResult(fmt.Sprintf("已同步写入 #%s 交付物（%s, hash=%s）", s.projectTitle(req.ID), rel, shortH), map[string]any{"hash": h, "path": rel})
+
+	case "read_deliverable":
+		rel, txt, h, err := s.memStore.ReadProjectDeliverable(req.ID, req.Filename)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(txt, map[string]any{"hash": h, "path": rel})
+
+	case "list_deliverables":
+		files, err := s.memStore.ListProjectDeliverables(req.ID)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if len(files) == 0 {
+			return textResult(fmt.Sprintf("项目 #%s 的 deliverables/ 目录暂无交付物文件。", s.projectTitle(req.ID)), map[string]any{"deliverables": []string{}})
+		}
+		return textResult(fmt.Sprintf("项目 #%s 共有 %d 个交付物：\n- %s", s.projectTitle(req.ID), len(files), strings.Join(files, "\n- ")), map[string]any{"deliverables": files})
+
+	case "delete_deliverable":
+		rel, err := s.memStore.RemoveProjectDeliverable(req.ID, req.Filename, req.Hash)
+		if err != nil {
+			return s.projectWriteFailed(req.ID, err)
+		}
+		return textResult(fmt.Sprintf("已从 #%s 删除交付物：%s", s.projectTitle(req.ID), rel), map[string]any{"deleted": rel})
+
 	case "bind_folder":
 		mounts, err := s.memStore.BindExternalFolder(req.ID, req.FolderPath, req.Title)
 		if err != nil {
@@ -850,7 +890,7 @@ func (s *Server) handleProjectAction(ctx context.Context, req projectActionReq) 
 		)
 
 	default:
-		return fail("project action must be list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, bind_folder, unbind_folder, link_source, archive, or purge; got %q", act)
+		return fail("project action must be list, create, mount, unmount, add_source, update_overview, append_note, read_notes, set_rules, read_rules, write_subpage, read_subpage, write_deliverable, read_deliverable, list_deliverables, delete_deliverable, bind_folder, unbind_folder, link_source, archive, or purge; got %q", act)
 	}
 }
 

@@ -550,6 +550,51 @@ func (r *Remote) WriteProjectSubpage(projectID, name, content, expectedHash stri
 	return memory.ContentHash(string(cur)), nil
 }
 
+// WriteProjectDeliverable writes deliverables/<rel> locally and syncs it to the
+// Team Project server (routing viewer writes to proposals).
+func (r *Remote) WriteProjectDeliverable(projectID, rel string, data []byte, expectedHash string) (string, error) {
+	slug, ok := r.replica(projectID)
+	if !ok {
+		_, h, err := r.t.mem.WriteProjectDeliverable(projectID, rel, data, expectedHash)
+		return h, err
+	}
+	norm, err := memory.NormalizeDeliverablePath(rel)
+	if err != nil {
+		return "", err
+	}
+	abs := filepath.Join(r.t.dir(slug), filepath.FromSlash(norm))
+	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
+		cur, _ := os.ReadFile(abs)
+		if !hashMatches(hashBytes(cur), expectedHash) {
+			return "", &ConflictError{Path: norm, CurrentHash: memory.ContentHash(string(cur))}
+		}
+	}
+	base := r.localSHA(slug, norm)
+	sha, err := r.PutFile(bg(), slug, norm, data, base)
+	if err != nil {
+		return "", r.t.routeDenied(bg(), slug, Proposal{Op: OpWriteFile, Path: norm, Content: string(data), BaseHash: base}, err)
+	}
+	return sha, nil
+}
+
+// RemoveProjectDeliverable deletes deliverables/<rel> from a joined Team Project.
+func (r *Remote) RemoveProjectDeliverable(projectID, rel, expectedHash string) error {
+	slug, ok := r.replica(projectID)
+	if !ok {
+		_, err := r.t.mem.RemoveProjectDeliverable(projectID, rel, expectedHash)
+		return err
+	}
+	norm, err := memory.NormalizeDeliverablePath(rel)
+	if err != nil {
+		return err
+	}
+	base := r.localSHA(slug, norm)
+	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
+		base = expectedHash
+	}
+	return r.DeleteFile(bg(), slug, norm, base)
+}
+
 // BindExternalFolder: external folders are this device's, never the team's.
 func (r *Remote) BindExternalFolder(projectID, absPath, label string) (out []memory.ExternalMount, err error) {
 	slug, ok := r.replica(projectID)

@@ -21,7 +21,7 @@ type cardRecallScope struct {
 }
 
 func (s *Shell) currentRecallScope() cardRecallScope {
-	mounts, worktree := sessionSigs(s.activeSession())
+	mounts, worktree := s.sessionSigs(s.activeSession())
 	return cardRecallScope{s.activeSessID(), mounts, worktree}
 }
 

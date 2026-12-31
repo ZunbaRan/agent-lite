@@ -245,7 +245,7 @@ func (s *Shell) gemComposerOpen() bool {
 	return !(s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 		s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() ||
 		s.console.attachMenuOpen || s.console.reviewConfirmID != 0 || s.console.renamingSessID != "" ||
-		iaExt(s).modelPopOpen || wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen ||
+		iaExt(s).modelPopOpen || iaExt(s).permPopAnchor != "" || wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen ||
 		wbE.rewindModalOpen || wbE.scriptModalOpen || s.explore.open)
 }
 

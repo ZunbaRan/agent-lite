@@ -492,12 +492,22 @@ func (s *Shell) SendMessageToChatSession(ctx context.Context, req mcpserver.Send
 // dispatchToSessionRuntime spawns/binds the session's dedicated backend and
 // sends prompt (or FollowUp when queued=true). Runs on a background goroutine.
 func (s *Shell) dispatchToSessionRuntime(sessID, wirePrompt string, queued, isNew bool) {
+	s.dispatchMediaToSessionRuntime(sessID, wirePrompt, queued, isNew, false, nil, promptMedia{})
+}
+
+// dispatchMediaToSessionRuntime also hands over the attachments of m, the
+// message shown for the prompt, and archives them once they are taken. steer
+// puts the prompt into the running turn, or queues it where that fails.
+func (s *Shell) dispatchMediaToSessionRuntime(sessID, wirePrompt string, queued, isNew, steer bool, m *message, media promptMedia) {
 	mu := s.sessionLock(sessID)
 	mu.Lock()
 	defer mu.Unlock()
 
 	b := s.backendForSession(sessID)
 	if b == nil {
+		if !media.empty() {
+			s.onMainNoInv(m.finishMediaWrite)
+		}
 		s.onDelegatedDispatchError(sessID, "no agent backend available")
 		return
 	}
@@ -522,17 +532,29 @@ func (s *Shell) dispatchToSessionRuntime(sessID, wirePrompt string, queued, isNe
 		}
 	}
 
+	var prior map[string]bool
+	sc, _ := b.(agent.SessionController)
+	if !media.empty() {
+		prior = priorUserEntries(sc)
+	}
+	multi, _ := b.(agent.SteeringController)
 	var err error
-	if queued {
-		if sc, ok := b.(agent.SteeringController); ok {
-			err = sc.FollowUp(wirePrompt, nil)
-		} else {
-			err = b.Prompt(wirePrompt)
-		}
-	} else {
+	switch {
+	case steer && multi != nil && multi.Steer(wirePrompt, media.imgs) == nil:
+	case queued && multi != nil:
+		err = multi.FollowUp(wirePrompt, media.imgs)
+	case len(media.imgs) > 0 && multi != nil:
+		err = multi.PromptWithImages(wirePrompt, media.imgs)
+	default:
 		err = b.Prompt(wirePrompt)
 	}
+	if err == nil && !media.empty() {
+		s.userPromptAccepted(sessID, m, sc, prior, media.imgs, media.files)
+	}
 	if err != nil {
+		if !media.empty() {
+			s.onMainNoInv(m.finishMediaWrite)
+		}
 		applog.Error("session", "delegated_dispatch_err", "session", sessID, "err", err)
 		s.onDelegatedDispatchError(sessID, err.Error())
 	}

@@ -207,13 +207,26 @@ func ProjectAPIError(err error) error {
 	return ErrInternal(err.Error())
 }
 
-// connectedTeam returns the registry when a server is connected.
+// connectedTeam returns the registry when the primary server is connected.
 func (h *TeamDevice) connectedTeam() (*project.Team, error) {
 	team := h.Projects()
 	if team == nil {
 		return nil, ErrUnsupportedHeadless("team projects need a workspace")
 	}
 	if !team.Connected() {
+		return nil, errNoTeamServer()
+	}
+	return team, nil
+}
+
+// anyConnectedTeam returns the registry when either the primary server or a
+// secondary LAN peer host is connected.
+func (h *TeamDevice) anyConnectedTeam() (*project.Team, error) {
+	team := h.Projects()
+	if team == nil {
+		return nil, ErrUnsupportedHeadless("team projects need a workspace")
+	}
+	if !team.AnyConnected() {
 		return nil, errNoTeamServer()
 	}
 	return team, nil
@@ -246,9 +259,9 @@ func (h *TeamDevice) PublishProject(ctx context.Context, id string) (project.Inf
 	return inf, ProjectAPIError(err)
 }
 
-// JoinTeamProject creates this device's replica of a Team Project.
+// JoinTeamProject creates (or syncs) this device's replica of a Team Project.
 func (h *TeamDevice) JoinTeamProject(ctx context.Context, id string) (project.Info, error) {
-	team, err := h.connectedTeam()
+	team, err := h.anyConnectedTeam()
 	if err != nil {
 		return project.Info{}, err
 	}
@@ -258,7 +271,7 @@ func (h *TeamDevice) JoinTeamProject(ctx context.Context, id string) (project.In
 
 // LeaveTeamProject deletes this device's replica of a Team Project.
 func (h *TeamDevice) LeaveTeamProject(ctx context.Context, id string, quit bool) (DeleteResponse, error) {
-	team, err := h.connectedTeam()
+	team, err := h.anyConnectedTeam()
 	if err != nil {
 		return DeleteResponse{}, err
 	}
@@ -270,7 +283,7 @@ func (h *TeamDevice) LeaveTeamProject(ctx context.Context, id string, quit bool)
 
 // PinProject sets or clears "keep for offline" on a replica.
 func (h *TeamDevice) PinProject(ctx context.Context, id string, pinned bool) (project.Info, error) {
-	team, err := h.connectedTeam()
+	team, err := h.anyConnectedTeam()
 	if err != nil {
 		return project.Info{}, err
 	}
@@ -335,16 +348,22 @@ type ProjectWorkLogBackend interface {
 
 // ProjectWorkLog returns the claim board and memory log: the server's own
 // when this Headless is a member's tenant on it, otherwise those of the
-// connected server.
+// connected server or LAN peer host.
 func (h *Headless) ProjectWorkLog() (project.WorkLog, error) {
 	if o := project.MemberOverlayOf(h.mem); o != nil {
 		return o, nil
 	}
-	team, err := h.team.connectedTeam()
+	team, err := h.team.anyConnectedTeam()
 	if err != nil {
 		return nil, err
 	}
 	return team, nil
+}
+
+// ConnectedWorkLog exposes the connected project.WorkLog (primary or LAN peer)
+// for live desktop ControlBridge callers.
+func (h *TeamDevice) ConnectedWorkLog() (project.WorkLog, error) {
+	return h.anyConnectedTeam()
 }
 
 func (h *Headless) ProjectInfo(ctx context.Context, id string) (project.Info, error) {

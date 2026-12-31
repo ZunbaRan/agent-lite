@@ -753,6 +753,8 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 	forkedFrom := strings.TrimSpace(req.ForkedFrom)
 	var resp control.SessionSummary
 	b.s.runOnUI(func() {
+		prevActive := b.s.activeSessID()
+		keepHiddenFocus := !b.s.IsConsoleVisible() && prevActive != ""
 		var created *SessionRecord
 		if kind == "workbench" {
 			var rec SessionRecord
@@ -778,6 +780,11 @@ func (b *ControlBridge) NewSession(ctx context.Context, req control.NewSessionRe
 			created.ForkedFrom = forkedFrom
 			b.s.saveSessions()
 			resp = sessionSummaryFromRecord(*created)
+		}
+		// When the desktop console window is hidden, creating a session over the
+		// background CLI/IPC socket must not hijack the hidden UI's active session.
+		if keepHiddenFocus && b.s.activeSessID() != prevActive && b.s.sessionByID(prevActive) != nil {
+			b.s.switchSession(prevActive)
 		}
 	})
 	return resp, nil
@@ -823,6 +830,7 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 			retErr = control.ErrNotFound("session not found: " + rawID)
 			return
 		}
+		prevActive := b.s.activeSessID()
 		switch rec.Kind {
 		case "workbench":
 			if _, err := b.s.deleteWorkbenchSession(resolvedID); err != nil {
@@ -840,6 +848,9 @@ func (b *ControlBridge) DeleteSession(ctx context.Context, id string) (control.D
 			if _, err := b.s.deleteSideChat(resolvedID); err != nil {
 				retErr = control.ErrInternal(err.Error())
 			}
+		}
+		if retErr == nil && prevActive != "" && prevActive != resolvedID && b.s.activeSessID() != prevActive && b.s.sessionByID(prevActive) != nil {
+			b.s.switchSession(prevActive)
 		}
 	})
 	if retErr != nil {

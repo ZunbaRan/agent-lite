@@ -31,6 +31,8 @@ const (
 	MaxAppBlobBytes       = 20 << 20 // 20 MiB per uploaded binary asset
 	MaxEmbedDepth         = 6        // supports multi-level loop-free DAG nesting up to 6 levels deep
 	MaxEmbedFramesPerRoot = 16       // bounds total embedded iframes per root page session
+	MaxCachedEmbedGrants  = 512      // FIFO bound on live minted embed grants
+	MaxCachedRootSessions = 128      // FIFO bound on tracked root embed sessions
 	restrictedShellCSP    = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
 	restrictedFrameCSP    = "default-src 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self'"
 )
@@ -171,7 +173,9 @@ type Server struct {
 	appsByToken       map[string]*mountedApp
 	appsByShare       map[string]*mountedApp
 	embedsByToken     map[string]*embedGrant
+	embedTokenOrder   []string
 	rootSessionCounts map[string]int
+	rootSessionOrder  []string
 	dataSpaces        map[string]*DataSpaceEngine
 	sseNextID         uint64
 	sseHubSubs        map[uint64]func(DBChangeEvent)
@@ -264,7 +268,9 @@ func (s *Server) Close() error {
 	clear(s.appsByToken)
 	clear(s.appsByShare)
 	clear(s.embedsByToken)
+	s.embedTokenOrder = nil
 	clear(s.rootSessionCounts)
+	s.rootSessionOrder = nil
 	clear(s.sseHubSubs)
 	s.mu.Unlock()
 	if lanLn != nil {
@@ -486,6 +492,13 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 	ds := s.dataSpace(norm.DataSpaceID)
 	_ = ds.EnsureCollections(ctx, norm.Collections)
 
+	var (
+		prevRevID string
+		shareOn   bool
+		shareTok  string
+		ownerTok  string
+	)
+
 	s.mu.Lock()
 	m, exists := s.appsByID[art.ID]
 	if !exists {
@@ -503,12 +516,19 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 			blobDir:      blobDir,
 			trace:        NewTraceLog(),
 			commentStore: newBuilderCommentStore(s.dataDir, art.ID),
+			bundle:       norm,
+			compiled:     comp,
+			revID:        revID,
+			revNum:       revNum,
 		}
 		s.appsByID[art.ID] = m
 		s.appsByToken[m.ownerToken] = m
 		s.appsByShare[m.shareToken] = m
+		shareTok = m.shareToken
+		ownerTok = m.ownerToken
 	} else {
-		// Preserve existing DataSpaceID across revisions unless bundle explicitly migrated it
+		// Enforce strict lock ordering s.mu -> m.mu while mutating mountedApp fields.
+		m.mu.Lock()
 		m.dataSpaceID = norm.DataSpaceID
 		if art.SessionID != "" {
 			m.sessionID = art.SessionID
@@ -519,32 +539,35 @@ func (s *Server) mountArtifactRevision(ctx context.Context, art artifact.Artifac
 		if !art.UpdatedAt.IsZero() {
 			m.updatedAt = art.UpdatedAt
 		}
+		prevRevID = m.revID
+		m.bundle = norm
+		m.compiled = comp
+		m.revID = revID
+		m.revNum = revNum
+		shareOn = m.shareEnabled
+		shareTok = m.shareToken
+		ownerTok = m.ownerToken
+		m.mu.Unlock()
+
+		// Swap immutable *embedGrant snapshots pointing at this child app under s.mu.Lock().
+		if prevRevID != "" && prevRevID != revID {
+			for tok, eg := range s.embedsByToken {
+				if eg != nil && eg.artifactID == art.ID {
+					cp := *eg
+					cp.dataSpaceID = norm.DataSpaceID
+					cp.revisionID = revID
+					cp.title = norm.Title
+					cp.compiledJS = comp.JS
+					cp.compiledCSS = comp.CSS
+					s.embedsByToken[tok] = &cp
+				}
+			}
+		}
 	}
 	s.mu.Unlock()
 
-	m.mu.Lock()
-	prevRevID := m.revID
-	m.bundle = norm
-	m.compiled = comp
-	m.revID = revID
-	m.revNum = revNum
-	shareOn := m.shareEnabled
-	shareTok := m.shareToken
-	ownerTok := m.ownerToken
-	m.mu.Unlock()
-
-	// Refresh any live embed grants pointing at this child app and broadcast hot-reload to open Viewer Shells
+	// Broadcast hot-reload to open Viewer Shells outside locks.
 	if exists && prevRevID != "" && prevRevID != revID {
-		s.mu.Lock()
-		for _, eg := range s.embedsByToken {
-			if eg != nil && eg.artifactID == art.ID {
-				eg.revisionID = revID
-				eg.title = norm.Title
-				eg.compiledJS = comp.JS
-				eg.compiledCSS = comp.CSS
-			}
-		}
-		s.mu.Unlock()
 		s.broadcastReload(AppReloadEvent{
 			ArtifactID:     art.ID,
 			RevisionID:     revID,
@@ -603,14 +626,12 @@ func (s *Server) EnableLANShare(artifactID string, enabled bool, role string, re
 		s.lanAddr = ln.Addr().String()
 		go func() { _ = s.httpSrv.Serve(ln) }()
 	}
+	m.mu.Lock()
 	if resetToken {
 		delete(s.appsByShare, m.shareToken)
 		m.shareToken = randomToken(18)
 		s.appsByShare[m.shareToken] = m
 	}
-	s.mu.Unlock()
-
-	m.mu.Lock()
 	m.shareEnabled = enabled
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "viewer", "editor", "commenter":
@@ -622,6 +643,7 @@ func (s *Server) EnableLANShare(artifactID string, enabled bool, role string, re
 	}
 	tok := m.shareToken
 	m.mu.Unlock()
+	s.mu.Unlock()
 
 	if !enabled {
 		return "", nil
@@ -706,12 +728,10 @@ func (s *Server) GetLANShare(artifactID string) (LANShareStatus, error) {
 
 func (s *Server) snapshotOpenResult(m *mountedApp) OpenAppResult {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	lanURL := ""
-	if m.shareEnabled {
-		lanURL = s.lanShareURL(m.shareToken)
-	}
-	return OpenAppResult{
+	shareOn := m.shareEnabled
+	shareTok := m.shareToken
+	ownerTok := m.ownerToken
+	res := OpenAppResult{
 		ArtifactID:     m.artifactID,
 		RevisionID:     m.revID,
 		RevisionNumber: m.revNum,
@@ -723,12 +743,16 @@ func (s *Server) snapshotOpenResult(m *mountedApp) OpenAppResult {
 		Title:          m.bundle.Title,
 		Entry:          m.bundle.Entry,
 		Imports:        append([]string(nil), m.compiled.Imports...),
-		ViewURL:        s.Origin() + "/app/" + m.ownerToken,
-		FrameURL:       s.Origin() + "/app/" + m.ownerToken + "/frame",
-		LANURL:         lanURL,
+		ViewURL:        s.Origin() + "/app/" + ownerTok,
+		FrameURL:       s.Origin() + "/app/" + ownerTok + "/frame",
 		CompileMs:      m.compiled.DurationMs,
 		Warnings:       append([]CompileDiagnostic(nil), m.compiled.Warnings...),
 	}
+	m.mu.Unlock()
+	if shareOn {
+		res.LANURL = s.lanShareURL(shareTok)
+	}
+	return res
 }
 
 // GetOpen returns the mounted micro-app summary for artifactID if currently mounted.
@@ -1117,6 +1141,7 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 
 	m.mu.Lock()
 	dsID := m.dataSpaceID
+	sessID := m.sessionID
 	revID := m.revID
 	revNum := m.revNum
 	bundle := m.bundle
@@ -1794,7 +1819,7 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 			s.onAgentReq(AgentRequestEvent{
 				ArtifactID: m.artifactID,
 				RevisionID: revID,
-				SessionID:  m.sessionID,
+				SessionID:  sessID,
 				Prompt:     strings.TrimSpace(req.Prompt),
 				Deliver:    deliver,
 			})
@@ -1892,10 +1917,13 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 			writeJSONErr(w, http.StatusInternalServerError, "SHARE_ERR", err.Error())
 			return
 		}
+		m.mu.Lock()
+		curShareTok := m.shareToken
+		m.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":   req.Enabled,
 			"lan_url":   lanURL,
-			"local_url": s.Origin() + "/s/" + m.shareToken,
+			"local_url": s.Origin() + "/s/" + curShareTok,
 		})
 
 	case actionPath == "/promote" && r.Method == http.MethodPost:
@@ -2073,8 +2101,8 @@ func (s *Server) handleMintEmbedTicket(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	// 3. Per-root-session live frame budget (protects browser/WebView from unbounded fan-out).
-	budgetKey := parentApp.ownerToken + ":" + rootSess
+	// 3. Per-root-session live frame budget (scoped across the entire root embed tree, not per parent app).
+	budgetKey := rootSess
 	s.mu.Lock()
 	if s.rootSessionCounts[budgetKey] >= MaxEmbedFramesPerRoot {
 		s.mu.Unlock()
@@ -2140,7 +2168,43 @@ func (s *Server) handleMintEmbedTicket(w http.ResponseWriter, r *http.Request, p
 	}
 
 	s.mu.Lock()
+	if s.rootSessionCounts[budgetKey] >= MaxEmbedFramesPerRoot {
+		s.mu.Unlock()
+		writeJSONErr(w, http.StatusTooManyRequests, "EMBED_BUDGET_EXCEEDED", fmt.Sprintf("max embedded frames per page (%d) exceeded", MaxEmbedFramesPerRoot))
+		return
+	}
+	for len(s.embedsByToken) >= MaxCachedEmbedGrants && len(s.embedTokenOrder) > 0 {
+		oldestTok := s.embedTokenOrder[0]
+		s.embedTokenOrder[0] = ""
+		s.embedTokenOrder = s.embedTokenOrder[1:]
+		if evicted, ok := s.embedsByToken[oldestTok]; ok {
+			delete(s.embedsByToken, oldestTok)
+			if evicted != nil && evicted.rootSession != "" && evicted.rootSession != budgetKey {
+				if cnt := s.rootSessionCounts[evicted.rootSession]; cnt <= 1 {
+					delete(s.rootSessionCounts, evicted.rootSession)
+				} else {
+					s.rootSessionCounts[evicted.rootSession] = cnt - 1
+				}
+			}
+		}
+	}
+	if cap(s.embedTokenOrder) > 2*MaxCachedEmbedGrants {
+		s.embedTokenOrder = slices.Clone(s.embedTokenOrder)
+	}
+	if _, seen := s.rootSessionCounts[budgetKey]; !seen {
+		for len(s.rootSessionCounts) >= MaxCachedRootSessions && len(s.rootSessionOrder) > 0 {
+			oldestSess := s.rootSessionOrder[0]
+			s.rootSessionOrder[0] = ""
+			s.rootSessionOrder = s.rootSessionOrder[1:]
+			delete(s.rootSessionCounts, oldestSess)
+		}
+		if cap(s.rootSessionOrder) > 2*MaxCachedRootSessions {
+			s.rootSessionOrder = slices.Clone(s.rootSessionOrder)
+		}
+		s.rootSessionOrder = append(s.rootSessionOrder, budgetKey)
+	}
 	s.embedsByToken[grantTok] = grant
+	s.embedTokenOrder = append(s.embedTokenOrder, grantTok)
 	s.rootSessionCounts[budgetKey]++
 	s.mu.Unlock()
 

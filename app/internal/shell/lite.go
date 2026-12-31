@@ -710,6 +710,9 @@ func clampLiteBounds(right, bottom, width, height int, wa rect) rect {
 
 func (s *Shell) hideLite() {
 	unifiedExt(s).liteOpen = false
+	if s.permPopOpen(permAtLite) {
+		s.closePermPop()
+	}
 	if !s.liteVisible() || s.lite.closing {
 		return
 	}
@@ -863,6 +866,11 @@ func (s *Shell) LiteView() {
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("lite-shortcut") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.permPopOpen(permAtLite) {
+			s.closePermPop()
+			s.invalidate()
+			return
+		}
 		_, _, _, typing, _, showSugs := s.liteViewState()
 		if showSugs && typing {
 			s.chat.sugClosed, s.chat.sel = true, -1
@@ -1066,6 +1074,17 @@ func (s *Shell) LiteView() {
 					if barVisible && !s.lite.barClosing && !s.lite.closing && s.hasPendingAttachments() {
 						s.pendingImagesStrip("lite", true)
 					}
+				})
+
+				// 5b. Permission options, right above the button that opens them
+				ui.Show(func() bool {
+					_ = s.revSig().Get()
+					return s.permPopOpen(permAtLite) && !s.lite.barHidden && !s.lite.barClosing && !s.lite.closing && !s.lite.hidden
+				}, func() {
+					ui.Dynamic(func() {
+						_ = s.revSig().Get()
+						s.permissionCard(permAtLite, s.activeSessID(), style.Margin(0, 4))
+					})
 				})
 
 				// 6. Floating Capsule Bar (cushioned spring expand/collapse + single-pass orbiting glow ring)
@@ -1907,7 +1926,9 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					tabKey()
 				})
 				ui.Dynamic(func() {
+					_ = s.revSig().Get()
 					_ = s.themeSig().Get()
+					s.permissionIconButton(permAtLite, s.activeSessID(), 24)
 					iconBtn("expand", s.tr("展开完整对话面板", "Open in Panel mode, with the full chat"), iconExpand, iconStyle{size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(s.liteToPanel)
 				})
 				// Smooth 150ms EaseOut in-place Send <-> Stop morph on the primary action circle.

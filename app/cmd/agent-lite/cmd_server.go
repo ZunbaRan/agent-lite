@@ -20,11 +20,95 @@ import (
 	"agentlite/internal/serve"
 )
 
+const envAdminPassword = "AGENT_LITE_ADMIN_PASSWORD"
+
+func runServeResetAdmin(opts globalOpts, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("serve reset-admin")
+	password := fs.String("password", "", "new @admin password (empty generates a fresh initial-admin-password)")
+	passwordStdin := fs.Bool("password-stdin", false, "read the new @admin password from standard input")
+	if err := parseFlags(fs, args); err != nil {
+		writeErrOut(stdout, stderr, opts.JSON, control.ErrInvalidArg(err.Error()))
+		return 2
+	}
+	if fs.NArg() > 0 {
+		writeErrOut(stdout, stderr, opts.JSON, control.ErrInvalidArg("serve reset-admin takes no positional argument: "+fs.Arg(0)))
+		return 2
+	}
+	pw := strings.TrimSpace(*password)
+	if *passwordStdin {
+		var rerr error
+		pw, rerr = newPasswordReader(true).read("", "", "", false)
+		if rerr != nil {
+			writeErrOut(stdout, stderr, opts.JSON, rerr)
+			return 2
+		}
+	} else if pw == "" {
+		pw = strings.TrimSpace(os.Getenv(envAdminPassword))
+	}
+	dataDir := strings.TrimSpace(opts.DataDir)
+	if dataDir == "" {
+		dataDir = filepath.Join(control.DefaultDataDir(), "team-server")
+	}
+	srv, err := serve.New(serve.Options{DataDir: dataDir, Listen: "127.0.0.1:0", Logf: func(string, ...any) {}})
+	if err != nil {
+		writeErrOut(stdout, stderr, opts.JSON, err)
+		return 1
+	}
+	defer srv.Stop()
+
+	// If pw is empty, force regenerating a new random password into initial-admin-password.
+	if pw == "" {
+		// Clear password_hash first so EnsureSuperAdmin mints a fresh initial password.
+		boot, berr := srv.EnsureSuperAdmin("")
+		if berr != nil {
+			writeErrOut(stdout, stderr, opts.JSON, berr)
+			return 1
+		}
+		if !boot.Created && !boot.Updated {
+			// Generate a fresh random password via SetPassword + re-ensure file, or pass generated directly.
+			if gen, gerr := srv.RegenerateSuperAdminPassword(); gerr == nil {
+				boot = gen
+			} else {
+				writeErrOut(stdout, stderr, opts.JSON, gerr)
+				return 1
+			}
+		}
+		if opts.JSON {
+			writeJSON(stdout, map[string]any{"ok": true, "super_admin": boot})
+		} else {
+			fmt.Fprintf(stdout, "Super Admin @%s password reset.\n", boot.Handle)
+			if boot.Password != "" {
+				fmt.Fprintf(stdout, "  password:      %s\n", boot.Password)
+			}
+			if boot.PasswordFile != "" {
+				fmt.Fprintf(stdout, "  password file: %s\n", boot.PasswordFile)
+			}
+		}
+		return 0
+	}
+
+	boot, berr := srv.EnsureSuperAdmin(pw)
+	if berr != nil {
+		writeErrOut(stdout, stderr, opts.JSON, berr)
+		return 1
+	}
+	if opts.JSON {
+		boot.Password = ""
+		writeJSON(stdout, map[string]any{"ok": true, "super_admin": boot})
+	} else {
+		fmt.Fprintf(stdout, "Super Admin @%s password updated.\n", boot.Handle)
+	}
+	return 0
+}
+
 // runServe implements `agent-lite serve`: it runs a team server in the
 // foreground until ctx is cancelled (SIGINT / SIGTERM from the shell). It
 // opens no control client: the server's data directory is not a device's.
 // onReady, when set, is called once the listener is up (tests).
 func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stderr io.Writer, onReady func(*serve.Server)) int {
+	if len(args) > 0 && args[0] == "reset-admin" {
+		return runServeResetAdmin(opts, args[1:], stdout, stderr)
+	}
 	fs := newFlagSet("serve")
 	listen := fs.String("listen", control.DefaultServerListen, "TCP address to listen on")
 	name := fs.String("name", "", "server display name")
@@ -32,6 +116,8 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 	sandboxDriver := fs.String("sandbox-driver", "", "OS sandbox driver: auto (Linux: srt->bwrap, macOS: seatbelt), srt (hybrid Node @anthropic-ai/sandbox-runtime), bwrap, or seatbelt")
 	installSandbox := fs.Bool("install-sandbox", false, "install/verify @anthropic-ai/sandbox-runtime in <data-dir>/sandbox-runtime, run OS sandbox self-test, and exit")
 	idle := fs.String("idle-unload", control.DefaultServerIdleUnload, "unload a user's idle workspace after this long (or \"never\")")
+	adminPassword := fs.String("admin-password", "", "set/update the built-in @admin Super Admin password for the Web Console")
+	adminPasswordStdin := fs.Bool("admin-password-stdin", false, "read the @admin Super Admin password from standard input")
 	if err := parseFlags(fs, args); err != nil {
 		writeErrOut(stdout, stderr, opts.JSON, control.ErrInvalidArg(err.Error()))
 		return 2
@@ -86,6 +172,18 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 	if strings.EqualFold(drvPref, "auto") {
 		drvPref = ""
 	}
+	adminPw := strings.TrimSpace(*adminPassword)
+	if *adminPasswordStdin {
+		var rerr error
+		adminPw, rerr = newPasswordReader(true).read("", "", "", false)
+		if rerr != nil {
+			writeErrOut(stdout, stderr, opts.JSON, rerr)
+			return 2
+		}
+	} else if adminPw == "" {
+		adminPw = strings.TrimSpace(os.Getenv(envAdminPassword))
+	}
+
 	srv, err := serve.New(serve.Options{
 		DataDir:       dataDir,
 		Listen:        *listen,
@@ -96,6 +194,12 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 		Logf:          logf,
 	})
 	if err != nil {
+		writeErrOut(stdout, stderr, opts.JSON, err)
+		return 1
+	}
+	adminBoot, err := srv.EnsureSuperAdmin(adminPw)
+	if err != nil {
+		_ = srv.Stop()
 		writeErrOut(stdout, stderr, opts.JSON, err)
 		return 1
 	}
@@ -111,7 +215,11 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 		joinCmd = "agent-lite server join " + srv.PrimaryURL() + " --code " + st.BootstrapCode
 	}
 	if opts.JSON {
-		writeJSON(stdout, map[string]any{"ok": true, "server": st, "bootstrap_join_command": joinCmd})
+		jsonBoot := adminBoot
+		if adminPw != "" {
+			jsonBoot.Password = ""
+		}
+		writeJSON(stdout, map[string]any{"ok": true, "server": st, "bootstrap_join_command": joinCmd, "super_admin": jsonBoot})
 	} else {
 		fmt.Fprintf(stdout, "Agent Lite team server %q (id %s)\n", st.Name, st.ServerID)
 		fmt.Fprintf(stdout, "  listening:    %s\n", st.Addr)
@@ -132,8 +240,18 @@ func runServe(ctx context.Context, opts globalOpts, args []string, stdout, stder
 		}
 		fmt.Fprintf(stdout, "  server shell: %s (sandbox: %s)   idle unload: %s\n", onOff(st.ServerShell), sbx, st.IdleUnload)
 		fmt.Fprintf(stdout, "  users:        %d\n", st.Users)
+		if adminBoot.Handle != "" {
+			switch {
+			case adminBoot.HasInitialFile && adminBoot.Password != "":
+				fmt.Fprintf(stdout, "  super admin:  @%s   initial password: %s   (file: %s)\n", adminBoot.Handle, adminBoot.Password, adminBoot.PasswordFile)
+			case adminBoot.PasswordFile != "":
+				fmt.Fprintf(stdout, "  super admin:  @%s   initial password file: %s\n", adminBoot.Handle, adminBoot.PasswordFile)
+			default:
+				fmt.Fprintf(stdout, "  super admin:  @%s   (password configured)\n", adminBoot.Handle)
+			}
+		}
 		if joinCmd != "" {
-			fmt.Fprintf(stdout, "\nNo admin yet. Run this on your own computer to become the admin\n(single use, valid 24 hours):\n\n  %s\n\n", joinCmd)
+			fmt.Fprintf(stdout, "\nDesktop client quick-join (single use, valid 24 hours):\n\n  %s\n\n", joinCmd)
 		}
 		fmt.Fprintf(stdout, "Web console: %s/   (Ctrl+C to stop)\n", srv.PrimaryURL())
 	}

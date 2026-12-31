@@ -481,7 +481,7 @@ func (s *Shell) teamProjectMounted(projectID string) {
 		return
 	}
 	t := s.teamProjects()
-	if t == nil || !t.Connected() {
+	if t == nil || !t.AnyConnected() {
 		return
 	}
 	go func() {
@@ -502,7 +502,7 @@ func (s *Shell) SyncTeamProjects() {
 		return // the team side was never used: nothing to sync
 	}
 	t := dev.Projects()
-	if t == nil || !t.Connected() {
+	if t == nil || !t.AnyConnected() {
 		return
 	}
 	go func() {

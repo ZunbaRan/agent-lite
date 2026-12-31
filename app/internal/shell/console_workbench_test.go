@@ -150,7 +150,7 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "思考深度", "auto-safe"} {
+	for _, want := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "思考深度"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("model popover missing %q in %s", want, joined)
 		}
@@ -181,25 +181,27 @@ func TestWorkbenchModelModeThoughtSpeedPopover(t *testing.T) {
 		t.Fatalf("expected model popover to auto-close after selecting model")
 	}
 
-	// Re-open popover to adjust Permission Mode & Thought_level
-	// (deepseek-v4-pro supports off/high/max, so low clamps to high to match pi-go!)
-	if err := ct.Click("deepseek-v4-pro high"); err != nil {
-		t.Fatalf("re-open model popover: %v", err)
+	// The permission has a pill of its own next to the model's.
+	if err := ct.Click("执行权限：Full Access"); err != nil {
+		t.Fatalf("open permission options: %v", err)
 	}
 	settle(ct)
-
-	// Switch Permission Mode -> ask (persists on SessionRecord, trigger shows · ask)
-	if err := ct.Click("ask"); err != nil {
+	if err := ct.Click("逐步确认 · 写文件、跑命令前都先问你"); err != nil {
 		t.Fatalf("click permission ask: %v", err)
 	}
 	settle(ct)
 	if rec := e.s.activeSession(); rec == nil || rec.PermissionMode != "ask" {
 		t.Fatalf("expected PermissionMode=ask, got %+v", rec)
 	}
-	joined = strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(joined, "· ask") {
-		t.Fatalf("expected · ask trigger text, got: %s", joined)
+	if !ct.HasText("逐步确认") || iaExt(e.s).permPopAnchor != "" {
+		t.Fatalf("expected the pill to show the new tier and its options to close, got: %v", ct.Texts())
 	}
+
+	// (deepseek-v4-pro supports off/high/max, so low clamps to high to match pi-go!)
+	if err := ct.Click("deepseek-v4-pro high"); err != nil {
+		t.Fatalf("re-open model popover: %v", err)
+	}
+	settle(ct)
 
 	// Switch Thinking Depth -> max (persists ONLY on SessionRecord, does NOT pollute global settings)
 	origGlobalThinking := e.s.settings.get().Thinking

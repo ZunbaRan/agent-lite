@@ -83,8 +83,7 @@ func StripViewStateBlocks(text string) string {
 	if text == "" {
 		return ""
 	}
-	lower := strings.ToLower(text)
-	if !strings.Contains(lower, "[view_state]") {
+	if indexFold(text, viewStateOpenTag) < 0 {
 		return text
 	}
 
@@ -99,6 +98,9 @@ func StripViewStateBlocks(text string) string {
 		}
 		blockStart := pos + openRel
 		afterOpen := blockStart + len(viewStateOpenTag)
+		if afterOpen > n {
+			afterOpen = n
+		}
 		closeRel := indexFold(text[afterOpen:], viewStateCloseTag)
 
 		// Trim excessive blank lines right before the stripped block when at start or preceded by newline.
@@ -205,12 +207,46 @@ func sanitizeWireInline(s string) string {
 	return res
 }
 
-func indexFold(haystack, needleLower string) int {
-	if len(needleLower) == 0 {
+func indexFold(haystack, needle string) int {
+	m := len(needle)
+	if m == 0 {
 		return 0
 	}
-	if len(haystack) < len(needleLower) {
+	n := len(haystack)
+	if n < m {
 		return -1
 	}
-	return strings.Index(strings.ToLower(haystack), needleLower)
+	first := needle[0]
+	if first >= 'A' && first <= 'Z' {
+		first += 'a' - 'A'
+	}
+	limit := n - m
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < m; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			nc := needle[j]
+			if nc >= 'A' && nc <= 'Z' {
+				nc += 'a' - 'A'
+			}
+			if hc != nc {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }

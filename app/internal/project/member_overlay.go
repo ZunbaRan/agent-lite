@@ -34,6 +34,7 @@ var (
 	_ memory.ProjectOriginOverlay = (*MemberOverlay)(nil)
 	_ memory.ProjectBackend       = (*MemberOverlay)(nil)
 	_ memory.WikiFiles            = (*MemberOverlay)(nil)
+	_ memory.DeliverableFiles     = (*MemberOverlay)(nil)
 	_ WorkLog                     = (*MemberOverlay)(nil)
 )
 
@@ -364,6 +365,46 @@ func (o *MemberOverlay) RemoveWikiFile(slug, rel string) error {
 	}
 	rel = "wiki/" + rel
 	_, err = o.shared.DeleteFile(a, slug, rel, o.sha(slug, rel))
+	return err
+}
+
+// ---------- memory.DeliverableFiles ----------
+
+func (o *MemberOverlay) WriteProjectDeliverable(slug, rel string, data []byte, expectedHash string) (string, error) {
+	a, err := o.actor()
+	if err != nil {
+		return "", err
+	}
+	norm, err := memory.NormalizeDeliverablePath(rel)
+	if err != nil {
+		return "", err
+	}
+	base, err := o.base(slug, norm, expectedHash)
+	if err != nil {
+		return "", err
+	}
+	res, err := o.shared.PutFile(a, slug, norm, data, base)
+	if err != nil {
+		propOp := OpWriteFile
+		return "", o.propose(a, slug, Proposal{Op: propOp, Path: norm, Content: string(data), BaseHash: base}, err)
+	}
+	return res.SHA256, nil
+}
+
+func (o *MemberOverlay) RemoveProjectDeliverable(slug, rel, expectedHash string) error {
+	a, err := o.actor()
+	if err != nil {
+		return err
+	}
+	norm, err := memory.NormalizeDeliverablePath(rel)
+	if err != nil {
+		return err
+	}
+	base, err := o.base(slug, norm, expectedHash)
+	if err != nil {
+		return err
+	}
+	_, err = o.shared.DeleteFile(a, slug, norm, base)
 	return err
 }
 

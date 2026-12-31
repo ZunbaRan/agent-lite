@@ -1082,7 +1082,7 @@ func dispatchTeamProject(ctx context.Context, r *http.Request, parts []string, t
 		if err = post(); err == nil {
 			data, err = tb.PublishProject(ctx, id)
 		}
-	case len(parts) == 2 && parts[1] == "join":
+	case len(parts) == 2 && (parts[1] == "join" || parts[1] == "sync"):
 		if err = post(); err == nil {
 			data, err = tb.JoinTeamProject(ctx, id)
 		}

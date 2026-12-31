@@ -48,6 +48,16 @@ type ProjectBackend interface {
 
 var _ ProjectBackend = (*Store)(nil)
 
+// DeliverableFiles is an optional extension implemented by overlay-owned
+// ProjectBackends (MemberOverlay on agent-lite serve, Remote on connected
+// clients) so deliverables/* files in a shared Team Project can be written,
+// listed, and deleted cleanly through the overlay (respecting CAS and viewer
+// proposals).
+type DeliverableFiles interface {
+	WriteProjectDeliverable(projectID, relPath string, data []byte, expectedHash string) (string, error)
+	RemoveProjectDeliverable(projectID, relPath, expectedHash string) error
+}
+
 // ProjectOverlay lets another component own some projects. A nil overlay (the
 // default) means v0.10.1 behaviour.
 //

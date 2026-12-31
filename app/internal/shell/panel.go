@@ -230,6 +230,11 @@ func (s *Shell) PanelView() {
 	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("panel-shortcut") })
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.permPopOpen(permAtPanel) {
+			s.closePermPop()
+			s.invalidate()
+			return
+		}
 		if iaExt(s).modelPopOpen && iaExt(s).modelPopAnchor == "panel" {
 			iaExt(s).modelPopOpen = false
 			s.invalidate()
@@ -286,6 +291,9 @@ func (s *Shell) PanelView() {
 					_ = s.revSig().Get()
 					s.header()
 					s.renderPanelModelPopover()
+					if s.permPopOpen(permAtPanel) {
+						s.permissionCard(permAtPanel, s.activeSessID(), style.Margin(4, 12))
+					}
 					s.sideChatBanner()
 					if s.chat.status == agent.Offline && !s.needsSetup() {
 						s.offlineBanner()
@@ -713,6 +721,8 @@ func (s *Shell) header() {
 			} else {
 				s.RenderUnifiedContextPill("cache-hit", false)
 			}
+			ui.Spacer()
+			s.permissionChip(permAtPanel, s.activeSessID(), nil)
 		})
 		ui.Box().Key("hdr-line").Style(style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 	})

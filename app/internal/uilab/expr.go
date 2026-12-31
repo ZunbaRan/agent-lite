@@ -1035,11 +1035,11 @@ func (p *exprParser) parsePrimary() (exprNode, error) {
 					if math.IsNaN(idxF) || math.IsInf(idxF, 0) {
 						return math.NaN()
 					}
-					idx := int(math.Round(idxF))
-					if idx < 0 || idx >= len(arr) {
+					idxRound := math.Round(idxF)
+					if idxRound < 0 || idxRound >= float64(len(arr)) {
 						return math.NaN()
 					}
-					return arr[idx]
+					return arr[int(idxRound)]
 				},
 			}, nil
 		}
@@ -1201,13 +1201,18 @@ func (p *exprParser) parseSumCall(pos int) (exprNode, error) {
 			if math.IsNaN(loF) || math.IsNaN(hiF) || math.IsInf(loF, 0) || math.IsInf(hiF, 0) {
 				return math.NaN()
 			}
-			start := int(math.Round(loF))
-			end := int(math.Round(hiF))
-			if end < start {
+			loRound := math.Round(loF)
+			hiRound := math.Round(hiF)
+			if hiRound < loRound {
 				return 0
 			}
-			if end-start+1 > MaxSumIterations {
-				end = start + MaxSumIterations - 1
+			span := hiRound - loRound
+			if span < 0 {
+				return 0
+			}
+			steps := MaxSumIterations
+			if span < float64(MaxSumIterations-1) {
+				steps = int(span) + 1
 			}
 			var prevVal float64
 			var prevDef bool
@@ -1218,14 +1223,15 @@ func (p *exprParser) parseSumCall(pos int) (exprNode, error) {
 				env.Defined[kSlot] = true
 			}
 			acc := 0.0
-			for k := start; k <= end; k++ {
+			for step := 0; step < steps; step++ {
+				kVal := loRound + float64(step)
 				if hasSlot {
-					env.Vars[kSlot] = float64(k)
+					env.Vars[kSlot] = kVal
 				} else {
 					if env.Fallback == nil {
 						env.Fallback = make(map[string]float64)
 					}
-					env.Fallback[iterIdent] = float64(k)
+					env.Fallback[iterIdent] = kVal
 				}
 				acc += bodyFn(env)
 			}
@@ -1326,7 +1332,11 @@ func buildBuiltinCall(name string, args []exprNode, pos int) (ExprFunc, error) {
 		if len(args) == 2 {
 			a, d := args[0].fn, args[1].fn
 			return func(env *EvalEnv) float64 {
-				scale := math.Pow10(int(math.Round(d(env))))
+				dRound := math.Round(d(env))
+				if math.IsNaN(dRound) || math.IsInf(dRound, 0) || dRound < -308 || dRound > 308 {
+					return math.Round(a(env))
+				}
+				scale := math.Pow10(int(dRound))
 				if scale == 0 || math.IsInf(scale, 0) || math.IsNaN(scale) {
 					return math.Round(a(env))
 				}

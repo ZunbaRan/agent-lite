@@ -324,6 +324,9 @@ func (ve *viewsExtState) isDomainEnabled(domainID string) bool {
 }
 
 func (ve *viewsExtState) projectScope(p memory.ProjectMeta) string {
+	if project.TeamProjectID(p.ID) {
+		return string(project.ScopeShared)
+	}
 	// The label a local project shows is unchanged: the scope kept in
 	// console_biz.json still wins over the stored one, and
 	// project.EffectiveScope supplies the rest (a Team Project replica is

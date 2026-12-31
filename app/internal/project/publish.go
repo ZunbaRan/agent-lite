@@ -262,8 +262,15 @@ func (t *Team) Available(ctx context.Context) ([]Info, error) {
 }
 
 // Join creates the replica of a Team Project the caller is a member of and
-// pulls it with default hydration.
+// pulls it with default hydration. If id is already joined on a secondary peer
+// host, it refreshes that peer replica directly instead of failing.
 func (t *Team) Join(ctx context.Context, id string) (Info, error) {
+	slug := memory.SanitizeSlug(id)
+	if t.isReplica(slug) {
+		if slot := t.hostFor(slug); slot != nil {
+			return t.joinOn(ctx, slot, slug)
+		}
+	}
 	h := t.primarySlot()
 	if h == nil {
 		return Info{}, fmt.Errorf("%w: no team server connected", ErrOffline)

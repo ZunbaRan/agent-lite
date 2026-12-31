@@ -17,8 +17,6 @@ import (
 
 // Rules for where a Project Thread runs, and what it is told.
 
-var errTeamServerOnly = errors.New("team projects run exclusively on the server and do not use personal Mac runners")
-
 // resolveProjectThreadTarget decides where a new thread runs. An explicit
 // choice is honoured or refused, never quietly replaced: a caller that asked
 // for the server must not find its work running on this Mac.
@@ -33,15 +31,29 @@ func (s *Shell) resolveProjectThreadTarget(projID string, cfg ClaudeProjectConfi
 	}
 
 	if s.isPrimaryServerTeamProject(projID) {
-		switch {
-		case want == ProjTargetLocal:
-			return "", errTeamServerOnly
-		case strings.TrimSpace(req.WorkDir) != "":
-			return "", fmt.Errorf("work_dir names a folder of this Mac: %w", errTeamServerOnly)
-		case !s.teamConnected():
-			return "", errors.New("the team server is not connected; a team project's threads can only start while it is")
+		switch want {
+		case ProjTargetLocal:
+			return ProjTargetLocal, nil
+		case ProjTargetCloud:
+			if strings.TrimSpace(req.WorkDir) != "" {
+				return "", errors.New("work_dir names a folder on this Mac; use target \"local\" or omit work_dir for \"cloud\"")
+			}
+			if !s.teamConnected() {
+				return "", errors.New("the team server is not connected; connect to the server or use target \"local\"")
+			}
+			return ProjTargetCloud, nil
+		default: // ProjTargetAuto
+			if cfg.DefaultTarget == ProjTargetLocal || strings.TrimSpace(req.WorkDir) != "" {
+				return ProjTargetLocal, nil
+			}
+			if strings.TrimSpace(cfg.ActiveLocalFolder) != "" && cfg.DefaultTarget != ProjTargetCloud {
+				return ProjTargetLocal, nil
+			}
+			if !s.teamConnected() {
+				return "", errors.New("the team server is not connected; connect to the server or choose target \"local\"")
+			}
+			return ProjTargetCloud, nil
 		}
-		return ProjTargetCloud, nil
 	}
 	if project.TeamProjectID(projID) {
 		if want == ProjTargetCloud {
@@ -57,6 +69,8 @@ func (s *Shell) resolveProjectThreadTarget(projID string, cfg ClaudeProjectConfi
 		return "", errors.New("this project is isolated to this Mac: its threads cannot run in the cloud")
 	case want == ProjTargetCloud && !connected:
 		return "", errors.New("no server is connected, so the thread cannot run in the cloud; connect one, or use target \"local\"")
+	case want == ProjTargetCloud && strings.TrimSpace(req.WorkDir) != "":
+		return "", errors.New("work_dir names a folder on this Mac; use target \"local\" or omit work_dir for \"cloud\"")
 	case want != ProjTargetAuto:
 		return want, nil
 	case isolated || !connected || cfg.DefaultTarget == ProjTargetLocal:
@@ -283,10 +297,7 @@ type threadTargetOption struct{ id, lbl string }
 // newThreadTargets lists where a thread of the project can run, and which of
 // them applies given the user's choice.
 func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOption, picked string) {
-	if s.isPrimaryServerTeamProject(projID) {
-		return []threadTargetOption{{ProjTargetCloud, s.tr("☁️ 服务端环境（团队项目固定）", "☁️ Server (fixed for team projects)")}}, ProjTargetCloud
-	}
-	if project.TeamProjectID(projID) {
+	if project.TeamProjectID(projID) && !s.isPrimaryServerTeamProject(projID) {
 		return []threadTargetOption{{ProjTargetLocal, s.tr("💻 本机运行（局域网共创项目）", "💻 This Mac (LAN co-creation)")}}, ProjTargetLocal
 	}
 	local := threadTargetOption{ProjTargetLocal, s.tr("💻 此 Mac", "💻 This Mac")}
@@ -305,16 +316,24 @@ func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOpti
 
 // sendToThreadFromUI sends a reply typed or clicked in the cockpit.
 func (s *Shell) sendToThreadFromUI(projID, sessionID, text string) {
-	isCloud := s.isPrimaryServerTeamProject(projID) || s.isCloudSession(s.sessionByID(sessionID))
+	s.sendMediaToThreadFromUI(projID, sessionID, text, promptMedia{})
+}
+
+// sendMediaToThreadFromUI reports whether the reply was taken; if not, it told
+// the user why.
+func (s *Shell) sendMediaToThreadFromUI(projID, sessionID, text string, media promptMedia) bool {
+	isCloud := s.isCloudSession(s.sessionByID(sessionID))
 	if ok, msg := s.checkCloudSendAllowed(isCloud); !ok {
 		s.viewsSetNotice(msg)
 		s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))
 		s.invalidate()
-		return
+		return false
 	}
-	if _, err := s.SendProjectThreadMessage(context.Background(), mcpserver.ProjectThreadSendRequest{
+	if _, err := s.sendProjectThreadMessage(mcpserver.ProjectThreadSendRequest{
 		ProjectID: projID, SessionID: sessionID, Prompt: text,
-	}); err != nil {
+	}, media); err != nil {
 		s.viewsSetNotice(err.Error())
+		return false
 	}
+	return true
 }

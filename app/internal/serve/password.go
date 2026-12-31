@@ -318,6 +318,9 @@ func (s *Server) setPassword(actor *identity, req control.ServerPasswordRequest,
 	if !own {
 		s.hub.drop(uid, "") // a device that keeps its token connects again
 	}
+	if u.Handle == SuperAdminHandle {
+		s.removeInitialAdminPasswordFile()
+	}
 	u.HasPassword = true
 	u.Online = s.onlineSet()[uid] && u.Status == statusActive
 	return u, nil
@@ -356,10 +359,10 @@ func (s *Server) createUser(createdBy string, req control.ServerUserCreateReques
 	err := s.inTx(func(tx *sql.Tx) error {
 		now := s.now()
 		var users int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM users WHERE handle <> ?`, SuperAdminHandle).Scan(&users); err != nil {
 			return err
 		}
-		if first = users == 0; first {
+		if first = users == 0 && normalizeHandle(req.Handle) != SuperAdminHandle; first {
 			// The bootstrap code works only while there is nobody, so a first
 			// member would leave the server without a way to get an admin.
 			if role != roleAdmin {

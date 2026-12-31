@@ -544,7 +544,7 @@ func (s *Shell) prepareSessionCard(sessID string, create bool) {
 		st := s.sess.cache[sessID]
 		if st == nil {
 			st = &cachedChatState{scopeSent: true, sessionLang: s.preferredLanguage()}
-			st.mountedSig, st.worktreeSig = sessionSigs(s.sessionByID(sessID))
+			st.mountedSig, st.worktreeSig = s.sessionSigs(s.sessionByID(sessID))
 			s.sess.cache[sessID] = st
 		}
 		if len(st.msgs) > 0 {

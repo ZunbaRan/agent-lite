@@ -129,6 +129,7 @@ func initialSettingPath() string {
 }
 
 func main() {
+	control.HydrateProcessLoginPath()
 	if len(os.Args) > 1 && os.Args[1] == "--eval" {
 		os.Exit(runEvalCLI(os.Args[2:]))
 	}
@@ -209,6 +210,7 @@ func start() error {
 				"dev_mode", bootCfg.DeveloperMode,
 				"frame_stats_ms", applog.FrameStatsMs(),
 				"data_dir", userData,
+				"path", os.Getenv("PATH"),
 				"app_log", lp.AppLog,
 				"crash_log", lp.CrashLog,
 			)

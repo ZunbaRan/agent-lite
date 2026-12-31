@@ -1485,8 +1485,9 @@ func (ev *labEvaluator) evalPlotNode(cp *compiledPlot) EvalPlot {
 			nPts := ev.takeBudget(len(arr), 1)
 			pts := make([]PlotSample, nPts)
 			denom := float64(maxInt(1, nPts-1))
+			xSpan := xMax - xMin
 			for i := 0; i < nPts; i++ {
-				x := xMin + (xMax-xMin)*float64(i)/denom
+				x := xMin + xSpan*(float64(i)/denom)
 				if i < len(xArr) {
 					x = xArr[i]
 				}
@@ -1522,11 +1523,12 @@ func (ev *labEvaluator) evalPlotNode(cp *compiledPlot) EvalPlot {
 		}
 		pts := make([]PlotSample, nSamples)
 		denom := float64(nSamples - 1)
+		xSpan := xMax - xMin
 		if hasXSlot {
 			ev.env.Defined[cp.xSlot] = true
 		}
 		for i := 0; i < nSamples; i++ {
-			t := xMin + (xMax-xMin)*float64(i)/denom
+			t := xMin + xSpan*(float64(i)/denom)
 			if hasXSlot {
 				ev.env.Vars[cp.xSlot] = t
 			}
@@ -1637,11 +1639,15 @@ func (ev *labEvaluator) evalPlotNode(cp *compiledPlot) EvalPlot {
 			yMin, yMax = -1, 1
 		}
 	} else if yMax > yMin && !isLog {
+		if !isFinite(yMax - yMin) {
+			yMin = math.Max(yMin, -maxSafeAxisBound)
+			yMax = math.Min(yMax, maxSafeAxisBound)
+		}
 		pad := (yMax - yMin) * 0.05
-		if ep.AutoYMin {
+		if ep.AutoYMin && isFinite(yMin-pad) {
 			yMin -= pad
 		}
-		if ep.AutoYMax {
+		if ep.AutoYMax && isFinite(yMax+pad) {
 			yMax += pad
 		}
 	}
@@ -1674,8 +1680,15 @@ func (ev *labEvaluator) evalPlotNode(cp *compiledPlot) EvalPlot {
 			yMin, yMax = yMax, yMin
 		}
 		if yMin == yMax {
-			yMin *= 0.5
-			yMax *= 2.0
+			if half := yMin * 0.5; half > 0 {
+				yMin = half
+			}
+			if dbl := yMax * 2.0; isFinite(dbl) {
+				yMax = dbl
+			}
+			if yMin == yMax {
+				yMin, yMax = 0.1, 10
+			}
 		}
 	} else {
 		yMin, yMax = normalizeAxisSpan(yMin, yMax, -1, 1)
@@ -1878,6 +1891,14 @@ func (ev *labEvaluator) evalScene3DNode(cs *compiledScene3D) EvalScene3D {
 			es.Meshes = append(es.Meshes, em)
 			continue
 		}
+		if !isFinite(u1 - u0) {
+			u0 = math.Max(math.Min(u0, maxSafeAxisBound), -maxSafeAxisBound)
+			u1 = math.Max(math.Min(u1, maxSafeAxisBound), -maxSafeAxisBound)
+		}
+		if !isFinite(v1 - v0) {
+			v0 = math.Max(math.Min(v0, maxSafeAxisBound), -maxSafeAxisBound)
+			v1 = math.Max(math.Min(v1, maxSafeAxisBound), -maxSafeAxisBound)
+		}
 
 		uSteps := cm.spec.USteps
 		vSteps := cm.spec.VSteps
@@ -1921,14 +1942,16 @@ func (ev *labEvaluator) evalScene3DNode(cs *compiledScene3D) EvalScene3D {
 
 		uDenom := float64(uSteps)
 		vDenom := float64(vSteps)
+		uSpan := u1 - u0
+		vSpan := v1 - v0
 		for i := 0; i <= uSteps; i++ {
-			uVal := u0 + (u1-u0)*float64(i)/uDenom
+			uVal := u0 + uSpan*(float64(i)/uDenom)
 			if hasU {
 				ev.env.Vars[cm.uSlot] = uVal
 			}
 			rowBase := i * cols
 			for j := 0; j <= vSteps; j++ {
-				vVal := v0 + (v1-v0)*float64(j)/vDenom
+				vVal := v0 + vSpan*(float64(j)/vDenom)
 				if hasV {
 					ev.env.Vars[cm.vSlot] = vVal
 				}
@@ -1982,6 +2005,10 @@ func (ev *labEvaluator) evalScene3DNode(cs *compiledScene3D) EvalScene3D {
 			es.Curves = append(es.Curves, ec)
 			continue
 		}
+		if !isFinite(t1 - t0) {
+			t0 = math.Max(math.Min(t0, maxSafeAxisBound), -maxSafeAxisBound)
+			t1 = math.Max(math.Min(t1, maxSafeAxisBound), -maxSafeAxisBound)
+		}
 		steps := cc.spec.Steps
 		if ev.sampleScale < 1.0 {
 			steps = maxInt(2, int(math.Floor(float64(steps)*ev.sampleScale)))
@@ -2000,8 +2027,9 @@ func (ev *labEvaluator) evalScene3DNode(cs *compiledScene3D) EvalScene3D {
 		}
 		pts := make([]Point3DSample, nPts)
 		denom := float64(nPts - 1)
+		tSpan := t1 - t0
 		for i := 0; i < nPts; i++ {
-			tv := t0 + (t1-t0)*float64(i)/denom
+			tv := t0 + tSpan*(float64(i)/denom)
 			if hasT {
 				ev.env.Vars[cc.tSlot] = tv
 			}
@@ -2085,6 +2113,8 @@ func isFinite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
+const maxSafeAxisBound = 1e150
+
 func normalizeAxisSpan(lo, hi, defLo, defHi float64) (float64, float64) {
 	if !isFinite(lo) || !isFinite(hi) {
 		return defLo, defHi
@@ -2092,10 +2122,25 @@ func normalizeAxisSpan(lo, hi, defLo, defHi float64) (float64, float64) {
 	if lo > hi {
 		lo, hi = hi, lo
 	}
+	if !isFinite(hi - lo) {
+		lo = math.Max(lo, -maxSafeAxisBound)
+		hi = math.Min(hi, maxSafeAxisBound)
+		if lo > hi {
+			lo, hi = -maxSafeAxisBound, maxSafeAxisBound
+		}
+	}
 	if lo == hi {
 		delta := math.Abs(lo) * 0.1
 		if delta == 0 {
 			delta = 1
+		}
+		if !isFinite(delta) || !isFinite(lo-delta) || !isFinite(hi+delta) {
+			clamped := math.Max(math.Min(lo, maxSafeAxisBound), -maxSafeAxisBound)
+			d := math.Abs(clamped) * 0.1
+			if d == 0 {
+				d = 1
+			}
+			return clamped - d, clamped + d
 		}
 		return lo - delta, hi + delta
 	}

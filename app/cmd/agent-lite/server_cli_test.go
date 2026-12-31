@@ -290,3 +290,25 @@ func TestCLIServerAccounts(t *testing.T) {
 		t.Fatalf("a password was printed:\n%s", all)
 	}
 }
+
+func TestCLIServeSuperAdminAndResetAdmin(t *testing.T) {
+	t.Setenv("AGENT_LITE_FAKE", "1")
+	srvDir := t.TempDir()
+	clientDir := t.TempDir()
+	t.Setenv("AGENT_LITE_DATA", clientDir)
+
+	srv := startServeCommand(t, srvDir, "--admin-password", "super-admin-pass-88")
+	url := srv.LocalURL()
+
+	// Sign in directly to @admin via `server login` without any bootstrap invite code.
+	out, errOut, code := runCLI(t, "--headless", "server", "login", url, "--handle", "@admin", "--password", "super-admin-pass-88")
+	if code != 0 || !strings.Contains(out, `Signed in to "CLI Team" as @admin (admin).`) {
+		t.Fatalf("@admin login failed (%d): out=%s err=%s", code, out, errOut)
+	}
+
+	// Reset @admin password via `serve reset-admin` while server DB is accessible.
+	out, errOut, code = runCLI(t, "--headless", "--data", srvDir, "serve", "reset-admin", "--password", "super-admin-pass-99")
+	if code != 0 || !strings.Contains(out, "Super Admin @admin password updated.") {
+		t.Fatalf("serve reset-admin failed (%d): out=%s err=%s", code, out, errOut)
+	}
+}

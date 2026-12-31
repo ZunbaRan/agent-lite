@@ -40,7 +40,7 @@ func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queu
 	m.retry = &req
 	m.awaitingPrompt = true
 	s.reserveUserMedia(m, req.imgs, req.files)
-	hasMedia := len(m.parts) > 0
+	hasMedia := len(req.imgs)+len(req.files) > 0
 	if hasMedia {
 		m.mediaWrites++
 	}
@@ -49,14 +49,7 @@ func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queu
 		mu := s.sessionLock(sid)
 		mu.Lock()
 		sc, _ := b.(agent.SessionController)
-		prior := map[string]bool{}
-		if sc != nil {
-			for _, sm := range sc.SessionMessages() {
-				if sm.Role == "user" && sm.EntryID != "" {
-					prior[sm.EntryID] = true
-				}
-			}
-		}
+		prior := priorUserEntries(sc)
 		var err error
 		multi, _ := b.(agent.SteeringController)
 		switch {
@@ -103,35 +96,54 @@ func (s *Shell) submitUserPrompt(m *message, req queuedPrompt, wire string, queu
 			})
 			return
 		}
-		var entries []agent.SessionMessage
-		if sc != nil {
-			entries = sc.SessionMessages()
-		}
-		s.onMainNoInv(func() {
-			if hasMedia {
-				defer m.finishMediaWrite()
-			}
-			m.awaitingPrompt = false
-			if sc != nil {
-				m.priorUsers = prior
-				// A fast settled event may already have overtaken this callback.
-				if m.retry == nil {
-					entries = sc.SessionMessages()
-				}
-			}
-			var msgs []*message
-			if sid == s.activeSessID() {
-				msgs = s.chat.msgs
-			} else if st := s.sess.cache[sid]; st != nil {
-				msgs = st.msgs
-			}
-			if !slices.Contains(msgs, m) {
-				return
-			}
-			s.bindNewUserEntries(sid, msgs, entries)
-			s.archiveUserMedia(sid, m, req.imgs, req.files)
-		})
+		s.userPromptAccepted(sid, m, sc, prior, req.imgs, req.files)
 	}()
+}
+
+func priorUserEntries(sc agent.SessionController) map[string]bool {
+	prior := map[string]bool{}
+	if sc != nil {
+		for _, sm := range sc.SessionMessages() {
+			if sm.Role == "user" && sm.EntryID != "" {
+				prior[sm.EntryID] = true
+			}
+		}
+	}
+	return prior
+}
+
+// userPromptAccepted ties m to its entry in the session file and archives
+// its attachments, once the backend took it. Runs off the main thread.
+func (s *Shell) userPromptAccepted(sid string, m *message, sc agent.SessionController, prior map[string]bool, imgs []agent.ImageAttachment, files []string) {
+	hasMedia := len(imgs)+len(files) > 0
+	var entries []agent.SessionMessage
+	if sc != nil {
+		entries = sc.SessionMessages()
+	}
+	s.onMainNoInv(func() {
+		if hasMedia {
+			defer m.finishMediaWrite()
+		}
+		m.awaitingPrompt = false
+		if sc != nil {
+			m.priorUsers = prior
+			// A fast settled event may already have overtaken this callback.
+			if m.retry == nil {
+				entries = sc.SessionMessages()
+			}
+		}
+		var msgs []*message
+		if sid == s.activeSessID() {
+			msgs = s.chat.msgs
+		} else if st := s.sess.cache[sid]; st != nil {
+			msgs = st.msgs
+		}
+		if !slices.Contains(msgs, m) {
+			return
+		}
+		s.bindNewUserEntries(sid, msgs, entries)
+		s.archiveUserMedia(sid, m, imgs, files)
+	})
 }
 
 // Pi can return from Prompt before writing the user message. Never use the

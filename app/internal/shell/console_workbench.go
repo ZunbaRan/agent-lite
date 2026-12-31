@@ -22,7 +22,6 @@ import (
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
-	"agentlite/internal/sandbox"
 	"agentlite/internal/theme"
 	"agentlite/internal/worktree"
 )
@@ -704,10 +703,8 @@ func (s *Shell) wbEffectiveModelThinking(rec *SessionRecord) (model, thinking st
 }
 
 func (s *Shell) wbPermissionMode(rec *SessionRecord) string {
-	if rec != nil && strings.TrimSpace(rec.PermissionMode) != "" {
-		return string(sandbox.ParseMode(rec.PermissionMode))
-	}
-	return string(sandbox.ModeAutoSafe)
+	mode, _ := s.effectivePermission(rec)
+	return string(mode)
 }
 
 func (s *Shell) wbActiveGitDir() string {
@@ -2203,6 +2200,9 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 
 			// 4b. Absolute-positioned Floating Model, Context & Slash Popovers (NEVER squash ScrollView or collide with Terminal Drawer!)
 			if ext.ctxPickerOpen || ext.modelPopOpen || ext.slashPopOpen {
+				s.closePermPop() // typing @ or / opens those on its own
+			}
+			if ext.ctxPickerOpen || ext.modelPopOpen || ext.slashPopOpen || s.permPopOpen(permAtWorkbench) {
 				mLbl, tLbl := s.wbEffectiveModelThinking(rec)
 				pop := wbPopoverLayout{stage: mainSize, composer: composer.Size(), terminal: s.console.wbTermOpen, chips: len(ext.chips) > 0}
 				ui.Box().Key("c-wb-pop-scrim").Style(
@@ -2214,8 +2214,12 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 					ext.ctxAutoOpened = false
 					ext.slashPopOpen = false
 					ext.slashAutoOpened = false
+					s.closePermPop()
 					s.invalidate()
 				})
+				if s.permPopOpen(permAtWorkbench) {
+					s.permissionPopover(permAtWorkbench, s.activeSessID(), pop.place(300, 46, false))
+				}
 				if ext.ctxPickerOpen {
 					s.consoleWbContextPicker(pop)
 				}
@@ -3744,7 +3748,6 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 	accent := s.consoleAccent()
 	rec := s.activeSession()
 	modelLbl, thinkLbl := s.wbEffectiveModelThinking(rec)
-	permMode := s.wbPermissionMode(rec)
 	activeDraftSess := s.consoleDraftSessionID()
 
 	return ui.Column().Key("c-wb-comp-outer").Style(
@@ -3907,7 +3910,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 					wbTA.SetTextSelection(n, n)
 					restoreWBFocus = true
 				}
-				noModalBlocking := !ext.modelPopOpen && !ext.ctxPickerOpen && !ext.slashPopOpen &&
+				noModalBlocking := !ext.modelPopOpen && !s.permPopOpen(permAtWorkbench) && !ext.ctxPickerOpen && !ext.slashPopOpen &&
 					!ext.rewindModalOpen && !ext.scriptModalOpen && !s.console.newWBOpen && !s.botCreateOpen() && !s.botInspectorOpen() &&
 					s.console.renamingSessID == "" && s.console.reviewConfirmID == 0 && !s.explore.open && !ptyExt(s).wantsFocus()
 				if s.focusInput && noModalBlocking {
@@ -3934,17 +3937,15 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 						s.invalidate()
 					})
 					s.uploadButton("wb-upload", 28)
+					s.permissionChip(permAtWorkbench, s.activeSessID(), narrow.Get)
 					ui.Spacer()
 					ui.Row().Style(style.Gap(8), style.MinWidth(0), style.Wrap(true), style.Align(style.Center)).Children(func() {
-						// Quiet pill trigger for DeepSeek Model / Thinking / 3-Tier Permission Popover
+						// Quiet pill trigger for the DeepSeek Model / Thinking popover
 						trigBg := style.Transparent
 						if ext.modelPopOpen {
 							trigBg = theme.SecContainer
 						}
 						trigText := modelLbl + " " + thinkLbl
-						if permMode != string(sandbox.ModeAutoSafe) {
-							trigText += " · " + permMode
-						}
 						ui.Row().Key("wb-model-btn").Style(
 							style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(5),
 							style.Align(style.Center), style.Background(trigBg),
@@ -3954,9 +3955,6 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 							ui.Icon(lucide.Sparkles()).Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 							ui.Text(modelLbl).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(theme.Ink2))
 							ui.Text(thinkLbl).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-							if permMode != string(sandbox.ModeAutoSafe) {
-								ui.Text("· "+permMode).Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(accent.Primary))
-							}
 						}).OnClick(func() {
 							ext.modelPopOpen = !ext.modelPopOpen
 							if ext.modelPopOpen {
@@ -4472,8 +4470,6 @@ func (s *Shell) consoleWbSlashPopover(inSig *ui.Signal[string], pop wbPopoverLay
 func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPopoverLayout) {
 	ext := wbExt(s)
 	accent := s.consoleAccent()
-	rec := s.activeSession()
-	permMode := s.wbPermissionMode(rec)
 
 	models := append([]string(nil), wbModelCatalog...)
 	q := strings.ToLower(strings.TrimSpace(ext.modelQuery))
@@ -4483,7 +4479,7 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPop
 	}
 
 	stacked := ui.NewMemo(func() bool { w := pop.stage.Get().Width; return w > 0 && w < 476 })
-	ui.Column().Key("c-wb-model-pop").Role(ui.RoleGroup).Label(s.tr("模型和权限", "Model and permissions")).Style(
+	ui.Column().Key("c-wb-model-pop").Role(ui.RoleGroup).Label(s.tr("模型与思考深度", "Model and thinking")).Style(
 		pop.place(456, 36, true), style.Radius(16), style.Overflow(style.Scroll),
 		style.Background(theme.SurfaceContainer),
 		style.Shadow(theme.PopShadow),
@@ -4538,46 +4534,8 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPop
 
 			ui.Box().Style(style.Width(1), style.When(stacked.Get, style.Width(style.Fill), style.Height(1)), style.Background(theme.Line), style.NoShrink(true))
 
-			// RIGHT COLUMN: Real Thought_level + Real 3-Tier Permission Mode (ask / auto-safe / full)
+			// RIGHT COLUMN: Real Thought_level
 			ui.Column().Key("wb-mp-right").Style(style.Grow(1), style.MinWidth(0), style.Padding(10), style.Gap(9), style.Background(style.Transparent)).Children(func() {
-				// 3-Tier Permission Mode
-				ui.Column().Style(style.Gap(3)).Children(func() {
-					ui.Text(s.tr("执行权限 · Permission", "Permission")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
-					permOpts := []struct{ id, lbl string }{
-						{string(sandbox.ModeAsk), s.tr("逐步确认 · ask", "ask")},
-						{string(sandbox.ModeAutoSafe), s.tr("安全自动 · auto-safe", "auto-safe")},
-						{string(sandbox.ModeFull), s.tr("完全放行 · full", "full")},
-					}
-					for _, po := range permOpts {
-						po := po
-						on := permMode == po.id
-						bg, fg := style.Transparent, theme.Ink2
-						if on {
-							bg, fg = theme.SecContainer, theme.OnSecContainer
-						}
-						ui.Row().Key("wb-perm-"+po.id).Style(
-							style.Padding(4, 8), style.Radius(8), style.Align(style.Center),
-							style.Background(bg), style.Hover(style.Background(func() style.Color {
-								if on {
-									return bg
-								}
-								return theme.SurfaceHigh
-							}())),
-							style.Cursor(style.CursorPointer),
-						).Role(ui.RoleButton).Label(po.id).Children(func() {
-							ui.Text(po.lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg), style.SingleLine(true))
-						}).OnClick(func() {
-							if rec != nil {
-								rec.PermissionMode = po.id
-								s.saveSessions()
-							}
-							s.SyncBackendsACPConfig()
-							s.wbAppendLog("info", "permission_mode -> "+po.id)
-							s.invalidate()
-						})
-					}
-				})
-
 				// Thinking Depth (exact levels supported by active DeepSeek model in pi-go)
 				ui.Column().Style(style.Gap(3)).Children(func() {
 					ui.Text(s.tr("思考深度", "Thinking Depth")).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink3))
@@ -4611,21 +4569,6 @@ func (s *Shell) consoleWbModelPopover(activeModel, activeThink string, pop wbPop
 								s.invalidate()
 							})
 						}
-					})
-				})
-
-				ui.Spacer()
-				ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line))
-				ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-					permBg, permFg := theme.OkBg, theme.OkFg
-					if permMode == string(sandbox.ModeAsk) {
-						permBg, permFg = theme.WaitBg, theme.WaitFg
-					} else if permMode == string(sandbox.ModeFull) {
-						permBg, permFg = theme.RunBg, theme.RunFg
-					}
-					ui.Text(s.tr("当前策略", "Active Policy")).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
-					ui.Box().Key("wb-perm-badge").Style(style.Padding(1, 7), style.Radius(999), style.Background(permBg)).Children(func() {
-						ui.Text(permMode).Style(style.Font(mono), style.FontSize(10), style.FontWeight(600), style.TextColor(permFg))
 					})
 				})
 			})

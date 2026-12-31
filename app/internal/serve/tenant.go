@@ -129,6 +129,7 @@ func (ts *tenantSet) open(uid string) (*Tenant, error) {
 			return actorOf(id), err
 		}))
 	}
+	h.SetProjectThreadController(ts.s.newTenantProjectThreadController(uid, dir))
 	return &Tenant{
 		UID: uid,
 		Dir: dir,
@@ -386,12 +387,12 @@ func toolPath(cwd string, input map[string]any) (p string, ok bool) {
 	return p, true
 }
 
-// mayReadShared reports whether a tool call reads a file of a Team Project
+// mayReadShared reports whether a tool call reads or searches a Team Project
 // that uid is a member of. The server's own files in _meta stay closed, and
-// writing goes through the project tools.
+// writing goes through the project tools (or deliverable harvesting).
 func (s *Server) mayReadShared(uid, cwd, tool string, input map[string]any) bool {
 	switch strings.ToLower(strings.TrimSpace(tool)) {
-	case "read", "read_file":
+	case "read", "read_file", "ls", "find", "grep", "list_dir", "glob", "search":
 	default:
 		return false
 	}

@@ -196,6 +196,9 @@ func (s *Shell) probeCloudNow(forceToast bool) {
 }
 
 // isCloudSession reports whether rec executes on the Cloud Team Server.
+// Note: A Team Project is a delivery container that can hold BOTH cloud
+// sub-threads (HomeServer) and local sub-threads on this member's Mac, so
+// runner residency is determined per session rather than per project.
 func (s *Shell) isCloudSession(rec *SessionRecord) bool {
 	if rec == nil {
 		return false
@@ -207,9 +210,6 @@ func (s *Shell) isCloudSession(rec *SessionRecord) bool {
 		}
 	}
 	if isSyncedRec(rec) {
-		return true
-	}
-	if s.isPrimaryServerTeamProject(rec.Project) || s.isPrimaryServerTeamProject(rec.AnchorProject) {
 		return true
 	}
 	if rec.Kind == "bot" && rec.BotID != "" && s != nil && s.botSvc != nil {

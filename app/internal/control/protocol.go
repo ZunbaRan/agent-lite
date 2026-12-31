@@ -33,7 +33,7 @@ import (
 
 const (
 	// AppVersion matches app/mygo.json.
-	AppVersion = "0.11.8"
+	AppVersion = "0.12.0"
 
 	TransportLive     = "live"
 	TransportHeadless = "headless"
@@ -1361,9 +1361,10 @@ type ServerInfo struct {
 	TLSFingerprint string   `json:"tls_fingerprint,omitempty"`
 	ChallengeNonce string   `json:"challenge_nonce,omitempty"`
 	LANOnly        bool     `json:"lan_only,omitempty"`
-	SandboxDriver  string   `json:"sandbox_driver,omitempty"`
-	SandboxActive  bool     `json:"sandbox_active,omitempty"`
-	NeedsBootstrap bool     `json:"needs_bootstrap"` // no admin has joined yet
+	SandboxDriver   string   `json:"sandbox_driver,omitempty"`
+	SandboxActive   bool     `json:"sandbox_active,omitempty"`
+	NeedsBootstrap  bool     `json:"needs_bootstrap"`             // no personal admin has joined yet
+	HasPasswordAuth bool     `json:"has_password_auth,omitempty"` // at least one active account (@admin or member) has password sign-in ready
 }
 
 // ServerStatusResponse is this device's connection to a team server.

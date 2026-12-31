@@ -429,6 +429,18 @@ func (r *Registry) ActiveFor(uid string) bool {
 	return false
 }
 
+// RunningIDs returns the set of thread IDs currently executing a turn.
+func (r *Registry) RunningIDs() map[string]bool {
+	out := map[string]bool{}
+	for _, a := range r.all() {
+		info := a.Info()
+		if info.Running {
+			out[info.ID] = true
+		}
+	}
+	return out
+}
+
 func (r *Registry) all() []*Actor {
 	r.mu.Lock()
 	defer r.mu.Unlock()

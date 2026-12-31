@@ -67,10 +67,14 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 func (a *cliApp) cmdLogs(args []string) error {
 	fs := newFlagSet("logs")
 	tailN := fs.Int("tail", 80, "number of trailing log lines to show")
+	shortN := fs.Int("n", 0, "alias for --tail")
 	crash := fs.Bool("crash", false, "read crash.log instead of agent-lite.log")
 	showPath := fs.Bool("path", false, "print log file paths only")
 	if err := parseFlags(fs, args); err != nil {
 		return control.ErrInvalidArg(err.Error())
+	}
+	if *shortN > 0 {
+		*tailN = *shortN
 	}
 	dir := applog.DefaultLogDir()
 	if strings.TrimSpace(a.opts.DataDir) != "" {

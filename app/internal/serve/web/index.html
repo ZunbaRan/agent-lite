@@ -37,7 +37,7 @@
     <p id="plain-http" class="muted small" hidden>This page uses plain http: a password you type crosses the network unencrypted. Use it only on a network you trust.</p>
     <form id="login-form">
       <label>Handle
-        <input id="login-handle" name="username" maxlength="25" placeholder="@handle" spellcheck="false" autocapitalize="none" autocomplete="username" required>
+        <input id="login-handle" name="username" maxlength="25" placeholder="@admin or @handle" spellcheck="false" autocapitalize="none" autocomplete="username" required>
       </label>
       <label>Password
         <input id="login-password" name="password" type="password" maxlength="256" autocomplete="current-password" required>
@@ -75,6 +75,22 @@
 
   <!-- Signed in -->
   <div id="app" hidden>
+    <nav id="admin-nav" class="nav-bar" aria-label="Console perspective" hidden>
+      <div class="tabs" role="tablist">
+        <button id="view-admin-btn" class="tab" type="button" role="tab" aria-selected="true">Server Admin · 全局大后台</button>
+        <button id="view-space-btn" class="tab" type="button" role="tab" aria-selected="false">My Workspace · 我的空间</button>
+      </div>
+      <button id="refresh-now-btn" class="btn small ghost" type="button">Refresh</button>
+    </nav>
+
+    <div id="init-pw-banner" class="notice warn-banner" hidden>
+      <div class="grow">
+        <strong>Initial Super Admin password active</strong>
+        <span class="sub">This server still has an auto-generated <code>initial-admin-password</code> file on disk. Set your own custom password to remove it.</span>
+      </div>
+      <button id="jump-password-btn" class="btn small primary" type="button">Set password</button>
+    </div>
+
     <section class="card">
       <h2>Server</h2>
       <dl class="facts">
@@ -85,34 +101,149 @@
       </dl>
     </section>
 
-    <section class="card">
-      <h2>People</h2>
-      <ul id="users" class="list"></ul>
-      <form id="user-form" class="panel" hidden>
-        <h3>New account</h3>
-        <div class="row">
-          <label>Handle
-            <input id="user-handle" maxlength="25" placeholder="a-z 0-9 _" spellcheck="false" autocapitalize="none" autocomplete="off" required>
-          </label>
-          <label>Name
-            <input id="user-name" maxlength="80" placeholder="optional" autocomplete="off">
-          </label>
-          <label>Initial password
-            <input id="user-password" type="password" minlength="8" maxlength="256" placeholder="empty: a single-use sign-in code" autocomplete="new-password">
-          </label>
+    <!-- ==================== SUPER ADMIN GLOBAL VIEW ==================== -->
+    <div id="admin-view" class="stack" hidden>
+      <section class="card">
+        <h2>Global Overview · 全服资源总览</h2>
+        <div id="admin-kpis" class="kpis"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>All Team Projects · 全服共享项目</h2>
+            <p class="muted small">Every shared project hosted on this Team Server across all accounts.</p>
+          </div>
+          <span id="admin-projects-count" class="pill">0</span>
+        </div>
+        <ul id="admin-projects" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2>Cloud &amp; Synced Threads · 全服线程运行态</h2>
+            <p class="muted small">Runtime status across server tenants (message contents remain private to each owner).</p>
+          </div>
+          <span id="admin-threads-count" class="pill">0</span>
+        </div>
+        <ul id="admin-threads" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <h2>People</h2>
+        <ul id="users" class="list"></ul>
+        <form id="user-form" class="panel" hidden>
+          <h3>New account</h3>
+          <div class="row">
+            <label>Handle
+              <input id="user-handle" maxlength="25" placeholder="a-z 0-9 _" spellcheck="false" autocapitalize="none" autocomplete="off" required>
+            </label>
+            <label>Name
+              <input id="user-name" maxlength="80" placeholder="optional" autocomplete="off">
+            </label>
+            <label>Initial password
+              <input id="user-password" type="password" minlength="8" maxlength="256" placeholder="empty: a single-use sign-in code" autocomplete="new-password">
+            </label>
+            <label>Role
+              <select id="user-role">
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </label>
+          </div>
+          <button class="btn primary" type="submit">Create account</button>
+        </form>
+        <div id="user-out" class="codebox" hidden></div>
+      </section>
+
+      <section id="admin" class="card" hidden>
+        <h2>Invite teammates</h2>
+        <form id="invite-form" class="inline">
           <label>Role
-            <select id="user-role">
+            <select id="invite-role">
               <option value="member">Member</option>
               <option value="admin">Admin</option>
             </select>
           </label>
-        </div>
-        <button class="btn primary" type="submit">Create account</button>
-      </form>
-      <div id="user-out" class="codebox" hidden></div>
-    </section>
+          <label>Valid for
+            <select id="invite-ttl">
+              <option value="24h">1 day</option>
+              <option value="72h" selected>3 days</option>
+              <option value="168h">7 days</option>
+            </select>
+          </label>
+          <button class="btn primary" type="submit">Create invite code</button>
+        </form>
+        <div id="invite-out" class="codebox" hidden></div>
+        <h3>Open invites</h3>
+        <ul id="invites" class="list"></ul>
+      </section>
 
-    <section class="card">
+      <section class="card">
+        <h2>Recent Audit Log · 安全审计记录</h2>
+        <ul id="admin-audit" class="list"></ul>
+      </section>
+    </div>
+
+    <!-- ==================== PERSONAL WORKSPACE VIEW ==================== -->
+    <div id="space-view" class="stack">
+      <section class="card" id="projects-card">
+        <h2>My cloud projects</h2>
+        <p class="muted small">Talk to a project's Main Chat Coordinator or review its parallel task threads from your phone or browser.</p>
+        <ul id="cloud-projects" class="list"></ul>
+        <div id="project-cockpit" class="panel" hidden>
+          <div class="inline">
+            <h3 id="project-cockpit-title" class="grow"></h3>
+            <button id="project-coord-btn" class="btn small primary" type="button">Main Chat (Coordinator)</button>
+            <button id="project-new-thread-btn" class="btn small" type="button">+ Task thread</button>
+          </div>
+          <ul id="project-threads" class="list"></ul>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>My workspace on this server</h2>
+        <dl id="status" class="facts"></dl>
+        <h3>To-dos</h3>
+        <form id="todo-form" class="inline">
+          <input id="todo-title" placeholder="Add a to-do" maxlength="200" required>
+          <button class="btn" type="submit">Add</button>
+        </form>
+        <ul id="todos" class="list"></ul>
+        <h3>Sessions</h3>
+        <ul id="sessions" class="list"></ul>
+      </section>
+
+      <section class="card">
+        <h2>My synced threads</h2>
+        <p class="muted small">Message contents are private to your account (server admins only see runtime status).</p>
+        <form id="thread-form" class="inline">
+          <input id="thread-title" placeholder="Title of a new thread" maxlength="120">
+          <button class="btn" type="submit">New thread</button>
+        </form>
+        <ul id="threads" class="list"></ul>
+        <div id="thread-view" hidden>
+          <h3 id="thread-name"></h3>
+          <div id="thread-log" class="chat" role="log" aria-live="polite" tabindex="0"></div>
+          <form id="thread-input" class="inline">
+            <label for="thread-text" class="grow">Message
+              <textarea id="thread-text" rows="2" required></textarea>
+            </label>
+            <button class="btn primary" type="submit">Send</button>
+            <button id="thread-stop" class="btn" type="button" disabled>Stop</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="member-people-card" class="card" hidden>
+        <h2>Teammates</h2>
+        <ul id="member-users" class="list"></ul>
+      </section>
+    </div>
+
+    <!-- Shared Security & Device Cards (always accessible below active view) -->
+    <section id="password-card" class="card">
       <h2 id="password-title">My password</h2>
       <p class="muted small">Sign in on another device with your handle and this password. Your devices stay signed in when you change it.</p>
       <form id="password-form">
@@ -128,82 +259,11 @@
     </section>
 
     <section class="card">
-      <h2>My workspace on this server</h2>
-      <dl id="status" class="facts"></dl>
-      <h3>To-dos</h3>
-      <form id="todo-form" class="inline">
-        <input id="todo-title" placeholder="Add a to-do" maxlength="200" required>
-        <button class="btn" type="submit">Add</button>
-      </form>
-      <ul id="todos" class="list"></ul>
-      <h3>Sessions</h3>
-      <ul id="sessions" class="list"></ul>
-    </section>
-
-    <section class="card" id="projects-card">
-      <h2>My cloud projects</h2>
-      <p class="muted small">Talk to a project's Main Chat Coordinator or review its parallel task threads from your phone or browser.</p>
-      <ul id="cloud-projects" class="list"></ul>
-      <div id="project-cockpit" class="panel" hidden>
-        <div class="inline">
-          <h3 id="project-cockpit-title" class="grow"></h3>
-          <button id="project-coord-btn" class="btn small primary" type="button">Main Chat (Coordinator)</button>
-          <button id="project-new-thread-btn" class="btn small" type="button">+ Task thread</button>
-        </div>
-        <ul id="project-threads" class="list"></ul>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>My synced threads</h2>
-      <p class="muted small">Only you can see these. Threads you did not sync stay on your own computer.</p>
-      <form id="thread-form" class="inline">
-        <input id="thread-title" placeholder="Title of a new thread" maxlength="120">
-        <button class="btn" type="submit">New thread</button>
-      </form>
-      <ul id="threads" class="list"></ul>
-      <div id="thread-view" hidden>
-        <h3 id="thread-name"></h3>
-        <div id="thread-log" class="chat" role="log" aria-live="polite" tabindex="0"></div>
-        <form id="thread-input" class="inline">
-          <label for="thread-text" class="grow">Message
-            <textarea id="thread-text" rows="2" required></textarea>
-          </label>
-          <button class="btn primary" type="submit">Send</button>
-          <button id="thread-stop" class="btn" type="button" disabled>Stop</button>
-        </form>
-      </div>
-    </section>
-
-    <section class="card">
       <h2 id="devices-title">My devices</h2>
       <p class="muted small">Revoking a device signs it out at its next request.</p>
       <ul id="devices" class="list"></ul>
       <button id="device-invite" class="btn" type="button">Add another device</button>
       <div id="device-invite-out" class="codebox" hidden></div>
-    </section>
-
-    <section id="admin" class="card" hidden>
-      <h2>Invite teammates</h2>
-      <form id="invite-form" class="inline">
-        <label>Role
-          <select id="invite-role">
-            <option value="member">Member</option>
-            <option value="admin">Admin</option>
-          </select>
-        </label>
-        <label>Valid for
-          <select id="invite-ttl">
-            <option value="24h">1 day</option>
-            <option value="72h" selected>3 days</option>
-            <option value="168h">7 days</option>
-          </select>
-        </label>
-        <button class="btn primary" type="submit">Create invite code</button>
-      </form>
-      <div id="invite-out" class="codebox" hidden></div>
-      <h3>Open invites</h3>
-      <ul id="invites" class="list"></ul>
     </section>
   </div>
 </main>

@@ -57,9 +57,13 @@ func TestIdeasDismissTabAndPermanentDelete(t *testing.T) {
 		t.Fatalf("unexpected 已忽略 tab content: %s", disTxt)
 	}
 
-	// Permanent Delete -> completely removed from disk!
+	// Permanent Delete -> two-step inline confirmation removes from disk!
 	if err := ct.Click("删除"); err != nil {
 		t.Fatalf("click 删除: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
 	}
 	settle(ct)
 	for _, it := range e.data.Ideas.List("") {

@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
@@ -178,27 +179,42 @@ func loadImageAttachmentFromFile(absPath string) (agent.ImageAttachment, bool) {
 	}, true
 }
 
-func (s *Shell) appendPendingFileUnique(absPath string) bool {
-	if absPath == "" {
+// pendingAttachments returns what waits in sessID's composer. The open
+// session's live in s.chat, every other's in its draft.
+func (s *Shell) pendingAttachments(sessID string) (imgs []agent.ImageAttachment, files []string) {
+	id := normalizeDraftSessionID(sessID)
+	if id == s.DraftSessionID() {
+		return s.chat.pendingImages, s.chat.pendingFiles
+	}
+	d := s.ensureDraftEntry(id)
+	return d.PendingImages, d.PendingFiles
+}
+
+func (s *Shell) setPendingAttachments(sessID string, imgs []agent.ImageAttachment, files []string) {
+	id := normalizeDraftSessionID(sessID)
+	if id == s.DraftSessionID() {
+		s.chat.pendingImages, s.chat.pendingFiles = imgs, files
+		s.syncPendingAttachmentsToDraft()
+		return
+	}
+	d := s.ensureDraftEntry(id)
+	d.PendingImages, d.PendingImageCount = imgs, len(imgs)
+	d.PendingFiles, d.PendingFileCount = files, len(files)
+	d.UpdatedAt = time.Now()
+}
+
+// rejectCloudAttachment reports, telling the user, that sessID runs on a
+// server, which can neither take images nor read paths of this Mac.
+func (s *Shell) rejectCloudAttachment(sessID string) bool {
+	if !s.isCloudSession(s.sessionByID(normalizeDraftSessionID(sessID))) {
 		return false
 	}
-	if slices.Contains(s.chat.pendingFiles, absPath) {
-		return false
-	}
-	s.chat.pendingFiles = append(s.chat.pendingFiles, absPath)
+	s.consoleToast(s.cloudAttachmentText())
 	return true
 }
 
-func (s *Shell) appendPendingImageUnique(att agent.ImageAttachment) bool {
-	if att.FilePath != "" {
-		for _, existing := range s.chat.pendingImages {
-			if existing.FilePath == att.FilePath {
-				return false
-			}
-		}
-	}
-	s.chat.pendingImages = append(s.chat.pendingImages, att)
-	return true
+func (s *Shell) cloudAttachmentText() string {
+	return s.tr("云端运行会话暂不支持直接粘贴本地图片，请先上传至项目文件", "Cloud sessions do not support direct clipboard images yet; upload to project files instead")
 }
 
 func (s *Shell) uploadButton(key string, size float32) ui.Element {
@@ -214,11 +230,30 @@ func (s *Shell) uploadPlusButton(key string, size float32) ui.Element {
 }
 
 func (s *Shell) pickComposerAttachments() {
+	sid := s.DraftSessionID()
+	s.pickAttachments(func(paths []string) {
+		if sid != s.DraftSessionID() {
+			s.notifyAppShotToast(s.tr("会话已切换，请重新选择附件", "Chat changed. Please select attachments again."))
+			return
+		}
+		s.AttachPaths(paths)
+	})
+}
+
+// pickComposerAttachmentsForSession picks files for sessionID's composer,
+// whichever session is open by the time they are picked.
+func (s *Shell) pickComposerAttachmentsForSession(sessionID string) {
+	if s.rejectCloudAttachment(sessionID) {
+		return
+	}
+	s.pickAttachments(func(paths []string) { s.AttachPathsForSession(sessionID, paths) })
+}
+
+func (s *Shell) pickAttachments(picked func(paths []string)) {
 	if s.panel == nil || s.pickingAttachments {
 		return
 	}
 	s.pickingAttachments = true
-	sid := s.DraftSessionID()
 	opts := mygo.OpenDialogOptions{Parent: mygo.FocusedWindow(), Title: s.tr("上传文件/图片", "Upload files or images"), Multiple: true}
 	go func() {
 		paths, err := mygo.Dialog.Open(opts)
@@ -229,10 +264,8 @@ func (s *Shell) pickComposerAttachments() {
 			}
 			if err != nil {
 				s.notifyAppShotToast(err.Error())
-			} else if sid != s.DraftSessionID() {
-				s.notifyAppShotToast(s.tr("会话已切换，请重新选择附件", "Chat changed. Please select attachments again."))
 			} else {
-				s.AttachPaths(paths)
+				picked(paths)
 			}
 		})
 	}()
@@ -242,6 +275,20 @@ func (s *Shell) pickComposerAttachments() {
 //   - Images are loaded into s.chat.pendingImages (sent directly to multimodal models)
 //   - All other files and directories are added to s.chat.pendingFiles (sent as local paths)
 func (s *Shell) AttachPaths(paths []string) (imgCount, fileCount int) {
+	return s.attachPathsTo(s.DraftSessionID(), paths)
+}
+
+// AttachPathsForSession is AttachPaths for the composer of any session, which
+// need not be the open one.
+func (s *Shell) AttachPathsForSession(sessionID string, paths []string) (imgCount, fileCount int) {
+	if len(paths) == 0 || s.rejectCloudAttachment(sessionID) {
+		return 0, 0
+	}
+	return s.attachPathsTo(sessionID, paths)
+}
+
+func (s *Shell) attachPathsTo(sessID string, paths []string) (imgCount, fileCount int) {
+	imgs, files := s.pendingAttachments(sessID)
 	for _, raw := range paths {
 		p := strings.TrimSpace(raw)
 		if p == "" {
@@ -259,22 +306,24 @@ func (s *Shell) AttachPaths(paths []string) (imgCount, fileCount int) {
 			mime, needsConvert := imageMimeForPath(abs)
 			if mime != "" || needsConvert {
 				if att, ok := loadImageAttachmentFromFile(abs); ok {
-					if s.appendPendingImageUnique(att) {
+					if !slices.ContainsFunc(imgs, func(x agent.ImageAttachment) bool { return x.FilePath == att.FilePath }) {
+						imgs = append(slices.Clone(imgs), att)
 						imgCount++
 					}
 					continue
 				}
 			}
 		}
-		if s.appendPendingFileUnique(abs) {
+		if !slices.Contains(files, abs) {
+			files = append(slices.Clone(files), abs)
 			fileCount++
 		}
 	}
 	if imgCount == 0 && fileCount == 0 {
 		return 0, 0
 	}
-	s.syncPendingAttachmentsToDraft()
-	s.notifyAttachmentToast(imgCount, fileCount)
+	s.setPendingAttachments(sessID, imgs, files)
+	s.notifyAttachmentToast(sessID, imgCount, fileCount)
 	s.invalidate()
 	return imgCount, fileCount
 }
@@ -282,6 +331,19 @@ func (s *Shell) AttachPaths(paths []string) (imgCount, fileCount int) {
 // AttachClipboardImage attaches raw PNG image bytes from the system clipboard
 // directly to s.chat.pendingImages for multimodal model inspection.
 func (s *Shell) AttachClipboardImage(pngBytes []byte) bool {
+	return s.attachClipboardImageTo(s.DraftSessionID(), pngBytes)
+}
+
+// AttachClipboardImageForSession is AttachClipboardImage for the composer of
+// any session.
+func (s *Shell) AttachClipboardImageForSession(sessionID string, pngBytes []byte) bool {
+	if len(pngBytes) == 0 || s.rejectCloudAttachment(sessionID) {
+		return false
+	}
+	return s.attachClipboardImageTo(sessionID, pngBytes)
+}
+
+func (s *Shell) attachClipboardImageTo(sessID string, pngBytes []byte) bool {
 	if len(pngBytes) == 0 {
 		return false
 	}
@@ -289,18 +351,17 @@ func (s *Shell) AttachClipboardImage(pngBytes []byte) bool {
 	if err != nil {
 		return false
 	}
-	n := len(s.chat.pendingImages) + 1
+	imgs, files := s.pendingAttachments(sessID)
 	lbl := s.tr("粘贴图片", "Pasted Image")
-	if n > 1 {
+	if n := len(imgs) + 1; n > 1 {
 		lbl = fmt.Sprintf("%s #%d", lbl, n)
 	}
-	s.chat.pendingImages = append(s.chat.pendingImages, agent.ImageAttachment{
+	s.setPendingAttachments(sessID, append(slices.Clone(imgs), agent.ImageAttachment{
 		Data:     base64.StdEncoding.EncodeToString(raw),
 		MimeType: mime,
 		Label:    lbl,
-	})
-	s.syncPendingAttachmentsToDraft()
-	s.notifyAttachmentToast(1, 0)
+	}), files)
+	s.notifyAttachmentToast(sessID, 1, 0)
 	s.invalidate()
 	return true
 }
@@ -317,6 +378,21 @@ func (s *Shell) TryPasteComposerAttachment() bool {
 //  2. Preserve plain text except for an image's companion URL or filename.
 //  3. Consume only when an image was actually attached.
 func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
+	return s.tryPaste(s.consoleDraftSessionID(), pastedText, s.AttachPaths, s.AttachClipboardImage)
+}
+
+// TryPasteComposerAttachmentForSession is TryPasteComposerAttachmentWithText
+// for the composer of any session. A cloud session takes neither files nor
+// images: the paste is used up by saying so, and text pastes as usual.
+func (s *Shell) TryPasteComposerAttachmentForSession(sessionID, pastedText string) bool {
+	id := normalizeDraftSessionID(sessionID)
+	cloud := s.isCloudSession(s.sessionByID(id))
+	return s.tryPaste(id, pastedText,
+		func(paths []string) (int, int) { return s.AttachPathsForSession(id, paths) },
+		func(img []byte) bool { return s.AttachClipboardImageForSession(id, img) || cloud && len(img) > 0 })
+}
+
+func (s *Shell) tryPaste(key, pastedText string, attachPaths func([]string) (int, int), attachImage func([]byte) bool) bool {
 	if paths, err := clipboardReadFiles(); err == nil && len(paths) > 0 {
 		var existing []string
 		for _, p := range paths {
@@ -331,10 +407,10 @@ func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 		if len(existing) > 0 {
 			// One ⌘V can reach a composer twice (the Edit menu's Paste and the
 			// paste-anywhere redirect): the second one is taken and dropped.
-			if s.gemPasteAgain(s.consoleDraftSessionID(), []byte(strings.Join(existing, "\x00"))) {
+			if s.gemPasteAgain(key, []byte(strings.Join(existing, "\x00"))) {
 				return true
 			}
-			s.AttachPaths(existing)
+			attachPaths(existing)
 			return true
 		}
 	}
@@ -346,10 +422,10 @@ func (s *Shell) TryPasteComposerAttachmentWithText(pastedText string) bool {
 		return false
 	}
 	img := clipboardReadImage()
-	if len(img) > 0 && s.gemPasteAgain(s.consoleDraftSessionID(), img) {
+	if len(img) > 0 && s.gemPasteAgain(key, img) {
 		return true
 	}
-	return s.AttachClipboardImage(img)
+	return attachImage(img)
 }
 
 func imageClipboardLabel(text string) bool {
@@ -367,6 +443,10 @@ func imageClipboardLabel(text string) bool {
 // handleWindowFileDrop handles OS drag-and-drop onto any Agent Lite chat surface.
 func (s *Shell) handleWindowFileDrop(paths []string, source string) {
 	if len(paths) == 0 {
+		return
+	}
+	if sid := s.cockpitComposerSession(); source == "console" && sid != "" {
+		s.AttachPathsForSession(sid, paths) // its composer is the one in view
 		return
 	}
 	imgCount, fileCount := s.AttachPaths(paths)
@@ -387,7 +467,7 @@ func (s *Shell) syncPendingAttachmentsToDraft() {
 	d.PendingFileCount = len(d.PendingFiles)
 }
 
-func (s *Shell) notifyAttachmentToast(imgCount, fileCount int) {
+func (s *Shell) notifyAttachmentToast(sessID string, imgCount, fileCount int) {
 	var msg string
 	switch {
 	case imgCount > 0 && fileCount > 0:
@@ -396,7 +476,7 @@ func (s *Shell) notifyAttachmentToast(imgCount, fileCount int) {
 			imgCount, fileCount,
 		)
 	case imgCount > 0:
-		effModel, _ := s.EffectiveSessionModelThinking(s.sess.activeID)
+		effModel, _ := s.EffectiveSessionModelThinking(sessID)
 		if !modelSupportsImages(effModel) {
 			msg = fmt.Sprintf(
 				s.tr("已添加 %d 张图片（当前模型 %s 为纯文本模式，已保留文件路径上下文）", "Attached %d image(s) (%s is text-only; path context preserved)"),

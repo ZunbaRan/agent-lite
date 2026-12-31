@@ -213,46 +213,13 @@ func (c *ClaudeProjectConfig) normalize(projectID, title string, serverOnly bool
 	if c.Threads == nil {
 		c.Threads = map[string]ClaudeThreadState{}
 	}
-	if serverOnly {
-		c.enforceServerOnly()
-	} else if project.TeamProjectID(slug) {
+	if !serverOnly && project.TeamProjectID(slug) {
 		// Client LAN-peer co-creation project: project files/room/claims sync with
 		// the peer host, while each teammate's Coordinator & threads run locally.
 		if c.DefaultTarget == ProjTargetCloud {
 			c.DefaultTarget = ProjTargetLocal
 		}
 		c.Environment.LocalComputerEnabled = true
-	}
-}
-
-// enforceServerOnly makes c the configuration of a Team Project: it runs on
-// the server only, so nothing in it names this Mac. Threads that ran here
-// before the project was published stay readable, as resolved ones.
-func (c *ClaudeProjectConfig) enforceServerOnly() {
-	c.ActiveLocalFolder = ""
-	c.DefaultTarget = ProjTargetCloud
-	c.Environment.TrustedFolders = nil
-	c.Environment.LocalComputerEnabled = false
-	var repos []ClaudeProjectRepo
-	for _, rp := range c.Environment.Repos {
-		if rp.LocalPath = ""; strings.TrimSpace(rp.URL) != "" {
-			repos = append(repos, rp)
-		}
-	}
-	c.Environment.Repos = repos
-	if c.Threads == nil {
-		c.Threads = map[string]ClaudeThreadState{}
-	}
-	for id, th := range c.Threads {
-		if th.Target == ProjTargetCloud || (th.Status == ProjThreadResolved && th.QueuedPrompt == "") {
-			continue
-		}
-		th.Target, th.Status = ProjTargetLocal, ProjThreadResolved
-		th.WaitReason, th.QueuedForDevice, th.QueuedPrompt, th.SnoozeUntil = "", "", "", nil
-		c.Threads[id] = th
-	}
-	if own := "proj-coord-" + c.ProjectID; !strings.HasPrefix(c.CoordinatorSessionID, own) {
-		c.retireCoordinator(own)
 	}
 }
 
@@ -466,16 +433,17 @@ func (s *Shell) MigrateClaudeProjectOnPublish(oldID, newID string) {
 		st.configs[newSlug] = dst
 	}
 	dst.MigratedFrom = oldSlug
-	if serverOnly {
-		dst.enforceServerOnly()
-		for id, th := range dst.Threads {
-			// An archived thread nobody ever wrote in has nothing to show.
-			if rec := s.sessionByID(id); th.Target != ProjTargetCloud && (rec == nil || rec.MsgCount == 0) {
-				delete(dst.Threads, id)
+	dst.normalize(newSlug, dst.Environment.Name, serverOnly)
+	if own := "proj-coord-" + newSlug; !strings.HasPrefix(dst.CoordinatorSessionID, own) {
+		if oldCoord := strings.TrimSpace(dst.CoordinatorSessionID); oldCoord != "" {
+			if rec := s.sessionByID(oldCoord); rec != nil && rec.MsgCount > 0 {
+				dst.retireCoordinator(own)
+			} else {
+				dst.CoordinatorSessionID = own
 			}
+		} else {
+			dst.CoordinatorSessionID = own
 		}
-	} else {
-		dst.normalize(newSlug, dst.Environment.Name, false)
 	}
 	for ch, id := range st.chatBindings {
 		if id == oldSlug {
@@ -544,13 +512,12 @@ func (s *Shell) GetProjectEnvVars(projectID string) map[string]string {
 
 // SetProjectEnvVarsFromDotEnv parses .env lines (KEY=VALUE, # comments, quoted
 // multiline or spaced strings) and persists them to project_env_secrets.json.
+// Secrets remain strictly local to this device (0600) and are never synced to
+// Team Server or peer hosts.
 func (s *Shell) SetProjectEnvVarsFromDotEnv(projectID, raw string) error {
 	slug := memory.SanitizeSlug(projectID)
 	if slug == "" {
 		return fmt.Errorf("invalid project id")
-	}
-	if s.isPrimaryServerTeamProject(slug) {
-		return fmt.Errorf("team projects run on the server and do not use this device's environment variables")
 	}
 	parsed := parseDotEnvMap(raw)
 	st := cpStore(s)
@@ -799,20 +766,19 @@ func expandHomeTilde(p string) string {
 
 // projectGrantForSession returns the project whose .env secrets and trusted
 // folders sessionID may use, or "". That is the project the session was
-// created for: its Main Chat, one of its threads, or a chat anchored to it.
-// Mounting a project never grants them (mounting fills rec.Project of a plain
-// side chat, hence the second check), and a Team Project never has any: it
-// runs on the server.
+// created for: its Main Chat, one of its local threads, or a local chat
+// anchored to it. Mounting a project never grants them, and cloud sessions
+// running on a remote server never receive this Mac's local paths or secrets.
 func (s *Shell) projectGrantForSession(sessionID string) string {
 	if s == nil {
 		return ""
 	}
 	rec := s.sessionByID(strings.TrimSpace(sessionID))
-	if rec == nil {
+	if rec == nil || isSyncedRec(rec) {
 		return ""
 	}
 	slug := memory.SanitizeSlug(rec.Project)
-	if slug == "" || s.isPrimaryServerTeamProject(slug) {
+	if slug == "" {
 		return ""
 	}
 	if !isClaudeProjectInternalRelation(rec.RelationKind) && memory.SanitizeSlug(rec.AnchorProject) != slug {

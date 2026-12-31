@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentlite/internal/agent"
 	"agentlite/internal/applog"
 	"agentlite/internal/control"
 	"agentlite/internal/mcpserver"
@@ -121,21 +120,36 @@ func (s *Shell) EnsureProjectCoordinatorSession(projectID string) *SessionRecord
 	team := s.isPrimaryServerTeamProject(slug)
 	lanPeer := project.TeamProjectID(slug) && !team
 	existing := s.sessionByID(coordID)
-	if team && existing != nil && !isSyncedRec(existing) && existing.MsgCount > 0 {
-		// A Main Chat that ran on this Mac cannot move to the server. It stays
-		// readable as a resolved thread, and a new one takes over.
-		coordID = fmt.Sprintf("proj-coord-%s-%d", slug, time.Now().Unix())
-		cfg, _ = s.UpdateClaudeProjectConfig(slug, func(c *ClaudeProjectConfig) { c.retireCoordinator(coordID) })
-		existing = nil
+	if team && existing != nil && isSyncedRec(existing) {
+		// Each member's desktop Main Chat (My Lead) runs locally on their client
+		// so it can orchestrate BOTH cloud sandbox sub-threads and local Mac
+		// sub-threads (with full multimodal image paste and local permission tiers).
+		if existing.MsgCount > 0 {
+			nextID := fmt.Sprintf("proj-coord-%s-%d", slug, time.Now().Unix())
+			oldID := existing.ID
+			now := time.Now()
+			cfg, _ = s.UpdateClaudeProjectConfig(slug, func(c *ClaudeProjectConfig) {
+				c.Threads[oldID] = ClaudeThreadState{
+					SessionID: oldID,
+					Title:     "主控对话（旧云端记录）",
+					Status:    ProjThreadResolved,
+					Target:    ProjTargetCloud,
+					CreatedAt: now,
+					UpdatedAt: now,
+				}
+				c.CoordinatorSessionID = nextID
+			})
+			coordID = nextID
+			existing = nil
+		} else {
+			s.closeSessionRuntime(existing.ID)
+			existing.Home, existing.SyncMode, existing.ServerID = "", "", ""
+			s.saveSessions()
+		}
 	}
 	if existing != nil {
 		changed := false
-		if team && !isSyncedRec(existing) {
-			s.closeSessionRuntime(existing.ID)
-			existing.SessionFile = ""
-			existing.Home, existing.SyncMode = control.HomeServer, control.SyncModeServer
-			changed = true
-		} else if lanPeer && isSyncedRec(existing) && existing.ServerID == "" {
+		if lanPeer && isSyncedRec(existing) && existing.ServerID == "" {
 			// Heal a LAN-peer project coordinator that was previously mis-tagged
 			// as server-homed when a separate primary Team Server was also configured.
 			s.closeSessionRuntime(existing.ID)
@@ -194,15 +208,6 @@ func (s *Shell) EnsureProjectCoordinatorSession(projectID string) *SessionRecord
 	}
 	_ = s.anchorRecordToProject(&rec, slug)
 
-	// When connected to an agent-lite serve cloud host and project is not vault
-	// or a LAN-peer co-creation replica, optionally home the Coordinator on the
-	// server if DefaultTarget == "cloud". A primary Team Project's always lives
-	// there: without a connection it waits for one.
-	if team || (!lanPeer && cfg.DefaultTarget == ProjTargetCloud && s.connectedDevice() != nil && veScopeOf(s, slug) != "isolated") {
-		rec.Home = control.HomeServer
-		rec.SyncMode = control.SyncModeServer
-	}
-
 	if s.sess.cache == nil {
 		s.sess.cache = map[string]*cachedChatState{}
 	}
@@ -221,11 +226,11 @@ func veScopeOf(s *Shell, slug string) string {
 	if s == nil || s.mem == nil {
 		return "personal"
 	}
-	ve := viewsExt(s)
-	for _, p := range s.mem.ListProjects(true) {
-		if p.ID == slug {
-			return ve.projectScope(p)
-		}
+	if project.TeamProjectID(slug) {
+		return string(project.ScopeShared)
+	}
+	if s.isolatedProjectSet()[slug] {
+		return "isolated"
 	}
 	return "personal"
 }
@@ -312,7 +317,7 @@ func (s *Shell) buildClaudeProjectContextBlock(rec *SessionRecord) string {
 		sb.WriteString("- When a sub-thread finishes or pauses for approval ([项目子线程回调]), summarize clearly for the user; if user approval or a choice is needed, call `project_thread(action: \"set_status\", session_id: \"...\", status: \"waiting\", wait_reason: \"...\")` and list it under a concise `需要你拍板` section.\n")
 		sb.WriteString("- Before starting or spawning a piece of work, check `project_thread(action: \"work_list\")` and claim it with `project_thread(action: \"work_claim\", item_id: \"...\", title: \"...\", touches: [\"path/or/glob\"])`. On a conflict do not do the work: name the holder to the user. Finish with `work_release`.\n")
 		if s.isPrimaryServerTeamProject(projID) {
-			sb.WriteString("- This is a Team Project: everything runs on the server. This Main Chat is private to its member; the project files, MEMORY.md and the work claims are shared with the whole team. Never use target \"local\".\n")
+			sb.WriteString("- This is a Team Server Project: project files (projects/" + projID + "/), MEMORY.md, the Co-Creation Room, and work claims are shared across the team via Team Server, while this Main Chat is private to you. You can dispatch BOTH `target: \"cloud\"` threads (running 24/7 in the Team Server sandbox) AND `target: \"local\"` threads (running on this member's own Mac to read/process local files or toolchains and write deliverables into projects/" + projID + "/, which syncs automatically to Team Server), or combine local + cloud threads in stages.\n")
 		} else if project.TeamProjectID(projID) {
 			sb.WriteString("- This is a LAN Co-Creation Project: this Main Chat and its sub-threads run locally on this Mac (always use target \"local\"), while project files, MEMORY.md, the Co-Creation Room, proposals, snapshots, and work claims are shared live with LAN peers.\n")
 		}
@@ -414,6 +419,10 @@ func (s *Shell) threadItemFromState(projectID string, st ClaudeThreadState, rec 
 // under projectID's Coordinator, automatically starting execution (or queueing
 // if target=="local" while local computer execution is paused/offline).
 func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThreadSpawnRequest) (mcpserver.ProjectThreadItem, error) {
+	return s.spawnProjectThread(req, promptMedia{})
+}
+
+func (s *Shell) spawnProjectThread(req mcpserver.ProjectThreadSpawnRequest, media promptMedia) (mcpserver.ProjectThreadItem, error) {
 	promptText := strings.TrimSpace(req.Prompt)
 	if promptText == "" {
 		return mcpserver.ProjectThreadItem{}, fmt.Errorf("prompt is required")
@@ -427,6 +436,10 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 	target, err := s.resolveProjectThreadTarget(projID, cfg, req)
 	if err != nil {
 		return mcpserver.ProjectThreadItem{}, err
+	}
+
+	if !media.empty() && target == ProjTargetCloud {
+		return mcpserver.ProjectThreadItem{}, errors.New(s.cloudAttachmentText())
 	}
 
 	title := strings.TrimSpace(req.Title)
@@ -458,7 +471,16 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 		item         mcpserver.ProjectThreadItem
 		shouldRunNow bool
 		wirePrompt   string
+		userMsg      *message
 	)
+	// Local target while "Your computer" is toggled Off: queue cleanly until re-enabled/online!
+	queuedOffline := target == ProjTargetLocal && !cfg.Environment.LocalComputerEnabled
+	if queuedOffline {
+		// The queue outlives the app, and holds text: images wait as files.
+		if media, err = s.mediaAsFiles(childID, media); err != nil {
+			return mcpserver.ProjectThreadItem{}, err
+		}
+	}
 
 	s.runOnUI(func() {
 		coord := s.EnsureProjectCoordinatorSession(projID)
@@ -492,7 +514,7 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 			WorktreeBranch:  tree.Branch,
 			Model:           effModel,
 			Thinking:        effThink,
-			PermissionMode:  "auto-safe",
+			PermissionMode:  string(s.projectThreadPermission(coord, req.CallerSessionID)),
 			MsgCount:        1,
 			Preview:         oneLine(promptText, 80),
 			CreatedAt:       now,
@@ -508,19 +530,17 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 		}
 		StripPersonalRunnerOnFork(&rec) // /fork comes through here
 
-		// Local target while "Your computer" is toggled Off: queue cleanly until re-enabled/online!
-		queuedOffline := target == ProjTargetLocal && !cfg.Environment.LocalComputerEnabled
-
 		if s.sess.cache == nil {
 			s.sess.cache = map[string]*cachedChatState{}
 		}
-		userMsg := &message{
+		userMsg = &message{
 			id:        s.nextMsgID(),
 			role:      roleUser,
 			text:      promptText,
 			done:      true,
 			createdAt: now,
 		}
+		s.reserveUserMedia(userMsg, media.imgs, media.files)
 		s.sess.cache[childID] = &cachedChatState{
 			msgs:    []*message{userMsg},
 			running: !queuedOffline,
@@ -543,7 +563,7 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 		if queuedOffline {
 			thState.Status = ProjThreadWaiting
 			thState.QueuedForDevice = "this-mac"
-			thState.QueuedPrompt = promptText
+			thState.QueuedPrompt = media.wirePrefix() + promptText
 			thState.WaitReason = s.tr("等待本机执行环境开启（Your computer 已暂停）", "Waiting for Your Computer executor to come online")
 			s.sess.cache[childID].msgs = append(s.sess.cache[childID].msgs, &message{
 				id:        s.nextMsgID(),
@@ -557,7 +577,10 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 			s.armSuperviseCallback(childID, "supervise")
 			prefix := s.chatScopePrefixFor(childID)
 			orchCtx := s.buildClaudeProjectContextBlock(&rec)
-			wirePrompt = prefix + orchCtx + promptText
+			wirePrompt = prefix + orchCtx + media.wirePrefix() + promptText
+			if !media.empty() {
+				userMsg.mediaWrites++
+			}
 		}
 
 		_, _ = s.UpdateClaudeProjectConfig(projID, func(c *ClaudeProjectConfig) {
@@ -568,7 +591,7 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 	})
 
 	if shouldRunNow {
-		go s.dispatchToSessionRuntime(childID, wirePrompt, false, true)
+		go s.dispatchMediaToSessionRuntime(childID, wirePrompt, false, true, false, userMsg, media)
 	}
 	applog.Info("project", "spawn_thread", "project", projID, "session", childID, "target", target)
 	return item, nil
@@ -577,6 +600,10 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 // SendProjectThreadMessage posts a follow-up / approval message into an
 // existing Project Sub-Thread and transitions it back to Working.
 func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.ProjectThreadSendRequest) (mcpserver.ProjectThreadItem, error) {
+	return s.sendProjectThreadMessage(req, promptMedia{})
+}
+
+func (s *Shell) sendProjectThreadMessage(req mcpserver.ProjectThreadSendRequest, media promptMedia) (mcpserver.ProjectThreadItem, error) {
 	sessID := strings.TrimSpace(req.SessionID)
 	promptText := strings.TrimSpace(req.Prompt)
 	if sessID == "" || promptText == "" {
@@ -588,6 +615,7 @@ func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.Proj
 		sendErr    error
 		wasRunning bool
 		wirePrompt string
+		userMsg    *message
 	)
 
 	s.runOnUI(func() {
@@ -600,23 +628,27 @@ func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.Proj
 		if projID == "" {
 			projID, _ = s.resolveCallerProjectID(req.CallerSessionID, req.ProjectID)
 		}
-		if s.isPrimaryServerTeamProject(projID) && !isSyncedRec(rec) {
-			sendErr = fmt.Errorf("thread %q ran on this Mac before the project was published: %w; start a new thread to continue its work", rec.Title, errTeamServerOnly)
-			return
-		}
 		if projID == "" {
 			sendErr = fmt.Errorf("thread %q is not associated with a project", sessID)
+			return
+		}
+		if !media.empty() && s.isCloudSession(rec) {
+			sendErr = errors.New(s.cloudAttachmentText())
 			return
 		}
 
 		wasRunning = s.isSessionRunningLocked(sessID)
 		now := time.Now()
-		userMsg := &message{
+		userMsg = &message{
 			id:        s.nextMsgID(),
 			role:      roleUser,
 			text:      promptText,
 			done:      true,
 			createdAt: now,
+		}
+		s.reserveUserMedia(userMsg, media.imgs, media.files)
+		if !media.empty() {
+			userMsg.mediaWrites++
 		}
 		if s.activeSessID() == sessID {
 			s.chat.msgs = append(s.chat.msgs, userMsg)
@@ -647,7 +679,7 @@ func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.Proj
 		s.saveSessions()
 
 		s.armSuperviseCallback(sessID, "supervise")
-		wirePrompt = s.chatScopePrefixFor(sessID) + s.buildClaudeProjectContextBlock(rec) + promptText
+		wirePrompt = s.chatScopePrefixFor(sessID) + s.buildClaudeProjectContextBlock(rec) + media.wirePrefix() + promptText
 
 		var updatedState ClaudeThreadState
 		_, _ = s.UpdateClaudeProjectConfig(projID, func(c *ClaudeProjectConfig) {
@@ -675,7 +707,7 @@ func (s *Shell) SendProjectThreadMessage(ctx context.Context, req mcpserver.Proj
 	if sendErr != nil {
 		return mcpserver.ProjectThreadItem{}, sendErr
 	}
-	go s.dispatchToSessionRuntime(sessID, wirePrompt, wasRunning, false)
+	go s.dispatchMediaToSessionRuntime(sessID, wirePrompt, wasRunning, false, false, userMsg, media)
 	return item, nil
 }
 
@@ -697,7 +729,9 @@ func (s *Shell) ListProjectThreads(ctx context.Context, callerSessionID, project
 			upd  time.Time
 		}
 		var all []pair
+		seen := make(map[string]bool, len(cfg.Threads))
 		for id, th := range cfg.Threads {
+			seen[id] = true
 			rec := s.sessionByID(id)
 			it := s.threadItemFromState(projID, th, rec)
 			upd := th.UpdatedAt
@@ -705,6 +739,32 @@ func (s *Shell) ListProjectThreads(ctx context.Context, callerSessionID, project
 				upd = rec.UpdatedAt
 			}
 			all = append(all, pair{item: it, upd: upd})
+		}
+		// Surface synced sub-threads anchored to projID that were spawned on the
+		// server or from another device signed into the same account.
+		for i := range s.sess.records {
+			rec := &s.sess.records[i]
+			if seen[rec.ID] || rec.ID == cfg.CoordinatorSessionID || rec.RelationKind == RelProjectCoordinator {
+				continue
+			}
+			if !isSyncedRec(rec) || memory.SanitizeSlug(rec.AnchorProject) != projID {
+				continue
+			}
+			tgt := ProjTargetCloud
+			if rec.SyncMode == control.SyncModeDevice {
+				tgt = ProjTargetLocal
+			}
+			synthetic := ClaudeThreadState{
+				SessionID: rec.ID,
+				Title:     rec.Title,
+				Status:    ProjThreadIdle,
+				Target:    tgt,
+				WorkDir:   rec.WorkDir,
+				CreatedAt: rec.CreatedAt,
+				UpdatedAt: rec.UpdatedAt,
+			}
+			it := s.threadItemFromState(projID, synthetic, rec)
+			all = append(all, pair{item: it, upd: rec.UpdatedAt})
 		}
 		sort.SliceStable(all, func(i, j int) bool {
 			return all[i].upd.After(all[j].upd)
@@ -761,10 +821,6 @@ func (s *Shell) SetProjectThreadStatus(ctx context.Context, req mcpserver.Projec
 			}
 			if th.Target == "" {
 				th.Target = ProjTargetLocal
-			}
-			if s.isPrimaryServerTeamProject(projID) && th.Target != ProjTargetCloud {
-				updated = th
-				return // it ran on this Mac before the publish: read-only
 			}
 			switch strings.ToLower(strings.TrimSpace(req.Status)) {
 			case ProjThreadWaiting, "needs_you", "waiting_on_you":
@@ -1043,6 +1099,9 @@ func (s *Shell) onClaudeProjectTurnFinishedLocked(sessID string, aborted bool, e
 		}
 	}
 
+	// Complete any Co-Creation Room TaskRun linked to this sub-thread.
+	s.completeLinkedRoomTaskRunAsync(projID, sessID, aborted, errText != "", nextStatus == ProjThreadWaiting, summary)
+
 	if !s.consumeSuperviseCallback(sessID) {
 		return
 	}
@@ -1062,6 +1121,24 @@ func (s *Shell) onClaudeProjectTurnFinishedLocked(sessID string, aborted bool, e
 		"[项目子线程回调] 子线程「%s」（ID: %s）本轮执行结束。\n当前状态: %s\n最新进展摘要: %s\n\n请用 1-3 句简洁中文向用户汇报进展（若处于等待用户拍板状态，请在「需要你拍板」下列出线程标题与待确认事项，不要重复长篇大论）。",
 		rec.Title, rec.ID, stateLabel, summary,
 	)
+	// When a local sub-thread finishes inside a Team Project, flush its replica
+	// changes to the server BEFORE waking the Coordinator so a follow-up cloud
+	// sub-thread immediately sees any deliverables written locally.
+	if !isSyncedRec(rec) && s.isTeamProject(projID) {
+		if t := s.teamProjects(); t != nil && t.AnyConnected() {
+			go func(pid, cid, msg string) {
+				ctx, cancel := teamCtx(15 * time.Second)
+				_ = t.Sync(ctx, pid)
+				cancel()
+				s.onMain(func() {
+					if !s.quitting && s.sessionByID(cid) != nil {
+						s.startCallbackTurnLocked(cid, msg)
+					}
+				})
+			}(projID, coordID, cbText)
+			return
+		}
+	}
 	s.startCallbackTurnLocked(coordID, cbText)
 }
 
@@ -1081,26 +1158,13 @@ func (s *Shell) TryHandleProjectCoordinatorCommand(projectID, rawInput string) (
 
 	low := strings.ToLower(trimmed)
 	switch {
-	case low == "/btw" || strings.HasPrefix(low, "/btw "):
+	case isBtwCommand(trimmed):
 		task := strings.TrimSpace(trimmed[4:])
 		if task == "" {
 			return true, s.tr("用法：/btw <顺手拆出去独立执行的子线程任务>", "Usage: /btw <side task to run in a separate project thread>")
 		}
-		item, err := s.SpawnProjectThread(context.Background(), mcpserver.ProjectThreadSpawnRequest{
-			ProjectID: slug,
-			Title:     oneLine(task, 28),
-			Prompt:    task,
-		})
-		if err != nil {
-			return true, s.tr("创建子线程失败：", "Failed to spawn thread: ") + err.Error()
-		}
-		if coord := s.EnsureProjectCoordinatorSession(slug); coord != nil {
-			s.appendCoordinatorSystemNote(coord.ID, fmt.Sprintf(
-				s.tr("已通过 /btw 拆出独立子线程「%s」（%s），后台正在执行，主对话上下文保持干净。", "Spun off independent thread %q (%s) via /btw."),
-				item.Title, item.Target,
-			))
-		}
-		return true, fmt.Sprintf(s.tr("已拆出子线程：%s", "Spawned thread: %s"), item.Title)
+		feedback, _ = s.spawnBtwThread(slug, task, promptMedia{})
+		return true, feedback
 
 	case low == "/fork" || strings.HasPrefix(low, "/fork "):
 		customTitle := strings.TrimSpace(trimmed[5:])
@@ -1146,6 +1210,30 @@ func (s *Shell) TryHandleProjectCoordinatorCommand(projectID, rawInput string) (
 	return false, ""
 }
 
+func isBtwCommand(text string) bool {
+	return len(text) >= 4 && strings.EqualFold(text[:4], "/btw") && (len(text) == 4 || strings.ContainsAny(text[4:5], " \t\n"))
+}
+
+// spawnBtwThread runs task in a thread of its own and notes it in Main Chat.
+// feedback says what happened, for the user, also when it failed.
+func (s *Shell) spawnBtwThread(slug, task string, media promptMedia) (feedback string, err error) {
+	item, err := s.spawnProjectThread(mcpserver.ProjectThreadSpawnRequest{
+		ProjectID: slug,
+		Title:     oneLine(task, 28),
+		Prompt:    task,
+	}, media)
+	if err != nil {
+		return s.tr("创建子线程失败：", "Failed to spawn thread: ") + err.Error(), err
+	}
+	if coord := s.EnsureProjectCoordinatorSession(slug); coord != nil {
+		s.appendCoordinatorSystemNote(coord.ID, fmt.Sprintf(
+			s.tr("已通过 /btw 拆出独立子线程「%s」（%s），后台正在执行，主对话上下文保持干净。", "Spun off independent thread %q (%s) via /btw."),
+			item.Title, item.Target,
+		))
+	}
+	return fmt.Sprintf(s.tr("已拆出子线程：%s", "Spawned thread: %s"), item.Title), nil
+}
+
 func (s *Shell) appendCoordinatorSystemNote(coordID, note string) {
 	now := time.Now()
 	msg := &message{
@@ -1175,6 +1263,10 @@ func (s *Shell) appendCoordinatorSystemNote(coordID, note string) {
 // Main Chat (Coordinator) without requiring activeSessID to switch away from
 // whatever standalone Chat/Workbench tab the user had open.
 func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) error {
+	return s.sendToProjectCoordinator(projectID, text, steer, promptMedia{})
+}
+
+func (s *Shell) sendToProjectCoordinator(projectID, text string, steer bool, media promptMedia) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil
@@ -1182,21 +1274,6 @@ func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) err
 	slug := memory.SanitizeSlug(projectID)
 	if slug == "" {
 		return fmt.Errorf("invalid project id")
-	}
-	if s.isPrimaryServerTeamProject(slug) {
-		var allowed bool
-		var msg string
-		s.runOnUI(func() {
-			allowed, msg = s.checkCloudSendAllowed(true)
-			if !allowed {
-				s.viewsSetNotice(msg)
-				s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))
-				s.invalidate()
-			}
-		})
-		if !allowed {
-			return errors.New(msg)
-		}
 	}
 
 	if handled, _ := s.TryHandleProjectCoordinatorCommand(slug, text); handled {
@@ -1207,21 +1284,38 @@ func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) err
 		coordID    string
 		wasRunning bool
 		wirePrompt string
+		userMsg    *message
+		sendErr    error
 	)
 	s.runOnUI(func() {
 		coord := s.EnsureProjectCoordinatorSession(slug)
 		if coord == nil {
 			return
 		}
+		if ok, msg := s.checkCloudSendAllowed(s.isCloudSession(coord) || s.isPrimaryServerTeamProject(slug)); !ok {
+			s.viewsSetNotice(msg)
+			s.consoleToast(s.tr("云端服务器不可达，当前无法发送对话", "Cloud server unreachable — cannot send message"))
+			s.invalidate()
+			sendErr = errors.New(msg)
+			return
+		}
+		if !media.empty() && s.isCloudSession(coord) {
+			sendErr = errors.New(s.cloudAttachmentText())
+			return
+		}
 		coordID = coord.ID
 		wasRunning = s.isSessionRunningLocked(coordID)
 		now := time.Now()
-		userMsg := &message{
+		userMsg = &message{
 			id:        s.nextMsgID(),
 			role:      roleUser,
 			text:      text,
 			done:      true,
 			createdAt: now,
+		}
+		s.reserveUserMedia(userMsg, media.imgs, media.files)
+		if !media.empty() {
+			userMsg.mediaWrites++
 		}
 		if s.activeSessID() == coordID {
 			s.chat.msgs = append(s.chat.msgs, userMsg)
@@ -1251,24 +1345,15 @@ func (s *Shell) SendToProjectCoordinator(projectID, text string, steer bool) err
 		coord.UpdatedAt = now
 		s.saveSessions()
 
-		wirePrompt = s.chatScopePrefixFor(coordID) + s.buildClaudeProjectContextBlock(coord) + text
+		wirePrompt = s.chatScopePrefixFor(coordID) + s.buildClaudeProjectContextBlock(coord) + media.wirePrefix() + text
 		s.invalidate()
 	})
+	if sendErr != nil {
+		return sendErr
+	}
 	if coordID == "" {
 		return fmt.Errorf("coordinator session unavailable")
 	}
-	if steer && wasRunning {
-		go func() {
-			b := s.backendForSession(coordID)
-			if sc, ok := b.(agent.SteeringController); ok {
-				if err := sc.Steer(wirePrompt, nil); err == nil {
-					return
-				}
-			}
-			s.dispatchToSessionRuntime(coordID, wirePrompt, true, false)
-		}()
-		return nil
-	}
-	go s.dispatchToSessionRuntime(coordID, wirePrompt, wasRunning, false)
+	go s.dispatchMediaToSessionRuntime(coordID, wirePrompt, wasRunning, false, steer && wasRunning, userMsg, media)
 	return nil
 }

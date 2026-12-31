@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -62,7 +61,7 @@ func TestProjectThreadTargetIsNeverReplaced(t *testing.T) {
 	for _, c := range []struct{ id, target, want string }{
 		{mine.ID, ProjTargetCloud, "no server is connected"},
 		{vault.ID, ProjTargetCloud, "isolated"},
-		{team.ID, ProjTargetLocal, "team projects run exclusively on the server and do not use personal Mac runners"},
+		{team.ID, ProjTargetCloud, "not connected"},
 		{team.ID, ProjTargetAuto, "not connected"},
 		{team.ID, "", "not connected"},
 	} {
@@ -78,9 +77,18 @@ func TestProjectThreadTargetIsNeverReplaced(t *testing.T) {
 	if err != nil || th.Target != ProjTargetLocal {
 		t.Fatalf("auto without a server: %+v, %v", th, err)
 	}
+	// Team projects allow explicit target="local" on this member's own Mac even while offline.
+	thTeamLocal, err := e.s.SpawnProjectThread(context.Background(), mcpserver.ProjectThreadSpawnRequest{
+		ProjectID: team.ID,
+		Prompt:    "collect local files for team project",
+		Target:    ProjTargetLocal,
+	})
+	if err != nil || thTeamLocal.Target != ProjTargetLocal {
+		t.Fatalf("team project explicit local spawn: %+v, %v", thTeamLocal, err)
+	}
 }
 
-func TestTeamProjectRunsOnServerOnly(t *testing.T) {
+func TestTeamProjectSupportsHybridCloudAndLocalThreads(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	e, ct := newConsoleViewsTestEnv(t)
 	p := mustProject(t, e.s, testTeamID, "共享发布", "general")
@@ -92,28 +100,53 @@ func TestTeamProjectRunsOnServerOnly(t *testing.T) {
 		t.Fatalf("no team bucket: %s", txt)
 	}
 
-	// ---- The configuration cannot name this Mac ----
+	// ---- Device-local folders and .env secrets work per member without leaking to cloud sessions ----
+	tmpLocal := t.TempDir()
 	cfg, err := e.s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
-		c.ActiveLocalFolder = "/tmp"
-		c.DefaultTarget = ProjTargetLocal
+		c.ActiveLocalFolder = tmpLocal
+		c.DefaultTarget = ProjTargetAuto
 		c.Environment.LocalComputerEnabled = true
-		c.Environment.TrustedFolders = []string{"/tmp"}
+		c.Environment.TrustedFolders = []string{tmpLocal}
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ActiveLocalFolder != "" || cfg.DefaultTarget != ProjTargetCloud || cfg.Environment.LocalComputerEnabled || len(cfg.Environment.TrustedFolders) != 0 {
-		t.Fatalf("local settings in a team project: %+v", cfg)
+	if cfg.ActiveLocalFolder != tmpLocal || !cfg.Environment.LocalComputerEnabled || len(cfg.Environment.TrustedFolders) != 1 {
+		t.Fatalf("device-local settings were wiped in a team project: %+v", cfg)
 	}
-	if err := e.s.SetProjectEnvVarsFromDotEnv(p.ID, "A=b"); err == nil {
-		t.Fatal("a team project accepted device secrets")
+	if err := e.s.SetProjectEnvVarsFromDotEnv(p.ID, "LOCAL_ONLY_TOKEN=secret123"); err != nil {
+		t.Fatalf("a team project rejected device-local secrets: %v", err)
 	}
 
-	// ---- Neither can the cockpit ----
+	// ---- Coordinator runs locally on this member's client so it can orchestrate BOTH cloud and local sub-threads ----
 	coord := e.s.EnsureProjectCoordinatorSession(p.ID)
-	if coord == nil || coord.Home != control.HomeServer || coord.SyncMode != control.SyncModeServer {
-		t.Fatalf("the Lead of a team project is not server-homed: %+v", coord)
+	if coord == nil || isSyncedRec(coord) || e.s.isCloudSession(coord) {
+		t.Fatalf("the desktop Lead of a team project should run locally for hybrid orchestration: %+v", coord)
 	}
+	if e.s.SessionExtraEnv(coord.ID)["LOCAL_ONLY_TOKEN"] != "secret123" {
+		t.Fatalf("local Coordinator did not receive device-local env var")
+	}
+
+	// A cloud-homed session in the same Team Project must NEVER receive this Mac's secrets or trusted folders!
+	cloudRec := SessionRecord{
+		ID:           "pthread-cloud-1",
+		Kind:         "workbench",
+		RelationKind: RelProjectThread,
+		Project:      p.ID,
+		Home:         control.HomeServer,
+		SyncMode:     control.SyncModeServer,
+	}
+	e.s.sess.records = append(e.s.sess.records, cloudRec)
+	if !e.s.isCloudSession(e.s.sessionByID("pthread-cloud-1")) {
+		t.Fatal("expected HomeServer thread to be classified as cloud session")
+	}
+	if got := e.s.SessionExtraEnv("pthread-cloud-1"); len(got) != 0 {
+		t.Fatalf("cloud thread leaked this Mac's local secrets: %v", got)
+	}
+	if roots := e.s.ProjectTrustedRootsForSession("pthread-cloud-1"); len(roots) != 0 {
+		t.Fatalf("cloud thread leaked this Mac's trusted folders: %v", roots)
+	}
+
 	e.s.console.activeProjectID = p.ID
 	e.s.console.projectDetailTab = "cockpit"
 	e.s.consoleSwitchView(cViewProjectDetail)
@@ -135,16 +168,16 @@ func TestTeamProjectRunsOnServerOnly(t *testing.T) {
 		}
 	}
 	check("cockpit",
-		[]string{"☁️ 团队项目 · 纯服务端运行", "我的主控 · My Lead", "任务认领板 · Work Claims", "☁️ 服务端环境（团队项目固定）"},
-		[]string{"选择本地目录", "💻 此 Mac"})
+		[]string{"☁️ 团队项目 · 云端与本机协同", "Cloud", "我的主控 · My Lead", "任务认领板 · Work Claims", "☁️ 云端环境", "💻 此 Mac"},
+		[]string{"☁️ 服务端环境（团队项目固定）"})
 
 	cpUI(e.s).newThreadOpen = false
 	cpUI(e.s).settingsTab = "environment"
 	e.s.openClaudeProjectSettings(p)
 	settle(ct)
 	check("environment settings",
-		[]string{"团队项目 100% 运行于服务端环境，不挂载任何成员的个人电脑目录与本机密钥"},
-		[]string{"你的电脑 · Your computer", "免询问受信本地目录", "环境变量与密钥", "💻 此 Mac"})
+		[]string{"团队项目支持云端沙箱与本机线程混合派发", "你的电脑 · Your computer", "免询问受信本地目录", "环境变量与密钥"},
+		[]string{"团队项目 100% 运行于服务端环境"})
 }
 
 func TestMigrateClaudeProjectOnPublish(t *testing.T) {
@@ -197,39 +230,28 @@ func TestMigrateClaudeProjectOnPublish(t *testing.T) {
 	if env.Name != "prod" || env.NetworkAccess != "limited" || strings.Join(env.AllowedDomains, ",") != "example.com" || env.SetupScript != "make setup" {
 		t.Errorf("environment was not carried over: %+v", env)
 	}
-	if len(env.Repos) != 1 || env.Repos[0].URL != "https://example.com/r.git" || env.Repos[0].LocalPath != "" {
+	if len(env.Repos) != 2 || env.Repos[0].URL != "https://example.com/r.git" || env.Repos[0].LocalPath != "/Users/someone/code" {
 		t.Errorf("repositories: %+v", env.Repos)
 	}
-	if c.ActiveLocalFolder != "" || env.TrustedFolders != nil || env.LocalComputerEnabled || c.DefaultTarget != ProjTargetCloud {
-		t.Errorf("bindings to this Mac survived: %+v", c)
-	}
-	raw, err := os.ReadFile(filepath.Join(projects, testTeamID, "_meta", "claude_project.json"))
-	if err != nil || strings.Contains(string(raw), "/Users/someone") {
-		t.Errorf("the stored configuration names local folders (%v): %s", err, raw)
+	if c.ActiveLocalFolder != "/Users/someone/code" || !env.LocalComputerEnabled {
+		t.Errorf("device-local bindings on publishing Mac should remain usable: %+v", c)
 	}
 	if _, err := os.Stat(filepath.Join(projects, old.ID)); !os.IsNotExist(err) {
 		t.Errorf("the old project directory came back: %v", err)
 	}
 
-	// The former Main Chat follows to the new ID, without secrets.
+	// The former Main Chat follows to the new ID; secrets stay keyed under oldID unless explicitly saved for newID.
 	if got := s.projectIDForSession(oldCoordID); got != testTeamID {
 		t.Errorf("projectIDForSession = %q", got)
 	}
 	if got := s.GetProjectEnvVars(testTeamID); len(got) != 0 {
-		t.Errorf("secrets were copied: %v", got)
+		t.Errorf("secrets were unexpectedly copied across project IDs: %v", got)
 	}
-	if got := s.SessionExtraEnv(oldCoordID); got != nil {
-		t.Errorf("a team session got secrets: %v", got)
-	}
-	// It stays readable but does not go on running here.
 	if th := c.Threads[oldCoordID]; th.Status != ProjThreadResolved {
 		t.Errorf("former Main Chat: %+v", th)
 	}
-	if _, err := s.SendProjectThreadMessage(context.Background(), mcpserver.ProjectThreadSendRequest{SessionID: oldCoordID, Prompt: "go on"}); !errors.Is(err, errTeamServerOnly) {
-		t.Errorf("message to the former Main Chat: %v", err)
-	}
-	if lead := s.EnsureProjectCoordinatorSession(testTeamID); lead == nil || lead.ID == oldCoordID || !isSyncedRec(lead) {
-		t.Errorf("new Lead: %+v", lead)
+	if lead := s.EnsureProjectCoordinatorSession(testTeamID); lead == nil || lead.ID == oldCoordID || isSyncedRec(lead) {
+		t.Errorf("new hybrid Lead: %+v", lead)
 	}
 }
 

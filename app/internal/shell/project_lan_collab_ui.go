@@ -60,9 +60,10 @@ type projectRoomCache struct {
 
 type shellLANCollabRuntime struct {
 	mu           sync.Mutex
-	lanHost      *serve.Host
-	lanServerID  string
-	sharedByProj map[string]LANProjectShareStatus
+	lanHost         *serve.Host
+	lanServerID     string
+	sharedByProj    map[string]LANProjectShareStatus
+	taskRunByThread map[string]string // sessionID -> taskRunID
 
 	// UI state (touched on UI thread)
 	modalProjID  string
@@ -598,7 +599,7 @@ func (s *Shell) renderProjectOriginBadge(p memory.ProjectMeta, scope string) {
 			s.consolePill(s.tr("📡 局域网同伴 · ", "📡 LAN Peer · ")+hostLbl, theme.SecContainer, theme.OnSecContainer)
 			return
 		}
-		s.consolePill(s.tr("☁️ 团队项目 · 纯服务端运行", "☁️ Team Project · Server-only"), accent.Container, accent.OnContainer)
+		s.consolePill(s.tr("☁️ 团队项目 · 云端与本机协同", "☁️ Team Project · Cloud & Local"), accent.Container, accent.OnContainer)
 		s.renderCloudRunnerBadge("cp-top-cloud-" + p.ID)
 	}
 }
@@ -1344,13 +1345,22 @@ func (s *Shell) renderInlineTaskRunCard(projID string, tr project.TaskRun) {
 						go func() {
 							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 							defer cancel()
-							_, _ = s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunRunning, s.tr("已派发并行子线程执行", "Dispatched to parallel sub-thread"))
-							_, _ = s.SpawnProjectThread(ctx, mcpserver.ProjectThreadSpawnRequest{
+							if _, err := s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunRunning, s.tr("已派发并行子线程执行", "Dispatched to parallel sub-thread")); err != nil {
+								s.onMain(func() { s.viewsSetNotice(err.Error()) })
+								return
+							}
+							it, err := s.SpawnProjectThread(ctx, mcpserver.ProjectThreadSpawnRequest{
 								ProjectID: projID,
 								Title:     tr.Title,
 								Prompt:    tr.Prompt,
 								Target:    ProjTargetAuto,
 							})
+							if err != nil {
+								_, _ = s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunFailed, err.Error())
+								s.onMain(func() { s.viewsSetNotice(err.Error()) })
+								return
+							}
+							s.linkRoomTaskRunThread(projID, tr.ID, it.SessionID)
 							s.onMain(func() { s.invalidate() })
 						}()
 					})
@@ -1377,4 +1387,57 @@ func (s *Shell) renderInlineTaskRunCard(projID string, tr project.TaskRun) {
 			})
 		}
 	})
+}
+
+func (s *Shell) linkRoomTaskRunThread(projID, taskRunID, sessionID string) {
+	if s == nil || strings.TrimSpace(taskRunID) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	rt := lanCollab(s)
+	rt.mu.Lock()
+	if rt.taskRunByThread == nil {
+		rt.taskRunByThread = map[string]string{}
+	}
+	rt.taskRunByThread[strings.TrimSpace(sessionID)] = strings.TrimSpace(projID) + "\x00" + strings.TrimSpace(taskRunID)
+	rt.mu.Unlock()
+}
+
+func (s *Shell) completeLinkedRoomTaskRunAsync(projID, sessionID string, aborted, failed, waiting bool, summary string) {
+	if s == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	rt := lanCollab(s)
+	rt.mu.Lock()
+	raw, ok := rt.taskRunByThread[strings.TrimSpace(sessionID)]
+	if ok && !waiting {
+		delete(rt.taskRunByThread, strings.TrimSpace(sessionID))
+	}
+	rt.mu.Unlock()
+	if !ok || raw == "" {
+		return
+	}
+	pid, runID, found := strings.Cut(raw, "\x00")
+	if !found || runID == "" {
+		return
+	}
+	if pid == "" {
+		pid = projID
+	}
+	next := project.TaskRunReady
+	switch {
+	case aborted || failed:
+		next = project.TaskRunFailed
+	case waiting:
+		next = project.TaskRunNeedsDecision
+	}
+	note := strings.TrimSpace(summary)
+	if note == "" {
+		note = s.tr("子线程已完成执行，待校验合入", "Sub-thread finished; ready to land")
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = s.TransitionProjectTaskRun(ctx, pid, runID, next, note)
+		s.onMain(func() { s.invalidate() })
+	}()
 }

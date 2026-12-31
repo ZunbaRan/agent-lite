@@ -602,7 +602,11 @@ func (t *Team) HandleChangedForHost(ctx context.Context, serverID, kind, id stri
 	}
 	mu := t.syncLock(slug)
 	mu.Lock()
-	err := t.pullLocked(ctx, slug)
+	// Run full syncLocked (flushOutbox -> pushLocked -> pullFrom) instead of
+	// pullLocked alone so any unpushed non-overlapping local edits on disk are
+	// sent with their known base hash (f.Local) to the server's 3-way merge
+	// (merge3) before pulling, rather than preemptively shunting them to _conflicts/.
+	err := t.syncLocked(ctx, slug)
 	mu.Unlock()
 	if err != nil && !errors.Is(err, ErrOffline) && t.hooks.Notice != nil && !errors.Is(err, ErrGone) {
 		t.hooks.Notice(slug, "同步团队项目失败："+err.Error())

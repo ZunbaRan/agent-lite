@@ -661,6 +661,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		}
 		s.finishScheduledTurn(sessionID, e.Aborted, turnErr, turnErrored, replyText)
 		s.onDelegatedTurnFinishedLocked(sessionID, e.Aborted, turnErr)
+		s.SyncTeamProjects()
 		// Mark unread and surface a lightweight notification linking back to this session.
 		// Side Tasks currently visible in the right-hand split pane stay quiet without background toasts.
 		title := sessionID
@@ -773,28 +774,20 @@ func settleCachedTurnProvisional(msgs []*message) []*message {
 }
 
 // SessionSandboxPolicy returns the effective sandbox.Mode and mounted/worktree
-// root paths for sessionID. When the session has no explicit PermissionMode
-// override, it honors the user's global EffectiveAutoApproveLocal setting
-// (default ON -> ModeFull for smooth local operation without technical bash
-// popups; catastrophic commands remain denied in all modes, and A2A/outbound
-// actions remain gated separately).
+// root paths for sessionID (see EffectiveSessionPermission for the mode).
+// Catastrophic commands remain denied in all modes, and A2A/outbound actions
+// remain gated separately.
 func (s *Shell) SessionSandboxPolicy(sessionID string) (sandbox.Mode, []string) {
-	mode := sandbox.ModeAutoSafe
-	var roots []string
 	if s == nil {
-		return mode, nil
+		return sandbox.ModeAutoSafe, nil
 	}
-	if s.settings != nil && s.settings.get().EffectiveAutoApproveLocal() {
-		mode = sandbox.ModeFull
-	}
+	mode, _ := s.EffectiveSessionPermission(sessionID)
+	var roots []string
 	wsRoot := ""
 	if s.mem != nil {
 		wsRoot = s.mem.Root()
 	}
 	if rec := s.sessionByID(sessionID); rec != nil {
-		if strings.TrimSpace(rec.PermissionMode) != "" {
-			mode = sandbox.ParseMode(rec.PermissionMode)
-		}
 		if strings.TrimSpace(rec.WorktreePath) != "" {
 			roots = append(roots, rec.WorktreePath)
 		}

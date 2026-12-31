@@ -48,12 +48,25 @@ h3 { font-size: 13px; font-weight: 650; color: var(--ink-2); margin: 18px 0 8px;
 .me { display: flex; align-items: center; gap: 10px; }
 .me-name { font-weight: 600; }
 
-main { max-width: 920px; margin: 0 auto; padding: 0 24px 24px; display: grid; gap: 16px; }
-#app { display: grid; gap: 16px; }
+main { max-width: 960px; margin: 0 auto; padding: 0 24px 24px; display: grid; gap: 16px; }
+#app, .stack { display: grid; gap: 16px; }
+.nav-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.nav-bar .tabs { margin-bottom: 0; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.card-head h2 { margin-bottom: 4px; }
 .card.narrow { max-width: 520px; width: 100%; margin: 24px auto 0; }
 .notice { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 10px 14px; }
 .notice.error { color: var(--danger); border-color: currentColor; }
+.warn-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; border-color: var(--accent); }
+.warn-banner .sub { display: block; font-size: 13px; color: var(--ink-2); margin-top: 2px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+.kpi { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 12px 14px; display: grid; gap: 2px; }
+.kpi .k-label { font-size: 12px; color: var(--ink-3); }
+.kpi .k-val { font-size: 20px; font-weight: 650; }
+.kpi .k-sub { font-size: 12px; color: var(--ink-2); }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
 
 form { display: grid; gap: 12px; margin-top: 12px; }
 form.inline { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 0; }

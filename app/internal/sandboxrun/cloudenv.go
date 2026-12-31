@@ -642,7 +642,7 @@ func (l *limitedBuffer) String() string { return l.buf.String() }
 func buildCleanEnv(homeDir, tmpDir, proxyURL string, userVars map[string]string) []string {
 	basePath := "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	if runtime.GOOS == "darwin" {
-		basePath = "/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+		basePath = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/go/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	}
 	m := map[string]string{
 		"PATH":            basePath,

@@ -247,6 +247,15 @@ func NewHeadless(opts HeadlessOptions) (*Headless, error) {
 	return h, nil
 }
 
+// SetProjectThreadController attaches a server- or host-managed Claude Project
+// thread orchestrator onto this Headless instance's built-in MCP server.
+func (h *Headless) SetProjectThreadController(ctrl mcpserver.ProjectThreadController) {
+	if h == nil || h.mcpSrv == nil {
+		return
+	}
+	h.mcpSrv.SetProjectThreadController(ctrl)
+}
+
 // Close shuts down any lazily started LLM backend and closes the session DB.
 func (h *Headless) Close() error {
 	if h == nil {

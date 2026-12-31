@@ -358,6 +358,8 @@ func (s *Shell) closeConsolePopovers() {
 	s.console.hubMenuOpen = false
 	s.console.attachMenuOpen = false
 	iaExt(s).modelPopOpen = false
+	s.closePermPop()
+	cpUI(s).coordModelOpen = false
 }
 
 func (s *Shell) closeConsoleOverlays() {
@@ -1018,7 +1020,7 @@ func (s *Shell) ConsoleView() {
 		}
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
-			s.console.renamingSessID != "" || s.console.deleteConfirmKey != "" || iaExt(s).modelPopOpen ||
+			s.console.renamingSessID != "" || s.console.deleteConfirmKey != "" || iaExt(s).modelPopOpen || iaExt(s).permPopAnchor != "" || cpUI(s).coordModelOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
 			s.invalidate()
@@ -2649,7 +2651,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 		})
 		chat.Children(func() {
 			// Outside-click dismissal scrim inside IM Chat column for Model & Attach popovers
-			if (ia.modelPopOpen && ia.modelPopAnchor == "chat") || s.console.attachMenuOpen {
+			if (ia.modelPopOpen && ia.modelPopAnchor == "chat") || s.permPopOpen(permAtChat) || s.console.attachMenuOpen {
 				ui.Box().Key("c-chat-pop-scrim").Style(
 					style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 					style.Background(style.Transparent), style.ZIndex(24),
@@ -2698,6 +2700,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					}
 					s.snapshotLineageChip("c-chat-lineage", activeRec)
 					s.RenderUnifiedModelCapsule("chat")
+					s.permissionChip(permAtChat, s.activeSessID(), narrow.Get)
 					s.renderBotHeaderCapsules(activeRec)
 					ui.Spacer()
 					ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -2731,6 +2734,12 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					).Children(func() {
 						s.consoleModelPopover(cViewChat)
 					})
+				}
+				if s.permPopOpen(permAtChat) {
+					s.permissionPopover(permAtChat, s.activeSessID(), style.Of(
+						style.Position(style.Absolute), style.Top(44), style.Width(300), style.ZIndex(50),
+						style.Left(func() float32 { return min(220, max(6, chatSize.Get().Width-308)) }),
+					))
 				}
 			})
 
@@ -3881,10 +3890,18 @@ func (s *Shell) consoleA2ACard(it apps.InboxItem) {
 
 func (s *Shell) consoleReviewModal() {
 	var targetMsg *message
-	for _, m := range s.chat.msgs {
-		if m.id == s.console.reviewConfirmID && m.confirm != nil {
-			targetMsg = m
-			break
+	find := func(msgs []*message) {
+		for _, m := range msgs {
+			if m != nil && m.id == s.console.reviewConfirmID && m.confirm != nil {
+				targetMsg = m
+			}
+		}
+	}
+	find(s.chat.msgs)
+	// The cockpit shows the cards of sessions other than the open one.
+	for _, st := range s.sess.cache {
+		if targetMsg == nil && st != nil {
+			find(st.msgs)
 		}
 	}
 	if targetMsg == nil || targetMsg.confirm == nil {

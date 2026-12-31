@@ -828,6 +828,10 @@ func (n *Node) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if strings.TrimSpace(req.Target) == "" {
+		http.Error(w, "target is required", http.StatusBadRequest)
+		return
+	}
 	if req.Hop < 0 || req.Hop > MaxHop {
 		http.Error(w, ErrHopLimit.Error(), http.StatusUnprocessableEntity)
 		return

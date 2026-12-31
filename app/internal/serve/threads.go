@@ -32,6 +32,7 @@ func (s *Server) newThreadRegistry() *thread.Registry {
 		Open:    s.openThread,
 		OnTurnEnd: func(t thread.Thread) {
 			s.router.EndTurn(t.ID)
+			s.onServerThreadTurnEnd(t)
 		},
 		Now:  s.now,
 		Logf: s.logf,
@@ -137,7 +138,7 @@ func (s *Server) openThread(_ context.Context, t thread.Thread) (agent.Backend, 
 		Thinking:          t.Thinking,
 		SystemPrompt:      system,
 		CacheKey:          cacheKey,
-		FirstTurnMessages: s.memberProfile(a, t, ten),
+		FirstTurnMessages: s.memberProfile(a, t, ten, cwd),
 		DevicesDigest: func() string {
 			workDir := ""
 			if cur, err := s.threads.Get(t.UID, t.ID); err == nil {
@@ -214,14 +215,14 @@ func (s *Server) threadToolGuard(a project.Actor, t thread.Thread, ten *Tenant, 
 
 // memberProfile returns the source of a thread's [member_profile] block: what
 // the device sent for a device thread, else what this account keeps here.
-func (s *Server) memberProfile(a project.Actor, t thread.Thread, ten *Tenant) func() string {
+func (s *Server) memberProfile(a project.Actor, t thread.Thread, ten *Tenant, cwd string) func() string {
 	return func() string {
 		if t.SyncMode == control.SyncModeDevice {
 			if raw, err := os.ReadFile(filepath.Join(s.threads.Dir(t), thread.MemberProfileFile)); err == nil && len(raw) > 0 {
 				return string(raw)
 			}
 		}
-		opts := promptlayer.MemberProfileOpts{Handle: a.Handle, DisplayName: a.DisplayName}
+		opts := promptlayer.MemberProfileOpts{Handle: a.Handle, DisplayName: a.DisplayName, WorkDir: cwd}
 		if t.SyncMode == control.SyncModeServer {
 			opts.ServerName = s.meta.Name
 		}

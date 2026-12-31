@@ -2446,7 +2446,9 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 			})
 		}
 		if !isAgent && s.mentionsAgent(body.Input.Text) {
-			_, _ = art.Comments.MarkDelivered(thread.ID, "delivered")
+			if updated, err := art.Comments.MarkDelivered(thread.ID, "delivered"); err == nil {
+				thread = updated
+			}
 			s.syncCommentsCacheAndBroadcast(art)
 			s.deliverCommentWake(art, thread, viewer, body.Input.Text, nil)
 		}

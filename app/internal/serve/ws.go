@@ -108,6 +108,18 @@ func (h *wsHub) deviceOnline(uid, device string) bool {
 	return device != "" && h.deviceOnlineLocked(uid, device)
 }
 
+// firstOnlineDevice returns one ready device ID connected for uid, or "".
+func (h *wsHub) firstOnlineDevice(uid string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.conns[uid] {
+		if p != nil && p.ready && p.device != "" {
+			return p.device
+		}
+	}
+	return ""
+}
+
 // sendDevice queues a frame for one device. A device has one connection; for
 // the moment in which a new one replaces a dead one, both get the frame, and
 // the device runs a call once however often it hears of it.

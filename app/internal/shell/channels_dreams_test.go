@@ -129,7 +129,12 @@ func TestRound2SettingsChannelsLaunchdA2ATokenAndDreams(t *testing.T) {
 		t.Fatalf("团队与设备 should hold the pairing token beside the A2A identity: %s", teamTxt)
 	}
 	if err := ct.Click("随机生成"); err != nil {
-		t.Fatalf("click 随机生成: %v", err)
+		// 团队与设备 now includes Team Server & LAN cards above A2A; enlarge viewport height in headless test so 随机生成 is in view.
+		ct.Resize(1280, 2400)
+		settle(ct)
+		if err2 := ct.Click("随机生成"); err2 != nil {
+			t.Fatalf("click 随机生成: %v", err2)
+		}
 	}
 	settle(ct)
 	tok := e.s.Settings().A2APairingToken

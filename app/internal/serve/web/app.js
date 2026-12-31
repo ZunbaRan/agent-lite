@@ -11,6 +11,7 @@
   var refreshTimer = null;
   var managing = ""; // uid of the account whose controls are open
   var loginMode = true; // the sign-in card shows the account form, not the code form
+  var adminTab = "admin"; // "admin" (Global Super Admin) | "space" (My Workspace)
   var open = null; // the synced thread on screen: { id, seq, timer, node, busy }
 
   function $(id) { return document.getElementById(id); }
@@ -22,12 +23,10 @@
     return n;
   }
 
-  function clear(node) { while (node.firstChild) { node.removeChild(node.firstChild); } }
+  function clear(node) { if (node) { while (node.firstChild) { node.removeChild(node.firstChild); } } }
 
   function token() { return sessionStorage.getItem(TOKEN_KEY) || ""; }
 
-  // The browser keeps one device id per origin, so signing in again from the
-  // same browser replaces its old token instead of piling up devices.
   function deviceId() {
     var id = localStorage.getItem(DEVICE_KEY);
     if (!id) {
@@ -49,8 +48,6 @@
     n.hidden = false;
   }
 
-  // api resolves with the envelope's data, or rejects with an Error that
-  // carries the server's code and HTTP status.
   function api(method, path, body, noAuth) {
     var headers = { "Accept": "application/json" };
     if (body !== undefined) { headers["Content-Type"] = "application/json"; }
@@ -86,6 +83,22 @@
     return d.toLocaleString();
   }
 
+  function fmtBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) { return n + " B"; }
+    if (n < 1024 * 1024) { return (n / 1024).toFixed(1) + " KB"; }
+    if (n < 1024 * 1024 * 1024) { return (n / (1024 * 1024)).toFixed(1) + " MB"; }
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+  }
+
+  function fmtUptime(sec) {
+    var s = Number(sec) || 0;
+    if (s < 60) { return s + "s"; }
+    if (s < 3600) { return Math.floor(s / 60) + "m"; }
+    if (s < 86400) { return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"; }
+    return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
+  }
+
   function copyButton(text, label) {
     var b = el("button", "btn small", label || "Copy");
     b.type = "button";
@@ -103,20 +116,18 @@
     return b;
   }
 
-  // Plain http on a LAN address is not a secure context, so the async
-  // clipboard API is unavailable there.
   function fallbackCopy(text, done) {
     var ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
     document.body.appendChild(ta);
     ta.select();
-    try { if (document.execCommand("copy")) { done(); } } catch (e) { /* leave the text visible */ }
+    try { if (document.execCommand("copy")) { done(); } } catch (e) { /* leave visible */ }
     document.body.removeChild(ta);
   }
 
   function emptyRow(list, text) {
-    list.appendChild(el("li", "empty", text));
+    if (list) { list.appendChild(el("li", "empty", text)); }
   }
 
   // ---------- Signed out ----------
@@ -127,12 +138,14 @@
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     $("app").hidden = true;
     $("me").hidden = true;
+    $("init-pw-banner").hidden = true;
     managing = "";
     clear($("user-out"));
     $("user-out").hidden = true;
     ["user-form", "password-form", "login-form", "redeem-form"].forEach(function (id) { $(id).reset(); });
     $("signin").hidden = false;
-    showSignInTab(info && info.needs_bootstrap ? false : loginMode);
+    var defaultToAccount = info && info.has_password_auth ? true : (info && info.needs_bootstrap ? false : loginMode);
+    showSignInTab(defaultToAccount);
   }
 
   function showSignInTab(login) {
@@ -143,9 +156,9 @@
     $("redeem-form").hidden = login;
     $("plain-http").hidden = window.isSecureContext;
     $("signin-hint").textContent = login
-      ? "Use your handle and password. An admin can reset a forgotten password."
+      ? "Sign in with @admin (Super Admin) or your personal @handle and password."
       : info && info.needs_bootstrap
-        ? "This server has no admin yet. Enter the bootstrap code printed where the server was started; you will become its admin."
+        ? "Enter a bootstrap or invite code to bind a new account."
         : "Enter the invite code an admin gave you. A code works once.";
   }
 
@@ -167,17 +180,12 @@
     });
   }
 
-  // signInWith posts body, plus what describes this browser, to a route that
-  // answers with a device token.
   function signInWith(path, body, retried) {
     body.device_id = deviceId();
     body.device_name = "Web browser";
     body.platform = "web";
     body.app_version = info ? info.version : "";
     return api("POST", path, body, true).catch(function (err) {
-      // This browser's device id belongs to another account (someone else
-      // signed in here before). A refused request changed nothing on the
-      // server, so take a fresh id and try once more.
       if (!retried && err.code === "invalid_arg" && /another user/.test(err.message)) {
         localStorage.removeItem(DEVICE_KEY);
         return signInWith(path, body, true);
@@ -225,6 +233,35 @@
 
   $("sign-out").addEventListener("click", function () { signOut(""); });
 
+  // ---------- Admin vs Workspace perspective ----------
+
+  function setPerspective(tab) {
+    adminTab = tab;
+    if (!me || me.role !== "admin") {
+      $("admin-nav").hidden = true;
+      $("admin-view").hidden = true;
+      $("space-view").hidden = false;
+      $("member-people-card").hidden = false;
+      return;
+    }
+    $("admin-nav").hidden = false;
+    $("member-people-card").hidden = true;
+    var isAdminView = tab === "admin";
+    $("view-admin-btn").setAttribute("aria-selected", String(isAdminView));
+    $("view-space-btn").setAttribute("aria-selected", String(!isAdminView));
+    $("admin-view").hidden = !isAdminView;
+    $("space-view").hidden = isAdminView;
+  }
+
+  $("view-admin-btn").addEventListener("click", function () { setPerspective("admin"); });
+  $("view-space-btn").addEventListener("click", function () { setPerspective("space"); });
+  $("refresh-now-btn").addEventListener("click", function () { refresh(); });
+  $("jump-password-btn").addEventListener("click", function () {
+    var card = $("password-card");
+    if (card && card.scrollIntoView) { card.scrollIntoView({ behavior: "smooth" }); }
+    $("own-password").focus();
+  });
+
   // ---------- Signed in ----------
 
   function enter() {
@@ -234,11 +271,14 @@
       $("app").hidden = false;
       $("me").hidden = false;
       $("me-name").textContent = who.display_name + " (@" + who.handle + ")";
-      $("me-role").textContent = who.role;
+      $("me-role").textContent = who.handle === "admin" ? "super admin" : who.role;
       $("admin").hidden = who.role !== "admin";
       $("user-form").hidden = who.role !== "admin";
       $("password-user").value = who.handle;
-      $("devices-title").textContent = who.role === "admin" ? "Devices" : "My devices";
+      $("devices-title").textContent = who.role === "admin" ? "All bound devices" : "My devices";
+      // Built-in @admin defaults directly to the Global Super Admin console;
+      // personal admins can flip between My Workspace and Server Admin in 1 click.
+      setPerspective(who.role === "admin" && who.handle === "admin" ? "admin" : (who.role === "admin" ? adminTab : "space"));
       refresh();
       if (!refreshTimer) { refreshTimer = setInterval(refresh, 20000); }
     }).catch(function (err) {
@@ -255,7 +295,10 @@
     loadCloudProjects();
     loadThreads();
     loadDevices();
-    if (me.role === "admin") { loadInvites(); }
+    if (me.role === "admin") {
+      loadAdminOverview();
+      loadInvites();
+    }
   }
 
   function loadServer() {
@@ -267,7 +310,131 @@
     }).catch(fail);
   }
 
-  // manageRow holds an admin's controls for one account.
+  // ---------- Global Super Admin Overview ----------
+
+  function addKpi(box, label, val, sub) {
+    var tile = el("div", "kpi");
+    tile.appendChild(el("span", "k-label", label));
+    tile.appendChild(el("span", "k-val", String(val)));
+    if (sub) { tile.appendChild(el("span", "k-sub", sub)); }
+    box.appendChild(tile);
+  }
+
+  function loadAdminOverview() {
+    api("GET", "/v2/admin/overview").then(function (ov) {
+      if (!me || me.role !== "admin" || !ov) { return; }
+      var s = ov.summary || {};
+      $("init-pw-banner").hidden = !(me.handle === "admin" && s.initial_password_active);
+
+      var kpis = $("admin-kpis");
+      clear(kpis);
+      addKpi(kpis, "Accounts", s.users_active + " active", s.users_online + " online · " + s.admins_total + " admins");
+      addKpi(kpis, "Bound Devices", s.devices_active + " active", s.devices_total + " registered total");
+      addKpi(kpis, "Team Projects", s.projects_total - (s.projects_archived || 0), s.project_files_total + " files · " + fmtBytes(s.project_bytes_total));
+      addKpi(kpis, "Cloud Threads", s.threads_total, s.threads_running + " running · " + s.loaded_tenants + " loaded tenants");
+      var sbx = s.server_shell && s.sandbox_active ? ("on (" + (s.sandbox_driver || "os") + ")") : "off (file-only)";
+      addKpi(kpis, "Server Sandbox", sbx, "idle unload " + (s.idle_unload || "30m"));
+      addKpi(kpis, "Server Storage", fmtBytes(s.data_dir_bytes), "uptime " + fmtUptime(s.uptime_seconds));
+
+      // All Team Projects across the entire server
+      var pList = $("admin-projects");
+      clear(pList);
+      var projects = ov.projects || [];
+      $("admin-projects-count").textContent = String(projects.length);
+      projects.forEach(function (p) {
+        var li = el("li");
+        var main = el("div", "grow");
+        var titleText = (p.title || p.id) + (p.archived ? " (archived)" : "");
+        main.appendChild(el("div", "", titleText));
+        var creator = p.created_by_handle ? ("@" + p.created_by_handle) : p.created_by_uid;
+        var metaLine = p.id + " · created by " + creator + " · " + p.member_count + " members · " +
+          p.file_count + " files (" + fmtBytes(p.total_bytes) + ") · " + p.thread_count + " threads";
+        if (p.pending_proposals > 0) { metaLine += " · " + p.pending_proposals + " pending proposals"; }
+        metaLine += " · updated " + fmtTime(p.updated_at);
+        main.appendChild(el("span", "sub", metaLine));
+        if (p.members && p.members.length) {
+          var badges = el("div", "badges");
+          p.members.forEach(function (m) {
+            badges.appendChild(el("span", "pill", "@" + (m.handle || m.uid) + " · " + m.role));
+          });
+          if (p.has_web_share) {
+            badges.appendChild(el("span", "pill on", "guest /collab link"));
+          }
+          main.appendChild(badges);
+        }
+        li.appendChild(main);
+
+        if (p.caller_role) {
+          var openBtn = el("button", "btn small", "Open Cockpit");
+          openBtn.type = "button";
+          openBtn.addEventListener("click", function () {
+            activeCloudProject = { id: p.id, title: p.title, kind: p.kind };
+            setPerspective("space");
+            loadCloudProjects();
+            renderProjectCockpit();
+          });
+          li.appendChild(openBtn);
+        } else if (!p.archived) {
+          var joinBtn = el("button", "btn small", "Join & Open");
+          joinBtn.type = "button";
+          joinBtn.addEventListener("click", function () {
+            if (!window.confirm("Join project \"" + (p.title || p.id) + "\" as an admin owner? This action is recorded in the server audit log.")) { return; }
+            api("POST", "/v2/admin/projects/" + encodeURIComponent(p.id) + "/join", {}).then(function () {
+              notice("Joined \"" + (p.title || p.id) + "\" as owner.");
+              activeCloudProject = { id: p.id, title: p.title, kind: p.kind };
+              setPerspective("space");
+              refresh();
+            }).catch(fail);
+          });
+          li.appendChild(joinBtn);
+        }
+        pList.appendChild(li);
+      });
+      if (!projects.length) {
+        emptyRow(pList, "No shared Team Projects have been published to this server yet.");
+      }
+
+      // All Cloud & Synced Threads across the server
+      var tList = $("admin-threads");
+      clear(tList);
+      var threads = ov.threads || [];
+      $("admin-threads-count").textContent = String(threads.length);
+      threads.forEach(function (t) {
+        var li = el("li");
+        var main = el("div", "grow");
+        var runner = t.sync_mode === "device" ? "[Device] " : "[Cloud] ";
+        main.appendChild(el("div", "", runner + (t.title || t.id)));
+        var projInfo = t.anchor_project ? (" · project " + (t.project_title || t.anchor_project)) : "";
+        main.appendChild(el("span", "sub", "@" + (t.owner_handle || t.uid) + " · " + t.kind + projInfo + " · seq " + t.last_seq + " · " + fmtTime(t.updated_at)));
+        li.appendChild(main);
+        li.appendChild(el("span", t.running ? "pill on" : "pill", t.running ? "working" : "idle"));
+        tList.appendChild(li);
+      });
+      if (!threads.length) {
+        emptyRow(tList, "No cloud or synced threads exist on this server yet.");
+      }
+
+      // Recent Security Audit Log
+      var aList = $("admin-audit");
+      clear(aList);
+      var audits = ov.audit || [];
+      audits.forEach(function (a) {
+        var li = el("li");
+        var actor = a.actor_handle ? ("@" + a.actor_handle) : (a.uid || "server");
+        var main = el("span", "grow", a.action + "  ·  " + actor);
+        var detail = a.target + (a.detail ? (" (" + a.detail + ")") : "") + " · " + fmtTime(a.at);
+        main.appendChild(el("span", "sub", detail));
+        li.appendChild(main);
+        aList.appendChild(li);
+      });
+      if (!audits.length) {
+        emptyRow(aList, "No audit events yet.");
+      }
+    }).catch(fail);
+  }
+
+  // ---------- Accounts & People ----------
+
   function manageRow(u) {
     var li = el("li", "manage");
     var url = "/v2/users/" + encodeURIComponent(u.uid);
@@ -280,12 +447,12 @@
     var toAdmin = u.role !== "admin";
     button("btn small", toAdmin ? "Make admin" : "Make member", function () {
       if (toAdmin && !window.confirm("Make @" + u.handle + " an admin? Admins manage every account of this server.")) { return; }
-      api("PATCH", url, { role: toAdmin ? "admin" : "member" }).then(loadUsers).catch(fail);
+      api("PATCH", url, { role: toAdmin ? "admin" : "member" }).then(function () { loadUsers(); loadAdminOverview(); }).catch(fail);
     });
     var disable = u.status === "active";
     button(disable ? "btn small danger" : "btn small", disable ? "Disable" : "Enable", function () {
       if (disable && !window.confirm("Disable @" + u.handle + "? Their devices are signed out.")) { return; }
-      api("PATCH", url, { status: disable ? "disabled" : "active" }).then(loadUsers).catch(fail);
+      api("PATCH", url, { status: disable ? "disabled" : "active" }).then(function () { loadUsers(); loadAdminOverview(); }).catch(fail);
     });
     var form = el("form", "inline grow");
     var label = el("label", "grow", "New password for @" + u.handle);
@@ -308,6 +475,7 @@
         notice("Password of @" + u.handle + " reset.");
         loadUsers();
         loadDevices();
+        loadAdminOverview();
       }).catch(fail);
     });
     li.appendChild(form);
@@ -330,6 +498,7 @@
       if (res.invite) { showCode(out, res.invite, true); }
       notice("Account @" + res.user.handle + " created." + (res.invite ? " Give them the code below for their first sign-in." : ""));
       loadUsers();
+      loadAdminOverview();
     }).catch(fail);
   });
 
@@ -344,44 +513,58 @@
       $("password-user").value = me ? me.handle : "";
       notice("Password saved.");
       loadUsers();
+      if (me && me.role === "admin") { loadAdminOverview(); }
     }).catch(fail);
   });
 
-  // fromTimer: the periodic refresh must not wipe a password being typed.
+  function renderUserRow(u, allowManage) {
+    var li = el("li");
+    li.appendChild(el("span", u.online ? "dot on" : "dot"));
+    var main = el("span", "grow", u.display_name);
+    main.appendChild(el("span", "sub", "@" + u.handle + (u.status !== "active" ? " · disabled" : "")));
+    li.appendChild(main);
+    li.appendChild(el("span", "pill", u.handle === "admin" ? "super admin" : u.role));
+    if (allowManage && me.role === "admin" && u.uid !== me.uid) {
+      var toggle = el("button", "btn small", managing === u.uid ? "Close" : "Manage");
+      toggle.type = "button";
+      toggle.setAttribute("aria-label", (managing === u.uid ? "Close " : "Manage ") + "@" + u.handle);
+      toggle.setAttribute("aria-expanded", String(managing === u.uid));
+      toggle.addEventListener("click", function () {
+        managing = managing === u.uid ? "" : u.uid;
+        loadUsers();
+      });
+      li.appendChild(toggle);
+    }
+    return li;
+  }
+
   function loadUsers(fromTimer) {
     api("GET", "/v2/users").then(function (users) {
       if (!me) { return; }
       if (fromTimer === true && managing) { return; }
       var list = $("users");
+      var memberList = $("member-users");
       clear(list);
+      clear(memberList);
       var online = 0;
       (users || []).forEach(function (u) {
         if (u.online) { online++; }
-        var li = el("li");
-        li.appendChild(el("span", u.online ? "dot on" : "dot"));
-        var main = el("span", "grow", u.display_name);
-        main.appendChild(el("span", "sub", "@" + u.handle + (u.status !== "active" ? " · disabled" : "")));
-        li.appendChild(main);
-        li.appendChild(el("span", "pill", u.role));
-        if (me.role === "admin" && u.uid !== me.uid) {
-          var toggle = el("button", "btn small", managing === u.uid ? "Close" : "Manage");
-          toggle.type = "button";
-          toggle.setAttribute("aria-label", (managing === u.uid ? "Close " : "Manage ") + "@" + u.handle);
-          toggle.setAttribute("aria-expanded", String(managing === u.uid));
-          toggle.addEventListener("click", function () {
-            managing = managing === u.uid ? "" : u.uid;
-            loadUsers();
-          });
-          li.appendChild(toggle);
+        if (list) {
+          list.appendChild(renderUserRow(u, true));
+          if (me.role === "admin" && managing === u.uid && u.uid !== me.uid) { list.appendChild(manageRow(u)); }
         }
-        list.appendChild(li);
-        if (me.role === "admin" && managing === u.uid && u.uid !== me.uid) { list.appendChild(manageRow(u)); }
+        if (memberList) {
+          memberList.appendChild(renderUserRow(u, false));
+        }
         if (u.uid === me.uid) {
           $("current-password-row").hidden = !u.has_password;
           $("current-password").required = !!u.has_password;
         }
       });
-      if (!users || !users.length) { emptyRow(list, "Nobody has joined yet."); }
+      if (!users || !users.length) {
+        emptyRow(list, "Nobody has joined yet.");
+        emptyRow(memberList, "Nobody has joined yet.");
+      }
       $("f-online").textContent = online + " of " + (users ? users.length : 0);
     }).catch(fail);
   }
@@ -484,7 +667,7 @@
         list.appendChild(li);
       });
       if (!projects.length) {
-        emptyRow(list, "No cloud projects published yet. Publish a project from Agent Lite desktop to orchestrate it here.");
+        emptyRow(list, "No cloud projects joined under this account yet.");
       }
       if (activeCloudProject) { renderProjectCockpit(); }
     }).catch(function () { /* server without shared projects keeps working */ });
@@ -558,9 +741,6 @@
   }
 
   // ---------- Synced threads ----------
-  //
-  // The page reads a thread's event log over REST. A browser cannot put the
-  // token on a WebSocket request, and the token must not be in a URL.
 
   function loadThreads() {
     api("GET", "/v2/threads").then(function (res) {
@@ -591,6 +771,7 @@
           api("DELETE", "/v2/threads/" + encodeURIComponent(t.id)).then(function () {
             if (open && open.id === t.id) { closeThread(); }
             loadThreads();
+            if (me && me.role === "admin") { loadAdminOverview(); }
           }).catch(fail);
         });
         li.appendChild(rm);
@@ -648,7 +829,6 @@
     }
   }
 
-  // pollThread reads what is new, then again: soon while the agent works.
   function pollThread(cur) {
     if (open !== cur) { return; }
     clearTimeout(cur.timer);
@@ -681,6 +861,7 @@
       $("thread-title").value = "";
       loadThreads();
       openThread(t.id, t.title);
+      if (me && me.role === "admin") { loadAdminOverview(); }
     }).catch(fail);
   });
 
@@ -724,7 +905,7 @@
             var what = d.current ? "this browser (you will be signed out)" : d.name;
             if (!window.confirm("Revoke " + what + "?")) { return; }
             api("DELETE", "/v2/auth/devices/" + encodeURIComponent(d.device_id)).then(function () {
-              if (d.current) { signOut(""); } else { loadDevices(); }
+              if (d.current) { signOut(""); } else { loadDevices(); if (me && me.role === "admin") { loadAdminOverview(); } }
             }).catch(fail);
           });
           li.appendChild(rv);
@@ -760,6 +941,7 @@
     api("POST", "/v2/auth/invites", { role: $("invite-role").value, ttl: $("invite-ttl").value }).then(function (inv) {
       showCode($("invite-out"), inv, true);
       loadInvites();
+      loadAdminOverview();
     }).catch(fail);
   });
 
@@ -779,7 +961,10 @@
         var rm = el("button", "btn small danger", "Withdraw");
         rm.type = "button";
         rm.addEventListener("click", function () {
-          api("DELETE", "/v2/auth/invites/" + encodeURIComponent(i.id)).then(loadInvites).catch(fail);
+          api("DELETE", "/v2/auth/invites/" + encodeURIComponent(i.id)).then(function () {
+            loadInvites();
+            loadAdminOverview();
+          }).catch(fail);
         });
         li.appendChild(rm);
         list.appendChild(li);
@@ -790,7 +975,7 @@
 
   // ---------- Start ----------
 
-  loadInfo().catch(function () { /* the sign-in form still works */ }).then(function () {
+  loadInfo().catch(function () { /* sign-in form still works */ }).then(function () {
     if (token()) { enter(); } else { showSignIn(); }
   });
 })();

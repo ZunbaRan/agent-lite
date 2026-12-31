@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -774,6 +775,160 @@ func (s *Store) ReadProjectSubpage(projectID, name string) (string, string, erro
 	}
 	txt := string(b)
 	return txt, sha256Hex(txt), nil
+}
+
+// NormalizeDeliverablePath normalizes a deliverable filename or relative path
+// (e.g. "report.md", "deliverables/report.md", or "qa/summary.md") into a safe
+// slash path rooted under "deliverables/".
+func NormalizeDeliverablePath(raw string) (string, error) {
+	p := filepath.ToSlash(strings.TrimSpace(raw))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimPrefix(p, "deliverables/")
+	if p == "" {
+		return "", fmt.Errorf("deliverable filename is required")
+	}
+	parts := strings.Split(p, "/")
+	var clean []string
+	for _, seg := range parts {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." || strings.HasPrefix(seg, ".") || seg == "_meta" || seg == "_conflicts" {
+			return "", fmt.Errorf("invalid deliverable path %q", raw)
+		}
+		clean = append(clean, seg)
+	}
+	if len(clean) == 0 {
+		return "", fmt.Errorf("invalid deliverable path %q", raw)
+	}
+	return "deliverables/" + strings.Join(clean, "/"), nil
+}
+
+// WriteProjectDeliverable writes a shared deliverable file under
+// projects/<id>/deliverables/<rel> (routing through DeliverableFiles overlay on
+// Team Server or joined Team Project replicas, with optional CAS expectedHash).
+func (s *Store) WriteProjectDeliverable(projectID, relPath string, data []byte, expectedHash string) (string, string, error) {
+	slug := s.resolveProjectSlug(projectID)
+	if slug == "" {
+		return "", "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	rel, err := NormalizeDeliverablePath(relPath)
+	if err != nil {
+		return "", "", err
+	}
+	if utf8.Valid(data) && secretPattern.MatchString(string(data)) {
+		return "", "", ErrSecretRejected
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		if df, ok := b.(DeliverableFiles); ok {
+			h, err := df.WriteProjectDeliverable(slug, rel, data, expectedHash)
+			return rel, h, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.projectDirLocked(slug)
+	if _, err := os.Stat(dir); err != nil {
+		return "", "", fmt.Errorf("project %q not found", slug)
+	}
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
+		if cur, err := os.ReadFile(abs); err == nil && sha256Hex(string(cur)) != expectedHash {
+			return "", "", ErrVersionConflict
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return "", "", err
+	}
+	if err := writeFileAtomic(abs, data); err != nil {
+		return "", "", err
+	}
+	return rel, sha256Hex(string(data)), nil
+}
+
+// ReadProjectDeliverable reads projects/<id>/deliverables/<rel> and its SHA-256 hash.
+func (s *Store) ReadProjectDeliverable(projectID, relPath string) (string, string, string, error) {
+	slug := s.resolveProjectSlug(projectID)
+	if slug == "" {
+		return "", "", "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	rel, err := NormalizeDeliverablePath(relPath)
+	if err != nil {
+		return "", "", "", err
+	}
+	meta, err := s.GetProject(slug)
+	if err != nil {
+		return "", "", "", err
+	}
+	b, err := os.ReadFile(filepath.Join(meta.Dir, filepath.FromSlash(rel)))
+	if err != nil {
+		return "", "", "", err
+	}
+	txt := string(b)
+	return rel, txt, sha256Hex(txt), nil
+}
+
+// ListProjectDeliverables lists relative paths under projects/<id>/deliverables/.
+func (s *Store) ListProjectDeliverables(projectID string) ([]string, error) {
+	slug := s.resolveProjectSlug(projectID)
+	if slug == "" {
+		return nil, fmt.Errorf("invalid project id %q", projectID)
+	}
+	meta, err := s.GetProject(slug)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(meta.Dir, "deliverables")
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == root {
+			return nil
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if rel, rerr := filepath.Rel(meta.Dir, p); rerr == nil {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, nil
+}
+
+// RemoveProjectDeliverable removes projects/<id>/deliverables/<rel>.
+func (s *Store) RemoveProjectDeliverable(projectID, relPath, expectedHash string) (string, error) {
+	slug := s.resolveProjectSlug(projectID)
+	if slug == "" {
+		return "", fmt.Errorf("invalid project id %q", projectID)
+	}
+	rel, err := NormalizeDeliverablePath(relPath)
+	if err != nil {
+		return "", err
+	}
+	if b, ok := s.overlayMutator(slug); ok {
+		if df, ok := b.(DeliverableFiles); ok {
+			return rel, df.RemoveProjectDeliverable(slug, rel, expectedHash)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir := s.projectDirLocked(slug)
+	abs := filepath.Join(dir, filepath.FromSlash(rel))
+	if expectedHash = strings.TrimSpace(expectedHash); expectedHash != "" {
+		if cur, err := os.ReadFile(abs); err == nil && sha256Hex(string(cur)) != expectedHash {
+			return "", ErrVersionConflict
+		}
+	}
+	if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return rel, nil
 }
 
 // ---------- External Local Folder Mounts (_meta/mounts.json, PRD 5.3) ----------

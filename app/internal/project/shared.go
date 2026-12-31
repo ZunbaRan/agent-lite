@@ -1020,6 +1020,38 @@ func (s *Shared) SetMember(a Actor, pid, userRef string, role Role) ([]Member, e
 	return s.members(r.id)
 }
 
+// AdminJoin adds a server-level Super Admin to an existing project with the
+// given role (defaulting to RoleOwner) and emits a membership change event.
+func (s *Shared) AdminJoin(a Actor, pid string, role Role) ([]Member, error) {
+	s.lock()
+	defer s.unlock()
+	if strings.TrimSpace(a.UID) == "" {
+		return nil, fmt.Errorf("%w: actor uid is required", ErrInvalid)
+	}
+	r, err := s.row(pid)
+	if err != nil {
+		return nil, err
+	}
+	if role == "" {
+		role = RoleOwner
+	}
+	parsed, ok := ParseRole(string(role))
+	if !ok {
+		return nil, fmt.Errorf("%w: role must be owner, editor or viewer", ErrInvalid)
+	}
+	if cur, exists := s.roleOf(r.id, a.UID); exists && cur == RoleOwner {
+		return s.members(r.id)
+	}
+	if _, err := s.db.Exec(`INSERT INTO project_members (project_id, uid, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(project_id, uid) DO UPDATE SET role = excluded.role`, r.id, a.UID, string(parsed), a.UID, s.now().Unix()); err != nil {
+		return nil, err
+	}
+	if err := s.memberChange(r, a, a.UID, a.UID); err != nil {
+		return nil, err
+	}
+	return s.members(r.id)
+}
+
 // RemoveMember removes a member. An owner removes anyone; a member may remove
 // themselves. The last owner stays.
 func (s *Shared) RemoveMember(a Actor, pid, userRef string) ([]Member, error) {

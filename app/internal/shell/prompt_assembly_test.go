@@ -182,7 +182,7 @@ func TestPromptAssembly_WorkbenchContextBusAndGreetingIsolation(t *testing.T) {
 	wbBk.mu.Lock()
 	wbWire := wbBk.prompts[0]
 	wbBk.mu.Unlock()
-	for _, want := range []string{"[workbench_context]", "/repo/main.go", "[/workbench_context]", "permission_mode: auto-safe"} {
+	for _, want := range []string{"[workbench_context]", "/repo/main.go", "[/workbench_context]", "permission_mode: full"} {
 		if !strings.Contains(wbWire, want) {
 			t.Fatalf("workbench wire payload missing %q:\n%s", want, wbWire)
 		}
@@ -241,7 +241,8 @@ func TestPromptAssembly_PermissionModeDeltaAndDelegatedSideTaskRules(t *testing.
 
 	wb := e.s.StartWorkbenchSession("Gov WB")
 	first := e.s.chatScopePrefix()
-	if !strings.Contains(first, "permission_mode: auto-safe") || !strings.Contains(first, "RULE-MANDATORY-ISO-9001") {
+	// No tier of its own: the prompt states the one the sandbox enforces.
+	if !strings.Contains(first, "permission_mode: full") || !strings.Contains(first, "RULE-MANDATORY-ISO-9001") {
 		t.Fatalf("expected initial workbench scope with permission_mode and active_rules, got:\n%s", first)
 	}
 	if again := e.s.chatScopePrefix(); again != "" {

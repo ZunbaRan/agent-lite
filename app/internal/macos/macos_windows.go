@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,9 +29,15 @@ var (
 	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 	procGetSystemMetrics    = user32.NewProc("GetSystemMetrics")
 	procSetWindowPos        = user32.NewProc("SetWindowPos")
-	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
-	procGetWindowLong       = user32.NewProc("GetWindowLongW")
-	procGetWindowText       = user32.NewProc("GetWindowTextW")
+	procSetForegroundWindow        = user32.NewProc("SetForegroundWindow")
+	procGetWindowLong              = user32.NewProc("GetWindowLongW")
+	procSetWindowLong              = user32.NewProc("SetWindowLongW")
+	procGetWindowLongPtr           = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtr           = user32.NewProc("SetWindowLongPtrW")
+	procSetLayeredWindowAttributes = user32.NewProc("SetLayeredWindowAttributes")
+	procShowWindow                 = user32.NewProc("ShowWindow")
+	procSendInput                  = user32.NewProc("SendInput")
+	procGetWindowText              = user32.NewProc("GetWindowTextW")
 	procGetWindowRect       = user32.NewProc("GetWindowRect")
 	procGetWindow           = user32.NewProc("GetWindow")
 	procIsIconic            = user32.NewProc("IsIconic")
@@ -54,6 +61,8 @@ var (
 const (
 	vkLButton = 0x01
 	vkRButton = 0x02
+	vkEscape  = 0x1B
+	vkKeyV    = 0x56
 
 	smSwapButton     = 23
 	smXVirtualScreen = 76
@@ -61,15 +70,21 @@ const (
 	smCXVirtual      = 78
 	smCYVirtual      = 79
 
-	swpNoSize     = 0x0001
-	swpNoMove     = 0x0002
-	swpNoZOrder   = 0x0004
-	swpNoActivate = 0x0010
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+
+	swRestore = 9
 
 	hwndBottom  = uintptr(1)
 	hwndTopmost = ^uintptr(0) // -1
 
 	wsExToolWindow = 0x00000080
+
+	inputKeyboard  uint32 = 1
+	keyEventFKeyUp uint32 = 0x0002
 )
 
 func systemMetric(index int) int {
@@ -156,6 +171,158 @@ func SetFloatLayer(handle uintptr) { setZOrder(handle, hwndTopmost) }
 
 // SendWindowBack places a window behind the others without hiding it.
 func SendWindowBack(handle uintptr) { setZOrder(handle, hwndBottom) }
+
+func getWindowLongPtr(handle uintptr, idx int) uintptr {
+	if procGetWindowLongPtr.Find() == nil {
+		r, _, _ := procGetWindowLongPtr.Call(handle, uintptr(idx))
+		return r
+	}
+	r, _, _ := procGetWindowLong.Call(handle, uintptr(idx))
+	return r
+}
+
+func setWindowLongPtr(handle uintptr, idx int, val uintptr) uintptr {
+	if procSetWindowLongPtr.Find() == nil {
+		r, _, _ := procSetWindowLongPtr.Call(handle, uintptr(idx), val)
+		return r
+	}
+	r, _, _ := procSetWindowLong.Call(handle, uintptr(idx), val)
+	return r
+}
+
+// SetWindowClickThrough toggles WS_EX_TRANSPARENT + WS_EX_LAYERED on a Win32 HWND.
+func SetWindowClickThrough(handle uintptr, ignore bool) {
+	if handle == 0 {
+		return
+	}
+	const gwlExStyle = -20
+	cur := getWindowLongPtr(handle, gwlExStyle)
+	next := ToggleWin32ClickThroughStyle(cur, ignore)
+	setWindowLongPtr(handle, gwlExStyle, next)
+	procSetWindowPos.Call(handle, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+}
+
+// SetWindowAlpha applies Win32 layered window translucency in [0.05, 1.0].
+func SetWindowAlpha(handle uintptr, alpha float64) {
+	if handle == 0 {
+		return
+	}
+	const gwlExStyle = -20
+	cur := getWindowLongPtr(handle, gwlExStyle)
+	next := ApplyWin32LayeredStyle(cur)
+	if next != cur {
+		setWindowLongPtr(handle, gwlExStyle, next)
+	}
+	procSetLayeredWindowAttributes.Call(handle, 0, uintptr(OpacityToByte(alpha)), win32LWAAlpha)
+}
+
+// FrontApp returns the foreground Windows app name and PID.
+func FrontApp() FrontAppRecord {
+	hwnd := windows.GetForegroundWindow()
+	if hwnd == 0 {
+		return FrontAppRecord{}
+	}
+	pid := windowPID(hwnd)
+	return FrontAppRecord{
+		Name: processName(pid),
+		PID:  int(pid),
+	}
+}
+
+// ActivateAppByBundleOrPID brings a previously recorded external Windows app to
+// the foreground by PID (or process name fallback), ignoring this process.
+func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
+	self := windows.GetCurrentProcessId()
+	if pid > 0 && uint32(pid) == self {
+		return false
+	}
+	wantName := strings.TrimSuffix(strings.TrimSpace(bundleID), ".exe")
+	for hwnd := topWindow(); hwnd != 0; hwnd = nextWindow(hwnd) {
+		if !windows.IsWindowVisible(hwnd) || isToolWindow(hwnd) {
+			continue
+		}
+		wpid := windowPID(hwnd)
+		if wpid == 0 || wpid == self {
+			continue
+		}
+		match := false
+		if pid > 0 && int(wpid) == pid {
+			match = true
+		} else if pid <= 0 && wantName != "" && strings.EqualFold(processName(wpid), wantName) {
+			match = true
+		}
+		if !match {
+			continue
+		}
+		if r, _, _ := procIsIconic.Call(uintptr(hwnd)); r != 0 {
+			procShowWindow.Call(uintptr(hwnd), swRestore)
+		}
+		r, _, _ := procSetForegroundWindow.Call(uintptr(hwnd))
+		return r != 0
+	}
+	return false
+}
+
+// winKeyInput matches the Win32 INPUT struct layout on amd64 (40 bytes).
+type winKeyInput struct {
+	Type  uint32
+	_     uint32
+	VK    uint16
+	Scan  uint16
+	Flags uint32
+	Time  uint32
+	_     uint32
+	Extra uintptr
+	_     [8]byte // union padding to match MOUSEINPUT (32 bytes)
+}
+
+// PasteIntoFrontApp synthesizes Ctrl+V via Win32 SendInput into the foreground window.
+func PasteIntoFrontApp() error {
+	inputs := [4]winKeyInput{
+		{Type: inputKeyboard, VK: vkControl},
+		{Type: inputKeyboard, VK: vkKeyV},
+		{Type: inputKeyboard, VK: vkKeyV, Flags: keyEventFKeyUp},
+		{Type: inputKeyboard, VK: vkControl, Flags: keyEventFKeyUp},
+	}
+	sent, _, err := procSendInput.Call(
+		uintptr(len(inputs)),
+		uintptr(unsafe.Pointer(&inputs[0])),
+		unsafe.Sizeof(inputs[0]),
+	)
+	if int(sent) != len(inputs) {
+		return fmt.Errorf("macos: SendInput Ctrl+V sent %d/%d: %w", sent, len(inputs), err)
+	}
+	return nil
+}
+
+// WatchGlobalEsc polls Escape key transitions while a desktop guide overlay is active.
+func WatchGlobalEsc(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	stopCh := make(chan struct{})
+	var once sync.Once
+	go func() {
+		ticker := time.NewTicker(30 * time.Millisecond)
+		defer ticker.Stop()
+		wasDown := keyDown(vkEscape)
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				down := keyDown(vkEscape)
+				if down && !wasDown {
+					fn()
+				}
+				wasDown = down
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() { close(stopCh) })
+	}
+}
 
 func windowPID(hwnd windows.HWND) uint32 {
 	var pid uint32

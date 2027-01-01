@@ -54,18 +54,33 @@ type DesktopAXDiff struct {
 // DesktopActRequest specifies a single zero-focus-steal action against a target macOS app.
 type DesktopActRequest struct {
 	App         string   `json:"app"`
-	Action      string   `json:"action"` // "ax_press"|"ax_set_value"|"ax_confirm"|"click"|"double_click"|"right_click"|"type_text"|"key_combo"|"scroll"
+	Action      string   `json:"action"` // "ax_press"|"ax_set_value"|"ax_confirm"|"click"|"double_click"|"right_click"|"type_text"|"key_combo"|"scroll"|"desktop_guide"
 	Ref         string   `json:"ref,omitempty"`
 	X           float64  `json:"x,omitempty"`
 	Y           float64  `json:"y,omitempty"`
+	W           float64  `json:"w,omitempty"`
+	H           float64  `json:"h,omitempty"`
 	CoordSpace  string   `json:"coord_space,omitempty"` // "screenshot1280" | "window"
 	ScreenshotW int      `json:"screenshot_w,omitempty"`
 	ScreenshotH int      `json:"screenshot_h,omitempty"`
 	Text        string   `json:"text,omitempty"`
+	Label       string   `json:"label,omitempty"`
+	Hint        string   `json:"hint,omitempty"`
+	DurationSec int      `json:"duration_sec,omitempty"`
 	Key         string   `json:"key,omitempty"`
 	Modifiers   []string `json:"modifiers,omitempty"`
 	DeltaX      int      `json:"delta_x,omitempty"`
 	DeltaY      int      `json:"delta_y,omitempty"`
+}
+
+// DesktopGuideRequest carries a visual click-through teaching overlay target.
+type DesktopGuideRequest struct {
+	App         string
+	Ref         string
+	X, Y, W, H  int
+	Label       string
+	Hint        string
+	DurationSec int
 }
 
 // DesktopActResult reports the outcome of a zero-focus-steal background desktop action.
@@ -98,6 +113,15 @@ func (s *Server) SetComputerUseDriver(d ComputerUseDriver) {
 	if s.cuApproved == nil {
 		s.cuApproved = make(map[string]bool)
 	}
+	s.cuMu.Unlock()
+}
+
+// SetDesktopGuideHandler wires a visual click-through teaching ring handler for
+// desktop_act(action:"desktop_guide"), allowing the agent to highlight a target
+// control to teach the user without clicking or stealing focus.
+func (s *Server) SetDesktopGuideHandler(fn func(ctx context.Context, req DesktopGuideRequest) error) {
+	s.cuMu.Lock()
+	s.desktopGuideFn = fn
 	s.cuMu.Unlock()
 }
 
@@ -168,6 +192,35 @@ func (d *snapshotDriver) inspect(ctx context.Context, sessionID, app string, dep
 	return res, nil
 }
 
+func (d *snapshotDriver) lookupRefBounds(sessionID, app, ref string) ([4]int, string, bool) {
+	if d == nil || ref == "" {
+		return [4]int{}, "", false
+	}
+	prefix := fmt.Sprintf("%s\x00%s\x00", sessionID, normalizeDesktopApp(app))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	bestSeq := -1
+	var bestElem DesktopAXElement
+	var found bool
+	for k, snap := range d.last {
+		if !strings.HasPrefix(k, prefix) || snap.seq < bestSeq {
+			continue
+		}
+		for _, el := range snap.elems {
+			if el.Ref == ref {
+				bestSeq = snap.seq
+				bestElem = el
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return [4]int{}, "", false
+	}
+	return bestElem.Bounds, bestElem.Title, true
+}
+
 // refuseForbiddenDesktopApp is the first of two checks for password managers,
 // credential stores and system security panes; internal/macos repeats it on the
 // resolved process, which also catches PIDs and partial names. No setting or
@@ -209,7 +262,7 @@ type desktopScreenshotInput struct {
 
 func (s *Server) addComputerUseTools() {
 	addStudioUI(s, "desktop_inspect", "Inspect a macOS app window's Accessibility (AX) element tree in the background without stealing focus.", s.desktopInspect)
-	addStudioUI(s, "desktop_act", "Perform a zero-focus-steal background action on a macOS app (ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll); asks the user to confirm on first use per app per session. The result's delivery is verified (read back), unverified (sent; check the screenshot), suppressed (not sent; don't retry as is) or failed.", s.desktopAct)
+	addStudioUI(s, "desktop_act", "Perform a zero-focus-steal background action on a macOS app (ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll) or highlight a target control with desktop_guide (click-through teaching ring without clicking); mutating actions ask the user to confirm on first use per app per session. The result's delivery is verified (read back), unverified (sent; check the screenshot), suppressed (not sent; don't retry as is) or failed.", s.desktopAct)
 	addStudioUI(s, "desktop_screenshot", "Capture a background window screenshot of a macOS app without stealing focus and return its PNG file path and dimensions.", s.desktopScreenshot)
 }
 
@@ -310,15 +363,16 @@ func (s *Server) desktopInspect(ctx context.Context, in desktopInspectInput) (*R
 }
 
 var validDesktopActions = map[string]bool{
-	"ax_press":     true,
-	"ax_set_value": true,
-	"ax_confirm":   true,
-	"click":        true,
-	"double_click": true,
-	"right_click":  true,
-	"type_text":    true,
-	"key_combo":    true,
-	"scroll":       true,
+	"ax_press":      true,
+	"ax_set_value":  true,
+	"ax_confirm":    true,
+	"click":         true,
+	"double_click":  true,
+	"right_click":   true,
+	"type_text":     true,
+	"key_combo":     true,
+	"scroll":        true,
+	"desktop_guide": true,
 }
 
 func validateDesktopActRequest(req *DesktopActRequest) string {
@@ -328,7 +382,7 @@ func validateDesktopActRequest(req *DesktopActRequest) string {
 	}
 	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
 	if !validDesktopActions[req.Action] {
-		return fmt.Sprintf("unsupported desktop_act action %q (valid: ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll)", req.Action)
+		return fmt.Sprintf("unsupported desktop_act action %q (valid: ax_press, ax_set_value, ax_confirm, click, double_click, right_click, type_text, key_combo, scroll, desktop_guide)", req.Action)
 	}
 	req.Ref = strings.TrimSpace(req.Ref)
 	req.CoordSpace = strings.ToLower(strings.TrimSpace(req.CoordSpace))
@@ -353,11 +407,94 @@ func validateDesktopActRequest(req *DesktopActRequest) string {
 		if req.DeltaX == 0 && req.DeltaY == 0 {
 			return "scroll requires non-zero delta_x or delta_y"
 		}
+	case "desktop_guide":
+		if req.Ref == "" && req.W <= 0 && req.H <= 0 && req.X <= 0 && req.Y <= 0 {
+			return "desktop_guide requires ref or screen coordinates (x, y, w, h)"
+		}
 	}
 	return ""
 }
 
 func (s *Server) desktopAct(ctx context.Context, req DesktopActRequest) (*Result, any, error) {
+	if strings.EqualFold(strings.TrimSpace(req.Action), "desktop_guide") {
+		inv, refusal := s.localCaller(ctx, "desktop computer-use tools")
+		if refusal != "" {
+			return fail("%s", refusal)
+		}
+		if vErr := validateDesktopActRequest(&req); vErr != "" {
+			return fail("%s", vErr)
+		}
+		if msg := refuseForbiddenDesktopApp(req.App); msg != "" {
+			return fail("%s", msg)
+		}
+		s.cuMu.Lock()
+		drv, _ := s.cuDriver.(*snapshotDriver)
+		guideFn := s.desktopGuideFn
+		s.cuMu.Unlock()
+
+		x, y, w, h := int(req.X), int(req.Y), int(req.W), int(req.H)
+		label := strings.TrimSpace(req.Label)
+		if label == "" {
+			label = strings.TrimSpace(req.Text)
+		}
+		if req.Ref != "" && (w <= 0 || h <= 0) && drv != nil {
+			if bounds, title, ok := drv.lookupRefBounds(strings.TrimSpace(inv.SessionID), req.App, req.Ref); ok {
+				x, y, w, h = bounds[0], bounds[1], bounds[2], bounds[3]
+				if label == "" {
+					label = strings.TrimSpace(title)
+				}
+			}
+		}
+		if w <= 0 {
+			w = 88
+		}
+		if h <= 0 {
+			h = 36
+		}
+		if guideFn != nil {
+			if err := guideFn(ctx, DesktopGuideRequest{
+				App:         req.App,
+				Ref:         req.Ref,
+				X:           x,
+				Y:           y,
+				W:           w,
+				H:           h,
+				Label:       label,
+				Hint:        strings.TrimSpace(req.Hint),
+				DurationSec: req.DurationSec,
+			}); err != nil {
+				return fail("desktop_guide failed: %v", err)
+			}
+			res := DesktopActResult{
+				FocusPreserved: true,
+				Delivery:       macos.DeliveryVerified,
+				Note:           fmt.Sprintf("desktop_guide ring shown at (%d,%d %dx%d) on %s without clicking or stealing focus", x, y, w, h, req.App),
+			}
+			b, err := json.Marshal(res)
+			if err != nil {
+				return fail("%v", err)
+			}
+			return textResult(string(b), res)
+		}
+		if drv == nil {
+			return fail("desktop_guide handler is unavailable on this platform")
+		}
+		req.X, req.Y, req.W, req.H = float64(x), float64(y), float64(w), float64(h)
+		if req.Label == "" {
+			req.Label = label
+		}
+		res, err := drv.Act(ctx, req)
+		if err != nil {
+			return fail("desktop_guide failed: %v", err)
+		}
+		settleDelivery(&res)
+		b, err := json.Marshal(res)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return textResult(string(b), res)
+	}
+
 	drv, inv, errMsg := s.guardComputerUse(ctx)
 	if errMsg != "" {
 		return fail("%s", errMsg)

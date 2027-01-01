@@ -260,8 +260,12 @@ func (s *Shell) PanelView() {
 	ui.Shortcut(ui.Cmd, ui.KeyB, s.toggleWorkspaceCard)
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("panel-shortcut") })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() { s.RestoreAllClickThroughStickers() })
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { s.openFragment("builtin:settings", nil, "user") })
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.handleDesktopGuideEsc(time.Now()) {
+			return
+		}
 		if s.permPopOpen(permAtPanel) {
 			s.closePermPop()
 			s.invalidate()
@@ -1369,16 +1373,35 @@ func (s *Shell) message(m *message) {
 	case roleAgent:
 		// Adaptive Personal Agent speech bubble (lk.Tile + TileBorder in calm; soft expressive tile in L2 Chat).
 		lk := curLook()
-		abub := ui.Box().Key("abub").Style(
-			style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
-			style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
-			style.Radius(6, 18, 18, 18), style.Position(style.Relative),
-		)
-		s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
-		abub.Children(func() {
-			s.agentText(m, 13.5)
-			s.renderMessagePartsSized(m, true)
-			s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
+		ui.Row().Style(style.Align(style.End), style.Gap(4)).Children(func() {
+			abub := ui.Box().Key("abub").Style(
+				style.AlignSelf(style.Start), style.MaxWidth(344), style.Padding(10, 14),
+				style.Background(lk.Tile), style.BorderWidth(lk.TileBorderW), style.BorderColor(lk.TileBorder),
+				style.Radius(6, 18, 18, 18), style.Position(style.Relative),
+			)
+			s.applyBotIMStickerPose(abub, m.id, 0.08, 0.85)
+			abub.Children(func() {
+				s.agentText(m, 13.5)
+				s.renderMessagePartsSized(m, true)
+				s.renderBotIMStickerFlash(m.id, 6, 18, 18, 18, false)
+			})
+			if m.done && strings.TrimSpace(m.text) != "" {
+				ui.Box().Key(fmt.Sprintf("p-act-sticker-%d", m.id)).Style(
+					style.Width(22), style.Height(22), style.Radius(11),
+					style.Cursor(style.CursorPointer), style.NoShrink(true),
+					style.Opacity(0), style.GroupHover(style.Opacity(0.75)),
+					style.Hover(style.Background(lk.RowHover), style.Opacity(1)),
+					ui.Animate(&ui.Transition{Opacity: true, Animation: curve(curveOut, 150)}),
+				).Label(s.tr("置顶贴纸", "Pin Sticker")).Tooltip(s.tr("贴纸穿透（置顶悬浮参考）", "Pin as click-through sticker")).Role(ui.RoleButton).Children(func() {
+					ui.Icon(lucide.Pin()).Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.Margin(style.AutoMargin))
+				}).OnClick(func() {
+					body := strings.TrimSpace(s.sanitizeMessageTextForCopy(s.activeSessID(), m))
+					if body == "" {
+						body = strings.TrimSpace(m.text)
+					}
+					s.PinReferenceSticker(oneLine(body, 28), body)
+				})
+			}
 		})
 	case roleStep:
 		// Tool execution steps stay hidden from the main conversation stream;

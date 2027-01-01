@@ -87,6 +87,8 @@ func (s *Shell) Run() {
 	s.initFeishuBridge()
 	s.initTelegramBridge()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		s.cleanupDesktopOverlays()
+		s.cleanupDropPortal()
 		s.stopDoubleTapCmdWatcher()
 		s.stopFeishuBridge()
 		s.stopTelegramBridge()
@@ -589,6 +591,10 @@ func (s *Shell) registerShortcut() {
 	} else {
 		log.Printf("shortcut %s: %v", LiteShortcut, err)
 	}
+	// Cmd/Ctrl+Shift+P restores interaction on any click-through reference stickers.
+	if err := mygo.GlobalShortcut.Register("CmdOrCtrl+Shift+P", func() { s.RestoreAllClickThroughStickers() }); err != nil {
+		log.Printf("shortcut CmdOrCtrl+Shift+P: %v", err)
+	}
 }
 
 // ---------- floating ball ----------
@@ -617,6 +623,12 @@ func (s *Shell) showBall() {
 		}
 		if s.liteVisible() {
 			s.placeLite()
+		}
+	})
+	s.ball.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if e != nil && len(e.Paths) > 0 {
+			s.AddTrayFiles(e.Paths)
+			s.OpenDropPortal()
 		}
 	})
 	s.ballActiveAt = time.Now()

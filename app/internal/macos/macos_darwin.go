@@ -7,6 +7,8 @@ package macos
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,11 +30,13 @@ var (
 	cgWindowListCopyWindowInfo     func(option uint32, relativeTo uint32) uintptr
 	cgWindowLevelForKey            func(key int32) int32
 	cgEventSourceButtonState       func(stateID int32, button uint32) bool
+	cgEventPost                    func(tap uint32, event uintptr)
 	cgPreflightScreenCaptureAccess func() bool
 	cgRequestScreenCaptureAccess   func() bool
 	axIsProcessTrusted             func() bool
 	cfRelease                      func(uintptr)
 	objcMsgSetPoint                func(obj objc.ID, sel objc.SEL, p nsPoint)
+	objcMsgSetFloat64              func(obj objc.ID, sel objc.SEL, v float64)
 )
 
 type nsPoint struct {
@@ -63,6 +67,9 @@ func load() {
 		purego.RegisterLibFunc(&cgWindowListCopyWindowInfo, cg, "CGWindowListCopyWindowInfo")
 		purego.RegisterLibFunc(&cgWindowLevelForKey, cg, "CGWindowLevelForKey")
 		purego.RegisterLibFunc(&cgEventSourceButtonState, cg, "CGEventSourceButtonState")
+		if sym, err := purego.Dlsym(cg, "CGEventPost"); err == nil && sym != 0 {
+			purego.RegisterFunc(&cgEventPost, sym)
+		}
 		purego.RegisterLibFunc(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
 		purego.RegisterLibFunc(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
 		if appSvc, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_GLOBAL); err == nil {
@@ -71,6 +78,7 @@ func load() {
 		_, _ = purego.Dlopen("/System/Library/Frameworks/UserNotifications.framework/UserNotifications", purego.RTLD_GLOBAL)
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
 		purego.RegisterFunc(&objcMsgSetPoint, msgSend)
+		purego.RegisterFunc(&objcMsgSetFloat64, msgSend)
 	})
 }
 
@@ -740,4 +748,154 @@ func SendWindowBack(handle uintptr) {
 	}
 	load()
 	objc.ID(handle).Send(sel("orderBack:"), uintptr(0))
+}
+
+// SetWindowClickThrough toggles mouse pass-through on an NSWindow via
+// setIgnoresMouseEvents:. Main thread only.
+func SetWindowClickThrough(handle uintptr, ignore bool) {
+	if handle == 0 {
+		return
+	}
+	load()
+	objc.ID(handle).Send(sel("setIgnoresMouseEvents:"), ignore)
+}
+
+// SetWindowAlpha sets an NSWindow's alphaValue in [0.05, 1.0]. Main thread only.
+func SetWindowAlpha(handle uintptr, alpha float64) {
+	if handle == 0 {
+		return
+	}
+	load()
+	objcMsgSetFloat64(objc.ID(handle), sel("setAlphaValue:"), ClampWindowOpacity(alpha))
+}
+
+// FrontApp returns the localized name, bundle ID, and PID of the currently
+// frontmost macOS application.
+func FrontApp() (rec FrontAppRecord) {
+	pool(func() {
+		ws := objc.ID(objc.GetClass("NSWorkspace")).Send(sel("sharedWorkspace"))
+		app := ws.Send(sel("frontmostApplication"))
+		if app != 0 {
+			rec.Name = goString(app.Send(sel("localizedName")))
+			rec.BundleID = goString(app.Send(sel("bundleIdentifier")))
+			rec.PID = int(objc.Send[int32](app, sel("processIdentifier")))
+		}
+	})
+	return rec
+}
+
+// ActivateAppByBundleOrPID brings a previously recorded external macOS
+// application to the front (ignoring this process itself).
+func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
+	selfPID := os.Getpid()
+	selfBundle := strings.TrimSpace(SelfBundleID())
+	bundleID = strings.TrimSpace(bundleID)
+	if pid == selfPID {
+		return false
+	}
+	if bundleID != "" && selfBundle != "" && strings.EqualFold(bundleID, selfBundle) {
+		return false
+	}
+	if pid > 0 {
+		if bringToFront(pid) {
+			return true
+		}
+	}
+	if bundleID == "" {
+		return false
+	}
+	var resolvedPID int
+	pool(func() {
+		arr := objc.ID(objc.GetClass("NSRunningApplication")).Send(sel("runningApplicationsWithBundleIdentifier:"), nsString(bundleID))
+		if arr == 0 {
+			return
+		}
+		n := objc.Send[uint](arr, sel("count"))
+		for i := range n {
+			app := arr.Send(sel("objectAtIndex:"), i)
+			if app == 0 {
+				continue
+			}
+			cand := int(objc.Send[int32](app, sel("processIdentifier")))
+			if cand > 0 && cand != selfPID {
+				resolvedPID = cand
+				return
+			}
+		}
+	})
+	if resolvedPID > 0 {
+		return bringToFront(resolvedPID)
+	}
+	return false
+}
+
+// PasteIntoFrontApp synthesizes Cmd+V into the currently active macOS app.
+// Intended solely for explicit user-triggered Quick Paste-Back actions.
+func PasteIntoFrontApp() error {
+	loadComputerUseCG()
+	if !AccessibilityGranted() {
+		return fmt.Errorf("macos: accessibility permission required to paste: %w", os.ErrPermission)
+	}
+	if cgEventPost == nil || cgEventCreateKeyboardEvent == nil {
+		return errors.New("macos: CGEvent keyboard paste symbols unavailable")
+	}
+	var src uintptr
+	if cgEventSourceCreate != nil {
+		src = cgEventSourceCreate(cgEventSourceStatePrivate)
+		if src != 0 {
+			defer cfRelease(src)
+		}
+	}
+	const (
+		kVKAnsiV      uint16 = 0x09
+		kCGHIDEventTp uint32 = 0
+	)
+	down := cgEventCreateKeyboardEvent(src, kVKAnsiV, true)
+	up := cgEventCreateKeyboardEvent(src, kVKAnsiV, false)
+	if down == 0 || up == 0 {
+		if down != 0 {
+			cfRelease(down)
+		}
+		if up != 0 {
+			cfRelease(up)
+		}
+		return errors.New("macos: failed to allocate CGEvent for Cmd+V")
+	}
+	defer cfRelease(down)
+	defer cfRelease(up)
+	if cgEventSetFlags != nil {
+		cgEventSetFlags(down, cgEventFlagCommand)
+		cgEventSetFlags(up, cgEventFlagCommand)
+	}
+	cgEventPost(kCGHIDEventTp, down)
+	cgEventPost(kCGHIDEventTp, up)
+	return nil
+}
+
+// WatchGlobalEsc installs a global AppKit key-down monitor that invokes fn
+// whenever the Escape key (keyCode 53) is pressed while another app has focus.
+// Must be called on the main thread; returns a cleanup function.
+func WatchGlobalEsc(fn func()) func() {
+	if fn == nil {
+		return func() {}
+	}
+	load()
+	const (
+		keyDownMask uint64 = 1 << 10 // NSEventMaskKeyDown
+		vkEscape    uint16 = 53      // kVK_Escape
+	)
+	block := objc.NewBlock(func(_ objc.Block, ev objc.ID) {
+		if ev != 0 && objc.Send[uint16](ev, sel("keyCode")) == vkEscape {
+			fn()
+		}
+	})
+	nsEvent := objc.ID(objc.GetClass("NSEvent"))
+	mon := nsEvent.Send(sel("addGlobalMonitorForEventsMatchingMask:handler:"), keyDownMask, block)
+	return func() {
+		if mon != 0 {
+			nsEvent.Send(sel("removeMonitor:"), mon)
+			mon = 0
+		}
+		block.Release()
+	}
 }

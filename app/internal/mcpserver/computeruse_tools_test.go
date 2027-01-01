@@ -236,3 +236,74 @@ func TestComputerUseTools_ZeroFocusConfirmCacheAndRemoteWorkerIsolation(t *testi
 		}
 	}
 }
+
+func TestDesktopGuideAction_ZeroConfirmRefResolutionAndIsolation(t *testing.T) {
+	base := t.TempDir()
+	stDir, err := store.Open(filepath.Join(base, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := apps.Open(stDir, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := &fakeUI{answer: func(ConfirmRequest) bool { return false }}
+	s := New(d, capability.New(), ui)
+	drv := &fakeComputerUseDriver{}
+	s.SetComputerUseDriver(drv)
+
+	var gotGuides []DesktopGuideRequest
+	s.SetDesktopGuideHandler(func(_ context.Context, req DesktopGuideRequest) error {
+		gotGuides = append(gotGuides, req)
+		return nil
+	})
+
+	_, sessStudio, _ := s.SessionServersForKind("sess-guide", "main")
+	cs := connectMCPServer(t, sessStudio)
+
+	// 1. Inspect first so ref "ax-btn-new" bounds [120, 74, 28, 28] are cached for this session.
+	if txt, isErr := call(t, cs, "desktop_inspect", map[string]any{"app": "Notes"}); isErr {
+		t.Fatalf("desktop_inspect failed: %s", txt)
+	}
+
+	// 2. Calling desktop_act(action:"desktop_guide", ref:"ax-btn-new") resolves bounds from
+	//    the session snapshot, invokes the visual guide handler, and NEVER prompts confirmation
+	//    or runs mutating driver actions!
+	outTxt, isErr := call(t, cs, "desktop_act", map[string]any{
+		"app":    "Notes",
+		"action": "desktop_guide",
+		"ref":    "ax-btn-new",
+		"hint":   "点这里新建笔记",
+	})
+	if isErr {
+		t.Fatalf("desktop_guide failed: %s", outTxt)
+	}
+	if len(ui.asked) != 0 {
+		t.Fatalf("desktop_guide must not require destructive confirmation, got %d prompts", len(ui.asked))
+	}
+	if len(drv.acts) != 0 {
+		t.Fatalf("desktop_guide must not click/mutate app via driver.Act, got %d acts", len(drv.acts))
+	}
+	if len(gotGuides) != 1 {
+		t.Fatalf("expected 1 guide invocation, got %d", len(gotGuides))
+	}
+	g := gotGuides[0]
+	if g.X != 120 || g.Y != 74 || g.W != 28 || g.H != 28 || g.Label != "New Note" || g.Hint != "点这里新建笔记" {
+		t.Fatalf("unexpected resolved guide request: %+v", g)
+	}
+
+	// 3. Forbidden password managers remain strictly refused even for desktop_guide.
+	if txt, bad := call(t, cs, "desktop_act", map[string]any{
+		"app": "1Password", "action": "desktop_guide", "x": 100, "y": 100, "w": 80, "h": 32,
+	}); !bad || !strings.Contains(txt, "password manager") {
+		t.Fatalf("expected 1Password refused for desktop_guide, got bad=%v txt=%q", bad, txt)
+	}
+
+	// 4. Remote IM channels and background workers remain blocked.
+	remoteCS := scopedClient(t, s.StudioMCP(), Invocation{SessionID: "sess-guide", Principal: "feishu", RemoteOrigin: "feishu"})
+	if txt, bad := call(t, remoteCS, "desktop_act", map[string]any{
+		"app": "Notes", "action": "desktop_guide", "x": 100, "y": 100, "w": 80, "h": 32,
+	}); !bad || !strings.Contains(strings.ToLower(txt), "remote") {
+		t.Fatalf("expected remote desktop_guide blocked, got bad=%v txt=%q", bad, txt)
+	}
+}

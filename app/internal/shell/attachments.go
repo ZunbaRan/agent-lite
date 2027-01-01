@@ -495,6 +495,12 @@ func (s *Shell) handleWindowFileDrop(paths []string, source string) {
 	if len(paths) == 0 {
 		return
 	}
+	// When the Screen-Edge Drop Portal / Material Tray is open, stage dropped
+	// files cleanly into the tray without immediately sending or firing a turn.
+	if s.IsDropPortalOpen() {
+		s.AddTrayFiles(paths)
+		return
+	}
 	if sid := s.cockpitComposerSession(); source == "console" && sid != "" {
 		s.AttachPathsForSession(sid, paths) // its composer is the one in view
 		return

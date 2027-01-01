@@ -536,6 +536,7 @@ func (s *Shell) resetLiteTurnFade() {
 }
 
 func (s *Shell) showLite(source string) {
+	s.CapturePrevFrontApp()
 	s.EnsureLiteSafeSession()
 	s.showLitePreserveDraft(source, false)
 }
@@ -866,7 +867,20 @@ func (s *Shell) LiteView() {
 
 	ui.Shortcut(ui.Cmd, ui.KeyK, s.toggleExplore)
 	ui.Shortcut(ui.Cmd, ui.KeyE, func() { s.ZoomUpMode("lite-shortcut") })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() { s.RestoreAllClickThroughStickers() })
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+		if !s.chat.running && strings.TrimSpace(s.chat.input) == "" && s.liteLatestCompletedReplyText() != "" {
+			_ = s.PasteBackToPrevApp("")
+		}
+	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.handleDesktopGuideEsc(time.Now()) {
+			return
+		}
+		if s.IsDropPortalOpen() {
+			s.CloseDropPortal()
+			return
+		}
 		if s.permPopOpen(permAtLite) {
 			s.closePermPop()
 			s.invalidate()
@@ -1049,6 +1063,10 @@ func (s *Shell) LiteView() {
 					if !s.lite.closing && !s.lite.hidden {
 						s.bgStatusStrip(true)
 						s.liteAttentionPill()
+						s.liteStickerRestorePill()
+					}
+					if barVisible && !s.lite.barClosing && !s.lite.closing && s.IsDropPortalOpen() {
+						s.dropPortalInlineCard(false)
 					}
 					if barVisible && !s.lite.barClosing && !s.lite.closing {
 						if badge := s.ActiveSessionBadgeLabel(); badge != "" {
@@ -1475,6 +1493,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 							}
 						})
 					}
+					s.liteReplyActionBar(t)
 					ui.Row().Key("x").Style(style.Position(style.Absolute), style.Top(9), style.Right(9), style.Gap(4), style.Align(style.Center)).Children(func() {
 						ui.Box().Key("expand-chat").Style(
 							style.Width(26), style.Height(26), style.Radius(13),
@@ -1823,6 +1842,33 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 					}
 				})
 				s.uploadPlusButton("lite-upload", 28)
+				ui.Dynamic(func() {
+					_ = s.revSig().Get()
+					_ = s.themeSig().Get()
+					n := s.TrayCount()
+					open := s.IsDropPortalOpen()
+					accent := s.consoleAccent()
+					bg, fg := style.Transparent, theme.Ink2
+					if open || n > 0 {
+						bg, fg = theme.SecContainer, theme.OnSecContainer
+					}
+					ui.Box().Key("lite-drop-portal").Style(
+						style.Width(28), style.Height(28), style.Radius(14), style.Position(style.Relative),
+						style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("收集筐 / 任意门", "Drop Portal / Material Tray")).Tooltip(s.tr("收集筐 / 任意门：暂存多份素材后合并发送", "Drop Portal / Material Tray: stage materials before sending")).Children(func() {
+						ui.Icon(iconInbox).Style(style.FontSize(13.5), style.TextColor(fg), style.Margin(style.AutoMargin))
+						if n > 0 {
+							ui.Box().Key("lite-drop-badge").Style(
+								style.Position(style.Absolute), style.Top(-2), style.Right(-2),
+								style.MinWidth(14), style.Height(14), style.Padding(0, 3), style.Radius(7),
+								style.Background(accent.Primary),
+							).Children(func() {
+								ui.Text(fmt.Sprint(n)).Style(style.FontSize(9), style.FontWeight(700), style.TextColor(accent.OnPrimary), style.Margin(style.AutoMargin))
+							})
+						}
+					}).OnClick(s.ToggleDropPortal)
+				})
 				ui.Box().Key("inwrap").Style(style.Grow(1), style.MinWidth(0)).Children(func() {
 					ui.Dynamic(func() {
 						_ = s.revSig().Get()
@@ -1877,6 +1923,10 @@ func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]
 								s.invalidate()
 								return true
 							}
+						}
+						if k.Key == ui.KeyEnter && k.Mods == ui.Cmd && strings.TrimSpace(k.Text()) == "" && !s.chat.running && s.liteLatestCompletedReplyText() != "" {
+							_ = s.PasteBackToPrevApp("")
+							return true
 						}
 						if k.Key == ui.KeyUp && k.Mods == 0 {
 							_, list, _, _, _, showSugs := s.liteViewState()

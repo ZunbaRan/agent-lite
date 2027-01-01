@@ -1031,6 +1031,9 @@ func (s *Shell) ConsoleView() {
 	ui.Shortcut(ui.Cmd, ui.KeyE, func() {
 		s.ZoomUpMode("console-shortcut")
 	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, func() {
+		s.RestoreAllClickThroughStickers()
+	})
 	ui.Shortcut(ui.Cmd, ui.Key1, func() {
 		s.wbShortcutSelectModel(0)
 	})
@@ -1038,6 +1041,13 @@ func (s *Shell) ConsoleView() {
 		s.wbShortcutSelectModel(1)
 	})
 	ui.Shortcut(0, ui.KeyEscape, func() {
+		if s.handleDesktopGuideEsc(time.Now()) {
+			return
+		}
+		if s.IsDropPortalOpen() {
+			s.CloseDropPortal()
+			return
+		}
 		wbE := wbExt(s)
 		// A creation dialog (弹窗卡片) closes first, before anything under it.
 		if s.anyCreationModalOpen() {
@@ -1299,6 +1309,14 @@ func (s *Shell) ConsoleView() {
 				if s.console.reviewConfirmID != 0 {
 					s.consoleReviewModal()
 				}
+				if s.IsDropPortalOpen() {
+					ui.Box().Key("c-drop-portal-drawer").Style(
+						style.Position(style.Absolute), style.Top(62), style.Right(18),
+						style.Width(372), style.ZIndex(45),
+					).Children(func() {
+						s.dropPortalInlineCard(false)
+					})
+				}
 			})()
 			s.consoleToastOverlay()
 			s.renderSelectionCommentOverlay()
@@ -1422,6 +1440,48 @@ func (s *Shell) consoleTopBar() {
 
 				// Right cluster — clean pure-icon utilities (Bell = My Attention, RSS = Standalone Feed, Search ⌘K, Skin, Settings)
 				ui.Row().Key("c-top-right").Style(style.Gap(4), style.Align(style.Center), style.NoShrink(true), style.Justify(style.End)).Children(func() {
+					// Click-through reference sticker restore pill (shown only when stickers are click-through)
+					if ct := len(s.ClickThroughStickers()); ct > 0 {
+						lbl := fmt.Sprintf(s.tr("恢复贴纸 (%d)", "Restore Stickers (%d)"), ct)
+						ui.Row().Key("c-sticker-restore-btn").Style(
+							style.Height(28), style.Padding(0, 10), style.Radius(999), style.Gap(5),
+							style.Align(style.Center), style.Background(accent.Primary),
+							style.Cursor(style.CursorPointer), style.NoShrink(true),
+						).Role(ui.RoleButton).Label(lbl).Tooltip(s.tr("恢复所有鼠标穿透贴纸的可交互状态 (⌘⇧P)", "Restore interaction on click-through stickers (⌘⇧P)")).Children(func() {
+							ui.Icon(lucide.Pin()).Style(style.FontSize(12), style.TextColor(accent.OnPrimary))
+							ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnPrimary), style.SingleLine(true))
+						}).OnClick(func() {
+							s.RestoreAllClickThroughStickers()
+						})
+					}
+
+					// Temporary Material Tray / Adaptive Drop Portal drawer button
+					trayOpen := s.IsDropPortalOpen()
+					trayCnt := s.TrayCount()
+					trayBg, trayFg := style.Transparent, theme.Ink2
+					if trayOpen || trayCnt > 0 {
+						trayBg, trayFg = theme.SecContainer, theme.OnSecContainer
+					}
+					ui.Box().Key("c-portal-btn").Style(
+						style.Width(30), style.Height(30), style.Radius(999), style.Position(style.Relative),
+						style.Background(trayBg), style.Hover(style.Background(func() style.Color {
+							if trayOpen {
+								return trayBg
+							}
+							return theme.SurfaceHigh
+						}())),
+						style.Cursor(style.CursorPointer), style.NoShrink(true),
+					).Role(ui.RoleButton).Label(s.tr("收集筐 / 任意门", "Drop Portal / Material Tray")).Tooltip(s.tr("收集筐 / 任意门：暂存多份素材后合并发送", "Drop Portal / Material Tray")).Children(func() {
+						ui.Icon(lucide.Inbox()).Style(style.FontSize(14.5), style.TextColor(trayFg), style.Margin(style.AutoMargin))
+						if trayCnt > 0 {
+							ui.Box().Key("c-portal-badge").Style(
+								style.Position(style.Absolute), style.Top(4), style.Right(4),
+								style.Width(6), style.Height(6), style.Radius(3),
+								style.Background(accent.Primary),
+							)
+						}
+					}).OnClick(s.ToggleDropPortal)
+
 					// Bell icon ONLY — dedicated 「需要我」 (My Attention: approvals, paused bg tasks, unread replies)
 					attnActive := s.console.view == cViewAttention
 					attnCount := s.attentionCount()
@@ -3764,6 +3824,14 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 							hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
 								s.copyText(s.sanitizeMessageTextForCopy(s.activeSessID(), m))
 								s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
+							})
+
+							hoverIcon(fmt.Sprintf("c-act-sticker-%d", m.id), s.tr("贴纸穿透", "Pin Sticker"), lucide.Pin(), "", func() {
+								body := strings.TrimSpace(s.sanitizeMessageTextForCopy(s.activeSessID(), m))
+								if body == "" {
+									body = strings.TrimSpace(m.text)
+								}
+								s.PinReferenceSticker(oneLine(body, 28), body)
 							})
 
 							hoverIcon(fmt.Sprintf("c-act-stask-%d", m.id), s.tr("在侧边子会话展开", "Open Side Task"), lucide.Columns2(), "", func() {

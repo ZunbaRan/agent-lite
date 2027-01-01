@@ -456,7 +456,34 @@ func (d shellComputerUseDriver) Inspect(_ context.Context, app string, maxDepth 
 	}, nil
 }
 
-func (d shellComputerUseDriver) Act(_ context.Context, req mcpserver.DesktopActRequest) (mcpserver.DesktopActResult, error) {
+func (d shellComputerUseDriver) Act(ctx context.Context, req mcpserver.DesktopActRequest) (mcpserver.DesktopActResult, error) {
+	if strings.EqualFold(strings.TrimSpace(req.Action), "desktop_guide") {
+		if d.s == nil {
+			return mcpserver.DesktopActResult{}, fmt.Errorf("shell unavailable for desktop_guide")
+		}
+		greq := mcpserver.DesktopGuideRequest{
+			App:         req.App,
+			Ref:         req.Ref,
+			X:           int(req.X),
+			Y:           int(req.Y),
+			W:           int(req.W),
+			H:           int(req.H),
+			Label:       strings.TrimSpace(req.Label),
+			Hint:        strings.TrimSpace(req.Hint),
+			DurationSec: req.DurationSec,
+		}
+		if greq.Label == "" {
+			greq.Label = strings.TrimSpace(req.Text)
+		}
+		if err := d.s.ShowDesktopGuideFromMCP(ctx, greq); err != nil {
+			return mcpserver.DesktopActResult{}, err
+		}
+		return mcpserver.DesktopActResult{
+			FocusPreserved: true,
+			Delivery:       macos.DeliveryVerified,
+			Note:           fmt.Sprintf("desktop_guide ring shown at (%d,%d %dx%d) on %s without clicking or stealing focus", greq.X, greq.Y, greq.W, greq.H, req.App),
+		}, nil
+	}
 	if pid, _, _, rerr := macos.ResolveTargetAppPID(req.App); rerr == nil && pid == os.Getpid() {
 		return mcpserver.DesktopActResult{}, fmt.Errorf("cannot run AX desktop_act against Agent Lite's own process (PID %d); use ui_control or app_control to operate Agent Lite surfaces", pid)
 	}

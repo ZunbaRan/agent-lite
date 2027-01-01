@@ -366,6 +366,8 @@ func (s *Shell) closeAllSessionRuntimes() {
 	s.closeBotRoomBackends()
 	s.closeInlineWidgets()
 	s.closeWidgetBridge()
+	s.cleanupDesktopOverlays()
+	s.cleanupDropPortal()
 	if s.botSvc != nil {
 		_ = s.botSvc.Close()
 		s.botSvc = nil

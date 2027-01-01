@@ -851,6 +851,19 @@ func (f *fragment) headerView(_ theme.Tone, w *cardWork) {
 				}
 			})
 		}
+		iconBtn("pin-sticker", s.tr("贴纸穿透（置顶悬浮参考）", "Pin as click-through sticker"), lucide.Pin(), iconStyle{size: 26, fg: theme.Ink3, hover: theme.SurfaceHigh, iconPx: 13}).OnClick(func() {
+			body := ""
+			if f.pinnedCard != nil {
+				body = formatCardPlainText(f.pinnedCard)
+			}
+			if strings.TrimSpace(body) == "" {
+				body = f.summary()
+			}
+			if strings.TrimSpace(body) == "" {
+				body = f.title()
+			}
+			s.PinReferenceSticker(f.title(), body)
+		})
 		if _, canDock := s.fragmentDockSurfaceID(f); canDock {
 			dockLbl := s.tr("放回看板", "Dock")
 			ui.Box().Key("dock-to-board").Group().Style(

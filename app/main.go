@@ -723,6 +723,7 @@ func start() error {
 	mcp.SetArtifactVisualQA(sh.RunOutOfBandArtifactVisualQA)
 	mcp.SetInlineWidgetCapable(sh.IsInlineHTMLWidgetsCapableForSession)
 	mcp.SetComputerUseDriver(sh.ComputerUseDriver())
+	mcp.SetDesktopGuideHandler(sh.ShowDesktopGuideFromMCP)
 	if legacyPi {
 		if err := mcp.Start(); err != nil {
 			sh.CloseArtifactJobs()

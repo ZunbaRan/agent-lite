@@ -3650,6 +3650,13 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 									s.wbNotify(s.tr("已复制回复", "Copied reply"))
 									s.invalidate()
 								})
+								quietIcon(fmt.Sprintf("wba-sticker-%d", aMsg.id), s.tr("置顶为悬浮参考贴纸", "Pin as floating reference sticker"), lucide.Pin(), func() {
+									body := strings.TrimSpace(s.sanitizeMessageTextForCopy(s.activeSessID(), aMsg))
+									if body == "" {
+										body = strings.TrimSpace(aMsg.text)
+									}
+									s.PinReferenceSticker(fmt.Sprintf(s.tr("轮次 #%d 参考", "Turn #%d Reference"), curTurn), body)
+								})
 								quietIcon(fmt.Sprintf("wba-fork-%d", aMsg.id), fmt.Sprintf(s.tr("从轮次 #%d 分叉工作台", "Fork workbench at turn #%d"), curTurn), lucide.GitFork(), func() {
 									s.wbForkAtMessage(aMsg.id)
 								})

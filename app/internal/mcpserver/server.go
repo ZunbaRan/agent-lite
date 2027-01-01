@@ -218,6 +218,7 @@ type Server struct {
 	cuMu               sync.Mutex
 	cuDriver           ComputerUseDriver
 	cuApproved         map[string]bool
+	desktopGuideFn     func(ctx context.Context, req DesktopGuideRequest) error
 
 	studioMu       sync.Mutex
 	studioBridge   *oabridge.Server

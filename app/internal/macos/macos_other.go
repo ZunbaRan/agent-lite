@@ -2,6 +2,8 @@
 
 package macos
 
+import "errors"
+
 // Stubs so other platforms compile. The clipboard watcher falls back to
 // comparing contents, and cards stay normal windows.
 
@@ -24,6 +26,12 @@ func FrontAppName() string                        { return "" }
 func ActivateApp()                                {}
 func IsAppActive() bool                           { return true }
 func SendWindowBack(uintptr)                      {}
+func SetWindowClickThrough(uintptr, bool)         {}
+func SetWindowAlpha(uintptr, float64)             {}
+func FrontApp() FrontAppRecord                    { return FrontAppRecord{} }
+func ActivateAppByBundleOrPID(string, int) bool   { return false }
+func PasteIntoFrontApp() error                    { return errors.ErrUnsupported }
+func WatchGlobalEsc(func()) func()                { return func() {} }
 func ActiveBrowserPage([]string) BrowserPage      { return BrowserPage{} }
 
 func ScreenRecordingGranted() bool  { return false }

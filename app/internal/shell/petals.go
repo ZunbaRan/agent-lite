@@ -20,7 +20,7 @@ import (
 // slots above Chat are dynamic based on the user's most recently used apps
 // (with Restore promoted to slot 0 whenever cards are stowed).
 
-const petalsW, petalsH = 240, 5*46 + 12
+const petalsW, petalsH = 240, 5*46 + 52
 
 type petal struct {
 	id         string
@@ -506,7 +506,7 @@ func (s *Shell) showPetals() {
 		return
 	}
 	b := s.ballDisc()
-	ph := len(s.petalList())*46 + 22
+	ph := len(s.petalList())*46 + 62
 	s.petalsClosing = false
 	s.petalsGen++
 	s.petalsRun++
@@ -598,12 +598,14 @@ func (s *Shell) petalsView() {
 	c.SetTheme(theme.Pieces())
 	c.Root().Style(style.Background(style.Transparent))
 	type petalsKey struct {
-		run     uint64
-		closing bool
-		count   int
-		stowed  int
-		skin    string
-		sig     string
+		run        uint64
+		closing    bool
+		count      int
+		stowed     int
+		trayCount  int
+		ctStickers int
+		skin       string
+		sig        string
 	}
 	pk := ui.NewMemo(func() petalsKey {
 		_ = s.revSig().Get()
@@ -618,12 +620,14 @@ func (s *Shell) petalsView() {
 			sb.WriteByte('|')
 		}
 		return petalsKey{
-			run:     s.petalsRun,
-			closing: s.petalsClosing,
-			count:   len(ps),
-			stowed:  s.stowedCount(),
-			skin:    theme.Skin(),
-			sig:     sb.String(),
+			run:        s.petalsRun,
+			closing:    s.petalsClosing,
+			count:      len(ps),
+			stowed:     s.stowedCount(),
+			trayCount:  s.TrayCount(),
+			ctStickers: len(s.ClickThroughStickers()),
+			skin:       theme.Skin(),
+			sig:        sb.String(),
 		}
 	})
 	ui.Themed(s.themeSig()).Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Transparent)).Children(func() {
@@ -633,6 +637,41 @@ func (s *Shell) petalsView() {
 			col := ui.Column().Key("petals").Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(6, 10, 14, 6), style.Gap(8), style.Justify(style.End), style.Align(style.End))
 			col.OnHover(func(in bool) { s.petalsIn = in })
 			col.Children(func() {
+				// Quick desktop magic pills: Temporary Material Tray / Drop Portal & Click-Through Sticker Restore.
+				if !s.petalsClosing {
+					accent := s.consoleAccent()
+					ui.Row().Key("petals-magic-bar").Style(style.Gap(6), style.Align(style.Center), style.Justify(style.End)).Children(func() {
+						if ct := len(s.ClickThroughStickers()); ct > 0 {
+							lbl := fmt.Sprintf(s.tr("恢复贴纸 · %d", "Restore · %d"), ct)
+							ui.Row().Key("petal-restore-stickers").Style(
+								style.Height(30), style.Padding(0, 10), style.Gap(5), style.Radius(999),
+								style.Background(accent.Primary), style.Align(style.Center),
+								style.Cursor(style.CursorPointer), style.Shadow(theme.Elev2),
+							).Role(ui.RoleButton).Label(lbl).Children(func() {
+								ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(accent.OnPrimary), style.SingleLine(true))
+							}).OnClick(func() {
+								s.hidePetals()
+								s.RestoreAllClickThroughStickers()
+							})
+						}
+						trayLabel := s.tr("收集筐", "Tray")
+						if n := s.TrayCount(); n > 0 {
+							trayLabel = fmt.Sprintf("%s · %d", trayLabel, n)
+						}
+						ui.Row().Key("petal-drop-portal").Style(
+							style.Height(30), style.Padding(0, 11), style.Gap(5), style.Radius(999),
+							style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
+							style.Hover(style.Background(theme.SecContainer)),
+							style.Align(style.Center), style.Cursor(style.CursorPointer), style.Shadow(theme.Elev2),
+						).Role(ui.RoleButton).Label(s.tr("打开收集筐 / 任意门", "Open Drop Portal / Tray")).Children(func() {
+							ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(accent.Primary), style.NoShrink(true))
+							ui.Text(trayLabel).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink), style.SingleLine(true))
+						}).OnClick(func() {
+							s.hidePetals()
+							s.ToggleDropPortal()
+						})
+					})
+				}
 				for i, p := range ps {
 					p := p
 					slot := ui.Box().Key(fmt.Sprintf("slot-%d-%s", s.petalsRun, p.label)).Style(style.Origin(1, 1))

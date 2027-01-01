@@ -42,9 +42,44 @@ func artifactBar(fn func()) {
 	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Align(style.Center), style.Gap(4), style.NoShrink(true)).Children(fn)
 }
 
+func artifactDocReviewKey(d *artifactDocState) string {
+	if d == nil {
+		return ""
+	}
+	if d.meta.ID != "" {
+		return "artifact:" + d.meta.ID
+	}
+	return "artifact:" + d.meta.Title
+}
+
+func isArtifactHistoryReadOnly(d *artifactDocState, x *artifactSnapshot) bool {
+	if d == nil || x == nil {
+		return true
+	}
+	if d.history != nil || d.busy {
+		return true
+	}
+	if d.meta.HeadRevisionID != "" && x.rev.ID != "" && x.rev.ID != d.meta.HeadRevisionID {
+		return true
+	}
+	return false
+}
+
 func (s *Shell) renderArtifactViewer(h *artifactHost) {
 	d := h.doc
 	x := d.current()
+	if h.where != HostFloatingCard {
+		s.clearStaleKeyBlockLoupe(artifactDocReviewKey(d))
+	} else {
+		// Floating cards still clear loupes belonging to a different session.
+		st := evidenceExt(s)
+		st.mu.Lock()
+		wrongSess := st.loupeSessionID != "" && st.loupeSessionID != s.activeSessID()
+		st.mu.Unlock()
+		if wrongSess {
+			s.clearStaleKeyBlockLoupe(artifactDocReviewKey(d))
+		}
+	}
 	modes := d.modes()
 	if !slices.Contains(modes, h.mode) && !(h.mode == "diff" && h.old != nil && h.next != nil) {
 		h.mode = modes[0]
@@ -263,23 +298,28 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 		return
 	case "markdown":
 		if x.buffer != nil {
-			docKey := "artifact:" + d.meta.ID
-			if d.meta.ID == "" {
-				docKey = "artifact:" + d.meta.Title
-			}
+			docKey := artifactDocReviewKey(d)
 			rawDoc := x.buffer.String()
 			s.TrackDocDependencies(docKey, rawDoc)
-			onApplyDoc := func(updated string) {
-				if x.buffer != nil {
-					x.buffer.Set(updated)
-					s.invalidateArtifactHost(h)
+			getLiveDoc := func() (string, uint64) {
+				if x.buffer == nil {
+					return "", 0
+				}
+				return x.buffer.String(), x.buffer.Version()
+			}
+			var onApplyDoc func(string)
+			if !isArtifactHistoryReadOnly(d, x) {
+				onApplyDoc = func(updated string) {
+					if x.buffer != nil && !isArtifactHistoryReadOnly(d, x) {
+						x.buffer.Set(updated)
+						s.invalidateArtifactHost(h)
+					}
 				}
 			}
 			ui.Column().Style(artifactFill(), style.Overflow(style.Clip)).Children(func() {
 				s.renderAILensStrip(docKey, d.meta.Title, rawDoc, d.meta.ID, x.rev.ID, func() {
 					mini("av-loupe-btn-"+d.meta.ID, s.tr("⚖️ 对比关键块", "⚖️ Compare Key Blocks")).OnClick(func() {
-						st := evidenceExt(s)
-						if st.loupeOpen.Peek() && st.loupeDocKey == docKey {
+						if s.isKeyBlockLoupeActiveFor(docKey) {
 							s.CloseKeyBlockLoupe()
 							return
 						}
@@ -287,8 +327,8 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 						s.OpenKeyBlockLoupe(docKey, docs)
 					})
 				})
-				s.renderKeyBlockLoupe("av-" + d.meta.ID)
-				s.renderDocDependencyBanner(docKey, rawDoc, onApplyDoc)
+				s.renderKeyBlockLoupe("av-"+d.meta.ID, docKey)
+				s.renderDocDependencyBannerLive(docKey, getLiveDoc, onApplyDoc)
 				ui.ScrollView().TrackScroll(h.scroll).Style(artifactFill(), style.Padding(14)).Children(func() {
 					lensSt := aiLensExt(s)
 					evSt := evidenceExt(s)
@@ -300,7 +340,7 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 					}, func(_ string) {
 						opts := s.wbMarkdownOpts()
 						opts.ShareSelection = true
-						opts = s.configureMarkdownReviewBlocks(opts, docKey, d.meta.Title, x.buffer.String(), d.meta.ID, x.rev.ID, onApplyDoc)
+						opts = s.configureMarkdownReviewBlocksLive(opts, docKey, d.meta.Title, getLiveDoc, d.meta.ID, x.rev.ID, onApplyDoc)
 						el := ui.Column().Selectable().Style(style.Width(style.Fill)).Children(func() {
 							markdown.View(normalizeDigitLeadingInlineMath(x.buffer.String()), opts)
 						})

@@ -138,19 +138,28 @@ func (s *Shell) renderArtifactEditor(h *artifactHost) {
 	d, x := h.doc, h.doc.current()
 	st := h.editor
 	if d.kind == "markdown" && x.buffer != nil {
-		docKey := "artifact:" + d.meta.ID
-		if d.meta.ID == "" {
-			docKey = "artifact:" + d.meta.Title
+		docKey := artifactDocReviewKey(d)
+		getLiveDoc := func() (string, uint64) {
+			if x.buffer == nil {
+				return "", 0
+			}
+			return x.buffer.String(), x.buffer.Version()
 		}
 		ui.Watch(func() uint64 { return st.Version() }, func(_, _ uint64) {
 			s.TrackDocDependencies(docKey, x.buffer.String())
 			evidenceExt(s).depRev.Set(evidenceExt(s).depRev.Peek() + 1)
 		})
 		s.TrackDocDependencies(docKey, x.buffer.String())
-		s.renderDocDependencyBanner(docKey, x.buffer.String(), func(updated string) {
-			x.buffer.Set(updated)
-			s.invalidateArtifactHost(h)
-		})
+		var onApplyDoc func(string)
+		if !isArtifactHistoryReadOnly(d, x) {
+			onApplyDoc = func(updated string) {
+				if x.buffer != nil && !isArtifactHistoryReadOnly(d, x) {
+					x.buffer.Set(updated)
+					s.invalidateArtifactHost(h)
+				}
+			}
+		}
+		s.renderDocDependencyBannerLive(docKey, getLiveDoc, onApplyDoc)
 	}
 	var el ui.Element
 	st.OnGutterClick = func(line int) {

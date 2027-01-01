@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -52,6 +53,7 @@ type AILensInspection struct {
 	Bullets   []string
 	UsedLLM   bool
 	FromCache bool
+	Loading   bool
 }
 
 type aiLensCacheKey struct {
@@ -60,6 +62,8 @@ type aiLensCacheKey struct {
 	lensID   string
 	textHash string
 }
+
+const defaultAILensHoverDebounce = 300 * time.Millisecond
 
 type aiLensState struct {
 	mu           sync.Mutex
@@ -80,8 +84,49 @@ type aiLensState struct {
 	activeResult *AILensInspection
 	loadingKey   string
 
+	// Async request coordination, cancellation, and hover debounce state (guarded by mu).
+	reqGen          uint64
+	cancelInFlight  context.CancelFunc
+	hoverTimer      *time.Timer
+	hoverGen        uint64
+	hoverDocKey     string
+	hoverPara       int
+	hoverDebounce   time.Duration
+	asyncInHeadless bool
+
 	// Live window-space bounds of rendered paragraphs per docKey for drag-drop hit-testing.
 	paraRects map[string]map[int]ui.Rect
+}
+
+// cancelPending stops any pending hover debounce timer, cancels any in-flight
+// inspection request, and advances reqGen so late completions are discarded.
+func (st *aiLensState) cancelPending() uint64 {
+	st.mu.Lock()
+	if st.hoverTimer != nil {
+		st.hoverTimer.Stop()
+		st.hoverTimer = nil
+	}
+	st.hoverGen++
+	st.hoverDocKey = ""
+	st.hoverPara = -1
+	if st.cancelInFlight != nil {
+		st.cancelInFlight()
+		st.cancelInFlight = nil
+	}
+	st.reqGen++
+	gen := st.reqGen
+	st.mu.Unlock()
+	return gen
+}
+
+func (st *aiLensState) cancelHoverTimerLocked() {
+	if st.hoverTimer != nil {
+		st.hoverTimer.Stop()
+		st.hoverTimer = nil
+	}
+	st.hoverGen++
+	st.hoverDocKey = ""
+	st.hoverPara = -1
 }
 
 var aiLensByShell sync.Map // *Shell -> *aiLensState
@@ -107,6 +152,7 @@ func newAILensState() *aiLensState {
 		inspectRev:  ui.NewSignal[uint64](0),
 		lensesRev:   ui.NewSignal[uint64](0),
 		activePara:  -1,
+		hoverPara:   -1,
 		paraRects:   make(map[string]map[int]ui.Rect),
 	}
 }
@@ -203,19 +249,21 @@ func (s *Shell) ArmAILens(lensID string) {
 	}
 	st.armedLensID.Set(lensID)
 	if st.activeResult != nil && st.activeResult.LensID != lensID && st.activeDocKey != "" && st.activePara >= 0 {
-		// Re-inspect currently pinned paragraph under the newly chosen lens immediately.
-		if lens, ok := s.FindAILens(lensID); ok {
-			res := s.InspectParagraphWithLens(context.Background(), st.activeDocKey, st.activePara, st.activeResult.ParaText, lens)
-			cp := res
-			st.activeResult = &cp
+		if _, ok := s.FindAILens(lensID); ok {
+			// Re-inspect currently active paragraph under the newly chosen lens
+			// without blocking the UI thread when wikiLLM is live.
+			s.activateLensOnParagraph(st.activeDocKey, "", st.activePara, st.activeResult.ParaText, lensID, "", "", st.activePinned)
+			return
 		}
 	}
+	st.cancelPending()
 	st.inspectRev.Set(st.inspectRev.Peek() + 1)
 }
 
 // DisarmAILens turns off the active lens and restores untouched original prose.
 func (s *Shell) DisarmAILens() {
 	st := aiLensExt(s)
+	st.cancelPending()
 	st.armedLensID.Set("")
 	st.dragLensID.Set("")
 	st.activeDocKey = ""
@@ -235,6 +283,7 @@ func (s *Shell) ArmedAILensID() string {
 // without touching original prose or creating any comment.
 func (s *Shell) ClearActiveLensInspection() {
 	st := aiLensExt(s)
+	st.cancelPending()
 	st.activeDocKey = ""
 	st.activePara = -1
 	st.activePinned = false
@@ -274,7 +323,7 @@ func (s *Shell) InspectParagraphWithLens(ctx context.Context, docKey string, par
 
 	st := aiLensExt(s)
 	st.mu.Lock()
-	if cached, ok := st.cache[key]; ok {
+	if cached, ok := st.cache[key]; ok && (cached.UsedLLM || s == nil || s.wikiLLM == nil) {
 		st.mu.Unlock()
 		cached.FromCache = true
 		return cached
@@ -289,6 +338,7 @@ func (s *Shell) InspectParagraphWithLens(ctx context.Context, docKey string, par
 	var analysis string
 	var bullets []string
 	usedLLM := false
+	llmFailed := false
 
 	if s != nil && s.wikiLLM != nil && trimmed != "" {
 		if ctx == nil {
@@ -305,6 +355,8 @@ func (s *Shell) InspectParagraphWithLens(ctx context.Context, docKey string, par
 			analysis = strings.TrimSpace(reply)
 			bullets = extractLensBullets(analysis)
 			usedLLM = true
+		} else {
+			llmFailed = true
 		}
 	}
 
@@ -325,9 +377,13 @@ func (s *Shell) InspectParagraphWithLens(ctx context.Context, docKey string, par
 		FromCache: false,
 	}
 
-	st.mu.Lock()
-	st.cache[key] = res
-	st.mu.Unlock()
+	// Never cache fallback heuristic results when wikiLLM was configured and failed,
+	// so retrying actually retries the LLM instead of serving stale fallback text.
+	if !llmFailed {
+		st.mu.Lock()
+		st.cache[key] = res
+		st.mu.Unlock()
+	}
 	return res
 }
 
@@ -616,18 +672,32 @@ func (s *Shell) activateLensOnParagraph(docKey, docTitle string, paraIdx int, pa
 		return
 	}
 	st := aiLensExt(s)
+	reqGen := st.cancelPending()
 	st.activeDocKey = docKey
 	st.activePara = paraIdx
 	if pinned {
 		st.activePinned = true
 	}
 
-	// Fast synchronous path for cache hit, offline mode, or headless tests (s.panel == nil).
-	cacheKey := aiLensCacheKey{docKey: docKey, paraIdx: paraIdx, lensID: lens.ID, textHash: lensTextHash(paraText)}
+	trimmed := strings.TrimSpace(paraText)
+	paraHash := lensTextHash(trimmed)
+	cacheKey := aiLensCacheKey{docKey: docKey, paraIdx: paraIdx, lensID: lens.ID, textHash: paraHash}
+
 	st.mu.Lock()
-	_, cached := st.cache[cacheKey]
+	cachedRes, cached := st.cache[cacheKey]
+	validCache := cached && (cachedRes.UsedLLM || s.wikiLLM == nil)
+	useAsync := s.wikiLLM != nil && (s.panel != nil || st.asyncInHeadless)
 	st.mu.Unlock()
-	if cached || s.wikiLLM == nil || s.panel == nil {
+
+	// Fast synchronous path for cache hit, offline mode, or deterministic headless tests.
+	if validCache {
+		cachedRes.FromCache = true
+		st.activeResult = &cachedRes
+		st.loadingKey = ""
+		st.inspectRev.Set(st.inspectRev.Peek() + 1)
+		return
+	}
+	if !useAsync {
 		res := s.InspectParagraphWithLens(context.Background(), docKey, paraIdx, paraText, lens)
 		cp := res
 		st.activeResult = &cp
@@ -636,23 +706,52 @@ func (s *Shell) activateLensOnParagraph(docKey, docTitle string, paraIdx int, pa
 		return
 	}
 
-	// Live desktop with wikiLLM: compute asynchronously without blocking the UI thread.
-	loadTag := fmt.Sprintf("%s:%d:%s:%s", docKey, paraIdx, lens.ID, cacheKey.textHash)
+	// Live desktop with wikiLLM: compute asynchronously via a cancellable context
+	// with monotonic reqGen so UI thread never blocks and stale completions cannot win.
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	st.mu.Lock()
+	if st.reqGen != reqGen {
+		st.mu.Unlock()
+		cancel()
+		return
+	}
+	st.cancelInFlight = cancel
+	st.mu.Unlock()
+
+	loadTag := fmt.Sprintf("%d:%s:%d:%s:%s", reqGen, docKey, paraIdx, lens.ID, paraHash)
 	st.loadingKey = loadTag
 	st.activeResult = &AILensInspection{
 		DocKey:    docKey,
 		ParaIdx:   paraIdx,
-		ParaText:  strings.TrimSpace(paraText),
+		ParaText:  trimmed,
 		LensID:    lens.ID,
 		LensLabel: lens.Label,
-		TextHash:  cacheKey.textHash,
+		TextHash:  paraHash,
 		Analysis:  s.tr("镜片透视分析中…", "Inspecting paragraph…"),
+		Loading:   true,
 	}
 	st.inspectRev.Set(st.inspectRev.Peek() + 1)
 	go func() {
-		res := s.InspectParagraphWithLens(context.Background(), docKey, paraIdx, paraText, lens)
+		defer cancel()
+		res := s.InspectParagraphWithLens(ctx, docKey, paraIdx, paraText, lens)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
 		s.onMainNoInv(func() {
-			if st.loadingKey != loadTag || st.activeDocKey != docKey || st.activePara != paraIdx {
+			st.mu.Lock()
+			stillGen := st.reqGen == reqGen
+			if stillGen {
+				st.cancelInFlight = nil
+			}
+			st.mu.Unlock()
+			if !stillGen ||
+				st.loadingKey != loadTag ||
+				st.activeDocKey != docKey ||
+				st.activePara != paraIdx ||
+				st.activeResult == nil ||
+				st.activeResult.LensID != lens.ID ||
+				st.activeResult.TextHash != paraHash ||
+				(st.armedLensID.Peek() != "" && st.armedLensID.Peek() != lens.ID) {
 				return
 			}
 			cp := res
@@ -661,6 +760,80 @@ func (s *Shell) activateLensOnParagraph(docKey, docTitle string, paraIdx int, pa
 			st.inspectRev.Set(st.inspectRev.Peek() + 1)
 		})
 	}()
+}
+
+// scheduleHoverLensOnParagraph applies a ~300ms hover debounce before triggering
+// an async wikiLLM request, cancelling any pending timer or unpinned in-flight
+// request when the pointer moves to a different paragraph.
+func (s *Shell) scheduleHoverLensOnParagraph(docKey, docTitle string, paraIdx int, paraText, lensID, artifactID, revisionID string) {
+	lens, ok := s.FindAILens(lensID)
+	if !ok {
+		return
+	}
+	st := aiLensExt(s)
+	trimmed := strings.TrimSpace(paraText)
+	cacheKey := aiLensCacheKey{docKey: docKey, paraIdx: paraIdx, lensID: lens.ID, textHash: lensTextHash(trimmed)}
+
+	st.mu.Lock()
+	cachedRes, cached := st.cache[cacheKey]
+	validCache := cached && (cachedRes.UsedLLM || s.wikiLLM == nil)
+	useAsync := s.wikiLLM != nil && (s.panel != nil || st.asyncInHeadless)
+	st.mu.Unlock()
+
+	if validCache || !useAsync {
+		s.activateLensOnParagraph(docKey, docTitle, paraIdx, paraText, lensID, artifactID, revisionID, false)
+		return
+	}
+
+	// Cancel any prior pending debounce timer or unpinned in-flight LLM call.
+	st.mu.Lock()
+	st.cancelHoverTimerLocked()
+	if !st.activePinned && st.cancelInFlight != nil {
+		st.cancelInFlight()
+		st.cancelInFlight = nil
+		st.reqGen++
+	}
+	st.hoverGen++
+	myHoverGen := st.hoverGen
+	st.hoverDocKey = docKey
+	st.hoverPara = paraIdx
+	delay := st.hoverDebounce
+	if delay <= 0 {
+		delay = defaultAILensHoverDebounce
+	}
+	st.hoverTimer = time.AfterFunc(delay, func() {
+		s.onMainNoInv(func() {
+			st.mu.Lock()
+			ok := st.hoverGen == myHoverGen && st.hoverDocKey == docKey && st.hoverPara == paraIdx
+			if ok {
+				st.hoverTimer = nil
+			}
+			st.mu.Unlock()
+			if !ok {
+				return
+			}
+			if st.armedLensID.Peek() != lens.ID {
+				return
+			}
+			if st.activePinned && st.activePara != paraIdx {
+				return
+			}
+			s.activateLensOnParagraph(docKey, docTitle, paraIdx, paraText, lens.ID, artifactID, revisionID, false)
+		})
+	})
+	st.mu.Unlock()
+}
+
+func (s *Shell) cancelHoverLensForParagraph(docKey string, paraIdx int) {
+	st := aiLensExt(s)
+	st.mu.Lock()
+	if st.hoverDocKey == docKey && st.hoverPara == paraIdx {
+		st.cancelHoverTimerLocked()
+	}
+	st.mu.Unlock()
+	if !st.activePinned && st.activeDocKey == docKey && st.activePara == paraIdx {
+		s.ClearActiveLensInspection()
+	}
 }
 
 // renderAILensStrip renders the compact selectable + draggable AI Lens pill bar
@@ -742,9 +915,15 @@ func (s *Shell) renderAILensPills(docKey, docTitle, docText, artifactID, revisio
 							wasDrag = true
 							st.dragLensID.Set("")
 							// Hit-test rendered paragraph bounds for drag-and-drop lens placement.
-							if rects := st.paraRects[docKey]; len(rects) > 0 {
+							st.mu.Lock()
+							rectsCopy := make(map[int]ui.Rect, len(st.paraRects[docKey]))
+							for idx, r := range st.paraRects[docKey] {
+								rectsCopy[idx] = r
+							}
+							st.mu.Unlock()
+							if len(rectsCopy) > 0 {
 								paras := splitMarkdownParagraphs(docText)
-								for idx, r := range rects {
+								for idx, r := range rectsCopy {
 									if r.Contains(ev.Window) && idx >= 0 && idx < len(paras) {
 										s.activateLensOnParagraph(docKey, docTitle, idx, paras[idx].Text, lens.ID, artifactID, revisionID, true)
 										break
@@ -828,8 +1007,15 @@ func (s *Shell) renderLensOverlayCard(docKey, docTitle, artifactID, revisionID s
 			ui.Text(fmt.Sprintf(s.tr("第 %d 段 · 非破坏性透视", "Para #%d · Non-destructive"), res.ParaIdx+1)).Style(
 				style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1),
 			)
-			if res.FromCache {
-				statusPill(s.tr("命中缓存", "Cached"), theme.SurfaceHigh, theme.Ink2)
+			if res.Loading {
+				statusPill(s.tr("分析中…", "Analyzing…"), theme.SurfaceHigh, theme.Ink2)
+			} else {
+				if !res.UsedLLM {
+					statusPill(s.tr("离线启发式", "Offline heuristic"), theme.WaitBg, theme.WaitFg)
+				}
+				if res.FromCache {
+					statusPill(s.tr("命中缓存", "Cached"), theme.SurfaceHigh, theme.Ink2)
+				}
 			}
 		})
 		if len(res.Bullets) > 0 {
@@ -842,22 +1028,111 @@ func (s *Shell) renderLensOverlayCard(docKey, docTitle, artifactID, revisionID s
 			ui.Text(res.Analysis).Selectable().Style(style.FontSize(12), style.LineHeight(1.45), style.TextColor(theme.Ink))
 		}
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Margin(2, 0, 0, 0)).Children(func() {
-			ui.Row().Key(fmt.Sprintf("ai-lens-adopt-%d", res.ParaIdx)).Role(ui.RoleButton).Label(s.tr("采纳为正式批注", "Adopt as Comment")).Focusable().Style(
-				style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(4),
-				style.Align(style.Center), style.Background(accent.Primary),
-				style.Hover(style.Background(accent.Primary.Alpha(0.9))), style.Cursor(style.CursorPointer),
-			).Children(func() {
-				ui.Icon(lucide.MessageSquarePlus()).Style(style.FontSize(12), style.TextColor(accent.OnPrimary))
-				ui.Text(s.tr("采纳为正式批注", "Adopt as Comment")).Style(
-					style.FontSize(11.5), style.FontWeight(550), style.TextColor(accent.OnPrimary), style.SingleLine(true),
-				)
-			}).OnClick(func() {
-				s.AdoptLensAsComment(docTitle, res, artifactID, revisionID)
-				s.ClearActiveLensInspection()
-			})
+			if !res.Loading {
+				ui.Row().Key(fmt.Sprintf("ai-lens-adopt-%d", res.ParaIdx)).Role(ui.RoleButton).Label(s.tr("采纳为正式批注", "Adopt as Comment")).Focusable().Style(
+					style.Height(26), style.Padding(0, 10), style.Radius(999), style.Gap(4),
+					style.Align(style.Center), style.Background(accent.Primary),
+					style.Hover(style.Background(accent.Primary.Alpha(0.9))), style.Cursor(style.CursorPointer),
+				).Children(func() {
+					ui.Icon(lucide.MessageSquarePlus()).Style(style.FontSize(12), style.TextColor(accent.OnPrimary))
+					ui.Text(s.tr("采纳为正式批注", "Adopt as Comment")).Style(
+						style.FontSize(11.5), style.FontWeight(550), style.TextColor(accent.OnPrimary), style.SingleLine(true),
+					)
+				}).OnClick(func() {
+					s.AdoptLensAsComment(docTitle, res, artifactID, revisionID)
+					s.ClearActiveLensInspection()
+				})
+			}
 			mini(fmt.Sprintf("ai-lens-dismiss-%d", res.ParaIdx), s.tr("收起镜片", "Close Lens")).OnClick(s.ClearActiveLensInspection)
 		})
 	})
+}
+
+func normalizeParaMatchText(s string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+}
+
+// buildBlockToParaMap deterministically maps every top-level parser.Paragraph
+// block index in d to its logical mdParagraph index in paras using normalized
+// text hashes and occurrence order so repeated MyGo re-renders never drift.
+func buildBlockToParaMap(d *parser.Document, paras []mdParagraph) map[int]int {
+	if d == nil || len(paras) == 0 {
+		return nil
+	}
+	normParas := make([]string, len(paras))
+	occByHash := make(map[string][]int, len(paras))
+	for i, p := range paras {
+		np := normalizeParaMatchText(p.Text)
+		normParas[i] = np
+		if !p.IsQuote {
+			h := lensTextHash(np)
+			occByHash[h] = append(occByHash[h], i)
+		}
+	}
+
+	mapping := make(map[int]int)
+	used := make([]bool, len(paras))
+	cursor := 0
+	for i := 0; i < d.Len(); i++ {
+		b := d.Block(i)
+		if b.Kind != parser.Paragraph {
+			continue
+		}
+		if b.Parent >= 0 && b.Parent < d.Len() && d.Block(b.Parent).Kind != parser.Root {
+			continue
+		}
+		plain := normalizeParaMatchText(parser.PlainText(d.Inlines(i)))
+		if plain == "" {
+			continue
+		}
+		pIdx := -1
+		// 1. Exact normalized text hash occurrence match at or after cursor.
+		if occs := occByHash[lensTextHash(plain)]; len(occs) > 0 {
+			for _, idx := range occs {
+				if idx >= cursor && !used[idx] {
+					pIdx = idx
+					break
+				}
+			}
+			if pIdx < 0 {
+				for _, idx := range occs {
+					if !used[idx] {
+						pIdx = idx
+						break
+					}
+				}
+			}
+		}
+		// 2. Fallback substring match (handles minor markdown link/inline normalization diffs).
+		if pIdx < 0 {
+			for k := cursor; k < len(paras); k++ {
+				if used[k] || paras[k].IsQuote {
+					continue
+				}
+				if strings.Contains(normParas[k], plain) || strings.Contains(plain, normParas[k]) {
+					pIdx = k
+					break
+				}
+			}
+		}
+		// 3. Final positional fallback to next unassigned non-quote paragraph.
+		if pIdx < 0 {
+			for k := cursor; k < len(paras); k++ {
+				if !used[k] && !paras[k].IsQuote {
+					pIdx = k
+					break
+				}
+			}
+		}
+		if pIdx >= 0 {
+			used[pIdx] = true
+			mapping[i] = pIdx
+			if pIdx+1 > cursor {
+				cursor = pIdx + 1
+			}
+		}
+	}
+	return mapping
 }
 
 // configureMarkdownReviewBlocks hooks opts.Block cleanly when an AI Lens is
@@ -869,8 +1144,18 @@ func (s *Shell) configureMarkdownReviewBlocks(
 	docKey, docTitle, docText, artifactID, revisionID string,
 	onApplyDoc func(string),
 ) *markdown.Options {
-	if base == nil {
-		return nil
+	return s.configureMarkdownReviewBlocksLive(base, docKey, docTitle, func() (string, uint64) { return docText, 0 }, artifactID, revisionID, onApplyDoc)
+}
+
+func (s *Shell) configureMarkdownReviewBlocksLive(
+	base *markdown.Options,
+	docKey, docTitle string,
+	getLiveDoc func() (string, uint64),
+	artifactID, revisionID string,
+	onApplyDoc func(string),
+) *markdown.Options {
+	if base == nil || getLiveDoc == nil {
+		return base
 	}
 	lensSt := aiLensExt(s)
 	armed := lensSt.armedLensID.Peek()
@@ -880,14 +1165,15 @@ func (s *Shell) configureMarkdownReviewBlocks(
 		return base
 	}
 
+	docText, _ := getLiveDoc()
 	paras := splitMarkdownParagraphs(docText)
 	if len(paras) == 0 {
 		return base
 	}
 
-	if lensSt.paraRects[docKey] == nil {
-		lensSt.paraRects[docKey] = make(map[int]ui.Rect, len(paras))
-	}
+	lensSt.mu.Lock()
+	lensSt.paraRects[docKey] = make(map[int]ui.Rect, len(paras))
+	lensSt.mu.Unlock()
 
 	innerOpts := cloneMarkdownOptions(base)
 	innerOpts.Block = nil
@@ -895,7 +1181,11 @@ func (s *Shell) configureMarkdownReviewBlocks(
 
 	wrapped := cloneMarkdownOptions(base)
 	prevBlock := base.Block
-	paraCursor := 0
+
+	var mapMu sync.Mutex
+	var cachedDoc *parser.Document
+	var blockMap map[int]int
+
 	wrapped.Block = func(d *parser.Document, i int) bool {
 		if prevBlock != nil && prevBlock(d, i) {
 			return true
@@ -908,28 +1198,18 @@ func (s *Shell) configureMarkdownReviewBlocks(
 		if b.Parent >= 0 && b.Parent < d.Len() && d.Block(b.Parent).Kind != parser.Root {
 			return false
 		}
-		plain := strings.TrimSpace(parser.PlainText(d.Inlines(i)))
-		if plain == "" {
+
+		mapMu.Lock()
+		if cachedDoc != d {
+			cachedDoc = d
+			blockMap = buildBlockToParaMap(d, paras)
+		}
+		pIdx, matched := blockMap[i]
+		mapMu.Unlock()
+		if !matched || pIdx < 0 || pIdx >= len(paras) {
 			return false
 		}
 
-		// Match this parser paragraph to its splitMarkdownParagraphs index.
-		pIdx := -1
-		for k := paraCursor; k < len(paras); k++ {
-			if strings.Contains(paras[k].Text, plain) || strings.Contains(plain, paras[k].Text) {
-				pIdx = k
-				paraCursor = k + 1
-				break
-			}
-		}
-		if pIdx < 0 {
-			if paraCursor < len(paras) {
-				pIdx = paraCursor
-				paraCursor++
-			} else {
-				return false
-			}
-		}
 		pInfo := paras[pIdx]
 		var light *DocParagraphLight
 		if hasLights && depGraph != nil {
@@ -947,17 +1227,22 @@ func (s *Shell) configureMarkdownReviewBlocks(
 			style.When(hasActiveLens, style.Cursor(style.CursorPointer), style.Padding(3, 6), style.Hover(style.Background(theme.SurfaceLow.Alpha(0.65)))),
 		)
 		wrapper.DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			lensSt.mu.Lock()
+			if lensSt.paraRects[docKey] == nil {
+				lensSt.paraRects[docKey] = make(map[int]ui.Rect, len(paras))
+			}
 			lensSt.paraRects[docKey][pIdx] = r
+			lensSt.mu.Unlock()
 		})
 		if hasActiveLens {
 			wrapper.OnHover(func(in bool) {
 				curArmed := lensSt.armedLensID.Peek()
 				if in && curArmed != "" {
 					if !lensSt.activePinned || lensSt.activePara == pIdx {
-						s.activateLensOnParagraph(docKey, docTitle, pIdx, pInfo.Text, curArmed, artifactID, revisionID, false)
+						s.scheduleHoverLensOnParagraph(docKey, docTitle, pIdx, pInfo.Text, curArmed, artifactID, revisionID)
 					}
-				} else if !in && !lensSt.activePinned && lensSt.activeDocKey == docKey && lensSt.activePara == pIdx {
-					s.ClearActiveLensInspection()
+				} else if !in {
+					s.cancelHoverLensForParagraph(docKey, pIdx)
 				}
 			})
 			wrapper.OnClick(func() {
@@ -972,7 +1257,7 @@ func (s *Shell) configureMarkdownReviewBlocks(
 		wrapper.Children(func() {
 			markdown.View(normalizeDigitLeadingInlineMath(pInfo.Raw), innerOpts)
 			if light != nil {
-				s.renderParagraphLightBadge(docKey, docText, light, onApplyDoc)
+				s.renderParagraphLightBadgeLive(docKey, getLiveDoc, light, onApplyDoc)
 			}
 			ui.Dynamic(func() {
 				_ = lensSt.inspectRev.Get()

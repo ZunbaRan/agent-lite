@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -558,8 +559,7 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 		artifactIconTool("web-clear", clearLbl, clearLbl, clearLbl, lucide.Trash(), showText, false).OnClick(func() {
 			s.dismissSelectionComment(true)
 			page := h.annotationPage()
-			m.pageMarks = slices.DeleteFunc(m.pageMarks, func(a *webPageMark) bool { return a.page == page })
-			m.repaint()
+			m.clearPageMarks(page)
 		})
 	})
 	button := artifactIconTool("web-selection", selLabel, selLabel, selLabel+" · ⌘⌥M / Ctrl+Alt+M", lucide.Quote(), showText, false)
@@ -606,11 +606,79 @@ type webAnnotations struct {
 	sourceSnapshot *artifactSnapshot
 	markMode       *ui.Signal[bool]
 	markTool       *ui.Signal[string]
+	marksRev       *ui.Signal[uint64]
+	pinDrafts      map[string]*ui.Signal[string]
+	pinSummary     *ui.Signal[string]
+	keepLayer      *ui.Signal[bool]
+	busy           *ui.Signal[bool]
+	status         *ui.Signal[string]
 	pageMarks      []*webPageMark
 	scrollX        float64
 	scrollY        float64
 	overlay        ui.Element
 	passiveHost    ui.Element
+}
+
+func (m *webAnnotations) changed() {
+	if m == nil {
+		return
+	}
+	if m.marksRev != nil {
+		m.marksRev.Set(m.marksRev.Peek() + 1)
+	}
+	m.repaint()
+}
+
+func (m *webAnnotations) pinDraft(a *webPageMark) *ui.Signal[string] {
+	if m.pinDrafts == nil {
+		m.pinDrafts = make(map[string]*ui.Signal[string])
+	}
+	if sig, ok := m.pinDrafts[a.ID]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(a.Comment)
+	m.pinDrafts[a.ID] = sig
+	return sig
+}
+
+func (m *webAnnotations) syncPinDrafts() {
+	if m == nil || m.pinDrafts == nil {
+		return
+	}
+	for _, a := range m.pageMarks {
+		if sig, ok := m.pinDrafts[a.ID]; ok {
+			a.Comment = sig.Peek()
+		}
+	}
+}
+
+func (m *webAnnotations) pagePins(page int) []*webPageMark {
+	if m == nil {
+		return nil
+	}
+	var out []*webPageMark
+	for _, a := range m.pageMarks {
+		if a.page == page && a.Kind == "pin" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (m *webAnnotations) clearPageMarks(page int) {
+	if m == nil {
+		return
+	}
+	for _, a := range m.pageMarks {
+		if a.page == page && m.pinDrafts != nil {
+			delete(m.pinDrafts, a.ID)
+		}
+	}
+	m.pageMarks = slices.DeleteFunc(m.pageMarks, func(a *webPageMark) bool { return a.page == page })
+	if m.status != nil {
+		m.status.Set("")
+	}
+	m.changed()
 }
 
 func (m *webAnnotations) repaint() {
@@ -728,7 +796,17 @@ func (h *artifactHost) annotationState() *webAnnotations {
 		h.web = &artifactWebView{}
 	}
 	if m := h.web.webAnnotations; m == nil || m.sourceSnapshot != h.doc.current() {
-		h.web.webAnnotations = &webAnnotations{sourceSnapshot: h.doc.current(), markMode: ui.NewSignal(false), markTool: ui.NewSignal("rect")}
+		h.web.webAnnotations = &webAnnotations{
+			sourceSnapshot: h.doc.current(),
+			markMode:       ui.NewSignal(false),
+			markTool:       ui.NewSignal("rect"),
+			marksRev:       ui.NewSignal[uint64](0),
+			pinDrafts:      make(map[string]*ui.Signal[string]),
+			pinSummary:     ui.NewSignal(""),
+			keepLayer:      ui.NewSignal(false),
+			busy:           ui.NewSignal(false),
+			status:         ui.NewSignal(""),
+		}
 	}
 	if h.doc.kind == "pdf" && h.page == nil {
 		h.page = ui.NewSignal("1")
@@ -853,36 +931,339 @@ func (s *Shell) commentWebSelection(h *artifactHost, rect ui.Rect) {
 
 func (s *Shell) artifactPage(h *artifactHost, fallback func()) {
 	m := h.annotationState()
-	col := ui.Column().Style(artifactFill(), style.Overflow(style.Clip))
-	m.passiveHost = col
-	col.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if m.markMode.Peek() {
+	ui.Row().Style(artifactFill(), style.Align(style.Stretch), style.Overflow(style.Clip)).Children(func() {
+		col := ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Height(style.Fill), style.Overflow(style.Clip))
+		m.passiveHost = col
+		col.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			if m.markMode.Peek() {
+				return
+			}
+			page := h.annotationPage()
+			vp := h.currentWebViewport()
+			for _, a := range m.pageMarks {
+				if a.page == page {
+					if proj, ok := a.projectToViewport(r.W, r.H, vp); ok {
+						paintAnnotation(p, r, proj)
+					}
+				}
+			}
+		}).Children(func() {
+			if !s.renderArtifactWeb(h) {
+				fallback()
+			}
+			ui.Dynamic(func() {
+				if h.page != nil {
+					_ = h.page.Get()
+				}
+				page := h.annotationPage()
+				if !m.markMode.Get() {
+					return
+				}
+				s.webDrawingOverlay(h, m, page)
+			})
+		})
+		s.renderWebPinPanel(h, m)
+	})
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func (s *Shell) renderWebPinPanel(h *artifactHost, m *webAnnotations) {
+	ui.Dynamic(func() {
+		if h.page != nil {
+			_ = h.page.Get()
+		}
+		_ = m.marksRev.Get()
+		page := h.annotationPage()
+		pins := m.pagePins(page)
+		if len(pins) == 0 {
 			return
 		}
-		page := h.annotationPage()
-		vp := h.currentWebViewport()
-		for _, a := range m.pageMarks {
-			if a.page == page {
-				if proj, ok := a.projectToViewport(r.W, r.H, vp); ok {
-					paintAnnotation(p, r, proj)
+		lk := curLook()
+		ui.Column().Key("web-pin-panel").Style(
+			style.Width(252), style.NoShrink(true), style.Height(style.Fill),
+			style.Padding(10), style.Gap(8),
+			style.Background(theme.SurfaceLow), style.BorderWidth(0, 0, 0, 1), style.BorderColor(lk.Divider),
+		).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(s.tr("多点空间锚点", "Spatial Pins")).Style(
+					style.FontSize(12.5), style.FontWeight(650), style.TextColor(theme.Ink), style.Grow(1),
+				)
+				statusPill(fmt.Sprintf("%d", len(pins)), theme.SurfaceHigh, theme.Ink2)
+				mini("web-pin-clear-all", s.tr("清空", "Clear")).OnClick(func() {
+					for _, p := range pins {
+						delete(m.pinDrafts, p.ID)
+					}
+					m.pageMarks = slices.DeleteFunc(m.pageMarks, func(a *webPageMark) bool {
+						return a.page == page && a.Kind == "pin"
+					})
+					m.status.Set("")
+					m.changed()
+				})
+			})
+			fine(s.tr("点击文档继续打点，拖动锚点可调整位置。", "Click to drop more pins; drag any pin to reposition."))
+
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
+				ui.Column().Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
+					for _, pin := range pins {
+						pin := pin
+						coord := ""
+						if len(pin.docPoints) > 0 {
+							coord = fmt.Sprintf("(%.0f, %.0f)", pin.docPoints[0][0], pin.docPoints[0][1])
+						} else if len(pin.Points) > 0 {
+							coord = fmt.Sprintf("(%.0f%%, %.0f%%)", pin.Points[0].X*100, pin.Points[0].Y*100)
+						}
+						header := fmt.Sprintf("#%d · %s %s", pin.Number, s.tr("锚点", "Pin"), coord)
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Text(header).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(theme.Ink2), style.Grow(1), style.SingleLine(true))
+							mini("del-web-pin-"+pin.ID, "×").OnClick(func() {
+								delete(m.pinDrafts, pin.ID)
+								if idx := slices.Index(m.pageMarks, pin); idx >= 0 {
+									m.pageMarks = slices.Delete(m.pageMarks, idx, idx+1)
+								}
+								m.changed()
+							})
+						})
+						v := m.pinDraft(pin)
+						ui.TextArea(v).Lines(2, 4).
+							Placeholder(s.tr("此处如何修改？", "Describe the change")).
+							Label(fmt.Sprintf("Pin #%d instruction", pin.Number)).
+							OnChange(func() { pin.Comment = v.Peek() }).
+							Key("web-pin-note-" + pin.ID).
+							Style(fieldStyle(), style.Width(style.Fill))
+					}
+				})
+			})
+
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					sw("web-pin-keep-layer", s.tr("下轮保留标注层", "Keep layer next round"), m.keepLayer.Get(), func(on bool) {
+						m.keepLayer.Set(on)
+					})
+				})
+				ui.Text(s.tr("下轮保留标注层", "Keep layer next round")).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+			})
+			ui.TextArea(m.pinSummary).Lines(2, 3).Placeholder(s.tr("总体说明", "Overall instructions")).Key("web-pin-summary").Style(fieldStyle(), style.Width(style.Fill))
+			ui.Dynamic(func() {
+				if msg := strings.TrimSpace(m.status.Get()); msg != "" {
+					fine(msg)
+				}
+			})
+			lbl := fmt.Sprintf(s.tr("一次提交全部 %d 处锚点改动", "Submit all %d pin edits"), len(pins))
+			primaryButton(lbl).Key("web-pin-submit-batch").Disabled(func() bool { return m.busy.Get() }).OnClick(func() {
+				s.submitWebMultiPinBatch(h, m)
+			})
+		})
+	})
+}
+
+type webPinPromptSpec struct {
+	Number  int     `json:"number"`
+	Kind    string  `json:"kind"`
+	Page    int     `json:"page,omitempty"`
+	DocX    float64 `json:"doc_x"`
+	DocY    float64 `json:"doc_y"`
+	XPct    float64 `json:"x_pct"`
+	YPct    float64 `json:"y_pct"`
+	Comment string  `json:"comment"`
+}
+
+func webMultiPinPrompt(d *artifactDocState, x *artifactSnapshot, page int, zoom float64, specs []webPinPromptSpec, summary string) string {
+	var lines []string
+	for _, sp := range specs {
+		inst := strings.TrimSpace(sp.Comment)
+		if inst == "" {
+			inst = "(请优化此锚点位置)"
+		}
+		lines = append(lines, fmt.Sprintf("#%d (doc %.0f, %.0f · %.0f%%, %.0f%%) -> %s", sp.Number, sp.DocX, sp.DocY, sp.XPct, sp.YPct, inst))
+	}
+	payload := map[string]any{
+		"artifact_id": d.meta.ID,
+		"revision_id": x.rev.ID,
+		"kind":        d.kind,
+		"title":       d.meta.Title,
+		"page":        page,
+		"zoom":        zoom,
+		"summary":     strings.TrimSpace(summary),
+		"pins":        specs,
+	}
+	data, _ := json.Marshal(payload)
+	var sb strings.Builder
+	sb.WriteString("[multi-pin-edit]\n")
+	sb.Write(data)
+	sb.WriteString("\n[/multi-pin-edit]\n")
+	fmt.Fprintf(&sb, "请按文档「%s」中编号空间锚点一次完成全部 %d 处改动：\n", d.meta.Title, len(specs))
+	sb.WriteString(strings.Join(lines, "\n"))
+	if sum := strings.TrimSpace(summary); sum != "" {
+		sb.WriteString("\n总体要求：")
+		sb.WriteString(sum)
+	}
+	return sb.String()
+}
+
+func (s *Shell) submitWebMultiPinBatch(h *artifactHost, m *webAnnotations) {
+	if h == nil || h.doc == nil || m == nil || m.busy.Peek() {
+		return
+	}
+	d := h.doc
+	if d.session != "" && d.session != s.activeSessID() {
+		return
+	}
+	if s.needsSetup() {
+		m.status.Set(s.tr("请先完成设置", "Finish setup first"))
+		return
+	}
+	m.syncPinDrafts()
+	page := h.annotationPage()
+	pins := m.pagePins(page)
+	if len(pins) == 0 {
+		return
+	}
+	x := d.current()
+	vp := h.currentWebViewport()
+	var ovBounds ui.Rect
+	if m.overlay.Valid() {
+		ovBounds = m.overlay.Bounds()
+	}
+	if ovBounds.W <= 0 || ovBounds.H <= 0 {
+		if m.passiveHost.Valid() {
+			ovBounds = m.passiveHost.Bounds()
+		}
+	}
+	if ovBounds.W <= 0 || ovBounds.H <= 0 {
+		ovBounds = ui.Rect{W: 800, H: 600}
+	}
+
+	specs := make([]webPinPromptSpec, 0, len(pins))
+	persisted := make([]artifact.ImageAnnotation, 0, len(pins))
+	visibleForCapture := make([]artifact.ImageAnnotation, 0, len(pins))
+	for _, pin := range pins {
+		var docX, docY float64
+		if len(pin.docPoints) > 0 {
+			docX, docY = pin.docPoints[0][0], pin.docPoints[0][1]
+		}
+		var normPt artifact.NormalizedPoint
+		visible := false
+		if proj, ok := pin.projectToViewport(ovBounds.W, ovBounds.H, vp); ok && len(proj.Points) > 0 {
+			normPt = proj.Points[0]
+			if normPt.X >= 0 && normPt.X <= 1 && normPt.Y >= 0 && normPt.Y <= 1 {
+				visible = true
+			}
+		} else if len(pin.Points) > 0 {
+			normPt = pin.Points[0]
+		}
+		clampedPt := artifact.NormalizedPoint{X: clamp01(normPt.X), Y: clamp01(normPt.Y)}
+		pin.Points = []artifact.NormalizedPoint{clampedPt}
+
+		ann := pin.ImageAnnotation
+		ann.Comment = strings.TrimSpace(pin.Comment)
+		ann.Points = []artifact.NormalizedPoint{clampedPt}
+		persisted = append(persisted, ann)
+		if visible {
+			visibleForCapture = append(visibleForCapture, ann)
+		}
+		specs = append(specs, webPinPromptSpec{
+			Number:  pin.Number,
+			Kind:    "pin",
+			Page:    page,
+			DocX:    math.Round(docX*10) / 10,
+			DocY:    math.Round(docY*10) / 10,
+			XPct:    math.Round(clampedPt.X*1000) / 10,
+			YPct:    math.Round(clampedPt.Y*1000) / 10,
+			Comment: ann.Comment,
+		})
+	}
+
+	summary := m.pinSummary.Peek()
+	keep := m.keepLayer.Peek()
+	prompt := webMultiPinPrompt(d, x, page, vp.effectiveZoom(), specs, summary)
+
+	var captureFn func() ([]byte, error)
+	if w := h.web; w != nil {
+		if w.testCapture != nil {
+			captureFn = w.testCapture
+		} else if w.view != nil && !w.view.IsDestroyed() {
+			view := w.view
+			captureFn = view.CapturePage
+		}
+	}
+
+	finalize := func(imgs []agent.ImageAttachment, saveErr error) {
+		m.busy.Set(false)
+		if saveErr != nil {
+			m.status.Set(s.tr("保存多点锚定标注失败", "Cannot save multi-pin annotations"))
+			return
+		}
+		if keep {
+			m.status.Set(fmt.Sprintf(s.tr("已提交 %d 处锚点，标注层已保留", "Submitted %d pins (layer kept)"), len(specs)))
+			m.changed()
+		} else {
+			for _, pin := range pins {
+				delete(m.pinDrafts, pin.ID)
+			}
+			m.pageMarks = slices.DeleteFunc(m.pageMarks, func(a *webPageMark) bool {
+				return a.page == page && a.Kind == "pin"
+			})
+			m.pinSummary.Set("")
+			m.status.Set("")
+			m.changed()
+		}
+		// Dispatch with origin="image-multi-pin", steer=false, consumeDraft=false
+		// so the composer's pending draft & attachments stay intact.
+		s.dispatchAttachments(prompt, "image-multi-pin", false, imgs, nil, false)
+	}
+
+	persist := func() error {
+		if s.artifactSvc != nil && d.meta.ID != "" && x.rev.ID != "" {
+			return s.artifactSvc.SaveAnnotations(d.meta.ID, x.rev.ID, persisted)
+		}
+		return nil
+	}
+
+	if captureFn == nil {
+		finalize(nil, persist())
+		return
+	}
+
+	m.busy.Set(true)
+	sessID := d.session
+	snap := x
+	marksForImg := slices.Clone(visibleForCapture)
+	if len(marksForImg) == 0 {
+		marksForImg = slices.Clone(persisted)
+	}
+	go func() {
+		saveErr := persist()
+		var imgs []agent.ImageAttachment
+		if saveErr == nil {
+			if rawPNG, err := captureFn(); err == nil && len(rawPNG) > 0 {
+				if srcImg, err := decodeOriginal(rawPNG); err == nil {
+					if flat, err := flattenAnnotations(srcImg, marksForImg); err == nil && len(flat) > 0 {
+						imgs = []agent.ImageAttachment{{
+							Data:     base64.StdEncoding.EncodeToString(flat),
+							MimeType: "image/png",
+							Label:    fmt.Sprintf("web-multi-pin-%d.png", len(specs)),
+						}}
+					}
 				}
 			}
 		}
-	}).Children(func() {
-		if !s.renderArtifactWeb(h) {
-			fallback()
-		}
-		ui.Dynamic(func() {
-			if h.page != nil {
-				_ = h.page.Get()
-			}
-			page := h.annotationPage()
-			if !m.markMode.Get() {
+		s.onMainNoInv(func() {
+			if h.doc != d || d.current() != snap || (sessID != "" && s.activeSessID() != sessID) {
+				m.busy.Set(false)
 				return
 			}
-			s.webDrawingOverlay(h, m, page)
+			finalize(imgs, saveErr)
 		})
-	})
+	}()
 }
 
 func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) {
@@ -959,8 +1340,10 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 				draggingPin.docPoints = [][2]float64{docPt}
 				if e.Kind == ui.PointerRelease {
 					draggingPin = nil
+					m.changed()
+				} else {
+					m.repaint()
 				}
-				m.repaint()
 				return
 			}
 			if live == nil {

@@ -31,16 +31,21 @@ import (
 type evidenceState struct {
 	mu sync.Mutex
 
-	// Feature #11 — Key-Block Loupe state
-	loupeOpen   *ui.Signal[bool]
-	loupeField  *ui.Signal[ComparisonFieldKey]
-	loupeDocKey string
-	loupeReport ComparisonLoupe
+	// Feature #11 — Key-Block Loupe state (scoped to sessionID + docKey)
+	loupeOpen      *ui.Signal[bool]
+	loupeField     *ui.Signal[ComparisonFieldKey]
+	loupeRev       *ui.Signal[uint64]
+	loupeSessionID string
+	loupeDocKey    string
+	loupeReport    ComparisonLoupe
 
 	// Feature #12 — DocuDebug premise dependency state
-	docBaselines map[string]string
-	depGraphs    map[string]*DocDependencyGraph
-	depRev       *ui.Signal[uint64]
+	docBaselines        map[string]string
+	depGraphs           map[string]*DocDependencyGraph
+	depRev              *ui.Signal[uint64]
+	syncingParas        map[string]bool
+	syncReqGen          map[string]uint64
+	asyncSyncInHeadless bool
 
 	// Feature #13 — Consensus meter per-card toggle signals
 	consensusToggles map[string]*consensusCardSignals
@@ -69,11 +74,20 @@ func newEvidenceState() *evidenceState {
 	return &evidenceState{
 		loupeOpen:        ui.NewSignal(false),
 		loupeField:       ui.NewSignal(CompareFieldPrice),
+		loupeRev:         ui.NewSignal[uint64](0),
 		docBaselines:     make(map[string]string),
 		depGraphs:        make(map[string]*DocDependencyGraph),
 		depRev:           ui.NewSignal[uint64](0),
+		syncingParas:     make(map[string]bool),
+		syncReqGen:       make(map[string]uint64),
 		consensusToggles: make(map[string]*consensusCardSignals),
 	}
+}
+
+func (st *evidenceState) isSyncingPara(syncKey string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.syncingParas[syncKey]
 }
 
 // ============================================================================
@@ -446,11 +460,17 @@ func ExtractKeyComparisonBlocks(docs []ComparisonDoc) ComparisonLoupe {
 }
 
 // OpenKeyBlockLoupe extracts key comparison blocks across docs and opens the
-// synchronized Loupe panel on the highest-priority field (first field with a trap).
+// synchronized Loupe panel scoped to the current (sessionID, docKey) on the
+// highest-priority field (first field with a trap).
 func (s *Shell) OpenKeyBlockLoupe(docKey string, docs []ComparisonDoc) ComparisonLoupe {
 	rep := ExtractKeyComparisonBlocks(docs)
 	st := evidenceExt(s)
+	sessID := ""
+	if s != nil {
+		sessID = s.activeSessID()
+	}
 	st.mu.Lock()
+	st.loupeSessionID = sessID
 	st.loupeDocKey = docKey
 	st.loupeReport = rep
 	st.mu.Unlock()
@@ -471,12 +491,72 @@ func (s *Shell) OpenKeyBlockLoupe(docKey string, docs []ComparisonDoc) Compariso
 	}
 	st.loupeField.Set(focus)
 	st.loupeOpen.Set(true)
+	st.loupeRev.Set(st.loupeRev.Peek() + 1)
 	return rep
 }
 
-// CloseKeyBlockLoupe hides the synchronized Key-Block Loupe panel.
+// CloseKeyBlockLoupe hides the synchronized Key-Block Loupe panel and clears scoped state.
 func (s *Shell) CloseKeyBlockLoupe() {
-	evidenceExt(s).loupeOpen.Set(false)
+	st := evidenceExt(s)
+	st.mu.Lock()
+	st.loupeSessionID = ""
+	st.loupeDocKey = ""
+	st.loupeReport = ComparisonLoupe{}
+	st.mu.Unlock()
+	st.loupeOpen.Set(false)
+	st.loupeRev.Set(st.loupeRev.Peek() + 1)
+}
+
+// isKeyBlockLoupeActiveFor reports whether the Key-Block Loupe is currently open
+// for BOTH the active session and docKey.
+func (s *Shell) isKeyBlockLoupeActiveFor(docKey string) bool {
+	st := evidenceExt(s)
+	if !st.loupeOpen.Peek() {
+		return false
+	}
+	curSess := ""
+	if s != nil {
+		curSess = s.activeSessID()
+	}
+	st.mu.Lock()
+	match := st.loupeDocKey != "" && st.loupeDocKey == docKey && st.loupeSessionID == curSess
+	st.mu.Unlock()
+	return match
+}
+
+// clearStaleKeyBlockLoupe resets loupe state when the user navigates to a
+// different artifact or session so another document's comparison never bleeds over.
+func (s *Shell) clearStaleKeyBlockLoupe(docKey string) {
+	st := evidenceExt(s)
+	curSess := ""
+	if s != nil {
+		curSess = s.activeSessID()
+	}
+	st.mu.Lock()
+	stale := (st.loupeDocKey != "" && st.loupeDocKey != docKey) ||
+		(st.loupeSessionID != "" && st.loupeSessionID != curSess)
+	if stale {
+		st.loupeSessionID = ""
+		st.loupeDocKey = ""
+		st.loupeReport = ComparisonLoupe{}
+	}
+	st.mu.Unlock()
+	if stale && st.loupeOpen.Peek() {
+		if c := safeCurrentUIContext(); c != nil {
+			c.Post(func() {
+				st.mu.Lock()
+				stillCleared := st.loupeDocKey == ""
+				st.mu.Unlock()
+				if stillCleared {
+					st.loupeOpen.Set(false)
+					st.loupeRev.Set(st.loupeRev.Peek() + 1)
+				}
+			})
+		} else {
+			st.loupeOpen.Set(false)
+			st.loupeRev.Set(st.loupeRev.Peek() + 1)
+		}
+	}
 }
 
 // collectComparableDocsForArtifact gathers up to 4 candidate drafts for Loupe comparison:
@@ -600,18 +680,41 @@ func (s *Shell) collectComparableDocsForArtifact(d *artifactDocState) []Comparis
 	return docs
 }
 
-// renderKeyBlockLoupe renders the synchronized multi-option key-block comparison panel.
-func (s *Shell) renderKeyBlockLoupe(keyPrefix string) {
+// renderKeyBlockLoupe renders the synchronized multi-option key-block comparison
+// panel ONLY when the loupe is open for BOTH the current session and docKey.
+func (s *Shell) renderKeyBlockLoupe(keyPrefix, docKey string) {
 	st := evidenceExt(s)
 	accent := s.consoleAccent()
 	lk := curLook()
 
-	ui.Show(st.loupeOpen.Get, func() {
+	ui.Show(func() bool {
+		_ = st.loupeRev.Get()
+		if !st.loupeOpen.Get() {
+			return false
+		}
+		curSess := ""
+		if s != nil {
+			curSess = s.activeSessID()
+		}
+		st.mu.Lock()
+		match := st.loupeDocKey != "" && st.loupeDocKey == docKey && st.loupeSessionID == curSess
+		st.mu.Unlock()
+		return match
+	}, func() {
 		ui.Dynamic(func() {
+			_ = st.loupeRev.Get()
 			activeField := st.loupeField.Get()
+			curSess := ""
+			if s != nil {
+				curSess = s.activeSessID()
+			}
 			st.mu.Lock()
+			match := st.loupeDocKey != "" && st.loupeDocKey == docKey && st.loupeSessionID == curSess
 			rep := st.loupeReport
 			st.mu.Unlock()
+			if !match {
+				return
+			}
 
 			ui.Column().Key(keyPrefix+"-loupe-card").Style(
 				style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(12),
@@ -872,6 +975,168 @@ func isQuotedConstraintParagraph(p mdParagraph) bool {
 	return containsAnyFold(low, "引用", "出处", "来源：", "法规", "合规要求", "硬约束", "合同条款", "监管要求", "compliance", "source:", "constraint:", "sla 承诺")
 }
 
+// alignParagraphsLCS aligns oldParas and newParas using Longest Common
+// Subsequence over exact trimmed paragraph text so inserting or deleting
+// paragraphs never falsely flags unchanged shifted paragraphs as edited.
+// Unmatched gaps between LCS anchors are paired by concept/heading similarity
+// so edited paragraphs map to their old counterpart (newToOld[j] >= 0) while
+// newly inserted paragraphs map to -1.
+func alignParagraphsLCS(
+	oldParas, newParas []mdParagraph,
+	oldConcepts, newConcepts []map[string]paraConceptMatch,
+) (newToOld []int, editedSet map[int]bool, changedOrder []int) {
+	m, n := len(oldParas), len(newParas)
+	newToOld = make([]int, n)
+	for j := range newToOld {
+		newToOld[j] = -1
+	}
+	editedSet = make(map[int]bool)
+	if n == 0 {
+		return newToOld, editedSet, nil
+	}
+
+	oldNorm := make([]string, m)
+	for i, p := range oldParas {
+		oldNorm[i] = strings.TrimSpace(p.Text)
+	}
+	newNorm := make([]string, n)
+	for j, p := range newParas {
+		newNorm[j] = strings.TrimSpace(p.Text)
+	}
+
+	type anchorPair struct {
+		oldIdx int
+		newIdx int
+	}
+	var anchors []anchorPair
+
+	// Trim common prefix and suffix for O(changed window) fast path.
+	prefix := 0
+	for prefix < m && prefix < n && oldNorm[prefix] == newNorm[prefix] {
+		anchors = append(anchors, anchorPair{oldIdx: prefix, newIdx: prefix})
+		prefix++
+	}
+	oldEnd, newEnd := m, n
+	var suffixAnchors []anchorPair
+	for oldEnd > prefix && newEnd > prefix && oldNorm[oldEnd-1] == newNorm[newEnd-1] {
+		oldEnd--
+		newEnd--
+		suffixAnchors = append(suffixAnchors, anchorPair{oldIdx: oldEnd, newIdx: newEnd})
+	}
+	slices.Reverse(suffixAnchors)
+
+	// LCS on the remaining middle window [prefix:oldEnd] vs [prefix:newEnd].
+	om, nn := oldEnd-prefix, newEnd-prefix
+	if om > 0 && nn > 0 {
+		if int64(om)*int64(nn) <= 4_000_000 {
+			dp := make([][]int, om+1)
+			for i := range dp {
+				dp[i] = make([]int, nn+1)
+			}
+			for i := om - 1; i >= 0; i-- {
+				for j := nn - 1; j >= 0; j-- {
+					if oldNorm[prefix+i] == newNorm[prefix+j] {
+						dp[i][j] = dp[i+1][j+1] + 1
+					} else if dp[i+1][j] >= dp[i][j+1] {
+						dp[i][j] = dp[i+1][j]
+					} else {
+						dp[i][j] = dp[i][j+1]
+					}
+				}
+			}
+			i, j := 0, 0
+			for i < om && j < nn {
+				if oldNorm[prefix+i] == newNorm[prefix+j] {
+					anchors = append(anchors, anchorPair{oldIdx: prefix + i, newIdx: prefix + j})
+					i++
+					j++
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					i++
+				} else {
+					j++
+				}
+			}
+		} else {
+			// Guardrail fallback for giant documents: greedy ordered occurrence match.
+			occ := make(map[string][]int, om)
+			for i := prefix; i < oldEnd; i++ {
+				occ[oldNorm[i]] = append(occ[oldNorm[i]], i)
+			}
+			lastOld := prefix - 1
+			for j := prefix; j < newEnd; j++ {
+				for _, oi := range occ[newNorm[j]] {
+					if oi > lastOld {
+						anchors = append(anchors, anchorPair{oldIdx: oi, newIdx: j})
+						lastOld = oi
+						break
+					}
+				}
+			}
+		}
+	}
+	anchors = append(anchors, suffixAnchors...)
+
+	for _, a := range anchors {
+		newToOld[a.newIdx] = a.oldIdx
+	}
+
+	// Process every gap between consecutive LCS anchors.
+	sentinels := make([]anchorPair, 0, len(anchors)+2)
+	sentinels = append(sentinels, anchorPair{oldIdx: -1, newIdx: -1})
+	sentinels = append(sentinels, anchors...)
+	sentinels = append(sentinels, anchorPair{oldIdx: m, newIdx: n})
+
+	for idx := 0; idx < len(sentinels)-1; idx++ {
+		oLo, oHi := sentinels[idx].oldIdx+1, sentinels[idx+1].oldIdx
+		nLo, nHi := sentinels[idx].newIdx+1, sentinels[idx+1].newIdx
+		for nj := nLo; nj < nHi; nj++ {
+			editedSet[nj] = true
+			changedOrder = append(changedOrder, nj)
+		}
+		if oLo >= oHi || nLo >= nHi {
+			continue
+		}
+		// Pair modified paragraphs inside this gap using concept/heading similarity.
+		usedOld := make(map[int]bool, oHi-oLo)
+		oldSpan := float64(max(1, oHi-oLo))
+		newSpan := float64(max(1, nHi-nLo))
+		for nj := nLo; nj < nHi; nj++ {
+			bestOld := -1
+			bestScore := -1e9
+			relNew := float64(nj-nLo) / newSpan
+			for oi := oLo; oi < oHi; oi++ {
+				if usedOld[oi] {
+					continue
+				}
+				score := 0.0
+				for cname := range newConcepts[nj] {
+					if _, ok := oldConcepts[oi][cname]; ok {
+						score += 3.0
+					}
+				}
+				if newParas[nj].Heading != "" && newParas[nj].Heading == oldParas[oi].Heading {
+					score += 2.0
+				}
+				if newParas[nj].IsQuote == oldParas[oi].IsQuote {
+					score += 1.0
+				}
+				relOld := float64(oi-oLo) / oldSpan
+				score -= math.Abs(relNew - relOld)
+				if score > bestScore {
+					bestScore = score
+					bestOld = oi
+				}
+			}
+			// Only pair when there is a meaningful match or equal-sized edit gap.
+			if bestOld >= 0 && (bestScore >= 1.5 || (oHi-oLo == nHi-nLo)) {
+				newToOld[nj] = bestOld
+				usedOld[bestOld] = true
+			}
+		}
+	}
+	return newToOld, editedSet, changedOrder
+}
+
 // AnalyzeDocDependencies splits Markdown/PRD text into numbered paragraphs,
 // extracts premise entities & directed dependency edges, and lights 🔴 red
 // (conflict with quoted citation/constraint) and 🟡 yellow (downstream stale
@@ -917,14 +1182,16 @@ func AnalyzeDocDependencies(docID, oldText, newText string) DocDependencyGraph {
 		}
 	}
 
-	// 2. Detect edited paragraphs (oldText != newText).
+	// 2. Detect edited/inserted paragraphs via LCS alignment so inserting or
+	// deleting paragraphs does not misclassify shifted unchanged paragraphs.
+	var newToOld []int
 	editedSet := make(map[int]bool)
 	if strings.TrimSpace(oldText) != strings.TrimSpace(newText) {
-		for i, np := range newParas {
-			if i >= len(oldParas) || strings.TrimSpace(oldParas[i].Text) != strings.TrimSpace(np.Text) {
-				editedSet[i] = true
-				graph.ChangedPara = append(graph.ChangedPara, i)
-			}
+		newToOld, editedSet, graph.ChangedPara = alignParagraphsLCS(oldParas, newParas, oldConcepts, newConcepts)
+	} else {
+		newToOld = make([]int, len(newParas))
+		for i := range newToOld {
+			newToOld[i] = i
 		}
 	}
 
@@ -977,17 +1244,26 @@ func AnalyzeDocDependencies(docID, oldText, newText string) DocDependencyGraph {
 		}
 		var queue []queueItem
 		for _, u := range graph.ChangedPara {
+			oldIdx := -1
+			if u >= 0 && u < len(newToOld) {
+				oldIdx = newToOld[u]
+			}
 			for _, e := range adj[u] {
-				// Confirm concept existed or changed on u.
-				oldPol := 0
-				if u < len(oldConcepts) {
-					if om, ok := oldConcepts[u][e.Concept]; ok {
+				conceptChanged := false
+				if oldIdx < 0 {
+					// Newly inserted upstream defining paragraph with no old counterpart.
+					conceptChanged = true
+				} else {
+					oldPol := 0
+					if om, ok := oldConcepts[oldIdx][e.Concept]; ok {
 						oldPol = om.Polarity
 					}
+					newPol := newConcepts[u][e.Concept].Polarity
+					if oldPol != newPol || strings.TrimSpace(oldParas[oldIdx].Text) != strings.TrimSpace(newParas[u].Text) {
+						conceptChanged = true
+					}
 				}
-				newPol := newConcepts[u][e.Concept].Polarity
-				// Even if polarity is 0 (e.g. number/date edit), an edit to u that touches concept triggers yellow.
-				if oldPol != newPol || (u < len(oldParas) && oldParas[u].Text != newParas[u].Text) {
+				if conceptChanged {
 					queue = append(queue, queueItem{para: e.ToPara, origin: u, concept: e.Concept})
 				}
 			}
@@ -1082,10 +1358,7 @@ func (s *Shell) activeDocDependencies(docID string) (*DocDependencyGraph, bool) 
 	return g, false
 }
 
-// SyncDependentParagraph updates a flagged downstream paragraph to align with its
-// upstream premise (via s.wikiLLM when configured, or deterministic alignment
-// rewrite offline), stages a targeted ComposerComment, and resolves its light!
-func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraIdx int, currentDocText string) (string, ComposerComment, error) {
+func (s *Shell) lookupDocLightContext(docID string, paraIdx int, paras []mdParagraph) (upstreamText, concept, reason string) {
 	st := evidenceExt(s)
 	st.mu.Lock()
 	g := st.depGraphs[docID]
@@ -1097,15 +1370,6 @@ func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraId
 		}
 	}
 	st.mu.Unlock()
-
-	paras := splitMarkdownParagraphs(currentDocText)
-	if paraIdx < 0 || paraIdx >= len(paras) {
-		return currentDocText, ComposerComment{}, fmt.Errorf("paragraph index %d out of range", paraIdx)
-	}
-	target := paras[paraIdx]
-	upstreamText := ""
-	concept := ""
-	reason := ""
 	if light != nil {
 		concept = light.Concept
 		reason = light.Reason
@@ -1113,7 +1377,10 @@ func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraId
 			upstreamText = paras[light.UpstreamPara].Text
 		}
 	}
+	return upstreamText, concept, reason
+}
 
+func (s *Shell) computeDependentParagraphRewrite(ctx context.Context, target mdParagraph, upstreamText, concept string, paraIdx int) string {
 	rewritten := ""
 	if s != nil && s.wikiLLM != nil {
 		if ctx == nil {
@@ -1133,9 +1400,10 @@ func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraId
 	if rewritten == "" {
 		rewritten = deterministicSyncParagraph(target.Raw, upstreamText, concept)
 	}
+	return rewritten
+}
 
-	updatedDoc := replaceParagraphInMarkdown(currentDocText, target, rewritten)
-
+func (s *Shell) finalizeSyncedParagraph(docID string, paraIdx int, target mdParagraph, concept, reason, rewritten, updatedDoc string) ComposerComment {
 	loc := fmt.Sprintf(s.tr("第 %d 段 · 前提同步", "Para #%d · Premise Sync"), paraIdx+1)
 	cmt := s.addComposerComment(ComposerComment{
 		SourceKind:   "markdown",
@@ -1150,6 +1418,7 @@ func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraId
 		},
 	})
 
+	st := evidenceExt(s)
 	st.mu.Lock()
 	if curG := st.depGraphs[docID]; curG != nil {
 		if l, ok := curG.Lights[paraIdx]; ok && l != nil {
@@ -1169,7 +1438,113 @@ func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraId
 	}
 	st.mu.Unlock()
 	st.depRev.Set(st.depRev.Peek() + 1)
+	return cmt
+}
+
+// SyncDependentParagraph updates a flagged downstream paragraph to align with its
+// upstream premise (via s.wikiLLM when configured, or deterministic alignment
+// rewrite offline), stages a targeted ComposerComment, and resolves its light!
+func (s *Shell) SyncDependentParagraph(ctx context.Context, docID string, paraIdx int, currentDocText string) (string, ComposerComment, error) {
+	paras := splitMarkdownParagraphs(currentDocText)
+	if paraIdx < 0 || paraIdx >= len(paras) {
+		return currentDocText, ComposerComment{}, fmt.Errorf("paragraph index %d out of range", paraIdx)
+	}
+	target := paras[paraIdx]
+	upstreamText, concept, reason := s.lookupDocLightContext(docID, paraIdx, paras)
+	rewritten := s.computeDependentParagraphRewrite(ctx, target, upstreamText, concept, paraIdx)
+	updatedDoc := replaceParagraphInMarkdown(currentDocText, target, rewritten)
+	cmt := s.finalizeSyncedParagraph(docID, paraIdx, target, concept, reason, rewritten, updatedDoc)
 	return updatedDoc, cmt, nil
+}
+
+// triggerSyncDependentParagraph reads the LIVE document and buffer version at
+// click time, runs wikiLLM off the UI thread when live (s.wikiLLM != nil && s.panel != nil),
+// and applies the rewrite on the UI thread ONLY if the live buffer version and
+// target paragraph span still match so intervening user edits are never clobbered.
+func (s *Shell) triggerSyncDependentParagraph(docID string, paraIdx int, getLiveDoc func() (string, uint64), onApplyDoc func(string)) {
+	if getLiveDoc == nil || onApplyDoc == nil {
+		return
+	}
+	st := evidenceExt(s)
+	syncKey := fmt.Sprintf("%s:%d", docID, paraIdx)
+	if st.isSyncingPara(syncKey) {
+		return
+	}
+
+	liveDoc, startVer := getLiveDoc()
+	paras := splitMarkdownParagraphs(liveDoc)
+	if paraIdx < 0 || paraIdx >= len(paras) {
+		return
+	}
+	target := paras[paraIdx]
+	targetHash := lensTextHash(target.Raw)
+
+	st.mu.Lock()
+	useAsync := s != nil && s.wikiLLM != nil && (s.panel != nil || st.asyncSyncInHeadless)
+	st.mu.Unlock()
+
+	if !useAsync {
+		updated, _, err := s.SyncDependentParagraph(context.Background(), docID, paraIdx, liveDoc)
+		if err != nil {
+			return
+		}
+		curDoc, curVer := getLiveDoc()
+		if curVer != startVer || curDoc != liveDoc {
+			return
+		}
+		onApplyDoc(updated)
+		return
+	}
+
+	upstreamText, concept, reason := s.lookupDocLightContext(docID, paraIdx, paras)
+
+	st.mu.Lock()
+	st.syncingParas[syncKey] = true
+	st.syncReqGen[syncKey]++
+	myGen := st.syncReqGen[syncKey]
+	st.mu.Unlock()
+	st.depRev.Set(st.depRev.Peek() + 1)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		rewritten := s.computeDependentParagraphRewrite(ctx, target, upstreamText, concept, paraIdx)
+		s.onMainNoInv(func() {
+			st.mu.Lock()
+			stillGen := st.syncReqGen[syncKey] == myGen
+			if stillGen {
+				delete(st.syncingParas, syncKey)
+			}
+			st.mu.Unlock()
+			if !stillGen {
+				st.depRev.Set(st.depRev.Peek() + 1)
+				return
+			}
+			// Re-verify live buffer version and exact target paragraph before applying.
+			curDoc, curVer := getLiveDoc()
+			if curVer != startVer {
+				s.consoleToast(s.tr("文档已变更，已取消过期的段落同步", "Document changed while syncing; skipped stale rewrite"))
+				st.depRev.Set(st.depRev.Peek() + 1)
+				return
+			}
+			curParas := splitMarkdownParagraphs(curDoc)
+			if paraIdx < 0 || paraIdx >= len(curParas) {
+				st.depRev.Set(st.depRev.Peek() + 1)
+				return
+			}
+			curTarget := curParas[paraIdx]
+			if curTarget.StartLine != target.StartLine ||
+				curTarget.EndLine != target.EndLine ||
+				lensTextHash(curTarget.Raw) != targetHash {
+				s.consoleToast(s.tr("目标段落已变更，已取消过期的段落同步", "Target paragraph changed while syncing; skipped stale rewrite"))
+				st.depRev.Set(st.depRev.Peek() + 1)
+				return
+			}
+			updatedDoc := replaceParagraphInMarkdown(curDoc, curTarget, rewritten)
+			s.finalizeSyncedParagraph(docID, paraIdx, curTarget, concept, reason, rewritten, updatedDoc)
+			onApplyDoc(updatedDoc)
+		})
+	}()
 }
 
 func deterministicSyncParagraph(targetRaw, upstreamText, concept string) string {
@@ -1216,25 +1591,60 @@ func deterministicSyncParagraph(targetRaw, upstreamText, concept string) string 
 	return strings.TrimSpace(out) + fmt.Sprintf("（已同步对齐上游「%s」前提。）", concept)
 }
 
+// lineRangeByteSpan returns the exact [startByte, endByte) byte span covering
+// 1-based inclusive lines startLine..endLine in doc (excluding the line-ending
+// bytes after endLine).
+func lineRangeByteSpan(doc string, startLine, endLine int) (startByte, endByte int, ok bool) {
+	if startLine < 1 || endLine < startLine {
+		return 0, 0, false
+	}
+	lineNo := 1
+	lineStart := 0
+	foundStart := false
+	for i := 0; i <= len(doc); i++ {
+		if i == len(doc) || doc[i] == '\n' {
+			if lineNo == startLine {
+				startByte = lineStart
+				foundStart = true
+			}
+			if lineNo == endLine {
+				endByte = i
+				if endByte > startByte && doc[endByte-1] == '\r' {
+					endByte--
+				}
+				return startByte, endByte, foundStart
+			}
+			lineNo++
+			lineStart = i + 1
+		}
+	}
+	return 0, 0, false
+}
+
+// replaceParagraphInMarkdown replaces the exact line range (StartLine..EndLine)
+// of target in doc so duplicate paragraphs never edit the wrong occurrence.
 func replaceParagraphInMarkdown(doc string, target mdParagraph, replacement string) string {
+	useCRLF := strings.Contains(doc, "\r\n")
+	rep := strings.ReplaceAll(replacement, "\r\n", "\n")
+	if useCRLF {
+		rep = strings.ReplaceAll(rep, "\n", "\r\n")
+	}
+	if startByte, endByte, ok := lineRangeByteSpan(doc, target.StartLine, target.EndLine); ok {
+		return doc[:startByte] + rep + doc[endByte:]
+	}
+	// Fallback only when target carries no valid line range metadata.
 	norm := strings.ReplaceAll(doc, "\r\n", "\n")
 	if target.Raw != "" && strings.Contains(norm, target.Raw) {
-		return strings.Replace(norm, target.Raw, replacement, 1)
+		return strings.Replace(norm, target.Raw, strings.ReplaceAll(replacement, "\r\n", "\n"), 1)
 	}
-	lines := strings.Split(norm, "\n")
-	if target.StartLine >= 1 && target.EndLine <= len(lines) && target.StartLine <= target.EndLine {
-		before := lines[:target.StartLine-1]
-		after := lines[target.EndLine:]
-		var merged []string
-		merged = append(merged, before...)
-		merged = append(merged, replacement)
-		merged = append(merged, after...)
-		return strings.Join(merged, "\n")
-	}
-	return norm
+	return doc
 }
 
 func (s *Shell) renderDocDependencyBanner(docID, docText string, onApplyDoc func(string)) {
+	s.renderDocDependencyBannerLive(docID, func() (string, uint64) { return docText, 0 }, onApplyDoc)
+}
+
+func (s *Shell) renderDocDependencyBannerLive(docID string, getLiveDoc func() (string, uint64), onApplyDoc func(string)) {
 	st := evidenceExt(s)
 	ui.Dynamic(func() {
 		_ = st.depRev.Get()
@@ -1285,18 +1695,23 @@ func (s *Shell) renderDocDependencyBanner(docID, docText string, onApplyDoc func
 					dot = "🔴"
 					fg = theme.ErrFg
 				}
+				syncKey := fmt.Sprintf("%s:%d", docID, l.ParaIdx)
+				syncing := st.isSyncingPara(syncKey)
 				ui.Row().Key(fmt.Sprintf("doc-dep-item-%s-%d", docID, l.ParaIdx)).Style(
 					style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true),
 				).Children(func() {
 					ui.Text(fmt.Sprintf("%s 第 %d 段 · %s", dot, l.ParaIdx+1, l.Reason)).Style(
 						style.FontSize(11.5), style.FontWeight(550), style.TextColor(fg), style.Grow(1), style.MinWidth(160),
 					)
-					mini(fmt.Sprintf("doc-dep-sync-%d", l.ParaIdx), s.tr("同步更新此段", "Sync Paragraph")).OnClick(func() {
-						updated, _, err := s.SyncDependentParagraph(context.Background(), docID, l.ParaIdx, docText)
-						if err == nil && onApplyDoc != nil {
-							onApplyDoc(updated)
+					if onApplyDoc != nil {
+						btnLbl := s.tr("同步更新此段", "Sync Paragraph")
+						if syncing {
+							btnLbl = s.tr("同步中…", "Syncing…")
 						}
-					})
+						mini(fmt.Sprintf("doc-dep-sync-%d", l.ParaIdx), btnLbl).Disabled(syncing).OnClick(func() {
+							s.triggerSyncDependentParagraph(docID, l.ParaIdx, getLiveDoc, onApplyDoc)
+						})
+					}
 				})
 			}
 		})
@@ -1304,25 +1719,35 @@ func (s *Shell) renderDocDependencyBanner(docID, docText string, onApplyDoc func
 }
 
 func (s *Shell) renderParagraphLightBadge(docID, docText string, l *DocParagraphLight, onApplyDoc func(string)) {
+	s.renderParagraphLightBadgeLive(docID, func() (string, uint64) { return docText, 0 }, l, onApplyDoc)
+}
+
+func (s *Shell) renderParagraphLightBadgeLive(docID string, getLiveDoc func() (string, uint64), l *DocParagraphLight, onApplyDoc func(string)) {
 	if l == nil || l.Resolved || l.Status == DocLightNone {
 		return
 	}
+	st := evidenceExt(s)
 	dot, bg, fg := "🟡", theme.WaitBg, theme.WaitFg
 	if l.Status == DocLightRed {
 		dot, bg, fg = "🔴", theme.ErrBg, theme.ErrFg
 	}
+	syncKey := fmt.Sprintf("%s:%d", docID, l.ParaIdx)
+	syncing := st.isSyncingPara(syncKey)
 	ui.Row().Key(fmt.Sprintf("doc-light-%s-%d", docID, l.ParaIdx)).Style(
 		style.Width(style.Fill), style.Padding(5, 9), style.Gap(8), style.Radius(8),
 		style.Align(style.Center), style.Wrap(true),
 		style.Background(bg), style.BorderWidth(1), style.BorderColor(fg.Alpha(0.35)),
 	).Children(func() {
 		ui.Text(dot+" "+l.Reason).Style(style.FontSize(11.5), style.FontWeight(550), style.TextColor(fg), style.Grow(1), style.MinWidth(120))
-		mini(fmt.Sprintf("doc-light-sync-%s-%d", docID, l.ParaIdx), s.tr("同步更新此段", "Sync Paragraph")).OnClick(func() {
-			updated, _, err := s.SyncDependentParagraph(context.Background(), docID, l.ParaIdx, docText)
-			if err == nil && onApplyDoc != nil {
-				onApplyDoc(updated)
+		if onApplyDoc != nil {
+			btnLbl := s.tr("同步更新此段", "Sync Paragraph")
+			if syncing {
+				btnLbl = s.tr("同步中…", "Syncing…")
 			}
-		})
+			mini(fmt.Sprintf("doc-light-sync-%s-%d", docID, l.ParaIdx), btnLbl).Disabled(syncing).OnClick(func() {
+				s.triggerSyncDependentParagraph(docID, l.ParaIdx, getLiveDoc, onApplyDoc)
+			})
+		}
 	})
 }
 
@@ -1432,6 +1857,9 @@ func buildConsensusReportWithFact(question string, items []EvidenceItem, dedupRe
 		if rep.NeutralCount == 0 && rep.SupportCount+rep.OpposeCount > 0 {
 			rep.OpposePct = 100 - rep.SupportPct
 		} else {
+			if rep.SupportPct+rep.OpposePct > 100 {
+				rep.OpposePct = 100 - rep.SupportPct
+			}
 			rep.NeutralPct = max(0, 100-rep.SupportPct-rep.OpposePct)
 		}
 	}
@@ -1445,6 +1873,11 @@ func buildConsensusReportWithFact(question string, items []EvidenceItem, dedupRe
 	if rep.HasConflict {
 		if strings.TrimSpace(explicitSharedFact) != "" {
 			rep.SharedFact = strings.TrimSpace(explicitSharedFact)
+		} else if rep.NeutralCount > 0 {
+			rep.SharedFact = fmt.Sprintf(
+				"共同事实（保守降级）：关于「%s」，%d 条独立来源存在实质分歧（支持 %d 条/%d%%、反对 %d 条/%d%%、中立 %d 条/%d%%），各方共同确认的仅限于该现象存在明确边界条件，尚无一致定论。",
+				qLabel, rep.IndependentCount, rep.SupportCount, rep.SupportPct, rep.OpposeCount, rep.OpposePct, rep.NeutralCount, rep.NeutralPct,
+			)
 		} else {
 			rep.SharedFact = fmt.Sprintf(
 				"共同事实（保守降级）：关于「%s」，%d 条独立来源存在实质分歧（支持 %d%% vs 反对 %d%%），各方共同确认的仅限于该现象存在明确边界条件，尚无一致定论。",
@@ -1474,14 +1907,29 @@ func buildConsensusReportWithFact(question string, items []EvidenceItem, dedupRe
 			}
 			rep.MainProse = fmt.Sprintf("关于「%s」，%s，但仍存在对立一手证据需并列审阅。", qLabel, lean)
 		}
-	} else if rep.SupportCount > 0 {
+	} else if rep.IndependentCount > 0 && rep.SupportCount == rep.IndependentCount {
 		rep.SharedFact = fmt.Sprintf("关于「%s」，全部 %d 条独立来源方向一致（支持 100%%），暂未发现对立证据。", qLabel, rep.IndependentCount)
 		rep.MainProse = rep.SharedFact
-	} else if rep.OpposeCount > 0 {
+	} else if rep.IndependentCount > 0 && rep.OpposeCount == rep.IndependentCount {
 		rep.SharedFact = fmt.Sprintf("关于「%s」，全部 %d 条独立来源均持反对立场（反对 100%%）。", qLabel, rep.IndependentCount)
 		rep.MainProse = rep.SharedFact
+	} else if rep.SupportCount > 0 {
+		rep.SharedFact = fmt.Sprintf(
+			"关于「%s」，%d 条独立来源中支持 %d 条（%d%%）、反对 0 条（0%%）、中立 %d 条（%d%%），暂未发现明确反对证据，但尚未形成全部一致共识。",
+			qLabel, rep.IndependentCount, rep.SupportCount, rep.SupportPct, rep.NeutralCount, rep.NeutralPct,
+		)
+		rep.MainProse = rep.SharedFact
+	} else if rep.OpposeCount > 0 {
+		rep.SharedFact = fmt.Sprintf(
+			"关于「%s」，%d 条独立来源中反对 %d 条（%d%%）、支持 0 条（0%%）、中立 %d 条（%d%%），暂未发现明确支持证据，但尚未形成全部一致反对。",
+			qLabel, rep.IndependentCount, rep.OpposeCount, rep.OpposePct, rep.NeutralCount, rep.NeutralPct,
+		)
+		rep.MainProse = rep.SharedFact
+	} else if rep.IndependentCount > 0 {
+		rep.SharedFact = fmt.Sprintf("关于「%s」，当前仅有中立背景材料（%d 条，中立 100%%），尚无明确支持或反对证据。", qLabel, rep.IndependentCount)
+		rep.MainProse = rep.SharedFact
 	} else {
-		rep.SharedFact = fmt.Sprintf("关于「%s」，当前仅有中立背景材料（%d 条），尚无明确支持或反对证据。", qLabel, rep.IndependentCount)
+		rep.SharedFact = fmt.Sprintf("关于「%s」，当前暂无独立来源证据。", qLabel)
 		rep.MainProse = rep.SharedFact
 	}
 

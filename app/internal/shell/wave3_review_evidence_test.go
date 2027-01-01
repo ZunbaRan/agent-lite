@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/theme"
@@ -620,5 +624,545 @@ func TestWave3MultiPinSpatialAnchorsDragAndBatchSubmit(t *testing.T) {
 	}
 	if math.Abs(ann.pageMarks[0].docPoints[0][0]-160) > 6 || math.Abs(ann.pageMarks[0].docPoints[0][1]-140) > 6 {
 		t.Fatalf("expected WebView pin #1 moved near (160, 140), got %+v", ann.pageMarks[0].docPoints[0])
+	}
+}
+
+// ============================================================================
+// Fix Wave C Regression Tests (P1-15, P2-2, P2-6, P2-7, P2-8, P2-9)
+// ============================================================================
+
+func TestWave3AILensAsyncNonBlockingCancellationDebounceRetryAndReRender(t *testing.T) {
+	// 1. P1-15 + P2-8: Async non-blocking ArmAILens switching + context cancellation + reqGen guard.
+	s := viewerEnv(t).s
+	lensSt := aiLensExt(s)
+	lensSt.mu.Lock()
+	lensSt.asyncInHeadless = true
+	lensSt.hoverDebounce = 35 * time.Millisecond
+	lensSt.mu.Unlock()
+
+	const para0 = "本方案必然在所有弱网环境下实现 100% 零延迟。"
+	const para1 = "所有数据将永久保存且无需任何回滚机制。"
+
+	startedFirst := make(chan struct{})
+	firstCtxCanceled := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	releaseSecond := make(chan struct{})
+	var callNum atomic.Int32
+
+	s.wikiLLM = func(ctx context.Context, _, user string, _ int) (string, error) {
+		n := callNum.Add(1)
+		switch n {
+		case 1:
+			close(startedFirst)
+			select {
+			case <-ctx.Done():
+				close(firstCtxCanceled)
+			case <-time.After(2 * time.Second):
+			}
+			<-releaseFirst
+			return "- 过期反例：绝不应覆盖新镜片", nil
+		default:
+			<-releaseSecond
+			return "- 真实漏洞：缺少超时降级和回滚开关。", nil
+		}
+	}
+
+	s.ArmAILens("counter")
+	start := time.Now()
+	s.activateLensOnParagraph("doc:async", "async.md", 0, para0, "counter", "", "", true)
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("activateLensOnParagraph blocked UI thread for %v", elapsed)
+	}
+	select {
+	case <-startedFirst:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first async lens inspection did not start")
+	}
+	if active, ok := s.ActiveLensInspection("doc:async"); !ok || !active.Loading {
+		t.Fatalf("expected loading inspection state, got ok=%v res=%+v", ok, active)
+	}
+
+	// Switch armed lens while para 0 is pinned and in flight -> must NOT block, must cancel first ctx!
+	swStart := time.Now()
+	s.ArmAILens("risk")
+	if elapsed := time.Since(swStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("ArmAILens blocked UI thread for %v", elapsed)
+	}
+	select {
+	case <-firstCtxCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("switching lens via ArmAILens did not cancel previous in-flight inspection context")
+	}
+
+	// Release first (stale) then second (current); stale must never win!
+	close(releaseFirst)
+	close(releaseSecond)
+	mediaWait(t, s, func() bool {
+		res, ok := s.ActiveLensInspection("doc:async")
+		return ok && !res.Loading && res.LensID == "risk"
+	})
+	got, ok := s.ActiveLensInspection("doc:async")
+	if !ok || got.LensID != "risk" || !got.UsedLLM || !strings.Contains(got.Analysis, "真实漏洞") {
+		t.Fatalf("unexpected winning lens result: ok=%v res=%+v", ok, got)
+	}
+
+	// 2. P2-8: Hover debounce cancels transient hovers and only calls LLM when pointer settles.
+	var mu sync.Mutex
+	hoveredPrompts := []string{}
+	s.wikiLLM = func(_ context.Context, _, user string, _ int) (string, error) {
+		mu.Lock()
+		hoveredPrompts = append(hoveredPrompts, user)
+		mu.Unlock()
+		return "- 稳定悬停分析结果", nil
+	}
+	s.ClearActiveLensInspection()
+	s.scheduleHoverLensOnParagraph("doc:hover", "hover.md", 0, para0, "risk", "", "")
+	time.Sleep(10 * time.Millisecond)
+	s.cancelHoverLensForParagraph("doc:hover", 0)
+	s.scheduleHoverLensOnParagraph("doc:hover", "hover.md", 1, para1, "risk", "", "")
+	mediaWait(t, s, func() bool {
+		res, ok := s.ActiveLensInspection("doc:hover")
+		return ok && !res.Loading && res.ParaIdx == 1
+	})
+	mu.Lock()
+	if len(hoveredPrompts) != 1 || !strings.Contains(hoveredPrompts[0], para1) || strings.Contains(hoveredPrompts[0], para0) {
+		t.Fatalf("hover debounce failed: expected only para1 LLM call, got %v", hoveredPrompts)
+	}
+	mu.Unlock()
+
+	// 3. P2-8: Never cache offline fallback when wikiLLM errors; retrying calls wikiLLM again!
+	lensSt.mu.Lock()
+	lensSt.asyncInHeadless = false
+	lensSt.mu.Unlock()
+	var retryCalls atomic.Int32
+	s.wikiLLM = func(_ context.Context, _, _ string, _ int) (string, error) {
+		if retryCalls.Add(1) == 1 {
+			return "", errors.New("upstream 503")
+		}
+		return "- 重试成功：模型给出的真实核查结论。", nil
+	}
+	sourceLens, _ := s.FindAILens("source")
+	r1 := s.InspectParagraphWithLens(context.Background(), "doc:retry", 0, para0, sourceLens)
+	if r1.UsedLLM || r1.FromCache || retryCalls.Load() != 1 {
+		t.Fatalf("expected uncached offline fallback after error, got %+v (calls=%d)", r1, retryCalls.Load())
+	}
+	r2 := s.InspectParagraphWithLens(context.Background(), "doc:retry", 0, para0, sourceLens)
+	if !r2.UsedLLM || r2.FromCache || retryCalls.Load() != 2 || !strings.Contains(r2.Analysis, "重试成功") {
+		t.Fatalf("expected retry to invoke wikiLLM and succeed, got %+v (calls=%d)", r2, retryCalls.Load())
+	}
+	r3 := s.InspectParagraphWithLens(context.Background(), "doc:retry", 0, para0, sourceLens)
+	if !r3.UsedLLM || !r3.FromCache || retryCalls.Load() != 2 {
+		t.Fatalf("expected third call to hit cached LLM result, got %+v (calls=%d)", r3, retryCalls.Load())
+	}
+
+	// 4. P2-8: Honest offline heuristic badge in UI when UsedLLM==false vs omitted when UsedLLM==true.
+	const md = "# 标题\n\n第一段包含 100% 必然承诺。\n\n第二段包含重要业务约束。\n"
+	d := viewerOpen(t, s, "lens-badge.md", []byte(md))
+	s.wikiLLM = nil
+	v := inlineViewer(s, d.host)
+	viewerClick(t, v, "🔍 找反例")
+	viewerClick(t, v, "第一段包含 100% 必然承诺。")
+	if !v.HasText(s.tr("离线启发式", "Offline heuristic")) {
+		t.Fatalf("expected offline heuristic badge when wikiLLM==nil, got: %v", v.Texts())
+	}
+	s.wikiLLM = func(_ context.Context, _, _ string, _ int) (string, error) {
+		return "- 模型分析：真实 LLM 输出。", nil
+	}
+	viewerClick(t, v, "第二段包含重要业务约束。")
+	if v.HasText(s.tr("离线启发式", "Offline heuristic")) || !v.HasText("真实 LLM 输出") {
+		t.Fatalf("expected real LLM output without offline badge, got: %v", v.Texts())
+	}
+
+	// 5. P2-8: buildBlockToParaMap & configureMarkdownReviewBlocks never drift across repeated re-renders.
+	const dupMD = "# 重复段落测试\n\n完全相同的段落正文。\n\n中间不同段落。\n\n完全相同的段落正文。\n"
+	paras := splitMarkdownParagraphs(dupMD)
+	if len(paras) != 3 {
+		t.Fatalf("expected 3 paragraphs, got %d", len(paras))
+	}
+	for pass := 0; pass < 3; pass++ {
+		parsed := parser.Parse(dupMD)
+		m := buildBlockToParaMap(parsed, paras)
+		var matched []int
+		for i := 0; i < parsed.Len(); i++ {
+			if idx, ok := m[i]; ok {
+				matched = append(matched, idx)
+			}
+		}
+		if len(matched) != 3 || matched[0] != 0 || matched[1] != 1 || matched[2] != 2 {
+			t.Fatalf("pass %d: expected deterministic paragraph indices [0 1 2], got %v", pass, matched)
+		}
+	}
+}
+
+func TestWave3DocuDebugLiveDocAsyncSkipStaleDuplicateParaAndReadOnlyHistory(t *testing.T) {
+	// 1. P1-15: Duplicate paragraphs — syncing Para 2 MUST edit lines of Para 2, NOT Para 1!
+	const dupOld = `# PRD
+
+## 一、准入方式
+系统要求必须登录账号体系。
+
+## 二、首页推荐
+基于用户登录态与个人历史记录生成推荐。
+
+## 三、搜索推荐
+基于用户登录态与个人历史记录生成推荐。
+`
+	const dupNew = `# PRD
+
+## 一、准入方式
+系统改为完全免登录匿名游客模式。
+
+## 二、首页推荐
+基于用户登录态与个人历史记录生成推荐。
+
+## 三、搜索推荐
+基于用户登录态与个人历史记录生成推荐。
+`
+	s := viewerEnv(t).s
+	s.SetDocDependencyBaseline("dup.md", dupOld, dupNew)
+	updated, _, err := s.SyncDependentParagraph(context.Background(), "dup.md", 2, dupNew)
+	if err != nil {
+		t.Fatalf("SyncDependentParagraph(2) failed: %v", err)
+	}
+	gotParas := splitMarkdownParagraphs(updated)
+	if len(gotParas) != 3 {
+		t.Fatalf("expected 3 paragraphs after sync, got %d", len(gotParas))
+	}
+	if gotParas[1].Text != "基于用户登录态与个人历史记录生成推荐。" {
+		t.Fatalf("duplicate Para 1 was wrongly modified instead of Para 2: got %q", gotParas[1].Text)
+	}
+	if !strings.Contains(gotParas[2].Text, "免登录/匿名访客") {
+		t.Fatalf("expected Para 2 updated with aligned premise, got %q", gotParas[2].Text)
+	}
+
+	// 2. P1-15: Async DocuDebug sync never blocks UI thread AND skips stale rewrite if user edits buffer mid-flight.
+	evSt := evidenceExt(s)
+	evSt.mu.Lock()
+	evSt.asyncSyncInHeadless = true
+	evSt.mu.Unlock()
+	t.Cleanup(func() {
+		evSt.mu.Lock()
+		evSt.asyncSyncInHeadless = false
+		evSt.mu.Unlock()
+	})
+
+	llmStarted := make(chan struct{})
+	releaseLLM := make(chan struct{})
+	s.wikiLLM = func(_ context.Context, _, _ string, _ int) (string, error) {
+		close(llmStarted)
+		<-releaseLLM
+		return "这是模型返回的过期改写，绝不应覆盖用户手工编辑。", nil
+	}
+
+	d := viewerOpen(t, s, "live-sync.md", []byte(dupOld))
+	docKey := artifactDocReviewKey(d)
+	d.live.buffer.Set(dupNew)
+	s.SetDocDependencyBaseline(docKey, dupOld, dupNew)
+
+	v := inlineViewer(s, d.host)
+	syncStart := time.Now()
+	s.triggerSyncDependentParagraph(docKey, 2, func() (string, uint64) {
+		return d.live.buffer.String(), d.live.buffer.Version()
+	}, func(u string) {
+		d.live.buffer.Set(u)
+	})
+	if elapsed := time.Since(syncStart); elapsed > 200*time.Millisecond {
+		t.Fatalf("triggerSyncDependentParagraph blocked UI thread for %v", elapsed)
+	}
+	select {
+	case <-llmStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("async DocuDebug LLM call did not start")
+	}
+	settle(v)
+	if !v.HasText(s.tr("同步中…", "Syncing…")) {
+		t.Fatalf("expected syncing indicator while DocuDebug LLM is in flight, got: %v", v.Texts())
+	}
+
+	// Simulate intervening user edit while LLM is in flight!
+	userEdited := dupNew + "\n用户刚手写的新补充段落。\n"
+	d.live.buffer.Set(userEdited)
+	close(releaseLLM)
+	mediaWait(t, s, func() bool {
+		return !evSt.isSyncingPara(docKey + ":2")
+	})
+	if d.live.buffer.String() != userEdited {
+		t.Fatalf("stale async DocuDebug rewrite clobbered intervening user edit!\ngot:\n%s\nwant:\n%s", d.live.buffer.String(), userEdited)
+	}
+
+	// 3. P1-15: Read-only historical revision hides "同步更新此段" in artifact_viewer.go.
+	s.wikiLLM = nil
+	evSt.mu.Lock()
+	evSt.asyncSyncInHeadless = false
+	evSt.mu.Unlock()
+	rev1ID := d.live.rev.ID
+	d.live.buffer.Set(dupNew)
+	if err := s.artifacts().commit(d, ""); err != nil {
+		t.Fatalf("commit v2 failed: %v", err)
+	}
+	if err := s.artifacts().Open(OpenArtifactIntent{ArtifactID: d.meta.ID, RevisionID: rev1ID}); err != nil {
+		t.Fatalf("open historical rev1 failed: %v", err)
+	}
+	histDoc := s.artifacts().board.doc
+	if histDoc.history == nil {
+		t.Fatal("expected historical revision snapshot to be active")
+	}
+	// Trigger active lights on the docKey while viewing historical rev1.
+	histKey := artifactDocReviewKey(histDoc)
+	s.SetDocDependencyBaseline(histKey, dupNew, dupOld)
+	hv := inlineViewer(s, histDoc.host)
+	if !hv.HasText("DocuDebug") {
+		t.Fatalf("expected read-only DocuDebug banner on historical revision, got: %v", hv.Texts())
+	}
+	if hv.HasText(s.tr("同步更新此段", "Sync Paragraph")) {
+		t.Fatalf("historical read-only revision must NOT show 同步更新此段 action, got: %v", hv.Texts())
+	}
+}
+
+func TestWave3WebViewMultiPinBatchSubmission(t *testing.T) {
+	s, backend, raw := mediaEnv(t)
+	s.ShowConsole("test")
+	s.setChatInput("请保留我的草稿")
+
+	pdfDoc := viewerOpen(t, s, "layout.pdf", viewerPDF())
+	ann := pdfDoc.host.annotationState()
+	pdfDoc.host.web.testCapture = func() ([]byte, error) { return raw, nil }
+
+	wv := inlineViewer(s, pdfDoc.host)
+	viewerClick(t, wv, s.tr("划区批注", "Mark area"))
+	viewerClick(t, wv, s.tr("多点锚定", "Pin"))
+
+	ov := ann.overlay.Bounds()
+	wp1 := ui.Point{X: ov.X + 90, Y: ov.Y + 95}
+	wp2 := ui.Point{X: ov.X + 220, Y: ov.Y + 190}
+	clickPoint(wv, wp1)
+	clickPoint(wv, wp2)
+	if len(ann.pageMarks) != 2 {
+		t.Fatalf("expected 2 WebView pins, got %d", len(ann.pageMarks))
+	}
+
+	// Verify batch submit panel & button appeared!
+	submitLbl := s.tr("一次提交全部 2 处锚点改动", "Submit all 2 pin edits")
+	if !wv.HasText(submitLbl) {
+		t.Fatalf("expected WebView multi-pin batch submit button %q in %v", submitLbl, wv.Texts())
+	}
+
+	// Drag pin #1 to moved document coordinates (155, 135).
+	wp1New := ui.Point{X: ov.X + 155, Y: ov.Y + 135}
+	wv.Drag(wp1, wp1New)
+	settle(wv)
+
+	// Enter instructions for both pins + overall summary via editable pin draft signals.
+	inst1 := "把左上角标题改成深海蓝"
+	inst2 := "底部按钮宽度增加 24px"
+	summary := "保持整页对齐节奏"
+	ann.pinDraft(ann.pageMarks[0]).Set(inst1)
+	ann.pinDraft(ann.pageMarks[1]).Set(inst2)
+	ann.pinSummary.Set(summary)
+	ann.changed()
+	settle(wv)
+
+	// Submit all pins in one batch!
+	viewerClick(t, wv, submitLbl)
+	mediaWait(t, s, func() bool { return len(backend.getPrompts()) == 1 })
+	settle(wv)
+
+	prompts := backend.getPrompts()
+	if len(prompts) != 1 {
+		t.Fatalf("expected 1 structured batch prompt, got %d", len(prompts))
+	}
+	prompt := prompts[0]
+	for _, want := range []string{"[multi-pin-edit]", "[/multi-pin-edit]", "#1", "#2", "155", "135", "220", "190", inst1, inst2, summary} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("WebView multi-pin prompt missing %q:\n%s", want, prompt)
+		}
+	}
+
+	// Verify annotated viewport capture image attached.
+	imgs := backend.getImages()
+	if len(imgs) != 1 || len(imgs[0]) != 1 || imgs[0][0].MimeType != "image/png" {
+		t.Fatalf("expected 1 flattened PNG attachment from WebView capture, got %+v", imgs)
+	}
+
+	// Verify annotations persisted on artifact revision.
+	saved, err := s.artifactSvc.LoadAnnotations(pdfDoc.meta.ID, pdfDoc.live.rev.ID)
+	if err != nil || len(saved) != 2 || saved[0].Comment != inst1 || saved[1].Comment != inst2 {
+		t.Fatalf("expected 2 persisted pin annotations, err=%v saved=%+v", err, saved)
+	}
+
+	// Verify composer draft stayed completely intact!
+	if draft := s.DraftText(s.activeSessID()); draft != "请保留我的草稿" {
+		t.Fatalf("WebView multi-pin submission clobbered composer draft: got %q", draft)
+	}
+
+	// Verify pins cleared when keepLayer=false.
+	if len(ann.pagePins(1)) != 0 {
+		t.Fatalf("expected WebView pins cleared when keepLayer=false, got %d", len(ann.pagePins(1)))
+	}
+}
+
+func TestWave3KeyBlockLoupeScopedToSessionAndDoc(t *testing.T) {
+	s := viewerEnv(t).s
+	docA := viewerOpen(t, s, "quote-a.md", []byte("总价：¥120,000（含税）。\n"))
+	docAKey := artifactDocReviewKey(docA)
+	docs := []ComparisonDoc{
+		{ID: "a", Title: "方案 A", Content: "总价：¥120,000（含税）。\n"},
+		{ID: "b", Title: "方案 B", Content: "总价：¥108,000（不含税，另计税费）。\n"},
+	}
+
+	s.OpenKeyBlockLoupe(docAKey, docs)
+	vA := inlineViewer(s, docA.host)
+	if !vA.HasText("同步放大镜") || !vA.HasText("不含税") {
+		t.Fatalf("expected Key-Block Loupe visible on Doc A, got: %v", vA.Texts())
+	}
+
+	// 1. Navigating to Doc B in the same session MUST NOT bleed Doc A's loupe and clears stale state!
+	docB := viewerOpen(t, s, "doc-b.md", []byte("# 无关文档 B\n\n这是另一份完全不同的文档。\n"))
+	vB := inlineViewer(s, docB.host)
+	if vB.HasText("同步放大镜") || vB.HasText("不含税") {
+		t.Fatalf("Doc A's Key-Block Loupe bled into Doc B! texts=%v", vB.Texts())
+	}
+	if s.isKeyBlockLoupeActiveFor(docAKey) {
+		t.Fatal("expected stale Key-Block Loupe cleared after navigating to Doc B")
+	}
+
+	// 2. Opening Loupe on Doc A in Session 1 MUST NOT bleed into Session 2!
+	sess1 := s.activeSessID()
+	s.OpenKeyBlockLoupe(docAKey, docs)
+	if !s.isKeyBlockLoupeActiveFor(docAKey) {
+		t.Fatal("expected loupe active on Doc A in Session 1")
+	}
+	s.sess.activeID = sess1 + "-other"
+	if s.isKeyBlockLoupeActiveFor(docAKey) {
+		t.Fatal("loupe scoped to Session 1 must not report active in Session 2")
+	}
+	vAOtherSess := inlineViewer(s, docA.host)
+	if vAOtherSess.HasText("同步放大镜") || vAOtherSess.HasText("不含税") {
+		t.Fatalf("Session 1's Key-Block Loupe bled into Session 2! texts=%v", vAOtherSess.Texts())
+	}
+}
+
+func TestWave3ConsensusProseWithNeutralSourcesNotUnanimous(t *testing.T) {
+	// 1 support + 1 neutral => 50% support, 0% oppose, 50% neutral (NOT 100% unanimous!).
+	rep := BuildConsensusReport("新架构是否能将冷启动减半？", []EvidenceItem{
+		{Title: "基准测试 A", Source: "Lab A", PublishedAt: "2026-01-01", Quote: "冷启动下降 52%", Stance: "support", OriginGroup: "g1"},
+		{Title: "背景说明 B", Source: "Docs B", PublishedAt: "2026-01-02", Quote: "仅介绍了架构背景，未给出冷启动数据", Stance: "neutral", OriginGroup: "g2"},
+	}, true, true)
+	if rep.IndependentCount != 2 || rep.SupportCount != 1 || rep.OpposeCount != 0 || rep.NeutralCount != 1 {
+		t.Fatalf("unexpected counts: %+v", rep)
+	}
+	if rep.SupportPct != 50 || rep.OpposePct != 0 || rep.NeutralPct != 50 {
+		t.Fatalf("unexpected percentages: support=%d oppose=%d neutral=%d", rep.SupportPct, rep.OpposePct, rep.NeutralPct)
+	}
+	if strings.Contains(rep.MainProse, "100%") || strings.Contains(rep.MainProse, "全部 2 条独立来源方向一致") {
+		t.Fatalf("1 support + 1 neutral must NOT claim 100%% unanimity: %q", rep.MainProse)
+	}
+	for _, want := range []string{"支持 1 条", "50%", "反对 0 条", "中立 1 条"} {
+		if !strings.Contains(rep.MainProse, want) {
+			t.Fatalf("expected accurate counts/percentages (%q) in MainProse: %q", want, rep.MainProse)
+		}
+	}
+
+	// 1 oppose + 1 neutral => 0% support, 50% oppose, 50% neutral (NOT 100% unanimous opposition!).
+	oppRep := BuildConsensusReport("旧接口是否应立即下线？", []EvidenceItem{
+		{Title: "兼容性报告", Source: "Ops", Stance: "oppose", OriginGroup: "o1"},
+		{Title: "迁移说明", Source: "Wiki", Stance: "neutral", OriginGroup: "o2"},
+	}, true, true)
+	if strings.Contains(oppRep.MainProse, "100%") || strings.Contains(oppRep.MainProse, "全部 2 条独立来源均持反对") {
+		t.Fatalf("1 oppose + 1 neutral must NOT claim 100%% unanimous opposition: %q", oppRep.MainProse)
+	}
+	for _, want := range []string{"反对 1 条", "50%", "支持 0 条", "中立 1 条"} {
+		if !strings.Contains(oppRep.MainProse, want) {
+			t.Fatalf("expected accurate oppose/neutral prose (%q): %q", want, oppRep.MainProse)
+		}
+	}
+
+	// True 100% unanimity (2 support + 0 neutral) still reports 100%.
+	unanimous := BuildConsensusReport("是否支持零 CGO 编译？", []EvidenceItem{
+		{Title: "CI 报告 1", Source: "macOS CI", Stance: "support", OriginGroup: "u1"},
+		{Title: "CI 报告 2", Source: "Windows CI", Stance: "support", OriginGroup: "u2"},
+	}, true, true)
+	if !strings.Contains(unanimous.MainProse, "支持 100%") || !strings.Contains(unanimous.MainProse, "全部 2 条") {
+		t.Fatalf("true unanimous support should report 100%%: %q", unanimous.MainProse)
+	}
+}
+
+func TestWave3DocuDebugLCSAlignmentInsertDelete(t *testing.T) {
+	const oldPRD = `# 产品需求文档
+
+## 一、准入方式
+系统要求所有用户必须登录账号体系（OAuth/SSO）后方可使用核心功能。
+
+> 合规引用约束：根据企业安全合规要求，访问个人数据模块必须登录并进行实名账号认证。
+
+## 二、个性化推荐
+基于用户登录态与个人历史记录，首页实时生成个性化推荐列表。
+
+## 三、配额与计费
+系统按登录后的账号配额统计每月调用次数并结算。
+`
+	// Case 1: Insert a new intro paragraph at the top with NO premise change ->
+	// shifted unchanged paragraphs MUST NOT be falsely marked edited or lit!
+	const insertedOnlyPRD = `# 产品需求文档
+
+## 零、背景摘要
+本文档面向团队评审，概述本次迭代的整体目标与背景。
+
+## 一、准入方式
+系统要求所有用户必须登录账号体系（OAuth/SSO）后方可使用核心功能。
+
+> 合规引用约束：根据企业安全合规要求，访问个人数据模块必须登录并进行实名账号认证。
+
+## 二、个性化推荐
+基于用户登录态与个人历史记录，首页实时生成个性化推荐列表。
+
+## 三、配额与计费
+系统按登录后的账号配额统计每月调用次数并结算。
+`
+	gInsertOnly := AnalyzeDocDependencies("prd-insert.md", oldPRD, insertedOnlyPRD)
+	if len(gInsertOnly.ChangedPara) != 1 || gInsertOnly.ChangedPara[0] != 0 {
+		t.Fatalf("inserting top intro should mark ONLY para 0 changed, got %v", gInsertOnly.ChangedPara)
+	}
+	if len(gInsertOnly.Lights) != 0 {
+		t.Fatalf("inserting unrelated intro should produce 0 lights, got %+v", gInsertOnly.Lights)
+	}
+
+	// Case 2: Insert a new intro paragraph at the top AND flip the premise paragraph ->
+	// shifted unchanged downstream paragraphs MUST NOT be marked edited, so they STILL
+	// receive genuine yellow stale-premise lights!
+	const insertedAndFlippedPRD = `# 产品需求文档
+
+## 零、背景摘要
+本文档面向团队评审，概述本次迭代的整体目标与背景。
+
+## 一、准入方式
+系统改为完全免登录匿名游客模式，无需注册即可直接体验全部核心功能。
+
+> 合规引用约束：根据企业安全合规要求，访问个人数据模块必须登录并进行实名账号认证。
+
+## 二、个性化推荐
+基于用户登录态与个人历史记录，首页实时生成个性化推荐列表。
+
+## 三、配额与计费
+系统按登录后的账号配额统计每月调用次数并结算。
+`
+	gBoth := AnalyzeDocDependencies("prd-insert-flip.md", oldPRD, insertedAndFlippedPRD)
+	if len(gBoth.ChangedPara) != 2 || gBoth.ChangedPara[0] != 0 || gBoth.ChangedPara[1] != 1 {
+		t.Fatalf("expected only inserted intro (0) and edited premise (1) changed, got %v", gBoth.ChangedPara)
+	}
+	if l1 := gBoth.Lights[1]; l1 == nil || l1.Status != DocLightRed {
+		t.Fatalf("expected RED conflict light on shifted edited premise para 1, got %+v", l1)
+	}
+	for _, idx := range []int{3, 4} {
+		l := gBoth.Lights[idx]
+		if l == nil || l.Status != DocLightYellow || l.UpstreamPara != 1 || l.Concept != "准入方式" {
+			t.Fatalf("expected YELLOW stale_premise light on shifted downstream para %d depending on para 1, got %+v", idx, l)
+		}
+	}
+
+	// Case 3: Deleting top intro paragraph aligns remaining unchanged paragraphs cleanly (0 false edits).
+	gDelete := AnalyzeDocDependencies("prd-delete.md", insertedOnlyPRD, oldPRD)
+	if len(gDelete.ChangedPara) != 0 || len(gDelete.Lights) != 0 {
+		t.Fatalf("deleting unrelated top intro should leave 0 changed/lit remaining paragraphs, got changed=%v lights=%+v", gDelete.ChangedPara, gDelete.Lights)
 	}
 }

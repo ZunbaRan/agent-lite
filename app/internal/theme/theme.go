@@ -218,7 +218,7 @@ func SetSkin(skin string) {
 		ErrBg, ErrFg = style.RGBA(240, 156, 130, 0.18), style.Hex("#FAD0C3")
 
 	case SkinSoftDark:
-		// Alma-calibrated low-glare cool blue-slate dark palette (12.28:1 AAA contrast, reduced halation).
+		// calibrated low-glare cool blue-slate dark palette (12.28:1 AAA contrast, reduced halation).
 		Ink = style.Hex("#E2E2E7")
 		Ink2 = style.Hex("#B9B9C1")
 		Ink3 = style.Hex("#96969F")
@@ -517,7 +517,7 @@ func Mark(dot float32, busy bool, now time.Time) ui.Element {
 // larger gap blooms the mark from its center, continuously as gap moves.
 //
 // Busy, each leaf breathes: a halo of its own color spreading out and back
-// along its outline (Alma's activity-avatar-breathe), never a change of
+// along its outline (Agent Lite's activity-avatar-breathe), never a change of
 // geometry, so nothing around the mark moves. The breathe paints from the
 // mark's own Draw on the shared 30fps grid, so no caller rebuilds a view
 // while streaming; it holds its frame and asks for none while no Agent
@@ -565,7 +565,7 @@ func MarkGap(dot, gap float32, busy bool, _ time.Time) ui.Element {
 	return box
 }
 
-// ==================== Alma Calm: hovers, compact shadows, the paused clock ====================
+// ==================== Calm Motion: hovers, compact shadows, the paused clock ====================
 
 // flatRing is Flat Light Mode's elevation: a hairline, no blur.
 var flatRing = style.BoxShadow{Spread: 1, Color: style.RGBA(26, 28, 33, 0.07)}

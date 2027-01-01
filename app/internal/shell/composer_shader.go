@@ -215,7 +215,7 @@ const shimmerRestAlpha = 0.45
 // Fill uses the same shaped glyphs (including the Workbench mono face)
 // until the label or its available width changes.
 //
-// The shimmer is monochrome (Alma's .shimmer-text): the foreground ink at
+// The shimmer is monochrome (Agent Lite's .shimmer-text): the foreground ink at
 // 45% under a band of the full foreground, never the accent, swept every
 // 2s on the shared wall-clock phase and painted on the shared 30fps grid.
 // While no Agent Lite window is focused, or with reduced motion, the

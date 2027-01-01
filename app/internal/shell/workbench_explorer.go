@@ -228,7 +228,7 @@ func (s *Shell) consoleWbExplorerPane(showCollapseBtn bool) {
 		style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0),
 		style.Background(theme.SurfaceLow),
 	).Children(func() {
-		// Explorer 34px header bar matching Alma (EXPLORER + Search / Collapse / Hidden / Refresh / Toggle)
+		// Explorer 34px header bar matching desktop explorer (EXPLORER + Search / Collapse / Hidden / Refresh / Toggle)
 		ui.Row().Key("wbr-exp-hd").Style(
 			style.Width(style.Fill), style.Height(34), style.NoShrink(true),
 			style.Padding(0, 8, 0, 10), style.Gap(2), style.Align(style.Center),

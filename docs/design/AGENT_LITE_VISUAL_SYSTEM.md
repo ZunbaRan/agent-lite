@@ -229,7 +229,7 @@ CSS `border-radius: 999px` 会把圆角半径强制放大到元素高度的一�
 
 1. **挂载零闪白预填色（`StudioBackgroundForSkin`）**：原生 WebView 容器在首帧绘制前预先填充对应皮肤底色（`paper` → `#F3F4F9`，`softdark` → `#1E1E22`，`dark` → `#15161B`，`glass` → `#EEF1F8`）。
 2. **早期主题同步脚本（`#__agentlite_theme_bridge__`）**：同步设置 `data-al-skin`、`data-theme`、`data-mode` 与 `color-scheme`，代理 `window.matchMedia('(prefers-color-scheme: ...)')`，并暴露 `window.__AGENTLITE_SET_SKIN__` 供宿主无刷新热切皮肤。局域网访客浏览器未携带 `al_skin` 参数时，自动回退至操作系统 `prefers-color-scheme`（亮色走 `paper`，暗色走 `softdark`）。
-3. **共享 M3E 令牌与动效样式表（`#__agentlite_studio_theme__`）**：向编辑器外壳注入完整 6 级表面令牌（`--m3-surface`、`--m3-lowest`、`--m3-low`、`--m3-container`、`--m3-high`、`--m3-highest`）、文本与边线令牌（`--m3-ink`、`--m3-ink-2`、`--m3-ink-3`、`--m3-outline`、`--m3-line`）、交互与鸢尾令牌（`--m3-primary*`、`--m3-sec-container*`、`--m3-iris*`）、种子圆点色（`--m3-moss`、`--m3-ochre`、`--m3-teal`、`--m3-terracotta`、`--m3-rose`）、几何上限令牌（`--m3-r-pill: 18px`、`--m3-r-row: 12px`）、六条 Alma 标准缓动曲线（`--al-spring`、`--al-velvet`、`--al-glide`、`--al-out`、`--al-radix-exit`、`--al-menu-pop`）、三级投影（`--m3-elev-1..3`）、兼容别名以及 `.m3-*` 与 `.al-*` 公共类。用户创作的画板 `iframe`、幻灯片画布与物理 A4 纸面保持独立隔离，不受宿主皮肤污染。
+3. **共享 M3E 令牌与动效样式表（`#__agentlite_studio_theme__`）**：向编辑器外壳注入完整 6 级表面令牌（`--m3-surface`、`--m3-lowest`、`--m3-low`、`--m3-container`、`--m3-high`、`--m3-highest`）、文本与边线令牌（`--m3-ink`、`--m3-ink-2`、`--m3-ink-3`、`--m3-outline`、`--m3-line`）、交互与鸢尾令牌（`--m3-primary*`、`--m3-sec-container*`、`--m3-iris*`）、种子圆点色（`--m3-moss`、`--m3-ochre`、`--m3-teal`、`--m3-terracotta`、`--m3-rose`）、几何上限令牌（`--m3-r-pill: 18px`、`--m3-r-row: 12px`）、六条 Agent Lite 标准缓动曲线（`--al-spring`、`--al-velvet`、`--al-glide`、`--al-out`、`--al-radix-exit`、`--al-menu-pop`）、三级投影（`--m3-elev-1..3`）、兼容别名以及 `.m3-*` 与 `.al-*` 公共类。用户创作的画板 `iframe`、幻灯片画布与物理 A4 纸面保持独立隔离，不受宿主皮肤污染。
 4. **共享微动效引擎与协同引导层（`#__agentlite_motion_craft__` & `#__agentlite_collab_boot__`）**：同步挂载 `window.AgentLiteMotion`（提供 `FLIP` 分段滑块、`PingBook` 单次 `20°` 镜面扫光、`BlurSettle` 内容落位、`14ms` 列表交错展开与上下柔边滚动渐隐）并按需拉起 `/_lan/collab-overlay.js` 多人光标层。
 
 Studio WebView 下 `glass` 皮肤的合成半透明令牌取值为：`--m3-surface: #EEF1F8`、`--m3-lowest: rgba(255,255,255,.90)`、`--m3-low: rgba(243,244,249,.76)`、`--m3-container: rgba(237,239,245,.78)`、`--m3-high: rgba(231,233,240,.88)`、`--m3-highest: rgba(225,227,234,.90)`、`--m3-outline: rgba(221,224,232,.88)`、`--m3-line: rgba(226,228,234,.85)`。
@@ -251,7 +251,7 @@ Studio WebView 下 `glass` 皮肤的合成半透明令牌取值为：`--m3-surfa
 
 ---
 
-## 七、Alma 同源微动效与质感工程规范（`anim.go` & `window.AgentLiteMotion`）
+## 七、Agent Lite 原生微动效与质感工程规范（`anim.go` & `window.AgentLiteMotion`）
 
 原生桌面客户端（`app/internal/shell/{anim.go,console_stream.go,bot_im_motion.go}`）与七个 Studio WebView 编辑器（`theme_bridge.go` 中的 `window.AgentLiteMotion`）共用同一套微动效参数。所有动画仅驱动 GPU 合成层属性（`transform`、`opacity`、`mask-image`），窗口静置或隐藏时动画帧率归零（`0%` 空闲 CPU）。
 
@@ -262,7 +262,7 @@ Studio WebView 下 `glass` 皮肤的合成半透明令牌取值为：`--m3-surfa
 | `--al-spring` | `curveSpring` | `cubic-bezier(0.2, 1.5, 0.35, 1)` | 带可见弹性过冲的轻快回弹；用于按钮点击释放与 Toast 弹出。 |
 | `--al-velvet` | `curveVelvet` | `cubic-bezier(0.22, 1, 0.36, 1)` | `120Hz` 临界阻尼顺滑落位，无尾部拖滞；用于 `FLIP` 分段胶囊滑块、下划线指示条与侧栏行展开。 |
 | `--al-glide` | `curveGlide` | `cubic-bezier(0.22, 1.25, 0.36, 1)` | 面板与抽屉长距离滑入过渡。 |
-| `--al-out` | `curveOut` | `cubic-bezier(0.16, 1, 0.3, 1)` | Alma / Radix 指数减速落位；用于下拉菜单、模态框入场与 `BlurSettle` 内容切换。 |
+| `--al-out` | `curveOut` | `cubic-bezier(0.16, 1, 0.3, 1)` | Agent Lite / Radix 指数减速落位；用于下拉菜单、模态框入场与 `BlurSettle` 内容切换。 |
 | `--al-radix-exit` | `curveRadixExit` | `cubic-bezier(0.4, 0, 0.7, 0.2)` | 非对称利落收起曲线；用于菜单、浮层关闭与折叠行退出。 |
 | `--al-menu-pop` | `curveMenuPop` | `cubic-bezier(0.23, 1, 0.32, 1)` | 五次减速微弹出；用于右键菜单与紧凑工具浮层。 |
 

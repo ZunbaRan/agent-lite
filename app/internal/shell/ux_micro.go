@@ -16,7 +16,7 @@ import (
 	"agentlite/internal/theme"
 )
 
-// Alma micro-UX gems (Wave 3B), ported from Alma's desktop-native ux*.go:
+// Micro-UX interactions (Wave 3B), ported from Agent Lite's desktop-native ux*.go:
 // small behaviours that make the chat forgiving. Each is a few lines of
 // state and a pure rule, so the rule is tested without a window.
 //
@@ -899,7 +899,7 @@ const uxErrorHeadlineCap = 120
 // uxSplitError turns a raw tool, provider or transport error into a calm
 // one-line headline and the raw text for Details. When raw is already one
 // short line, detail is "": there is nothing more to disclose, and no
-// toggle is drawn. Ported from Alma (MIT), ux_principles.go.
+// toggle is drawn. MIT License — calm micro-interaction helpers.
 func uxSplitError(raw string) (headline, detail string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

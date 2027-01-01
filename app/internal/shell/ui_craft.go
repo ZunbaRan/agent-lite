@@ -25,7 +25,7 @@ const (
 	maxSessionNavHistory  = 16
 )
 
-type almaCraftState struct {
+type uiCraftState struct {
 	// Session Back/Forward stack (⌘[ / ⌘], zero extra top-bar buttons).
 	navBack    []string
 	navForward []string
@@ -68,16 +68,16 @@ type pingSeen struct {
 
 var (
 	craftMu   sync.Mutex
-	craftExts = map[*Shell]*almaCraftState{}
+	craftExts = map[*Shell]*uiCraftState{}
 )
 
-func craftExt(s *Shell) *almaCraftState {
+func craftExt(s *Shell) *uiCraftState {
 	craftMu.Lock()
 	defer craftMu.Unlock()
 	if st, ok := craftExts[s]; ok {
 		return st
 	}
-	st := &almaCraftState{
+	st := &uiCraftState{
 		msgWindowCap: map[string]int{},
 		autoTitled:   map[string]bool{},
 		pings:        map[string]pingSeen{},
@@ -111,7 +111,7 @@ func (s *Shell) syncAllWindowVibrancy() {
 	}
 }
 
-// tahoeConcentricSidebarRadius computes Alma's OS-aware concentric inner corner
+// tahoeConcentricSidebarRadius computes Agent Lite's OS-aware concentric inner corner
 // radius (outer window radius minus 8px inset -> 26-8 = 18px on macOS 26 Tahoe,
 // clamped to >= 12px on Sequoia and other OSes).
 func (s *Shell) tahoeConcentricSidebarRadius(win *mygo.Window) float32 {
@@ -280,7 +280,7 @@ func (s *Shell) resetQuickSidebarTargets() {
 // ==================== 3b. CALM STATUS: PINGS, LIVE DOTS, ⌘ BADGES ====================
 
 // attentionPingPulses caps an attention ping: four one-second pulses, then
-// the still dot remains (Alma's .herdr-blocked-ping iteration count).
+// the still dot remains (Agent Lite's .herdr-blocked-ping iteration count).
 const attentionPingPulses = 4
 
 // pingAt is how far through its pulse a ping is after running for ran
@@ -464,7 +464,7 @@ func (s *Shell) renderCollapsedRunningBadge(key string, n int) {
 
 // ==================== 5. 3-STATE FLOATING SCROLL-TO-BOTTOM PILL ====================
 
-// renderFloatingScrollPill renders Alma's emergent bottom-center scroll pill:
+// renderFloatingScrollPill renders Agent Lite's emergent bottom-center scroll pill:
 // invisible while at bottom; smoothly emerges when scrolled up > 28px showing:
 //   - "跟随实时输出" while streaming
 //   - "+N 条新消息" when unread messages arrived below

@@ -3743,8 +3743,8 @@ func (s *Shell) locateArtifactFile(f apps.FileArtifact) {
 
 // ==================== VIEW 7: SETTINGS ====================
 //
-// The Settings shell (sidebar, header, page dispatch) is settings_alma_shell.go;
-// its pages are settings_alma_pages.go.
+// The Settings shell (sidebar, header, page dispatch) is settings_shell.go;
+// its pages are settings_pages.go.
 
 func (s *Shell) consoleSettingsTeamTab() {
 	ve := viewsExt(s)

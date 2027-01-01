@@ -12,7 +12,7 @@ import (
 	"agentlite/internal/theme"
 )
 
-// ==================== ALMA SETTINGS SHELL ====================
+// ==================== AGENT LITE SETTINGS SHELL ====================
 //
 // One Settings surface for everything that used to be split between
 // Settings and the separate 扩展 view:

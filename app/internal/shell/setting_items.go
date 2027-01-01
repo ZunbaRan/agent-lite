@@ -183,7 +183,7 @@ func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost,
 	}
 	hl := settingID != "" && s.isSettingHighlighted(settingID)
 	if inSettingsKit() {
-		// Alma grid: inside an sGroup the item is one row of the group's card;
+		// Settings grid: inside an sGroup the item is one row of the group's card;
 		// on its own it is one sgCard. A search / deep-link target is ringed
 		// (card) or tinted (row) instead of carrying a "已定位" banner.
 		if sgInGroup() {

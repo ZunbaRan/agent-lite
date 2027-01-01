@@ -13,7 +13,7 @@ import (
 // --snap, --out) and the same keyframes, played once when something first
 // shows. MyGo poses only repaint, so this stays cheap (docs/ui/motion.md).
 
-// The curves. Alma Calm (Wave 3B): default transitions never overshoot.
+// The curves. Calm Motion (Wave 3B): default transitions never overshoot.
 // The prototype's --spring / --glide / --snap names stay, so every caller
 // keeps compiling, but they now land on strong ease-outs with no bounce;
 // the one overshoot left is curveSignature, for a single signature
@@ -25,14 +25,14 @@ var (
 	curveGlide     = ui.CubicBezier(0.22, 1, 0.36, 1)    // --glide: windows sliding, no overshoot
 	curveSnap      = curveCalm                           // --snap: hover and press
 	curveSignature = ui.CubicBezier(0.2, 1.5, 0.35, 1)   // the prototype's old --spring: the single signature overshoot
-	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: Alma/Radix expo-out landing
+	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: Radix expo-out landing
 	curveIn        = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
 	curveRadixExit = ui.CubicBezier(0.4, 0, 0.7, 0.2)    // asymmetric crisp popover exit
 	curveEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)       // fast opacity ramp
 	curveMenuPop   = curveCalm                           // context menu pop, in and out
 )
 
-// Alma Calm timings.
+// Calm Motion timings.
 const (
 	snapColorDur = 120 * time.Millisecond // a hover's colours
 	snapPoseDur  = 160 * time.Millisecond // a press or hover's pose
@@ -82,7 +82,7 @@ func (s *Shell) reduceMotion() bool {
 	return c.Preferences().ReduceMotion
 }
 
-// radixPopoverMotion returns Alma's asymmetric presence.radix popover choreography:
+// radixPopoverMotion returns Agent Lite's asymmetric presence.radix popover choreography:
 //   - Enter: 420ms CubicBezier(0.16,1,0.3,1) Pose from Scale(0.94) + 180ms Opacity ramp
 //   - Exit:  220ms CubicBezier(0.4,0,0.7,0.2) to Scale(0.96), Flip-aware around anchor.
 func radixPopoverMotion(originX, originY, offsetY float32) style.Attr {

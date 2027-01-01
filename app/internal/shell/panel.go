@@ -184,7 +184,7 @@ func (s *Shell) armNextSugsHold() {
 }
 
 // panelOnTurnDone collapses completed expandable step groups in Mode 1 Panel
-// with Alma's calm 380ms post-TurnDone breathing pause on live windows (and
+// with Agent Lite's calm 380ms post-TurnDone breathing pause on live windows (and
 // immediately with 0 timers in headless ui.Tester runs), and arms the brief
 // fallback-chip hold window while async LLM follow-up suggestions load.
 func (s *Shell) panelOnTurnDone(turnID int) {
@@ -1531,7 +1531,7 @@ func (s *Shell) stepGroupView(m *message) {
 }
 
 // panelStreamMarkdownOpts returns a cached *markdown.Options configured for
-// Alma's 120Hz liquid per-word/CJK fade on live windows (ByWord, CatchUp 120ms,
+// Agent Lite's 120Hz liquid per-word/CJK fade on live windows (ByWord, CatchUp 120ms,
 // Fade 220ms) and synchronous AtOnce reveal (Fade -1, 0 timers) headless.
 func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 	if size <= 0 {
@@ -1547,7 +1547,7 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 		opts.Theme.FontSize = size
 	}
 	if live {
-		opts.Reveal = almaStreamReveal()
+		opts.Reveal = nativeStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,

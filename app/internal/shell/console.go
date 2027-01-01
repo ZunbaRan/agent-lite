@@ -3268,7 +3268,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 
 							// Reactive action buttons subscribe to inSig without rebuilding TextArea;
 							// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
-							// between Send and Stop to match Alma's tactile send choreography.
+							// between Send and Stop to match Agent Lite's tactile send choreography.
 							ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.When(narrow.Get, style.Gap(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								lookDynamic(func() {
 									_ = s.revSig().Get()

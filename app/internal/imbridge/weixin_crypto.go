@@ -10,8 +10,7 @@ import (
 )
 
 // AES-128-ECB with PKCS7 is what WeChat's CDN stores media under, each file
-// with its own random key. Adapted from Alma (server-go/internal/weixinbot/
-// api.go). MIT License, Copyright (c) 2025-2026 yetone.
+// with its own random key. MIT License, Copyright (c) 2025-2026 yetone.
 
 var hex32RE = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 

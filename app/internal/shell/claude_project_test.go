@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/mcpserver"
@@ -110,6 +111,17 @@ func TestClaudeProjectOrchestratorLifecycleOfflineQueueAndSlash(t *testing.T) {
 		t.Fatalf("expected local working thread, got %+v", th1)
 	}
 
+	// Dispatch creates each mock session file asynchronously. Wait before
+	// simulating completion or letting TempDir remove its parent directory.
+	awaitStart := func(id string) {
+		t.Helper()
+		waitUntil(t, 5*time.Second, func() bool {
+			_, ready := e.s.sessionBackendBound(id)
+			return ready
+		}, "started project thread "+id)
+	}
+	awaitStart(th1.SessionID)
+
 	// Simulate sub-thread finishing with an approval request -> must transition to Waiting on you!
 	e.s.applySessionEvent(th1.SessionID, agent.Event{
 		Kind: agent.TextDelta,
@@ -151,12 +163,24 @@ func TestClaudeProjectOrchestratorLifecycleOfflineQueueAndSlash(t *testing.T) {
 	if resumed != 1 {
 		t.Fatalf("expected 1 queued local thread resumed, got %d", resumed)
 	}
+	awaitStart(thLocal.SessionID)
 
 	// 3. /btw slash command inside Project Main Chat spawns a separate sub-thread cleanly
 	handled, fb := e.s.TryHandleProjectCoordinatorCommand(p.ID, "/btw Brainstorm YouTube video thumbnails")
 	if !handled || !strings.Contains(fb, "Brainstorm YouTube") {
 		t.Fatalf("expected /btw handled, got handled=%v fb=%q", handled, fb)
 	}
+	var btwID string
+	for id, th := range e.s.GetClaudeProjectConfig(p.ID).Threads {
+		if strings.Contains(th.Title, "Brainstorm YouTube") {
+			btwID = id
+			break
+		}
+	}
+	if btwID == "" {
+		t.Fatal("/btw did not register a separate project thread")
+	}
+	awaitStart(btwID)
 
 	// 4. Resolve th1 -> moves out of active list into Resolved
 	_, err = e.s.SetProjectThreadStatus(context.Background(), mcpserver.ProjectThreadStatusRequest{

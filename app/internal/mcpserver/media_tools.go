@@ -30,15 +30,25 @@ type commentInput struct {
 
 func (s *Server) addMediaTools() {
 	addOn(s, "artifact_comment", "Read comments and manage threads. Only acknowledge advances your unseen cursor.", s.artifactComment, s.srv, s.studioSrv, s.workerSrv)
-	addStudioUI(s, "send_media", "Deliver media to this chat by workspace path or artifact_id. Never pass image data.", s.deliver)
-	addStudioUI(s, "send_file", "Deliver a file to this chat by workspace path or artifact_id.", s.deliver)
+	addStudioUI(s, "send_media", "Deliver media to this chat by workspace path or artifact_id. Never pass image data.", s.deliverNamed("send_media"))
+	addStudioUI(s, "send_file", "Deliver a file to this chat by workspace path or artifact_id.", s.deliverNamed("send_file"))
 }
 
 // Names are untrusted too. Do not echo inline data URLs or encoded payloads
 // disguised as titles. The original display name remains in the UI record.
 var encodedName = regexp.MustCompile(`(?i)data:|base64,|[a-z0-9+/]{40}`)
 
+func (s *Server) deliverNamed(toolName string) func(context.Context, deliveryInput) (*Result, any, error) {
+	return func(ctx context.Context, in deliveryInput) (*Result, any, error) {
+		return s.deliverWithTool(ctx, toolName, in)
+	}
+}
+
 func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, error) {
+	return s.deliverWithTool(ctx, "send_file", in)
+}
+
+func (s *Server) deliverWithTool(ctx context.Context, toolName string, in deliveryInput) (*Result, any, error) {
 	if s.artifactSvc == nil {
 		return fail("artifact service is not configured")
 	}
@@ -55,6 +65,18 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 		roots := s.deliverRootsFor(inv)
 		if len(roots) == 0 {
 			return fail("workspace root is not configured")
+		}
+		if s.outboundSendVerifier != nil {
+			resolvedPath := resolveDeliverFilePath(roots, in.Path)
+			if vErr := s.outboundSendVerifier(ctx, OutboundSendVerifyRequest{
+				SessionID: inv.SessionID,
+				ToolName:  toolName,
+				FilePath:  resolvedPath,
+				RawPath:   in.Path,
+				Caption:   in.Caption,
+			}); vErr != nil {
+				return fail("%v", vErr)
+			}
 		}
 		// Keep the original path: ImportWorkspaceFile checks traversal before
 		// cleaning, opens via os.Root and already calls RecordDelivery once.
@@ -78,6 +100,17 @@ func (s *Server) deliver(ctx context.Context, in deliveryInput) (*Result, any, e
 			}
 		}
 	} else {
+		if s.outboundSendVerifier != nil {
+			if vErr := s.outboundSendVerifier(ctx, OutboundSendVerifyRequest{
+				SessionID:  inv.SessionID,
+				ToolName:   toolName,
+				ArtifactID: in.ArtifactID,
+				RevisionID: in.RevisionID,
+				Caption:    in.Caption,
+			}); vErr != nil {
+				return fail("%v", vErr)
+			}
+		}
 		if studioRec, ok := s.tryDeliverExternalOrStudioID(inv, in.ArtifactID, rec); ok {
 			rec = studioRec
 		} else {
@@ -131,6 +164,48 @@ func (s *Server) deliverRootsFor(inv Invocation) []string {
 		add(s.memStore.Root())
 	}
 	return out
+}
+
+// resolveDeliverFilePath safely resolves rawPath within allowed roots using
+// traversal rejection and os.OpenRoot so the outbound pre-send verifier hashes
+// the exact file ImportWorkspaceFile is about to read.
+func resolveDeliverFilePath(roots []string, rawPath string) string {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" {
+		return ""
+	}
+	for _, seg := range strings.FieldsFunc(rawPath, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return ""
+		}
+	}
+	for _, root := range roots {
+		rootAbs, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		relName := rawPath
+		if filepath.IsAbs(relName) {
+			relName, err = filepath.Rel(rootAbs, relName)
+			if err != nil {
+				continue
+			}
+		}
+		if !filepath.IsLocal(relName) || strings.Contains(relName, ":") {
+			continue
+		}
+		osRoot, err := os.OpenRoot(rootAbs)
+		if err != nil {
+			continue
+		}
+		fi, statErr := osRoot.Stat(relName)
+		_ = osRoot.Close()
+		if statErr != nil || fi.IsDir() {
+			continue
+		}
+		return filepath.Clean(filepath.Join(rootAbs, relName))
+	}
+	return ""
 }
 
 func (s *Server) tryDeliverStudioFolder(inv Invocation, roots []string, rawPath string, meta artifact.DeliveryRecord) (artifact.DeliveryRecord, bool) {

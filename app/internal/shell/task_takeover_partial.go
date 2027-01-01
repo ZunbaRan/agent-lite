@@ -2,7 +2,9 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -75,12 +77,16 @@ type TakeoverSession struct {
 }
 
 // TurnBudgetGuard tracks per-turn tool-loop steps against BudgetLimit.
+// By default, enforcement applies ONLY to unattended/scheduled runs or sessions
+// that explicitly configured a budget via SetSessionTurnBudget / ConfigureTurnBudget.
 type TurnBudgetGuard struct {
 	SessionID       string `json:"session_id"`
 	BudgetLimit     int    `json:"budget_limit"`
 	UsedSteps       int    `json:"used_steps"`
 	FinalTurnHit    bool   `json:"final_turn_hit"`
 	LastBlockedTool string `json:"last_blocked_tool,omitempty"`
+	Explicit        bool   `json:"explicit,omitempty"`
+	Enforced        bool   `json:"enforced,omitempty"`
 }
 
 // PartialItem represents one row in a partial batch delivery ledger.
@@ -104,38 +110,56 @@ type PartialDeliveryLedger struct {
 }
 
 type takeoverState struct {
-	mu       sync.Mutex
-	sessions map[string]*TakeoverSession
-	budgets  map[string]*TurnBudgetGuard
-	ledgers  map[string]*PartialDeliveryLedger
-	noteBufs map[string]*string
+	mu            sync.Mutex
+	sessions      map[string]*TakeoverSession
+	budgets       map[string]*TurnBudgetGuard
+	ledgers       map[string]*PartialDeliveryLedger
+	noteBufs      map[string]*string
+	pendingRetry  map[string]bool
+	lastParsedMsg map[string]int
 }
 
 var (
 	takeoverExts sync.Map // *Shell -> *takeoverState
 	takeoverSeq  atomic.Uint64
+
+	rePartialFence       = regexp.MustCompile("(?is)```\\s*partial[_-]delivery\\s*\\r?\\n([\\s\\S]*?)\\r?\\n```")
+	reChecklistItem      = regexp.MustCompile(`^\s*[-*]\s*\[([xX !✓✔×-])\]\s*(.+)$`)
+	reBracketItemID      = regexp.MustCompile(`^\[([A-Za-z0-9._-]+)\]\s*(.+)$`)
+	reParenStatus        = regexp.MustCompile(`^(.*?)\s*\((done|completed|missing|blocked|denied|error)\)\s*(?:[—–:-]\s*(.*))?$`)
 )
 
 func takeoverExt(s *Shell) *takeoverState {
 	if s == nil {
 		return &takeoverState{
-			sessions: map[string]*TakeoverSession{},
-			budgets:  map[string]*TurnBudgetGuard{},
-			ledgers:  map[string]*PartialDeliveryLedger{},
-			noteBufs: map[string]*string{},
+			sessions:      map[string]*TakeoverSession{},
+			budgets:       map[string]*TurnBudgetGuard{},
+			ledgers:       map[string]*PartialDeliveryLedger{},
+			noteBufs:      map[string]*string{},
+			pendingRetry:  map[string]bool{},
+			lastParsedMsg: map[string]int{},
 		}
 	}
 	if v, ok := takeoverExts.Load(s); ok {
 		return v.(*takeoverState)
 	}
 	st := &takeoverState{
-		sessions: map[string]*TakeoverSession{},
-		budgets:  map[string]*TurnBudgetGuard{},
-		ledgers:  map[string]*PartialDeliveryLedger{},
-		noteBufs: map[string]*string{},
+		sessions:      map[string]*TakeoverSession{},
+		budgets:       map[string]*TurnBudgetGuard{},
+		ledgers:       map[string]*PartialDeliveryLedger{},
+		noteBufs:      map[string]*string{},
+		pendingRetry:  map[string]bool{},
+		lastParsedMsg: map[string]int{},
 	}
 	actual, _ := takeoverExts.LoadOrStore(s, st)
 	return actual.(*takeoverState)
+}
+
+func (s *Shell) cleanupTakeoverState() {
+	if s == nil {
+		return
+	}
+	takeoverExts.Delete(s)
 }
 
 func (s *Shell) resolveTakeoverSessID(sessionID string) string {
@@ -192,6 +216,11 @@ func (s *Shell) RequestHumanTakeover(ctx context.Context, req TakeoverRequest) (
 
 	st := takeoverExt(s)
 	st.mu.Lock()
+	if existing := st.sessions[sid]; existing != nil && existing.Active {
+		existingID := existing.ID
+		st.mu.Unlock()
+		return TakeoverResult{}, fmt.Errorf("a human take-over (%s) is already active for session %s; finish or skip it before requesting another", existingID, sid)
+	}
 	st.sessions[sid] = ts
 	emptyNote := ""
 	st.noteBufs[ts.ID] = &emptyNote
@@ -229,9 +258,18 @@ func (s *Shell) RequestHumanTakeover(ctx context.Context, req TakeoverRequest) (
 		if ts.Active {
 			ts.Active = false
 			ts.TakingOver = false
+			ts.Dismissed = true
+			ts.Result = &TakeoverResult{
+				Completed:    false,
+				Skipped:      true,
+				HandbackNote: "takeover timed out or cancelled",
+				ResumedAt:    time.Now(),
+			}
+			delete(st.noteBufs, ts.ID)
 		}
 		st.mu.Unlock()
 		s.onMain(func() {
+			delete(s.strSigs, "to-note-"+ts.ID)
 			ts.hook.finish(stErr, "takeover cancelled")
 			s.invalidate()
 		})
@@ -304,17 +342,32 @@ func (s *Shell) BeginHumanTakeover(sessionID string) bool {
 	return true
 }
 
+// CompleteTakeover unblocks the specific takeoverID with Completed=true.
+func (s *Shell) CompleteTakeover(sessionID, takeoverID, handbackNote string) bool {
+	return s.completeHumanTakeoverByID(sessionID, takeoverID, handbackNote, false)
+}
+
+// SkipTakeover unblocks the specific takeoverID with Skipped=true.
+func (s *Shell) SkipTakeover(sessionID, takeoverID, handbackNote string) bool {
+	return s.completeHumanTakeoverByID(sessionID, takeoverID, handbackNote, true)
+}
+
 // CompleteHumanTakeover unblocks RequestHumanTakeover with either Completed=true
 // (handback) or Skipped=true (skip step), carrying the optional handback note.
 func (s *Shell) CompleteHumanTakeover(sessionID, handbackNote string, skipped bool) bool {
+	return s.completeHumanTakeoverByID(sessionID, "", handbackNote, skipped)
+}
+
+func (s *Shell) completeHumanTakeoverByID(sessionID, takeoverID, handbackNote string, skipped bool) bool {
 	if s == nil {
 		return false
 	}
 	sid := s.resolveTakeoverSessID(sessionID)
+	tid := strings.TrimSpace(takeoverID)
 	st := takeoverExt(s)
 	st.mu.Lock()
 	ts := st.sessions[sid]
-	if ts == nil || !ts.Active {
+	if ts == nil || !ts.Active || (tid != "" && ts.ID != tid) {
 		st.mu.Unlock()
 		return false
 	}
@@ -336,8 +389,13 @@ func (s *Shell) CompleteHumanTakeover(sessionID, handbackNote string, skipped bo
 	ts.Result = &res
 	ch := ts.resultCh
 	hook := ts.hook
+	tsID := ts.ID
+	delete(st.noteBufs, tsID)
 	st.mu.Unlock()
 
+	s.onMainNoInv(func() {
+		delete(s.strSigs, "to-note-"+tsID)
+	})
 	if skipped {
 		hook.finish(stOK, "skipped by user")
 	} else {
@@ -368,12 +426,30 @@ func (s *Shell) DismissTakeoverReceipt(sessionID string) {
 	st.mu.Lock()
 	if ts := st.sessions[sid]; ts != nil && !ts.Active {
 		ts.Dismissed = true
+		delete(st.noteBufs, ts.ID)
 	}
 	st.mu.Unlock()
 	s.invalidate()
 }
 
 // ==================== 2. LAST-TURN GRACEFUL PARTIAL DELIVERY GUARD (2-031) ====================
+
+func (s *Shell) isUnattendedBudgetSession(sid string) bool {
+	if s == nil {
+		return false
+	}
+	if strings.HasPrefix(sid, "cron-") || strings.HasPrefix(sid, "bot-") {
+		return true
+	}
+	if s.SessionKind(sid) == "bot" || s.SessionRuntimeProfile(sid) == "bot" {
+		return true
+	}
+	sp := spendExt(s)
+	sp.mu.Lock()
+	_, active := sp.baselines[normalizeSessID(sid)]
+	sp.mu.Unlock()
+	return active
+}
 
 func (s *Shell) ensureTurnBudgetLocked(st *takeoverState, sid string) *TurnBudgetGuard {
 	g := st.budgets[sid]
@@ -390,23 +466,41 @@ func (s *Shell) ensureTurnBudgetLocked(st *takeoverState, sid string) *TurnBudge
 	return g
 }
 
-// SetSessionTurnBudget configures the per-turn tool-loop step cap for sessionID.
+// ConfigureTurnBudget configures an explicit per-turn tool-loop step cap for sessionID.
+func (s *Shell) ConfigureTurnBudget(sessionID string, limit int) {
+	s.SetSessionTurnBudget(sessionID, limit)
+}
+
+// SetSessionTurnBudget configures the per-turn tool-loop step cap for sessionID
+// and enables turn-budget enforcement for that session. Passing limit < 0
+// disables explicit enforcement for interactive sessions.
 func (s *Shell) SetSessionTurnBudget(sessionID string, limit int) {
 	if s == nil {
 		return
 	}
 	sid := s.resolveTakeoverSessID(sessionID)
-	if limit <= 0 {
-		limit = DefaultTurnBudgetLimit
-	}
 	st := takeoverExt(s)
 	st.mu.Lock()
 	g := s.ensureTurnBudgetLocked(st, sid)
+	if limit < 0 {
+		g.Explicit = false
+		g.Enforced = false
+		g.BudgetLimit = DefaultTurnBudgetLimit
+		st.mu.Unlock()
+		return
+	}
+	if limit == 0 {
+		limit = DefaultTurnBudgetLimit
+	}
 	g.BudgetLimit = limit
+	g.Explicit = true
+	g.Enforced = true
 	st.mu.Unlock()
 }
 
-// ResetTurnBudget clears step counts on TurnDone / new turn start while keeping BudgetLimit.
+// ResetTurnBudget processes any structured partial-delivery output emitted by
+// the finishing turn (or missing-only retry merge) and then clears step counts
+// on TurnDone / new turn start while keeping BudgetLimit and Explicit config.
 func (s *Shell) ResetTurnBudget(sessionID string) {
 	if s == nil {
 		return
@@ -414,12 +508,19 @@ func (s *Shell) ResetTurnBudget(sessionID string) {
 	sid := s.resolveTakeoverSessID(sessionID)
 	st := takeoverExt(s)
 	st.mu.Lock()
+	finalTurnHit := false
 	if g := st.budgets[sid]; g != nil {
+		finalTurnHit = g.FinalTurnHit
 		g.UsedSteps = 0
 		g.FinalTurnHit = false
 		g.LastBlockedTool = ""
 	}
 	st.mu.Unlock()
+
+	msgID, replyText := s.latestTurnReplyForSession(sid)
+	if strings.TrimSpace(replyText) != "" {
+		s.ObserveTurnDonePartialDelivery(sid, replyText, msgID, finalTurnHit)
+	}
 }
 
 // TurnBudgetStatus returns a snapshot of sessionID's turn budget guard.
@@ -428,10 +529,13 @@ func (s *Shell) TurnBudgetStatus(sessionID string) TurnBudgetGuard {
 		return TurnBudgetGuard{BudgetLimit: DefaultTurnBudgetLimit}
 	}
 	sid := s.resolveTakeoverSessID(sessionID)
+	unattended := s.isUnattendedBudgetSession(sid)
 	st := takeoverExt(s)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return *s.ensureTurnBudgetLocked(st, sid)
+	cp := *s.ensureTurnBudgetLocked(st, sid)
+	cp.Enforced = cp.Explicit || unattended
+	return cp
 }
 
 func isTurnBudgetExplorationTool(toolName string) bool {
@@ -451,19 +555,27 @@ func isTurnBudgetExplorationTool(toolName string) bool {
 }
 
 // CheckTurnBudgetBeforeToolCall enforces the final-turn graceful partial delivery
-// guard inside BeforeToolCall. Once tool-loop step reaches BudgetLimit - 1, any
-// search/browse/fetch/bash exploration tool is blocked with FinalTurnSynthesisDirective,
-// while delivery/synthesis tools (show_card, send_file, write, artifact_manage) remain allowed.
+// guard inside BeforeToolCall ONLY for unattended/scheduled runs or sessions
+// that explicitly configured a turn budget via ConfigureTurnBudget /
+// SetSessionTurnBudget. Normal interactive Chat and Workbench sessions are never
+// throttled. Once tool-loop step reaches BudgetLimit - 1, exploration tools are
+// blocked with FinalTurnSynthesisDirective, while delivery/synthesis tools remain allowed.
 func (s *Shell) CheckTurnBudgetBeforeToolCall(sessionID, toolName string, _ map[string]any) (bool, string) {
 	if s == nil {
 		return false, ""
 	}
 	sid := s.resolveTakeoverSessID(sessionID)
+	unattended := s.isUnattendedBudgetSession(sid)
 	st := takeoverExt(s)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	g := s.ensureTurnBudgetLocked(st, sid)
+	g := st.budgets[sid]
+	if (g == nil || !g.Explicit) && !unattended {
+		return false, ""
+	}
+	g = s.ensureTurnBudgetLocked(st, sid)
+	g.Enforced = true
 	nextStep := g.UsedSteps + 1
 	finalThreshold := g.BudgetLimit - 1
 	if finalThreshold < 1 {
@@ -611,31 +723,232 @@ func (s *Shell) MergePartialDeliveryRetryResult(sessionID string, updates []Part
 		return nil, nil
 	}
 	byID := map[string]int{}
+	byLabel := map[string]int{}
 	for i := range l.Items {
 		byID[l.Items[i].ID] = i
+		if normLbl := strings.ToLower(strings.TrimSpace(l.Items[i].Label)); normLbl != "" {
+			byLabel[normLbl] = i
+		}
 	}
 	for _, u := range updates {
 		idx, ok := byID[u.ID]
+		if !ok && strings.TrimSpace(u.Label) != "" {
+			idx, ok = byLabel[strings.ToLower(strings.TrimSpace(u.Label))]
+		}
 		if !ok {
+			if strings.TrimSpace(u.ID) == "" {
+				u.ID = fmt.Sprintf("item-%d", len(l.Items)+1)
+			}
 			u.Status = normalizePartialStatus(u.Status)
 			l.Items = append(l.Items, u)
 			byID[u.ID] = len(l.Items) - 1
+			if normLbl := strings.ToLower(strings.TrimSpace(u.Label)); normLbl != "" {
+				byLabel[normLbl] = len(l.Items) - 1
+			}
 			updatedIDs = append(updatedIDs, u.ID)
 			continue
 		}
 		if l.Items[idx].ManualLocked {
-			skippedLockedIDs = append(skippedLockedIDs, u.ID)
+			skippedLockedIDs = append(skippedLockedIDs, l.Items[idx].ID)
 			continue
 		}
 		l.Items[idx].Value = u.Value
 		l.Items[idx].Status = normalizePartialStatus(u.Status)
 		l.Items[idx].Reason = u.Reason
-		updatedIDs = append(updatedIDs, u.ID)
+		updatedIDs = append(updatedIDs, l.Items[idx].ID)
 	}
+	l.Dismissed = false
 	l.UpdatedAt = time.Now()
 	st.mu.Unlock()
 	s.invalidate()
 	return updatedIDs, skippedLockedIDs
+}
+
+// ParsePartialDeliveryOutput extracts structured partial-delivery items from a
+// turn's reply text. A fenced ```partial_delivery JSON block is always parsed;
+// Markdown checklists are parsed when allowChecklist is true (after the
+// last-turn budget guard fired or a missing-only retry turn completed).
+func ParsePartialDeliveryOutput(reply string, allowChecklist bool) (PartialDeliveryLedger, bool) {
+	text := strings.TrimSpace(reply)
+	if text == "" {
+		return PartialDeliveryLedger{}, false
+	}
+	if m := rePartialFence.FindStringSubmatch(text); len(m) >= 2 {
+		var parsed PartialDeliveryLedger
+		if err := json.Unmarshal([]byte(strings.TrimSpace(m[1])), &parsed); err == nil && len(parsed.Items) > 0 {
+			for i := range parsed.Items {
+				parsed.Items[i].Status = normalizePartialStatus(parsed.Items[i].Status)
+				if strings.TrimSpace(parsed.Items[i].ID) == "" {
+					parsed.Items[i].ID = fmt.Sprintf("item-%d", i+1)
+				}
+			}
+			return parsed, true
+		}
+	}
+	if !allowChecklist {
+		return PartialDeliveryLedger{}, false
+	}
+	var items []PartialItem
+	sectionStatus := ""
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.HasPrefix(line, "#") || strings.HasSuffix(line, ":") || strings.HasSuffix(line, "：") {
+			switch {
+			case strings.Contains(low, "blocked") || strings.Contains(line, "受阻"):
+				sectionStatus = "blocked"
+			case strings.Contains(low, "missing") || strings.Contains(low, "incomplete") || strings.Contains(line, "缺项") || strings.Contains(line, "未完成"):
+				sectionStatus = "missing"
+			case strings.Contains(low, "completed") || strings.Contains(low, "done") || strings.Contains(line, "已完成"):
+				sectionStatus = "done"
+			}
+			continue
+		}
+		if cm := reChecklistItem.FindStringSubmatch(line); len(cm) == 3 {
+			mark := strings.ToLower(strings.TrimSpace(cm[1]))
+			body := strings.TrimSpace(cm[2])
+			status := "missing"
+			switch mark {
+			case "x", "✓", "✔":
+				status = "done"
+			case "!", "×":
+				status = "blocked"
+			}
+			items = append(items, parsePartialChecklistBody(body, status, len(items)+1))
+			continue
+		}
+		if sectionStatus != "" && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ")) {
+			body := strings.TrimSpace(line[2:])
+			if body != "" {
+				items = append(items, parsePartialChecklistBody(body, sectionStatus, len(items)+1))
+			}
+		}
+	}
+	if len(items) == 0 {
+		return PartialDeliveryLedger{}, false
+	}
+	return PartialDeliveryLedger{Items: items}, true
+}
+
+func parsePartialChecklistBody(body, defaultStatus string, seq int) PartialItem {
+	it := PartialItem{
+		ID:     fmt.Sprintf("item-%d", seq),
+		Status: normalizePartialStatus(defaultStatus),
+	}
+	rest := strings.TrimSpace(body)
+	if bm := reBracketItemID.FindStringSubmatch(rest); len(bm) == 3 {
+		it.ID = strings.TrimSpace(bm[1])
+		rest = strings.TrimSpace(bm[2])
+	}
+	if pm := reParenStatus.FindStringSubmatch(rest); len(pm) >= 3 {
+		rest = strings.TrimSpace(pm[1])
+		it.Status = normalizePartialStatus(pm[2])
+		if len(pm) >= 4 && strings.TrimSpace(pm[3]) != "" {
+			if it.Status == "done" {
+				it.Value = strings.TrimSpace(pm[3])
+			} else {
+				it.Reason = strings.TrimSpace(pm[3])
+			}
+		}
+	}
+	for _, sep := range []string{" — ", " – ", " = ", ": ", "：", "="} {
+		if k, v, ok := strings.Cut(rest, sep); ok {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k != "" {
+				it.Label = k
+				if it.Status == "done" {
+					if it.Value == "" {
+						it.Value = v
+					}
+				} else if it.Reason == "" {
+					it.Reason = v
+				}
+				return it
+			}
+		}
+	}
+	it.Label = rest
+	return it
+}
+
+func (s *Shell) latestTurnReplyForSession(sid string) (int, string) {
+	if s == nil {
+		return 0, ""
+	}
+	var msgs []*message
+	if sid == s.activeSessID() {
+		msgs = s.chat.msgs
+	} else if cst := s.sess.cache[sid]; cst != nil {
+		msgs = cst.msgs
+	}
+	if len(msgs) == 0 {
+		return 0, ""
+	}
+	var fallbackID int
+	var fallbackText string
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m == nil {
+			continue
+		}
+		if m.role == roleUser {
+			break
+		}
+		if m.role == roleAgent && strings.TrimSpace(m.text) != "" {
+			if !m.provisional {
+				return m.id, m.text
+			}
+			if fallbackText == "" {
+				fallbackID, fallbackText = m.id, m.text
+			}
+		}
+	}
+	return fallbackID, fallbackText
+}
+
+// ObserveTurnDonePartialDelivery connects real TurnDone outputs into the
+// partial delivery ledger and automatic missing-only retry merge pipeline.
+func (s *Shell) ObserveTurnDonePartialDelivery(sessionID, replyText string, msgID int, finalTurnHit bool) bool {
+	if s == nil || strings.TrimSpace(replyText) == "" {
+		return false
+	}
+	sid := s.resolveTakeoverSessID(sessionID)
+	st := takeoverExt(s)
+	st.mu.Lock()
+	if msgID > 0 && st.lastParsedMsg[sid] == msgID {
+		st.mu.Unlock()
+		return false
+	}
+	pendingRetry := st.pendingRetry[sid]
+	hasExistingLedger := st.ledgers[sid] != nil
+	st.mu.Unlock()
+
+	parsed, ok := ParsePartialDeliveryOutput(replyText, finalTurnHit || pendingRetry)
+	if !ok || len(parsed.Items) == 0 {
+		if pendingRetry {
+			st.mu.Lock()
+			delete(st.pendingRetry, sid)
+			st.mu.Unlock()
+		}
+		return false
+	}
+
+	st.mu.Lock()
+	if msgID > 0 {
+		st.lastParsedMsg[sid] = msgID
+	}
+	delete(st.pendingRetry, sid)
+	st.mu.Unlock()
+
+	if pendingRetry && hasExistingLedger {
+		s.MergePartialDeliveryRetryResult(sid, parsed.Items)
+		return true
+	}
+	s.SetPartialDeliveryLedger(sid, parsed)
+	return true
 }
 
 // BuildMissingOnlyRetryPrompt constructs a targeted retry prompt covering ONLY
@@ -675,6 +988,8 @@ func (s *Shell) BuildMissingOnlyRetryPrompt(sessionID string) (prompt string, mi
 		sb.WriteString(s.tr("【严禁覆盖人工修改】以下条目已由人工锁定，必须原样保留、不得改写：\n", "[Preserve Manual Edits] The following items are manually locked and MUST remain untouched:\n"))
 		sb.WriteString(strings.Join(lockedLines, "\n"))
 	}
+	sb.WriteString("\n\n")
+	sb.WriteString(s.tr("完成后请附一个 ```partial_delivery JSON 代码块（沿用上方条目 id）以便自动合并结果。", "Return a ```partial_delivery JSON block preserving the item IDs above so results merge automatically."))
 	return sb.String(), missingIDs, lockedIDs
 }
 
@@ -691,6 +1006,10 @@ func (s *Shell) TriggerMissingOnlyRetry(sessionID string) (string, bool) {
 		}
 		return "", false
 	}
+	st := takeoverExt(s)
+	st.mu.Lock()
+	st.pendingRetry[sid] = true
+	st.mu.Unlock()
 	if sid == s.activeSessID() {
 		s.dispatchAttachments(prompt, "partial-retry", false, nil, nil, false)
 	} else if b := s.backendForSession(sid); b != nil {
@@ -815,7 +1134,7 @@ func (s *Shell) renderTakeoverCard(sessionID string) {
 
 		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			s.consoleQuietBtn("to-skip-"+ts.ID, s.tr("跳过此项继续", "Skip & Continue"), func() {
-				s.CompleteHumanTakeover(sid, *notePtr, true)
+				s.SkipTakeover(sid, ts.ID, *notePtr)
 			})
 			if !ts.TakingOver {
 				s.consoleTintedBtn("to-begin-"+ts.ID, s.tr("接管操作", "Take Over"), func() {
@@ -823,7 +1142,7 @@ func (s *Shell) renderTakeoverCard(sessionID string) {
 				})
 			}
 			s.consolePrimaryBtn("to-handback-"+ts.ID, s.tr("我已完成，交还给 Agent 继续", "Done, Hand Back to Agent"), func() {
-				s.CompleteHumanTakeover(sid, *notePtr, false)
+				s.CompleteTakeover(sid, ts.ID, *notePtr)
 			})
 		})
 	})

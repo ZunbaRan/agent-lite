@@ -101,9 +101,10 @@ type Config struct {
 	StreamFn           ai.StreamFn
 	StreamStallTimeout time.Duration // 0 => DefaultStreamStallTimeout (95s); < 0 disables stall watchdog
 	Registry           *ai.Registry
-	BeforeStart        func() error
-	BeforeToolCall     func(toolName string, input map[string]any) (block bool, reason string)
-	OnCompact          func(sessionLabel, summary string)
+	BeforeStart         func() error
+	BeforeToolCall      func(toolName string, input map[string]any) (block bool, reason string)
+	BeforeChildToolCall func(toolName string, input map[string]any) (block bool, reason string) // optional override for bgworker/subagent child calls (e.g. skip parent turn budget)
+	OnCompact           func(sessionLabel, summary string)
 	Logf               func(format string, args ...any)
 
 	// FirstTurnMessages returns the transcript-side layer of an anchored
@@ -241,7 +242,7 @@ func New(cfg Config) *Backend {
 			Config: pimcp.ServerConfig{
 				InMemoryServer: cfg.LiteServer,
 				Exposure:       piagent.ExposureDirect,
-				Timeout:        300, // covers the 120s confirm card wait (S4)
+				Timeout:        900, // 15m covers 2FA/SSO human take-over waits; confirm cards self-bound at 120s
 				Description:    "Agent Lite UI and personal apps",
 			},
 			Source: "in-memory",
@@ -253,7 +254,7 @@ func New(cfg Config) *Backend {
 			Config: pimcp.ServerConfig{
 				InMemoryServer: cfg.StudioServer,
 				Exposure:       piagent.ExposureDirect,
-				Timeout:        300,
+				Timeout:        900, // 15m covers interactive request_takeover waits (2FA/CAPTCHA/login)
 				Description:    "L2 self-built App & PC Board Studio tools (templates, validate, create)",
 			},
 			Source: "in-memory",
@@ -320,8 +321,12 @@ func New(cfg Config) *Backend {
 			maxConc = 3
 		}
 		var workerExts []extensions.InlineExtension
-		if cfg.BeforeToolCall != nil {
-			beforeTool := cfg.BeforeToolCall
+		childBeforeTool := cfg.BeforeChildToolCall
+		if childBeforeTool == nil {
+			childBeforeTool = cfg.BeforeToolCall
+		}
+		if childBeforeTool != nil {
+			beforeTool := childBeforeTool
 			workerExts = append(workerExts, extensions.NewExtension("bgworker-tool-guard", func(api extensions.API) error {
 				api.OnToolCall(func(_ extensions.Context, ev extensions.ToolCallEvent) (*extensions.ToolCallResult, error) {
 					if block, reason := beforeTool(ev.ToolName, ev.Input); block {
@@ -375,8 +380,12 @@ func New(cfg Config) *Backend {
 			maxSubConc = 4
 		}
 		var childExts []extensions.InlineExtension
-		if cfg.BeforeToolCall != nil {
-			beforeTool := cfg.BeforeToolCall
+		childBeforeTool := cfg.BeforeChildToolCall
+		if childBeforeTool == nil {
+			childBeforeTool = cfg.BeforeToolCall
+		}
+		if childBeforeTool != nil {
+			beforeTool := childBeforeTool
 			childExts = append(childExts, extensions.NewExtension("subagent-tool-guard", func(api extensions.API) error {
 				api.OnToolCall(func(_ extensions.Context, ev extensions.ToolCallEvent) (*extensions.ToolCallResult, error) {
 					if block, reason := beforeTool(ev.ToolName, ev.Input); block {
@@ -1452,6 +1461,18 @@ func foldDiscoveredACPModelsIntoRegistry(reg *ai.Registry, discovered []ai.Model
 	}
 	p.Models = acp.MergeDiscoveredModels(p.Models, discovered)
 	reg.RegisterProvider(*p)
+}
+
+// ACPSelectPermissionOption is the hard transport backstop for external ACP
+// `session/request_permission` responses. Because ACP only returns an option ID
+// and cannot pass modified/redacted arguments back to the external agent, any
+// non-empty editedArgs or input mutation ALWAYS forces rejection so the
+// external agent can never execute the original unedited command.
+func ACPSelectPermissionOption(options []acp.PermissionOption, allow bool, editedArgs map[string]string, inputMutated bool) string {
+	if !allow || len(editedArgs) > 0 || inputMutated {
+		return acp.SelectPermissionOption(options, false)
+	}
+	return acp.SelectPermissionOption(options, true)
 }
 
 // ACPFormatPermissionToolCall maps a native `agy acp` `session/request_permission`

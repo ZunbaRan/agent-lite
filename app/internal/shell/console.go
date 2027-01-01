@@ -4170,10 +4170,12 @@ func (s *Shell) consoleReviewModal() {
 								style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2),
 							)
 						}
-						if cf.state == confirmPending {
+						if cf.state == confirmPending && !cf.req.ReadOnlyArgs {
 							s.consolePrimaryBtn("c-rev-redact", s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
 								s.RedactAndRecheckConfirm(cf)
 							})
+						} else if cf.req.ReadOnlyArgs {
+							ui.Text(s.tr("外部代理不支持改写参数，请拒绝执行并在清理敏感信息后重试", "External agent args are read-only; decline and remove secrets before retrying")).Style(style.FontSize(11), style.TextColor(theme.TomatoD))
 						}
 					})
 				}

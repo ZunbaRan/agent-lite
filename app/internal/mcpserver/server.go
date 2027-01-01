@@ -46,10 +46,11 @@ type EditableConfirmField struct {
 }
 
 // ConfirmResponse carries the user's approval decision plus any inline-edited
-// arguments and the approved content digest.
+// arguments, recursively redacted execution input, and approved content digest.
 type ConfirmResponse struct {
 	Approved      bool              `json:"approved"`
 	EditedArgs    map[string]string `json:"edited_args,omitempty"`
+	MutatedInput  map[string]any    `json:"mutated_input,omitempty"`
 	ContentDigest string            `json:"content_digest,omitempty"`
 }
 
@@ -60,6 +61,19 @@ type ConfirmRequest struct {
 	Verb           string                 // the button: "Delete", "Cancel reminders"
 	Detail         string
 	EditableFields []EditableConfirmField // optional inline-editable parameters
+	ReadOnlyArgs   bool                   // true when transport cannot apply edited/redacted args (e.g. external ACP)
+}
+
+// OutboundSendVerifyRequest describes a live outbound file/media delivery
+// checked immediately before reading/sending bytes.
+type OutboundSendVerifyRequest struct {
+	SessionID  string
+	ToolName   string
+	FilePath   string
+	RawPath    string
+	ArtifactID string
+	RevisionID string
+	Caption    string
 }
 
 // UI is what tools need from the app's interface. Calls come from MCP
@@ -186,9 +200,10 @@ type Server struct {
 	onScheduleTrigger  func(sc apps.ScheduledTask)
 	connStore          *sysmgr.ConnectorStore
 	artifactCardOpener func(c card.Card)
-	artifactSvc        *artifact.Service
-	artifactOpener     func(sessionID, artifactID, revisionID, mode string)
+	artifactSvc          *artifact.Service
+	artifactOpener       func(sessionID, artifactID, revisionID, mode string)
 	deliveryHandler      func(artifact.DeliveryRecord)
+	outboundSendVerifier func(context.Context, OutboundSendVerifyRequest) error
 	invocationResolver   func(context.Context) Invocation
 	allowedRootsResolver func(sessionID string) []string
 	bindings           map[*mcp.Server][]toolBinding
@@ -636,6 +651,9 @@ func (s *Server) SetArtifactOpener(fn func(sessionID, artifactID, revisionID, mo
 	s.artifactOpener = fn
 }
 func (s *Server) SetDeliveryHandler(fn func(artifact.DeliveryRecord)) { s.deliveryHandler = fn }
+func (s *Server) SetOutboundSendVerifier(fn func(context.Context, OutboundSendVerifyRequest) error) {
+	s.outboundSendVerifier = fn
+}
 func (s *Server) SetAllowedRootsResolver(fn func(sessionID string) []string) {
 	s.allowedRootsResolver = fn
 }

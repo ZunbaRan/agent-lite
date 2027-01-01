@@ -368,6 +368,9 @@ func (s *Shell) closeAllSessionRuntimes() {
 	s.closeWidgetBridge()
 	s.cleanupDesktopOverlays()
 	s.cleanupDropPortal()
+	s.cleanupApprovalDiffState()
+	s.cleanupTakeoverState()
+	s.cleanupSidecarReviewState()
 	if s.botSvc != nil {
 		_ = s.botSvc.Close()
 		s.botSvc = nil
@@ -897,43 +900,128 @@ func (s *Shell) ConfirmSandboxTool(mode sandbox.Mode, toolName string, dec sandb
 	return s.ConfirmSandboxToolForSession(s.sess.activeID, mode, toolName, nil, dec)
 }
 
+// ConfirmToolOptions controls optional confirmation behavior such as
+// read-only external ACP transports and explicit workspace root validation.
+type ConfirmToolOptions struct {
+	ReadOnlyArgs bool
+	WorkspaceDir string
+}
+
+func isShellBypassToolName(toolName string) bool {
+	switch normalizedToolName(toolName) {
+	case "bash", "bg_proc_start", "terminal_exec":
+		return true
+	}
+	return false
+}
+
+// ValidateToolCallHardPolicies runs all hard security denials (module tamper
+// guard, child session policy, delegation policy, A2A/IM privacy gate,
+// controlled connector bash bypass, and sandbox hard denies including
+// private-bot vault boundaries) WITHOUT incrementing turn-budget counters or
+// prompting the user. Used both pre-execution and to re-validate user-edited
+// or auto-redacted arguments.
+func (s *Shell) ValidateToolCallHardPolicies(sessionID, workspaceDir, toolName string, input map[string]any) (block bool, reason string) {
+	if s == nil {
+		return false, ""
+	}
+	if blk, rsn := s.CheckModuleTamperGuard(toolName, input); blk {
+		return true, rsn
+	}
+	if blk, rsn := s.CheckChildSessionToolPolicy(sessionID, toolName); blk {
+		return true, rsn
+	}
+	if blk, rsn := s.CheckDelegationPolicyForSession(sessionID, toolName, input); blk {
+		return true, rsn
+	}
+	if blk, rsn := s.CheckA2AToolPrivacyForSession(sessionID, toolName, input); blk {
+		return true, rsn
+	}
+	if isShellBypassToolName(toolName) && s.ConnectorStore() != nil {
+		cmdStr, _ := input["command"].(string)
+		if cmdStr == "" {
+			cmdStr, _ = input["cmd"].(string)
+		}
+		if cmdStr != "" {
+			if blk, rsn := s.ConnectorStore().CheckControlledBashBypass(cmdStr); blk {
+				return true, rsn
+			}
+		}
+	}
+	wsDir := strings.TrimSpace(workspaceDir)
+	if wsDir == "" && s.mem != nil {
+		wsDir = s.mem.Root()
+	}
+	mode, mountedRoots := s.SessionSandboxPolicy(sessionID)
+	dec := sandbox.ClassifySessionToolCall(mode, wsDir, mountedRoots, s.PrivateBotsRoot(), s.IsPrivateBotSession(sessionID), toolName, input)
+	if dec.Deny {
+		return true, dec.Reason
+	}
+	return false, ""
+}
+
 // ConfirmSandboxToolForSession routes a sandbox approval prompt to sessionID
 // (never hijacking a different foreground session) and carries the exact
 // command/tool arguments into the confirmation card and modal detail.
 func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode, toolName string, input map[string]any, dec sandbox.Decision) (block bool, reason string) {
+	block, reason, _, _ = s.ConfirmSandboxToolForSessionWithOptions(sessionID, mode, toolName, input, dec, ConfirmToolOptions{})
+	return block, reason
+}
+
+// ConfirmACPToolForSession prompts the user for an external ACP agent tool call
+// with ReadOnlyArgs enforced: editing and one-click auto-redaction are disabled
+// (detected secrets are shown read-only so the user can decline), and any
+// unexpected edited/mutated arguments cause immediate fail-closed rejection.
+func (s *Shell) ConfirmACPToolForSession(sessionID string, mode sandbox.Mode, toolName string, input map[string]any, dec sandbox.Decision, workspaceDir string) (block bool, reason string, editedArgs map[string]string, mutated bool) {
+	return s.ConfirmSandboxToolForSessionWithOptions(sessionID, mode, toolName, input, dec, ConfirmToolOptions{
+		ReadOnlyArgs: true,
+		WorkspaceDir: workspaceDir,
+	})
+}
+
+// ConfirmSandboxToolForSessionWithOptions implements full sandbox confirmation:
+//   - Recursive secret pre-check runs BEFORE any 30-min namespace grant check.
+//   - External ACP calls run read-only and reject if any edit/redaction occurs.
+//   - Edited/redacted inputs are re-validated against all hard policies without
+//     re-incrementing turn-budget counters.
+//   - Approved outbound sends bind payload + attachment SHA-256 snapshots.
+func (s *Shell) ConfirmSandboxToolForSessionWithOptions(sessionID string, mode sandbox.Mode, toolName string, input map[string]any, dec sandbox.Decision, opts ConfirmToolOptions) (block bool, reason string, editedArgs map[string]string, mutated bool) {
 	if s == nil {
-		return false, ""
+		return false, "", nil, false
 	}
+	// Run recursive secret pre-check BEFORE the 30-minute namespace grant
+	// fast-path so an existing grant can NEVER let a secret-bearing payload
+	// slip through unchecked.
+	scanPaths := extractAttachmentPathsFromInputWithRoots(input, s.outboundLookupRoots(sessionID))
+	findings := ScanOutboundInputSecrets(input, "", scanPaths)
+
 	// Ask mode remembers an approval for sandboxGrantTTL per (session, tool
 	// namespace). GrantNamespace refuses shell/filesystem tools and High or
 	// Critical risk decisions, so those always prompt.
 	grantNS, grantable := sandbox.GrantNamespace(toolName, dec)
 	grantable = grantable && sandbox.ParseMode(string(mode)) == sandbox.ModeAsk
-	if grantable && s.sandboxGrants().allowed(sessionID, grantNS) {
-		return false, ""
+	if len(findings) == 0 && grantable && s.sandboxGrants().allowed(sessionID, grantNS) {
+		return false, "", nil, false
 	}
 	if s.panel != nil || s.IsConsoleVisible() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		items, detail := formatSandboxConfirmPreview(toolName, input, dec)
-		if grantable {
+		if grantable && len(findings) == 0 && !opts.ReadOnlyArgs {
 			items = append(items, fmt.Sprintf(s.tr("允许后 %d 分钟内，本会话的 %s 调用不再询问", "Once allowed, %[2]s calls in this session won't ask again for %[1]d minutes"), int(sandboxGrantTTL/time.Minute), grantNS))
 		}
-		editableFields := extractEditableConfirmFields(toolName, input)
-		scanPaths := extractAttachmentPathsFromInput(input)
-		var scanText strings.Builder
-		scanText.WriteString(detail)
-		for _, f := range editableFields {
-			scanText.WriteByte('\n')
-			scanText.WriteString(f.Value)
+		var editableFields []EditableConfirmField
+		if !opts.ReadOnlyArgs {
+			editableFields = extractEditableConfirmFields(toolName, input)
 		}
-		var preset *confirmCardExt
-		if findings := ScanOutboundSecrets(scanText.String(), scanPaths); len(findings) > 0 {
-			preset = &confirmCardExt{
-				sessionID:     sessionID,
-				secrets:       findings,
-				scanFilePaths: scanPaths,
-			}
+		preset := &confirmCardExt{
+			sessionID:     sessionID,
+			readOnlyArgs:  opts.ReadOnlyArgs,
+			secrets:       findings,
+			scanFilePaths: scanPaths,
+		}
+		if !opts.ReadOnlyArgs && input != nil {
+			preset.execInput = deepCloneInputMap(input)
 		}
 		resp := s.confirmForSessionExtended(ctx, sessionID, mcpserver.ConfirmRequest{
 			Verb:           s.tr("允许执行", "Allow"),
@@ -941,22 +1029,48 @@ func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode
 			Items:          items,
 			Detail:         detail,
 			EditableFields: editableFields,
+			ReadOnlyArgs:   opts.ReadOnlyArgs,
 		}, preset)
 		if !resp.Approved {
-			return true, dec.Reason
+			return true, dec.Reason, nil, false
+		}
+		if opts.ReadOnlyArgs {
+			// Hard backstop: ACP transport cannot carry edited/redacted args.
+			if len(resp.EditedArgs) > 0 || len(resp.MutatedInput) > 0 {
+				return true, "external ACP tool cannot execute with edited or redacted arguments", resp.EditedArgs, true
+			}
+			return false, "", nil, false
+		}
+		if len(resp.MutatedInput) > 0 {
+			applyConfirmMutatedInput(input, resp.MutatedInput)
+			mutated = true
 		}
 		if len(resp.EditedArgs) > 0 {
 			applyConfirmEditedArgs(input, resp.EditedArgs)
+			mutated = true
 		}
-		if grantable {
+		if mutated {
+			if blk, rsn := s.ValidateToolCallHardPolicies(sessionID, opts.WorkspaceDir, toolName, input); blk {
+				return true, rsn, resp.EditedArgs, true
+			}
+		}
+		if isOutboundSendTool(toolName, input) {
+			if _, err := s.BindOutboundToolApproval(sessionID, toolName, input); err != nil {
+				return true, fmt.Sprintf("outbound approval failed closed: %v", err), resp.EditedArgs, mutated
+			}
+		}
+		if grantable && len(findings) == 0 {
 			s.sandboxGrants().grant(sessionID, grantNS)
 		}
-		return false, ""
+		return false, "", resp.EditedArgs, mutated
+	}
+	if len(findings) > 0 {
+		return true, "outbound secret detected; interactive review and redaction required", nil, false
 	}
 	if mode == sandbox.ModeAsk || dec.RiskLevel == sandbox.RiskHigh || dec.RiskLevel == sandbox.RiskCritical {
-		return true, dec.Reason
+		return true, dec.Reason, nil, false
 	}
-	return false, ""
+	return false, "", nil, false
 }
 
 // CheckSessionToolPolicy enforces the active session's 3-tier PermissionMode
@@ -970,8 +1084,11 @@ func (s *Shell) CheckSessionToolPolicy(sessionID, toolName string, input map[str
 	if s.mem != nil {
 		workspaceRoot = s.mem.Root()
 	}
+	if blk, rsn := s.ValidateToolCallHardPolicies(sessionID, workspaceRoot, toolName, input); blk {
+		return true, rsn
+	}
 	mode, mountedRoots := s.SessionSandboxPolicy(sessionID)
-	dec := sandbox.ClassifyToolCallWithRoots(mode, workspaceRoot, mountedRoots, toolName, input)
+	dec := sandbox.ClassifySessionToolCall(mode, workspaceRoot, mountedRoots, s.PrivateBotsRoot(), s.IsPrivateBotSession(sessionID), toolName, input)
 	if dec.Deny {
 		return true, dec.Reason
 	}

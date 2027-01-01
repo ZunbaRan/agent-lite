@@ -63,6 +63,25 @@ var systemPrompt string
 //go:embed SYSTEM_WORKBENCH.md
 var workbenchSystemPrompt string
 
+const consensusPromptGuidance = "- **Consensus Comparison (`consensus`)**: when comparing conflicting multi-source claims, you may emit a ```consensus JSON block: " +
+	"`{\"question\":\"...\",\"shared_fact\":\"...\",\"items\":[{\"stance\":\"support|oppose|neutral\",\"origin_group\":\"...\",\"source\":\"...\",\"summary\":\"...\"}]}`.\n" +
+	"  Use `origin_group` to group syndicated reprints of the same source and `shared_fact` for the uncontested common ground."
+
+func init() {
+	systemPrompt = injectConsensusGuidance(systemPrompt, "\nProgressive Skills")
+	workbenchSystemPrompt = injectConsensusGuidance(workbenchSystemPrompt, "\nOn-Demand Skills")
+}
+
+func injectConsensusGuidance(base, anchor string) string {
+	if strings.Contains(base, "```consensus") {
+		return base
+	}
+	if idx := strings.Index(base, anchor); idx >= 0 {
+		return base[:idx] + "\n" + consensusPromptGuidance + "\n" + base[idx:]
+	}
+	return strings.TrimRight(base, "\n") + "\n\n" + consensusPromptGuidance + "\n"
+}
+
 //go:embed resources/icon.png
 var appIconPNG []byte
 
@@ -406,8 +425,13 @@ func start() error {
 			makeACPPermHandler := func(sessID string) func(context.Context, acp.PermissionRequest) (string, error) {
 				return func(_ context.Context, req acp.PermissionRequest) (string, error) {
 					toolName, input := pigo.ACPFormatPermissionToolCall(req.ToolCall)
-					block, _ := enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
-					return acp.SelectPermissionOption(req.Options, !block), nil
+					beforeJSON, _ := json.Marshal(input)
+					block, _, editedArgs, mutated := enforceACPBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
+					afterJSON, _ := json.Marshal(input)
+					if string(beforeJSON) != string(afterJSON) {
+						mutated = true
+					}
+					return pigo.ACPSelectPermissionOption(req.Options, !block, editedArgs, mutated), nil
 				}
 			}
 			mainCore, mainStudio, mainWorker := mcp.SessionServersForKind(mainSessionID, "main", cwdDir)
@@ -434,6 +458,9 @@ func start() error {
 				},
 				BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
 					return enforceBeforeToolCall(sh, "main", workspaceDir, toolName, input)
+				},
+				BeforeChildToolCall: func(toolName string, input map[string]any) (bool, string) {
+					return enforceChildBeforeToolCall(sh, "main", workspaceDir, toolName, input)
 				},
 			})
 			managed, backend = pg, pg
@@ -555,6 +582,9 @@ func start() error {
 					BeforeToolCall: func(toolName string, input map[string]any) (bool, string) {
 						return enforceBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
 					},
+					BeforeChildToolCall: func(toolName string, input map[string]any) (bool, string) {
+						return enforceChildBeforeToolCall(sh, sessID, workspaceDir, toolName, input)
+					},
 				})
 				if err := spg.Start(); err != nil {
 					return nil, err
@@ -674,6 +704,7 @@ func start() error {
 	mcp.SetInvocationResolver(func(context.Context) mcpserver.Invocation { return mainInvocation })
 	mcp.SetAllowedRootsResolver(sh.AllowedRootsForSession)
 	mcp.SetDeliveryHandler(sh.HandleDelivery)
+	mcp.SetOutboundSendVerifier(sh.VerifyOutboundSendForMCP)
 	mcp.SetArtifactOpener(sh.OpenArtifact)
 	ui.set(sh.UI())
 	termExec.set(sh.TerminalExecutor())
@@ -968,32 +999,43 @@ func (t *projectMountTracker) consume(action, projectID string) string {
 	return ""
 }
 
+type beforeToolPolicyOpts struct {
+	skipTurnBudget bool
+	readOnlyACP    bool
+}
+
 // enforceBeforeToolCall enforces both A2A privacy isolation and the session's
 // 3-tier PermissionMode via sandbox.ClassifyToolCallWithRoots (defaulting to
 // ModeAutoSafe so existing workflows stay smooth while blocking catastrophic
 // root destruction and gating out-of-workspace writes / ask mode).
 func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
+	blk, rsn, _, _ := enforceBeforeToolCallWithOptions(sh, sessionID, workspaceDir, toolName, input, beforeToolPolicyOpts{})
+	return blk, rsn
+}
+
+// enforceChildBeforeToolCall enforces all hard security and sandbox policies
+// for background worker and child subagent tool calls without decrementing the
+// parent session's turn budget.
+func enforceChildBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string) {
+	blk, rsn, _, _ := enforceBeforeToolCallWithOptions(sh, sessionID, workspaceDir, toolName, input, beforeToolPolicyOpts{skipTurnBudget: true})
+	return blk, rsn
+}
+
+// enforceACPBeforeToolCall enforces all policies for external ACP permission
+// requests with ReadOnlyArgs enabled and surfaces any edited/mutated flag so
+// the ACP transport rejects rather than executing unedited commands.
+func enforceACPBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any) (bool, string, map[string]string, bool) {
+	return enforceBeforeToolCallWithOptions(sh, sessionID, workspaceDir, toolName, input, beforeToolPolicyOpts{readOnlyACP: true})
+}
+
+func enforceBeforeToolCallWithOptions(sh *shell.Shell, sessionID, workspaceDir, toolName string, input map[string]any, opts beforeToolPolicyOpts) (bool, string, map[string]string, bool) {
 	if sh != nil {
-		if block, reason := sh.CheckModuleTamperGuard(toolName, input); block {
-			return true, reason
+		if block, reason := sh.ValidateToolCallHardPolicies(sessionID, workspaceDir, toolName, input); block {
+			return true, reason, nil, false
 		}
-		if block, reason := sh.CheckChildSessionToolPolicy(sessionID, toolName); block {
-			return true, reason
-		}
-		if block, reason := sh.CheckDelegationPolicyForSession(sessionID, toolName, input); block {
-			return true, reason
-		}
-		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
-			return true, reason
-		}
-		if block, reason := sh.CheckTurnBudgetBeforeToolCall(sessionID, toolName, input); block {
-			return true, reason
-		}
-		if isShellCommandTool(toolName) && sh.ConnectorStore() != nil {
-			if cmdStr, _ := input["command"].(string); cmdStr != "" {
-				if block, reason := sh.ConnectorStore().CheckControlledBashBypass(cmdStr); block {
-					return true, reason
-				}
+		if !opts.skipTurnBudget {
+			if block, reason := sh.CheckTurnBudgetBeforeToolCall(sessionID, toolName, input); block {
+				return true, reason, nil, false
 			}
 		}
 	}
@@ -1009,10 +1051,10 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 	}
 	dec := sandbox.ClassifySessionToolCall(mode, workspaceDir, mountedRoots, privRoot, isPrivate, toolName, input)
 	if dec.Deny {
-		return true, dec.Reason
+		return true, dec.Reason, nil, false
 	}
 	if dec.Allow {
-		return false, ""
+		return false, "", nil, false
 	}
 	// MCP tools are classified inside the sandbox (read-only internal tools
 	// are allowed; external mcp__<server>__* and mutating internal tools ask
@@ -1020,14 +1062,30 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 	// reuses an Ask-mode approval for 30 minutes per (session, namespace).
 	if dec.Ask {
 		if sh != nil {
-			return sh.ConfirmSandboxToolForSession(sessionID, mode, toolName, input, dec)
+			if opts.readOnlyACP {
+				return sh.ConfirmACPToolForSession(sessionID, mode, toolName, input, dec, workspaceDir)
+			}
+			block, reason, editedArgs, mutated := sh.ConfirmSandboxToolForSessionWithOptions(sessionID, mode, toolName, input, dec, shell.ConfirmToolOptions{
+				WorkspaceDir: workspaceDir,
+			})
+			if block {
+				return true, reason, editedArgs, mutated
+			}
+			// Defense-in-depth re-validation against all hard policies after
+			// edited/redacted args mutate input (without re-counting turn budget).
+			if mutated {
+				if blk, rsn := sh.ValidateToolCallHardPolicies(sessionID, workspaceDir, toolName, input); blk {
+					return true, rsn, editedArgs, true
+				}
+			}
+			return false, "", editedArgs, mutated
 		}
 		// Nobody to ask: fail closed on anything risky.
 		if dec.RiskLevel == sandbox.RiskHigh || dec.RiskLevel == sandbox.RiskCritical {
-			return true, dec.Reason
+			return true, dec.Reason, nil, false
 		}
 	}
-	return false, ""
+	return false, "", nil, false
 }
 
 // isShellCommandTool reports whether toolName runs its "command" input

@@ -84,6 +84,13 @@ func (s *Shell) showLiteForHITL(msgID int, source string) {
 // jumpFromNotification so clicking the banner ALWAYS switches to Chat mode and
 // opens the exact authorization/card associated with ev.
 func (s *Shell) sendLinkedNotification(ev hitlNotice) {
+	// Defense in depth: never leak detected credentials or PII into OS
+	// notification banners or lock-screen previews.
+	if len(ScanOutboundSecrets(ev.Body+"\n"+ev.Subtitle+"\n"+ev.Title, nil)) > 0 {
+		ev.Body = s.tr("检测到敏感凭证，请回到应用内查看并脱敏审批", "Sensitive credential detected; review and redact inside Agent Lite")
+		ev.Subtitle = RedactOutboundSecrets(ev.Subtitle)
+		ev.Title = RedactOutboundSecrets(ev.Title)
+	}
 	if s.hitlNotifyHook != nil {
 		s.hitlNotifyHook(ev)
 	}

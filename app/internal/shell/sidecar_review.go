@@ -51,6 +51,7 @@ type AssumptionAlternative struct {
 type EarlyAssumptionReview struct {
 	ID           string                  `json:"id"`
 	SessionID    string                  `json:"session_id"`
+	TurnID       uint64                  `json:"turn_id,omitempty"`
 	Criteria     string                  `json:"criteria"`
 	Question     string                  `json:"question,omitempty"`
 	Samples      []EarlySampleItem       `json:"samples"`
@@ -74,6 +75,7 @@ type sidecarReviewState struct {
 	mu        sync.Mutex
 	reviews   map[string]*EarlyAssumptionReview
 	turnBatch map[string]*batchToolTracker
+	turnEpoch map[string]uint64
 }
 
 var (
@@ -86,6 +88,7 @@ func sidecarReviewExt(s *Shell) *sidecarReviewState {
 		return &sidecarReviewState{
 			reviews:   map[string]*EarlyAssumptionReview{},
 			turnBatch: map[string]*batchToolTracker{},
+			turnEpoch: map[string]uint64{},
 		}
 	}
 	if v, ok := sidecarReviewExts.Load(s); ok {
@@ -94,9 +97,29 @@ func sidecarReviewExt(s *Shell) *sidecarReviewState {
 	st := &sidecarReviewState{
 		reviews:   map[string]*EarlyAssumptionReview{},
 		turnBatch: map[string]*batchToolTracker{},
+		turnEpoch: map[string]uint64{},
 	}
 	actual, _ := sidecarReviewExts.LoadOrStore(s, st)
 	return actual.(*sidecarReviewState)
+}
+
+func (s *Shell) cleanupSidecarReviewState() {
+	if s == nil {
+		return
+	}
+	sidecarReviewExts.Delete(s)
+}
+
+func currentSidecarTurnLocked(st *sidecarReviewState, sid string) uint64 {
+	if st.turnEpoch == nil {
+		st.turnEpoch = map[string]uint64{}
+	}
+	cur := st.turnEpoch[sid]
+	if cur == 0 {
+		cur = 1
+		st.turnEpoch[sid] = cur
+	}
+	return cur
 }
 
 func (s *Shell) resolveSidecarSessID(sessionID string) string {
@@ -112,6 +135,8 @@ func (s *Shell) resolveSidecarSessID(sessionID string) string {
 
 func normalizeEarlySampleStatus(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
 	case "included", "include", "in", "keep":
 		return "included"
 	case "borderline", "maybe", "uncertain", "edge":
@@ -119,7 +144,7 @@ func normalizeEarlySampleStatus(raw string) string {
 	case "excluded", "exclude", "out", "drop":
 		return "excluded"
 	default:
-		return "included"
+		return ""
 	}
 }
 
@@ -171,6 +196,7 @@ func (s *Shell) PublishEarlyAssumptionReview(sessionID string, review EarlyAssum
 
 	st := sidecarReviewExt(s)
 	st.mu.Lock()
+	review.TurnID = currentSidecarTurnLocked(st, sid)
 	stored := cloneEarlyAssumptionReview(&review)
 	st.reviews[sid] = &stored
 	// Mark batch tracker synthesized so the automatic observer won't overwrite
@@ -327,25 +353,19 @@ func (s *Shell) ObserveBatchToolProgress(sessionID, toolName string, input map[s
 	}
 	if !tr.seenKeys[key] && len(tr.samples) < 3 {
 		tr.seenKeys[key] = true
-		status := "included"
-		reason := s.tr("匹配当前默认检索口径", "Matches current default scope")
-		if len(tr.samples) == 2 {
-			status = "borderline"
-			reason = s.tr("边界样本 · 可按需收紧筛选条件", "Borderline sample · refine criteria if needed")
-		}
 		tr.samples = append(tr.samples, EarlySampleItem{
 			Title:   title,
 			Summary: summary,
-			Status:  status,
-			Reason:  reason,
+			Status:  "", // never fabricate an assessment status on auto-captured samples
 		})
 	}
 	if tr.count < 3 {
 		st.mu.Unlock()
 		return false
 	}
-	// If an active non-dismissed review already exists for this session, do not overwrite.
-	if cur := st.reviews[sid]; cur != nil && !cur.Dismissed {
+	curTurn := currentSidecarTurnLocked(st, sid)
+	// If an active non-dismissed review already exists for THIS turn, do not overwrite.
+	if cur := st.reviews[sid]; cur != nil && !cur.Dismissed && cur.TurnID == curTurn {
 		tr.synthesized = true
 		st.mu.Unlock()
 		return false
@@ -353,7 +373,7 @@ func (s *Shell) ObserveBatchToolProgress(sessionID, toolName string, input map[s
 
 	samples := slices.Clone(tr.samples)
 	if len(samples) == 0 {
-		samples = []EarlySampleItem{{Title: title, Summary: summary, Status: "included"}}
+		samples = []EarlySampleItem{{Title: title, Summary: summary}}
 	}
 	var lastTitles []string
 	if n := len(samples); n > 0 {
@@ -371,6 +391,7 @@ func (s *Shell) ObserveBatchToolProgress(sessionID, toolName string, input map[s
 	review := EarlyAssumptionReview{
 		ID:        fmt.Sprintf("ear-auto-%d", sidecarReviewSeq.Add(1)),
 		SessionID: sid,
+		TurnID:    curTurn,
 		Criteria: s.tr(
 			fmt.Sprintf("已自动捕获本轮前 %d 条检索/读取样本（默认按相关性与中英文全量来源采集）", len(samples)),
 			fmt.Sprintf("Auto-captured first %d batch lookup samples (broad relevance across all sources)", len(samples)),
@@ -413,8 +434,10 @@ func (s *Shell) ObserveBatchToolProgress(sessionID, toolName string, input map[s
 	return true
 }
 
-// resetEarlySidecarTurn resets the per-turn batch tool counter on TurnDone or
-// new turn start without discarding an actively inspected review card.
+// resetEarlySidecarTurn advances the per-session turn epoch, resets the
+// per-turn batch tool counter, and retires/dismisses any stale sidecar review
+// from the finished turn so it never suppresses the next turn's auto-reviews
+// or starts stray turns if clicked late.
 func (s *Shell) resetEarlySidecarTurn(sessionID string) {
 	if s == nil {
 		return
@@ -422,8 +445,31 @@ func (s *Shell) resetEarlySidecarTurn(sessionID string) {
 	sid := s.resolveSidecarSessID(sessionID)
 	st := sidecarReviewExt(s)
 	st.mu.Lock()
+	finishedTurn := currentSidecarTurnLocked(st, sid)
+	st.turnEpoch[sid] = finishedTurn + 1
 	delete(st.turnBatch, sid)
+	retired := false
+	if r := st.reviews[sid]; r != nil && !r.Dismissed && r.TurnID <= finishedTurn {
+		r.Dismissed = true
+		retired = true
+	}
 	st.mu.Unlock()
+	if retired {
+		s.invalidate()
+	}
+}
+
+func (s *Shell) isSidecarSessionRunning(sid string) bool {
+	if s == nil {
+		return false
+	}
+	if sid == s.activeSessID() {
+		return s.chat.running
+	}
+	if cst := s.sess.cache[sid]; cst != nil {
+		return cst.running
+	}
+	return false
 }
 
 // PreviewEarlySidecarAlternative toggles previewing the sample impact of altID.
@@ -469,7 +515,8 @@ func (s *Shell) DismissEarlySidecarReview(sessionID string) bool {
 }
 
 // InjectEarlySidecarSteer sends the chosen alternative's SteerInstruction into
-// the running turn (via the existing Steer/FollowUp pipeline) and marks Applied=true.
+// the currently running turn (never starting a stray turn on an idle session
+// or stale card) and marks Applied=true ONLY after steer delivery succeeds.
 func (s *Shell) InjectEarlySidecarSteer(sessionID, altID string) (string, bool) {
 	if s == nil {
 		return "", false
@@ -478,7 +525,8 @@ func (s *Shell) InjectEarlySidecarSteer(sessionID, altID string) (string, bool) 
 	st := sidecarReviewExt(s)
 	st.mu.Lock()
 	r := st.reviews[sid]
-	if r == nil || r.Dismissed {
+	curTurn := currentSidecarTurnLocked(st, sid)
+	if r == nil || r.Dismissed || r.TurnID != curTurn {
 		st.mu.Unlock()
 		return "", false
 	}
@@ -493,14 +541,36 @@ func (s *Shell) InjectEarlySidecarSteer(sessionID, altID string) (string, bool) 
 		st.mu.Unlock()
 		return "", false
 	}
+	reviewID := r.ID
+	chosenID := chosen.ID
 	instruction := chosen.SteerInstruction
 	label := chosen.Label
-	r.PreviewAltID = chosen.ID
-	r.Applied = true
-	r.AppliedLabel = label
 	st.mu.Unlock()
 
-	s.injectSteerInstructionForSession(sid, instruction, "sidecar-review")
+	// Never start a stray turn if the turn has already finished or cannot run.
+	if !s.isSidecarSessionRunning(sid) {
+		return "", false
+	}
+	if sid == s.activeSessID() {
+		if s.needsSetup() || s.taskControlError(sid) != nil {
+			return "", false
+		}
+	}
+	if err := s.deliverSidecarSteer(sid, instruction); err != nil {
+		if s.IsConsoleVisible() {
+			s.consoleToast(s.tr("纠偏注入失败：", "Steer injection failed: ") + err.Error())
+		}
+		return "", false
+	}
+
+	st.mu.Lock()
+	if cur := st.reviews[sid]; cur != nil && cur.ID == reviewID && cur.TurnID == curTurn && !cur.Dismissed {
+		cur.PreviewAltID = chosenID
+		cur.Applied = true
+		cur.AppliedLabel = label
+	}
+	st.mu.Unlock()
+
 	if s.IsConsoleVisible() {
 		s.consoleToast(s.tr("已注入纠偏口径：", "Steer injected: ") + label)
 	}
@@ -508,31 +578,23 @@ func (s *Shell) InjectEarlySidecarSteer(sessionID, altID string) (string, bool) 
 	return instruction, true
 }
 
-// injectSteerInstructionForSession routes a mid-flight steering directive into
-// sessionID without wiping the user's current composer draft.
-func (s *Shell) injectSteerInstructionForSession(sessionID, instruction, origin string) {
+// deliverSidecarSteer sends instruction directly through the running backend's
+// SteeringController without wiping the user's composer draft or starting a
+// new idle turn.
+func (s *Shell) deliverSidecarSteer(sessionID, instruction string) error {
 	if s == nil || strings.TrimSpace(instruction) == "" {
-		return
+		return fmt.Errorf("empty steer instruction")
 	}
 	sid := s.resolveSidecarSessID(sessionID)
-	if sid == s.activeSessID() {
-		s.dispatchAttachments(instruction, origin, true, nil, nil, false)
-		return
-	}
-	b := s.backendForSession(sid)
+	b := s.existingSessionBackend(sid)
 	if b == nil {
-		return
+		return fmt.Errorf("session backend unavailable")
 	}
-	go func() {
-		if sc, ok := b.(agent.SteeringController); ok && sc != nil {
-			if err := sc.Steer(instruction, nil); err == nil {
-				return
-			}
-			_ = sc.FollowUp(instruction, nil)
-			return
-		}
-		_ = b.Prompt(instruction)
-	}()
+	sc, ok := b.(agent.SteeringController)
+	if !ok || sc == nil {
+		return fmt.Errorf("backend does not support mid-turn steering")
+	}
+	return sc.Steer(instruction, nil)
 }
 
 // renderEarlySidecarCard mounts the non-blocking "First 3 Samples + Implicit Criteria"
@@ -617,9 +679,12 @@ func (s *Shell) renderEarlySidecarCard(sessionID string) {
 						rowBg = theme.WaitBg.Alpha(0.65)
 						rowBd = theme.WaitFg.Alpha(0.45)
 					}
-					badgeTxt := s.tr("纳入", "Included")
-					badgeBg, badgeFg := theme.OkBg, theme.OkFg
+					var badgeTxt string
+					var badgeBg, badgeFg style.Color
 					switch sp.Status {
+					case "included":
+						badgeTxt = s.tr("纳入", "Included")
+						badgeBg, badgeFg = theme.OkBg, theme.OkFg
 					case "borderline":
 						badgeTxt = s.tr("待定", "Borderline")
 						badgeBg, badgeFg = theme.WaitBg, theme.WaitFg
@@ -631,9 +696,11 @@ func (s *Shell) renderEarlySidecarCard(sessionID string) {
 						style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Gap(8), style.Align(style.Start),
 						style.Background(rowBg), style.BorderWidth(1), style.BorderColor(rowBd),
 					).Children(func() {
-						ui.Box().Style(style.Padding(2, 7), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
-							ui.Text(badgeTxt).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(badgeFg), style.SingleLine(true))
-						})
+						if badgeTxt != "" {
+							ui.Box().Style(style.Padding(2, 7), style.Radius(999), style.Background(badgeBg), style.NoShrink(true)).Children(func() {
+								ui.Text(badgeTxt).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(badgeFg), style.SingleLine(true))
+							})
+						}
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 								titleCol := theme.Ink

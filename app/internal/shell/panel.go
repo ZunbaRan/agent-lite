@@ -1823,9 +1823,13 @@ func (s *Shell) confirmView(cc *confirmCard) {
 			if secrets := s.ConfirmSecretFindings(cc); len(secrets) > 0 {
 				ui.Column().Key("p-cf-sec").Style(style.Padding(8, 10), style.Radius(10), style.Gap(5), style.Background(theme.WaitBg)).Children(func() {
 					ui.Text(fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段", "🔒 %d secret(s) detected"), len(secrets))).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
-					s.consolePrimaryBtn("p-cf-redact", s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
-						s.RedactAndRecheckConfirm(cc)
-					})
+					if !cc.req.ReadOnlyArgs {
+						s.consolePrimaryBtn("p-cf-redact", s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
+							s.RedactAndRecheckConfirm(cc)
+						})
+					} else {
+						ui.Text(s.tr("外部代理不支持改写参数，请拒绝执行", "External agent args are read-only; decline recommended")).Style(style.FontSize(11), style.TextColor(theme.TomatoD))
+					}
 				})
 			}
 			s.renderConfirmEditableFields("p-cf", cc, s.ensureConfirmMeta(cc))

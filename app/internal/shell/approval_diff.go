@@ -69,26 +69,31 @@ type ApprovalDiffItem struct {
 }
 
 // SecretFinding describes one local secret or sensitive field match.
+// Raw plaintext secret values are never retained; only masked previews and
+// location metadata are stored.
 type SecretFinding struct {
 	Kind   string `json:"kind"`
 	Label  string `json:"label"`
 	Source string `json:"source"`
-	Match  string `json:"match"`
+	Field  string `json:"field,omitempty"`
 	Masked string `json:"masked"`
 	Line   int    `json:"line,omitempty"`
 }
 
 type confirmCardExt struct {
-	sessionID       string
-	draftID         string
-	fields          []EditableConfirmField
-	diffs           []ApprovalDiffItem
-	secrets         []SecretFinding
-	scanFilePaths   []string
-	recheckNote     string
-	respCh          chan ConfirmResponse
-	snapshotToBind  *OutboundApprovalSnapshot
-	contentDigest   string
+	sessionID      string
+	draftID        string
+	readOnlyArgs   bool
+	fields         []EditableConfirmField
+	execInput      map[string]any
+	inputRedacted  bool
+	diffs          []ApprovalDiffItem
+	secrets        []SecretFinding
+	scanFilePaths  []string
+	recheckNote    string
+	respCh         chan ConfirmResponse
+	snapshotToBind *OutboundApprovalSnapshot
+	contentDigest  string
 }
 
 type approvalDiffState struct {
@@ -315,11 +320,20 @@ func (s *Shell) VerifyOutboundApprovalBeforeSend(sessionID, draftID string, live
 			continue
 		}
 		if hasNew && newAtt.Path != "" {
-			if diskDig, err := ComputeAttachmentDigest(newAtt.Path); err == nil {
-				// Always detect live disk tampering even if caller passed an older digest struct.
-				if newAtt.SHA256 == "" || (hadOld && newAtt.SHA256 == oldAtt.SHA256 && diskDig.SHA256 != oldAtt.SHA256) {
-					newAtt = diskDig
-				}
+			diskDig, err := ComputeAttachmentDigest(newAtt.Path)
+			if err != nil {
+				diffs = append(diffs, ApprovalDiffItem{
+					Field:    "attachment:" + k,
+					Label:    fmt.Sprintf(s.tr("附件 %s（文件不可读）", "Attachment %s (unreadable on disk)"), k),
+					OldValue: shortDigestLabel(oldAtt.SHA256, oldAtt.Size),
+					NewValue: s.tr("文件不可读或已移除", "Unreadable or missing on disk"),
+					Kind:     "changed",
+				})
+				continue
+			}
+			// Always detect live disk tampering even if caller passed an older digest struct.
+			if newAtt.SHA256 == "" || (hadOld && newAtt.SHA256 == oldAtt.SHA256 && diskDig.SHA256 != oldAtt.SHA256) {
+				newAtt = diskDig
 			}
 		}
 		if !hadOld && hasNew {
@@ -438,7 +452,7 @@ var outboundSecretRules = []secretScanRule{
 	{kind: "cn_mobile", label: "中国手机号 / CN Mobile", re: reSecretCNMobile, group: 1},
 }
 
-func scanTextForSecrets(source, text string) []SecretFinding {
+func scanTextForSecrets(source, field, text string) []SecretFinding {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -459,7 +473,8 @@ func scanTextForSecrets(source, text string) []SecretFinding {
 			if strings.Contains(match, "REDACTED") || strings.Contains(match, "****") {
 				continue
 			}
-			dedupeKey := source + "\x00" + rule.kind + "\x00" + match
+			// Hash match for deduplication without ever retaining plaintext.
+			dedupeKey := source + "\x00" + field + "\x00" + rule.kind + "\x00" + HashTextSHA256(match)
 			if seen[dedupeKey] {
 				continue
 			}
@@ -468,7 +483,7 @@ func scanTextForSecrets(source, text string) []SecretFinding {
 				Kind:   rule.kind,
 				Label:  rule.label,
 				Source: source,
-				Match:  match,
+				Field:  field,
 				Masked: maskSecretPreview(rule.kind, match),
 				Line:   lineNumberAt(text, start),
 			})
@@ -482,12 +497,23 @@ func scanTextForSecrets(source, text string) []SecretFinding {
 // mobile / resident ID numbers.
 func ScanOutboundSecrets(text string, filePaths []string) []SecretFinding {
 	var findings []SecretFinding
-	findings = append(findings, scanTextForSecrets("payload", text)...)
+	findings = append(findings, scanTextForSecrets("payload", "", text)...)
+	findings = append(findings, scanFilesForSecrets(filePaths)...)
+	return findings
+}
+
+func scanFilesForSecrets(filePaths []string) []SecretFinding {
+	if len(filePaths) == 0 {
+		return nil
+	}
+	var findings []SecretFinding
+	seenPath := map[string]bool{}
 	for _, p := range filePaths {
 		clean := filepath.Clean(strings.TrimSpace(p))
-		if clean == "" || clean == "." {
+		if clean == "" || clean == "." || seenPath[clean] {
 			continue
 		}
+		seenPath[clean] = true
 		info, err := os.Stat(clean)
 		if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > 2<<20 {
 			continue
@@ -496,8 +522,75 @@ func ScanOutboundSecrets(text string, filePaths []string) []SecretFinding {
 		if err != nil || bytes.IndexByte(raw, 0) >= 0 {
 			continue
 		}
-		findings = append(findings, scanTextForSecrets(clean, string(raw))...)
+		findings = append(findings, scanTextForSecrets(clean, "", string(raw))...)
 	}
+	return findings
+}
+
+// ScanOutboundInputSecrets recursively walks every string leaf in input
+// (nested maps, slices, objects like payload.message, html_body, edits[].newText)
+// plus any referenced disk files and extraFilePaths, without relying on any
+// truncated preview.
+func ScanOutboundInputSecrets(input map[string]any, extraText string, extraFilePaths []string) []SecretFinding {
+	var findings []SecretFinding
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch tv := v.(type) {
+		case string:
+			findings = append(findings, scanTextForSecrets("payload", path, tv)...)
+		case map[string]any:
+			keys := make([]string, 0, len(tv))
+			for k := range tv {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				child := k
+				if path != "" {
+					child = path + "." + k
+				}
+				walk(child, tv[k])
+			}
+		case map[string]string:
+			keys := make([]string, 0, len(tv))
+			for k := range tv {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				child := k
+				if path != "" {
+					child = path + "." + k
+				}
+				walk(child, tv[k])
+			}
+		case []map[string]any:
+			for i, item := range tv {
+				walk(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+		case []any:
+			for i, item := range tv {
+				walk(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+		case []string:
+			for i, item := range tv {
+				walk(fmt.Sprintf("%s[%d]", path, i), item)
+			}
+		default:
+			if v != nil {
+				if b, err := json.Marshal(v); err == nil && len(b) > 2 {
+					findings = append(findings, scanTextForSecrets("payload", path, string(b))...)
+				}
+			}
+		}
+	}
+	if len(input) > 0 {
+		walk("", input)
+	} else if strings.TrimSpace(extraText) != "" {
+		findings = append(findings, scanTextForSecrets("payload", "", extraText)...)
+	}
+	allPaths := append(extractAttachmentPathsFromInput(input), extraFilePaths...)
+	findings = append(findings, scanFilesForSecrets(allPaths)...)
 	return findings
 }
 
@@ -510,21 +603,140 @@ func RedactOutboundSecrets(text string) string {
 	out := reSecretPrivKeyBlock.ReplaceAllString(text, "[REDACTED PRIVATE KEY]")
 	out = reSecretPrivKeyHead.ReplaceAllString(out, "[REDACTED PRIVATE KEY]")
 	out = SanitizeTraceText(out)
-	out = reSecretCNIDCard.ReplaceAllStringFunc(out, func(seg string) string {
-		m := reSecretCNIDCard.FindStringSubmatch(seg)
-		if len(m) < 2 {
-			return seg
+	// Loop replacement so adjacent CN ID / mobile numbers sharing a single
+	// delimiter (e.g. "13812345678,13987654321") are all masked cleanly.
+	for i := 0; i < 6; i++ {
+		next := reSecretCNIDCard.ReplaceAllStringFunc(out, func(seg string) string {
+			m := reSecretCNIDCard.FindStringSubmatch(seg)
+			if len(m) < 2 {
+				return seg
+			}
+			return strings.Replace(seg, m[1], maskSecretPreview("cn_id_card", m[1]), 1)
+		})
+		next = reSecretCNMobile.ReplaceAllStringFunc(next, func(seg string) string {
+			m := reSecretCNMobile.FindStringSubmatch(seg)
+			if len(m) < 2 {
+				return seg
+			}
+			return strings.Replace(seg, m[1], maskSecretPreview("cn_mobile", m[1]), 1)
+		})
+		if next == out {
+			break
 		}
-		return strings.Replace(seg, m[1], maskSecretPreview("cn_id_card", m[1]), 1)
-	})
-	out = reSecretCNMobile.ReplaceAllStringFunc(out, func(seg string) string {
-		m := reSecretCNMobile.FindStringSubmatch(seg)
-		if len(m) < 2 {
-			return seg
-		}
-		return strings.Replace(seg, m[1], maskSecretPreview("cn_mobile", m[1]), 1)
-	})
+		out = next
+	}
 	return out
+}
+
+func deepCloneInputValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return deepCloneInputMap(tv)
+	case map[string]string:
+		cp := make(map[string]string, len(tv))
+		for k, val := range tv {
+			cp[k] = val
+		}
+		return cp
+	case []map[string]any:
+		cp := make([]map[string]any, len(tv))
+		for i, item := range tv {
+			cp[i] = deepCloneInputMap(item)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(tv))
+		for i, item := range tv {
+			cp[i] = deepCloneInputValue(item)
+		}
+		return cp
+	case []string:
+		return slices.Clone(tv)
+	default:
+		return v
+	}
+}
+
+func deepCloneInputMap(input map[string]any) map[string]any {
+	if input == nil {
+		return nil
+	}
+	cp := make(map[string]any, len(input))
+	for k, v := range input {
+		cp[k] = deepCloneInputValue(v)
+	}
+	return cp
+}
+
+func redactInputValue(v any) (any, bool) {
+	switch tv := v.(type) {
+	case string:
+		redacted := RedactOutboundSecrets(tv)
+		return redacted, redacted != tv
+	case map[string]any:
+		changed := false
+		for k, val := range tv {
+			nv, ch := redactInputValue(val)
+			if ch {
+				tv[k] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	case map[string]string:
+		changed := false
+		for k, val := range tv {
+			nv := RedactOutboundSecrets(val)
+			if nv != val {
+				tv[k] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	case []map[string]any:
+		changed := false
+		for i, item := range tv {
+			nv, ch := redactInputValue(item)
+			if ch {
+				if m, ok := nv.(map[string]any); ok {
+					tv[i] = m
+				}
+				changed = true
+			}
+		}
+		return tv, changed
+	case []any:
+		changed := false
+		for i, item := range tv {
+			nv, ch := redactInputValue(item)
+			if ch {
+				tv[i] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	case []string:
+		changed := false
+		for i, item := range tv {
+			nv := RedactOutboundSecrets(item)
+			if nv != item {
+				tv[i] = nv
+				changed = true
+			}
+		}
+		return tv, changed
+	default:
+		return v, false
+	}
+}
+
+func applyConfirmMutatedInput(dst, src map[string]any) {
+	if dst == nil || len(src) == 0 {
+		return
+	}
+	for k, v := range src {
+		dst[k] = deepCloneInputValue(v)
+	}
 }
 
 // ==================== INLINE-EDITABLE CONFIRM CARD CORE (1-038) ====================
@@ -575,34 +787,422 @@ func extractEditableConfirmFields(toolName string, input map[string]any) []Edita
 }
 
 func extractAttachmentPathsFromInput(input map[string]any) []string {
+	return extractAttachmentPathsFromInputWithRoots(input, nil)
+}
+
+func extractAttachmentPathsFromInputWithRoots(input map[string]any, roots []string) []string {
 	if len(input) == 0 {
 		return nil
 	}
 	var paths []string
-	for _, k := range []string{"attachment", "file_path", "path", "file"} {
-		if str, ok := input[k].(string); ok && strings.TrimSpace(str) != "" {
-			if st, err := os.Stat(str); err == nil && !st.IsDir() {
-				paths = append(paths, str)
+	seen := map[string]bool{}
+	addIfFile := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		resolved := ""
+		if filepath.IsAbs(p) {
+			clean := filepath.Clean(p)
+			if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+				resolved = clean
+			}
+		} else {
+			for _, root := range roots {
+				cand := filepath.Clean(filepath.Join(root, p))
+				if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+					resolved = cand
+					break
+				}
+			}
+			if resolved == "" {
+				clean := filepath.Clean(p)
+				if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+					resolved = clean
+				}
+			}
+		}
+		if resolved != "" && !seen[resolved] {
+			seen[resolved] = true
+			paths = append(paths, resolved)
+		}
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(tv))
+			for k := range tv {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				val := tv[k]
+				switch lk {
+				case "attachment", "file_path", "path", "file":
+					if str, ok := val.(string); ok {
+						addIfFile(str)
+					}
+				case "attachments", "files":
+					switch arr := val.(type) {
+					case []string:
+						for _, p := range arr {
+							addIfFile(p)
+						}
+					case []any:
+						for _, item := range arr {
+							if p, ok := item.(string); ok {
+								addIfFile(p)
+							} else {
+								walk(item)
+							}
+						}
+					default:
+						walk(val)
+					}
+				default:
+					walk(val)
+				}
+			}
+		case []map[string]any:
+			for _, item := range tv {
+				walk(item)
+			}
+		case []any:
+			for _, item := range tv {
+				walk(item)
 			}
 		}
 	}
-	for _, k := range []string{"attachments", "files"} {
-		switch arr := input[k].(type) {
-		case []string:
-			for _, p := range arr {
-				if strings.TrimSpace(p) != "" {
-					paths = append(paths, p)
+	walk(input)
+	return paths
+}
+
+// extractRawAttachmentSpecs returns every declared attachment/file path from an
+// outbound tool input (even if the path is relative or missing on disk) so
+// outbound snapshot binding fails closed when a declared file cannot be hashed.
+func extractRawAttachmentSpecs(toolName string, input map[string]any) []string {
+	if len(input) == 0 {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	base := normalizedToolName(toolName)
+	if base == "send_file" || base == "send_media" {
+		if p, ok := input["path"].(string); ok {
+			add(p)
+		}
+		if p, ok := input["file_path"].(string); ok {
+			add(p)
+		}
+		return out
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			keys := make([]string, 0, len(tv))
+			for k := range tv {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				val := tv[k]
+				switch lk {
+				case "attachment", "file_path", "file":
+					if str, ok := val.(string); ok {
+						add(str)
+					}
+				case "attachments", "files":
+					switch arr := val.(type) {
+					case []string:
+						for _, p := range arr {
+							add(p)
+						}
+					case []any:
+						for _, item := range arr {
+							if p, ok := item.(string); ok {
+								add(p)
+							} else {
+								walk(item)
+							}
+						}
+					default:
+						walk(val)
+					}
+				default:
+					walk(val)
 				}
 			}
 		case []any:
-			for _, item := range arr {
-				if p, ok := item.(string); ok && strings.TrimSpace(p) != "" {
-					paths = append(paths, p)
-				}
+			for _, item := range tv {
+				walk(item)
 			}
 		}
 	}
-	return paths
+	walk(input)
+	return out
+}
+
+func isOutboundSendTool(toolName string, input map[string]any) bool {
+	base := normalizedToolName(toolName)
+	switch base {
+	case "send_file", "send_media":
+		return true
+	case "im_manage":
+		act, _ := input["action"].(string)
+		switch strings.ToLower(strings.TrimSpace(act)) {
+		case "send", "share_collab":
+			return true
+		}
+		return false
+	case "im_liaison":
+		act, _ := input["action"].(string)
+		switch strings.ToLower(strings.TrimSpace(act)) {
+		case "ask", "reply":
+			return true
+		}
+		return false
+	case "a2a_manage":
+		act, _ := input["action"].(string)
+		return strings.EqualFold(strings.TrimSpace(act), "send")
+	case "connector_execute":
+		act, _ := input["action_id"].(string)
+		la := strings.ToLower(strings.TrimSpace(act))
+		for _, tok := range []string{"send", "post", "reply", "mail", "email", "message", "upload", "share", "publish"} {
+			if strings.Contains(la, tok) {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(toolName)), "mcp__") {
+		lt := strings.ToLower(strings.TrimSpace(toolName))
+		for _, tok := range []string{"send", "mail", "email", "post", "share", "upload", "message", "reply", "publish"} {
+			if strings.Contains(lt, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Shell) outboundLookupRoots(sessionID string) []string {
+	seen := map[string]bool{}
+	var roots []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if !seen[p] {
+			seen[p] = true
+			roots = append(roots, p)
+		}
+	}
+	if s != nil {
+		add(s.ActiveWorkDirForSession(sessionID))
+		for _, r := range s.AllowedRootsForSession(sessionID) {
+			add(r)
+		}
+		if s.mem != nil {
+			add(s.mem.Root())
+		}
+	}
+	return roots
+}
+
+func resolveOutboundFilePath(roots []string, rawPath string) (string, error) {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return "", fmt.Errorf("attachment path is empty")
+	}
+	if filepath.IsAbs(raw) {
+		clean := filepath.Clean(raw)
+		if fi, err := os.Stat(clean); err == nil && !fi.IsDir() {
+			return clean, nil
+		}
+		return "", fmt.Errorf("attachment %q not found or unreadable", clean)
+	}
+	for _, root := range roots {
+		cand := filepath.Clean(filepath.Join(root, raw))
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand, nil
+		}
+	}
+	if fi, err := os.Stat(filepath.Clean(raw)); err == nil && !fi.IsDir() {
+		if abs, err := filepath.Abs(raw); err == nil {
+			return filepath.Clean(abs), nil
+		}
+		return filepath.Clean(raw), nil
+	}
+	return "", fmt.Errorf("attachment %q could not be resolved on disk", raw)
+}
+
+func outboundDraftKeyForSend(toolName, resolvedPath, artifactID, target, subject string) string {
+	base := normalizedToolName(toolName)
+	if base == "" {
+		base = strings.ToLower(strings.TrimSpace(toolName))
+	}
+	if base == "send_file" || base == "send_media" {
+		if strings.TrimSpace(resolvedPath) != "" {
+			return base + ":path:" + filepath.Clean(strings.TrimSpace(resolvedPath))
+		}
+		if strings.TrimSpace(artifactID) != "" {
+			return base + ":artifact:" + strings.TrimSpace(artifactID)
+		}
+		return base
+	}
+	return fmt.Sprintf("%s:%s:%s", base, strings.TrimSpace(target), strings.TrimSpace(subject))
+}
+
+func extractInputStringFirst(input map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	if params, ok := input["params"].(map[string]any); ok {
+		for _, k := range keys {
+			if v, ok := params[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+	}
+	return ""
+}
+
+// BindOutboundToolApproval hashes an approved outbound tool call's payload
+// and disk attachments and binds the snapshot for pre-send verification.
+// Fails closed if any declared attachment cannot be resolved or hashed.
+func (s *Shell) BindOutboundToolApproval(sessionID, toolName string, input map[string]any) (string, error) {
+	if s == nil || !isOutboundSendTool(toolName, input) {
+		return "", nil
+	}
+	roots := s.outboundLookupRoots(sessionID)
+	rawSpecs := extractRawAttachmentSpecs(toolName, input)
+	resolved := make([]string, 0, len(rawSpecs))
+	for _, spec := range rawSpecs {
+		p, err := resolveOutboundFilePath(roots, spec)
+		if err != nil {
+			return "", err
+		}
+		resolved = append(resolved, p)
+	}
+	base := normalizedToolName(toolName)
+	var target, subject, body string
+	artifactID := extractInputStringFirst(input, "artifact_id")
+	if base == "send_file" || base == "send_media" {
+		target = artifactID
+		subject = ""
+		body = extractInputStringFirst(input, "caption")
+	} else {
+		target = extractInputStringFirst(input, "to", "recipient", "recipients", "target", "channel", "peer", "conv_id", "url", "artifact_id")
+		subject = extractInputStringFirst(input, "subject", "title", "action_id")
+		body = extractInputStringFirst(input, "caption", "body", "content", "message", "text")
+		if body == "" && len(input) > 0 {
+			if b, err := json.Marshal(input); err == nil {
+				body = string(b)
+			}
+		}
+	}
+	snap, err := BuildOutboundApprovalSnapshot(target, subject, body, resolved)
+	if err != nil {
+		return "", err
+	}
+	firstResolved := ""
+	if len(resolved) > 0 {
+		firstResolved = resolved[0]
+	}
+	draftID := outboundDraftKeyForSend(toolName, firstResolved, artifactID, target, subject)
+	return s.BindOutboundApproval(sessionID, draftID, snap), nil
+}
+
+func (s *Shell) hasOutboundApproval(sessionID, draftID string) bool {
+	if s == nil {
+		return false
+	}
+	st := approvalDiffExt(s)
+	st.mu.Lock()
+	_, ok := st.snapshots[approvalSnapKey(sessionID, draftID)]
+	st.mu.Unlock()
+	return ok
+}
+
+// VerifyOutboundSendForMCP is wired onto mcpserver.Server via
+// SetOutboundSendVerifier and runs immediately before send_file / send_media
+// reads or sends file bytes. When an outbound approval snapshot is bound for
+// this delivery, it verifies live target/body/SHA-256 digests and triggers
+// RequestOutboundDiffReApproval on any mismatch (failing closed if declined or
+// unreadable).
+func (s *Shell) VerifyOutboundSendForMCP(ctx context.Context, req mcpserver.OutboundSendVerifyRequest) error {
+	if s == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if sid == "" {
+		sid = s.activeSessID()
+	}
+	resolvedPath := strings.TrimSpace(req.FilePath)
+	if resolvedPath == "" && strings.TrimSpace(req.RawPath) != "" {
+		if p, err := resolveOutboundFilePath(s.outboundLookupRoots(sid), req.RawPath); err == nil {
+			resolvedPath = p
+		}
+	}
+	draftID := outboundDraftKeyForSend(req.ToolName, resolvedPath, req.ArtifactID, "", "")
+	if !s.hasOutboundApproval(sid, draftID) {
+		return nil
+	}
+
+	var atts []string
+	if resolvedPath != "" {
+		atts = []string{resolvedPath}
+	}
+	target := strings.TrimSpace(req.ArtifactID)
+	body := strings.TrimSpace(req.Caption)
+	liveSnap, err := BuildOutboundApprovalSnapshot(target, "", body, atts)
+	if err != nil {
+		return fmt.Errorf("outbound pre-send verification failed closed: cannot hash attachment: %w", err)
+	}
+	ok, diffs := s.VerifyOutboundApprovalBeforeSend(sid, draftID, liveSnap)
+	if ok {
+		return nil
+	}
+	if s.panel != nil || s.IsConsoleVisible() {
+		reappCtx := ctx
+		if reappCtx == nil {
+			var cancel context.CancelFunc
+			reappCtx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+		}
+		resp := s.RequestOutboundDiffReApproval(reappCtx, sid, draftID, liveSnap, diffs)
+		if !resp.Approved {
+			return fmt.Errorf("outbound %s blocked: file/content changed after approval and re-approval was declined", req.ToolName)
+		}
+		// Re-verify live disk SHA-256 right after re-approval in case the file
+		// mutated again while waiting for the user.
+		liveAfter, err := BuildOutboundApprovalSnapshot(target, "", body, atts)
+		if err != nil {
+			return fmt.Errorf("outbound pre-send verification failed closed after re-approval: %w", err)
+		}
+		if okAfter, _ := s.VerifyOutboundApprovalBeforeSend(sid, draftID, liveAfter); !okAfter {
+			return fmt.Errorf("outbound %s blocked: file changed again during re-approval", req.ToolName)
+		}
+		return nil
+	}
+	return fmt.Errorf("outbound %s blocked: payload/attachment changed after approval (%d diff(s))", req.ToolName, len(diffs))
 }
 
 func applyConfirmEditedArgs(input map[string]any, edited map[string]string) {
@@ -625,7 +1225,7 @@ func (s *Shell) getConfirmMeta(cf *confirmCard) *confirmCardExt {
 }
 
 func (s *Shell) ensureConfirmMeta(cf *confirmCard) *confirmCardExt {
-	if cf == nil {
+	if cf == nil || cf.state != confirmPending {
 		return nil
 	}
 	st := approvalDiffExt(s)
@@ -633,8 +1233,10 @@ func (s *Shell) ensureConfirmMeta(cf *confirmCard) *confirmCardExt {
 	defer st.mu.Unlock()
 	meta := st.confirmMeta[cf]
 	if meta == nil {
-		meta = &confirmCardExt{}
-		if len(cf.req.EditableFields) > 0 {
+		meta = &confirmCardExt{
+			readOnlyArgs: cf.req.ReadOnlyArgs,
+		}
+		if !cf.req.ReadOnlyArgs && len(cf.req.EditableFields) > 0 {
 			meta.fields = make([]EditableConfirmField, len(cf.req.EditableFields))
 			for i, f := range cf.req.EditableFields {
 				if f.OriginalValue == "" {
@@ -648,28 +1250,63 @@ func (s *Shell) ensureConfirmMeta(cf *confirmCard) *confirmCardExt {
 	return meta
 }
 
+func (s *Shell) cleanupConfirmMeta(cf *confirmCard) {
+	if cf == nil {
+		return
+	}
+	st := approvalDiffExt(s)
+	st.mu.Lock()
+	meta, ok := st.confirmMeta[cf]
+	var sigKeys []string
+	if ok && meta != nil {
+		for _, f := range meta.fields {
+			sigKeys = append(sigKeys, fmt.Sprintf("cf-edit-%p-%s", cf, f.Key))
+		}
+		delete(st.confirmMeta, cf)
+	}
+	st.mu.Unlock()
+	if len(sigKeys) > 0 && s != nil {
+		s.onMainNoInv(func() {
+			for _, k := range sigKeys {
+				delete(s.strSigs, k)
+			}
+		})
+	}
+}
+
+func (s *Shell) cleanupApprovalDiffState() {
+	if s == nil {
+		return
+	}
+	approvalDiffExts.Delete(s)
+}
+
 func (s *Shell) confirmHasExtendedFeatures(cf *confirmCard) bool {
 	if cf == nil {
 		return false
 	}
-	if len(cf.req.EditableFields) > 0 {
+	if !cf.req.ReadOnlyArgs && len(cf.req.EditableFields) > 0 {
 		return true
 	}
 	meta := s.getConfirmMeta(cf)
 	if meta == nil {
 		return false
 	}
-	return len(meta.fields) > 0 || len(meta.diffs) > 0 || len(meta.secrets) > 0
+	return (!cf.req.ReadOnlyArgs && len(meta.fields) > 0) || len(meta.diffs) > 0 || len(meta.secrets) > 0
 }
 
 // SetConfirmFieldValue updates an inline-editable field inside a pending confirm card.
 func (s *Shell) SetConfirmFieldValue(cf *confirmCard, key, value string) bool {
-	if cf == nil || cf.state != confirmPending {
+	if cf == nil || cf.state != confirmPending || cf.req.ReadOnlyArgs {
 		return false
 	}
 	meta := s.ensureConfirmMeta(cf)
 	st := approvalDiffExt(s)
 	st.mu.Lock()
+	if meta.readOnlyArgs {
+		st.mu.Unlock()
+		return false
+	}
 	found := false
 	for i := range meta.fields {
 		if meta.fields[i].Key == key {
@@ -683,6 +1320,9 @@ func (s *Shell) SetConfirmFieldValue(cf *confirmCard, key, value string) bool {
 			cf.req.EditableFields[i].Value = value
 			break
 		}
+	}
+	if found && meta.execInput != nil {
+		meta.execInput[key] = value
 	}
 	st.mu.Unlock()
 	if found {
@@ -773,9 +1413,9 @@ func (s *Shell) AttachConfirmSafetyInfo(cf *confirmCard, secrets []SecretFinding
 }
 
 // RedactAndRecheckConfirm implements the one-click "一键脱敏并原地重检放行" action:
-// masks all matched secrets across editable fields & card detail, re-runs
-// ScanOutboundSecrets, and immediately approves with redacted EditedArgs when
-// zero findings remain.
+// recursively redacts every string leaf in the bound execution payload + editable
+// fields & card detail, re-scans BOTH the entire mutated execution input AND any
+// attached disk files, and approves ONLY when zero findings remain.
 func (s *Shell) RedactAndRecheckConfirm(cf *confirmCard) (remaining []SecretFinding, approved bool) {
 	if cf == nil || cf.state != confirmPending {
 		return nil, false
@@ -783,6 +1423,27 @@ func (s *Shell) RedactAndRecheckConfirm(cf *confirmCard) (remaining []SecretFind
 	meta := s.ensureConfirmMeta(cf)
 	st := approvalDiffExt(s)
 	st.mu.Lock()
+	if cf.req.ReadOnlyArgs || meta.readOnlyArgs {
+		cur := slices.Clone(meta.secrets)
+		meta.recheckNote = s.tr(
+			"⚠ 外部 ACP 代理不支持修改或就地脱敏参数，请拒绝执行并在清理敏感信息后重试",
+			"⚠ External ACP agents cannot accept redacted/edited args; decline and retry after removing secrets",
+		)
+		st.mu.Unlock()
+		s.invalidate()
+		return cur, false
+	}
+	if meta.execInput == nil && len(meta.fields) == 0 {
+		cur := slices.Clone(meta.secrets)
+		meta.recheckNote = s.tr(
+			"⚠ 检测到无法自动改写的敏感字段，请拒绝或手动清理后再执行",
+			"⚠ Secret lives in an unrewritable payload; decline or clean up manually before executing",
+		)
+		st.mu.Unlock()
+		s.invalidate()
+		return cur, false
+	}
+
 	var combined strings.Builder
 	for i := range meta.fields {
 		redacted := RedactOutboundSecrets(meta.fields[i].Value)
@@ -790,8 +1451,15 @@ func (s *Shell) RedactAndRecheckConfirm(cf *confirmCard) (remaining []SecretFind
 		if i < len(cf.req.EditableFields) && cf.req.EditableFields[i].Key == meta.fields[i].Key {
 			cf.req.EditableFields[i].Value = redacted
 		}
+		if meta.execInput != nil {
+			meta.execInput[meta.fields[i].Key] = redacted
+		}
 		combined.WriteString(redacted)
 		combined.WriteByte('\n')
+	}
+	if meta.execInput != nil {
+		redactInputValue(meta.execInput)
+		meta.inputRedacted = true
 	}
 	cf.req.Detail = RedactOutboundSecrets(cf.req.Detail)
 	combined.WriteString(cf.req.Detail)
@@ -801,21 +1469,54 @@ func (s *Shell) RedactAndRecheckConfirm(cf *confirmCard) (remaining []SecretFind
 		combined.WriteString(cf.req.Items[i])
 		combined.WriteByte('\n')
 	}
+	fieldsSnap := slices.Clone(meta.fields)
+	execClone := deepCloneInputMap(meta.execInput)
 	scanFiles := slices.Clone(meta.scanFilePaths)
 	st.mu.Unlock()
 
-	// Sync input signals so any visible TextInput reflects redacted text immediately.
-	for _, f := range meta.fields {
+	// Sync input signals so any visible TextInput/TextArea reflects redacted text immediately.
+	for _, f := range fieldsSnap {
 		s.setStr(fmt.Sprintf("cf-edit-%p-%s", cf, f.Key), nil, f.Value)
 	}
 
-	remaining = ScanOutboundSecrets(combined.String(), scanFiles)
+	if execClone != nil {
+		remaining = ScanOutboundInputSecrets(execClone, "", scanFiles)
+		// JSON backstop catches any secret inside non-string/custom unrewritable types.
+		if b, err := json.Marshal(execClone); err == nil && len(b) > 2 {
+			if jsonRem := scanTextForSecrets("payload", "unrewritable", string(b)); len(jsonRem) > 0 {
+				if len(remaining) == 0 {
+					remaining = jsonRem
+				}
+			}
+		}
+	} else {
+		remaining = ScanOutboundSecrets(combined.String(), scanFiles)
+	}
+
 	st.mu.Lock()
 	meta.secrets = remaining
 	if len(remaining) == 0 {
 		meta.recheckNote = s.tr("✓ 已脱敏并通过本地重检，原地放行", "✓ Redacted & re-checked clean; resuming")
 	} else {
-		meta.recheckNote = fmt.Sprintf(s.tr("⚠ 仍有 %d 处本地文件敏感内容需手动处理", "⚠ %d secret(s) remain in attached disk files"), len(remaining))
+		var locs []string
+		seenLoc := map[string]bool{}
+		for _, r := range remaining {
+			loc := r.Field
+			if r.Source != "" && r.Source != "payload" {
+				loc = filepath.Base(r.Source)
+			}
+			if loc == "" {
+				loc = r.Label
+			}
+			if !seenLoc[loc] {
+				seenLoc[loc] = true
+				locs = append(locs, loc)
+			}
+		}
+		meta.recheckNote = fmt.Sprintf(
+			s.tr("⚠ 仍有 %d 处敏感内容无法自动脱敏（位置：%s），请手动处理或拒绝执行", "⚠ %d secret(s) remain (%s); resolve manually or decline"),
+			len(remaining), strings.Join(locs, ", "),
+		)
 	}
 	st.mu.Unlock()
 
@@ -841,8 +1542,11 @@ func (s *Shell) confirmForSessionWithResponse(ctx context.Context, sessionID str
 }
 
 func (s *Shell) confirmForSessionExtended(ctx context.Context, sessionID string, req mcpserver.ConfirmRequest, preset *confirmCardExt) ConfirmResponse {
-	// Normalize original values on editable fields so edits are always detectable.
-	if len(req.EditableFields) > 0 {
+	// Read-only transports (external ACP) must never expose editable fields.
+	if req.ReadOnlyArgs {
+		req.EditableFields = nil
+	} else if len(req.EditableFields) > 0 {
+		// Normalize original values on editable fields so edits are always detectable.
 		fields := make([]EditableConfirmField, len(req.EditableFields))
 		for i, f := range req.EditableFields {
 			if f.OriginalValue == "" {
@@ -857,17 +1561,22 @@ func (s *Shell) confirmForSessionExtended(ctx context.Context, sessionID string,
 	respCh := make(chan ConfirmResponse, 1)
 
 	meta := &confirmCardExt{
-		sessionID: sessionID,
-		respCh:    respCh,
+		sessionID:    sessionID,
+		readOnlyArgs: req.ReadOnlyArgs,
+		respCh:       respCh,
 	}
 	if preset != nil {
 		meta.draftID = preset.draftID
+		meta.readOnlyArgs = meta.readOnlyArgs || preset.readOnlyArgs
 		meta.diffs = slices.Clone(preset.diffs)
 		meta.secrets = slices.Clone(preset.secrets)
 		meta.scanFilePaths = slices.Clone(preset.scanFilePaths)
 		meta.snapshotToBind = preset.snapshotToBind
+		if !meta.readOnlyArgs && preset.execInput != nil {
+			meta.execInput = deepCloneInputMap(preset.execInput)
+		}
 	}
-	if len(req.EditableFields) > 0 {
+	if !meta.readOnlyArgs && len(req.EditableFields) > 0 {
 		meta.fields = slices.Clone(req.EditableFields)
 	}
 
@@ -875,6 +1584,9 @@ func (s *Shell) confirmForSessionExtended(ctx context.Context, sessionID string,
 	st.mu.Lock()
 	st.confirmMeta[cc] = meta
 	st.mu.Unlock()
+	defer s.cleanupConfirmMeta(cc)
+
+	hasSecrets := len(meta.secrets) > 0
 
 	s.onMain(func() {
 		activeID := s.sess.activeID
@@ -929,23 +1641,35 @@ func (s *Shell) confirmForSessionExtended(ctx context.Context, sessionID string,
 		if body == "" {
 			body = s.tr("点击前往确认或拒绝该操作", "Click to approve or reject this action")
 		}
-		s.surfaceHITL(hitlNotice{
-			ID:        fmt.Sprintf("confirm-%d", msg.id),
-			Title:     s.tr("需要你的授权确认", "Confirmation Needed"),
-			Subtitle:  req.Title,
-			Body:      body,
-			Group:     "hitl-confirm",
-			MsgID:     msg.id,
-			SessionID: targetID,
-			PopLite:   true,
-		})
+		subtitle := req.Title
+		if hasSecrets || len(ScanOutboundSecrets(body+"\n"+subtitle, nil)) > 0 {
+			body = s.tr("检测到敏感凭证，请回到应用内查看并脱敏审批", "Sensitive credential detected; review and redact inside Agent Lite")
+			subtitle = RedactOutboundSecrets(subtitle)
+		}
+		if ctx.Err() == nil && cc.state == confirmPending {
+			s.surfaceHITL(hitlNotice{
+				ID:        fmt.Sprintf("confirm-%d", msg.id),
+				Title:     s.tr("需要你的授权确认", "Confirmation Needed"),
+				Subtitle:  subtitle,
+				Body:      body,
+				Group:     "hitl-confirm",
+				MsgID:     msg.id,
+				SessionID: targetID,
+				PopLite:   true,
+			})
+		}
 	})
 
 	select {
 	case resp := <-respCh:
 		return resp
 	case ok := <-cc.answer:
-		return s.buildConfirmResponse(cc, ok)
+		select {
+		case resp := <-respCh:
+			return resp
+		default:
+			return s.buildConfirmResponse(cc, ok)
+		}
 	case <-ctx.Done():
 		s.onMain(func() {
 			if cc.state == confirmPending {
@@ -954,6 +1678,7 @@ func (s *Shell) confirmForSessionExtended(ctx context.Context, sessionID string,
 				s.activitySyncConfirm()
 				s.invalidate()
 			}
+			s.cleanupConfirmMeta(cc)
 		})
 		return ConfirmResponse{Approved: false}
 	}
@@ -981,6 +1706,9 @@ func (s *Shell) buildConfirmResponse(cc *confirmCard, approved bool) ConfirmResp
 			digestSrc.WriteByte('=')
 			digestSrc.WriteString(f.Value)
 		}
+		if meta.inputRedacted && meta.execInput != nil {
+			resp.MutatedInput = deepCloneInputMap(meta.execInput)
+		}
 		st.mu.Unlock()
 	}
 	resp.ContentDigest = HashTextSHA256(digestSrc.String())
@@ -991,7 +1719,11 @@ func (s *Shell) buildConfirmResponse(cc *confirmCard, approved bool) ConfirmResp
 // caller awaiting confirmForSessionWithResponse receives edited args + digest.
 func (s *Shell) notifyConfirmExtendedResponse(cc *confirmCard, yes bool) {
 	meta := s.getConfirmMeta(cc)
-	if meta == nil || meta.respCh == nil {
+	if meta == nil {
+		return
+	}
+	if meta.respCh == nil {
+		s.cleanupConfirmMeta(cc)
 		return
 	}
 	resp := s.buildConfirmResponse(cc, yes)
@@ -1054,6 +1786,9 @@ func (s *Shell) renderEnhancedConsoleConfirmCard(m *message, cf *confirmCard) {
 		// 2. Title & badge row
 		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 			badgeTxt := s.tr("可编辑动作确认", "Editable Confirm")
+			if cf.req.ReadOnlyArgs {
+				badgeTxt = s.tr("外部代理确认", "External Agent Confirm")
+			}
 			badgeBg, badgeFg := theme.WaitBg, theme.WaitFg
 			if hasDiff {
 				badgeTxt = s.tr("变更重审", "Diff Re-Approval")
@@ -1070,13 +1805,24 @@ func (s *Shell) renderEnhancedConsoleConfirmCard(m *message, cf *confirmCard) {
 
 		// 3. Secret / Sensitive-Field Pre-Check Panel + One-Click Redact-Resume
 		if hasSecrets {
+			var recheckNote string
+			if meta != nil {
+				st := approvalDiffExt(s)
+				st.mu.Lock()
+				recheckNote = meta.recheckNote
+				st.mu.Unlock()
+			}
 			ui.Column().Key(fmt.Sprintf("ccf-sec-%d", m.id)).Style(
 				style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(6),
 				style.Background(theme.WaitBg), style.BorderWidth(1), style.BorderColor(theme.WaitFg.Alpha(0.45)),
 			).Children(func() {
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					ui.Icon(lucide.ShieldCheck()).Style(style.FontSize(13), style.TextColor(theme.TomatoD), style.NoShrink(true))
-					ui.Text(fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段/密钥，建议脱敏后放行", "🔒 %d sensitive secret(s) detected before outbound send"), len(secrets))).Style(
+					secHeader := fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段/密钥，建议脱敏后放行", "🔒 %d sensitive secret(s) detected before outbound send"), len(secrets))
+					if cf.req.ReadOnlyArgs {
+						secHeader = fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段/密钥（外部代理不支持改写参数，建议拒绝）", "🔒 %d sensitive secret(s) detected (external agent args are read-only; decline recommended)"), len(secrets))
+					}
+					ui.Text(secHeader).Style(
 						style.FontSize(12), style.FontWeight(600), style.TextColor(theme.TomatoD), style.Grow(1), style.MinWidth(0),
 					)
 				})
@@ -1084,12 +1830,17 @@ func (s *Shell) renderEnhancedConsoleConfirmCard(m *message, cf *confirmCard) {
 					ui.Row().Key(fmt.Sprintf("ccf-sf-%d-%d", m.id, i)).Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
 						ui.Text("• " + f.Label).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink))
 						ui.Text(f.Masked).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.TomatoD))
-						if f.Source != "" && f.Source != "payload" {
+						if f.Field != "" {
+							ui.Text("(" + f.Field + ")").Style(style.FontSize(11), style.TextColor(theme.Ink3))
+						} else if f.Source != "" && f.Source != "payload" {
 							ui.Text("(" + filepath.Base(f.Source) + ")").Style(style.FontSize(11), style.TextColor(theme.Ink3))
 						}
 					})
 				}
-				if cf.state == confirmPending {
+				if recheckNote != "" {
+					ui.Text(recheckNote).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.TomatoD))
+				}
+				if cf.state == confirmPending && !cf.req.ReadOnlyArgs {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						s.consolePrimaryBtn(fmt.Sprintf("cf-redact-%d", m.id), s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
 							s.RedactAndRecheckConfirm(cf)
@@ -1099,7 +1850,7 @@ func (s *Shell) renderEnhancedConsoleConfirmCard(m *message, cf *confirmCard) {
 			})
 		}
 
-		// 4. Inline Editable Parameters (Quiet-M3E consoleInputStyle)
+		// 4. Inline Editable Parameters (Quiet-M3E consoleInputStyle; skipped for read-only ACP calls)
 		s.renderConfirmEditableFields(fmt.Sprintf("cf-%d", m.id), cf, meta)
 
 		// 5. Action Row
@@ -1143,8 +1894,22 @@ func (s *Shell) renderEnhancedConsoleConfirmCard(m *message, cf *confirmCard) {
 	})
 }
 
+func isMultilineConfirmField(f EditableConfirmField) bool {
+	if strings.Contains(f.Value, "\n") || strings.Contains(f.OriginalValue, "\n") {
+		return true
+	}
+	if len([]rune(f.Value)) > 80 {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Key)) {
+	case "command", "cmd", "script", "body", "content", "message", "text":
+		return true
+	}
+	return false
+}
+
 func (s *Shell) renderConfirmEditableFields(prefix string, cf *confirmCard, meta *confirmCardExt) {
-	if meta == nil {
+	if meta == nil || cf == nil || cf.req.ReadOnlyArgs || meta.readOnlyArgs {
 		return
 	}
 	st := approvalDiffExt(s)
@@ -1167,6 +1932,23 @@ func (s *Shell) renderConfirmEditableFields(prefix string, cf *confirmCard, meta
 			modified := f.Value != f.OriginalValue
 			sigKey := fmt.Sprintf("cf-edit-%p-%s", cf, fieldKey)
 			valPtr := &meta.fields[idx].Value
+			onEdit := func(v string) {
+				st.mu.Lock()
+				if idx < len(meta.fields) {
+					meta.fields[idx].Value = v
+				}
+				for j := range cf.req.EditableFields {
+					if cf.req.EditableFields[j].Key == fieldKey {
+						cf.req.EditableFields[j].Value = v
+						break
+					}
+				}
+				if meta.execInput != nil {
+					meta.execInput[fieldKey] = v
+				}
+				st.mu.Unlock()
+				s.invalidate()
+			}
 			ui.Column().Key(fmt.Sprintf("%s-ef-%s", prefix, fieldKey)).Style(style.Width(style.Fill), style.Gap(3)).Children(func() {
 				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 					ui.Icon(lucide.Pencil()).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
@@ -1177,23 +1959,20 @@ func (s *Shell) renderConfirmEditableFields(prefix string, cf *confirmCard, meta
 						})
 					}
 				})
-				s.bindInput(sigKey, valPtr, func(v string) {
-					st.mu.Lock()
-					if idx < len(meta.fields) {
-						meta.fields[idx].Value = v
-					}
-					for j := range cf.req.EditableFields {
-						if cf.req.EditableFields[j].Key == fieldKey {
-							cf.req.EditableFields[j].Value = v
-							break
-						}
-					}
-					st.mu.Unlock()
-					s.invalidate()
-				}).Placeholder(fieldLabel).
-					Key(fmt.Sprintf("%s-in-%s", prefix, fieldKey)).
-					Label(fieldLabel).
-					Style(s.consoleInputStyle(), style.Width(style.Fill), style.Font(mono))
+				if isMultilineConfirmField(f) {
+					s.bindArea(sigKey, valPtr, onEdit).
+						Lines(2, 6).
+						Placeholder(fieldLabel).
+						Key(fmt.Sprintf("%s-in-%s", prefix, fieldKey)).
+						Label(fieldLabel).
+						Style(s.consoleInputStyle(), style.Width(style.Fill), style.Font(mono), style.LineHeight(1.45))
+				} else {
+					s.bindInput(sigKey, valPtr, onEdit).
+						Placeholder(fieldLabel).
+						Key(fmt.Sprintf("%s-in-%s", prefix, fieldKey)).
+						Label(fieldLabel).
+						Style(s.consoleInputStyle(), style.Width(style.Fill), style.Font(mono))
+				}
 			})
 		}
 	})

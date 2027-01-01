@@ -217,27 +217,23 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 		})
 		return
 	case "mermaid":
-		if s.panel != nil && h.win != nil {
-			s.artifactPage(h, func() {
-				if x.buffer != nil {
-					s.renderArtifactEditor(h)
-				}
-			})
-			return
-		}
-		if x.buffer != nil {
-			if g, ok := safeParseMermaidGraph(x.buffer.String()); ok {
-				w, mh := g.bounds()
-				accent := s.consoleAccent()
-				ui.Box().Style(artifactFill(), style.Overflow(style.ScrollBoth), style.Padding(12)).Children(func() {
-					ui.Box().Style(style.Width(w), style.Height(mh), style.NoShrink(true)).DrawOver(func(p *ui.Painter, r ui.Rect) {
-						defer func() { _ = recover() }()
-						g.draw(p, r.X, r.Y, mh, accent.Primary)
+		s.artifactPage(h, func() {
+			if x.buffer != nil {
+				if g, ok := safeParseMermaidGraph(x.buffer.String()); ok {
+					w, mh := g.bounds()
+					accent := s.consoleAccent()
+					ui.Box().Style(artifactFill(), style.Overflow(style.ScrollBoth), style.Padding(12)).Children(func() {
+						ui.Box().Style(style.Width(w), style.Height(mh), style.NoShrink(true)).DrawOver(func(p *ui.Painter, r ui.Rect) {
+							defer func() { _ = recover() }()
+							g.draw(p, r.X, r.Y, mh, accent.Primary)
+						})
 					})
-				})
-				return
+					return
+				}
+				s.renderArtifactEditor(h)
 			}
-		}
+		})
+		return
 	case "html", "svg":
 		if s.panel != nil && h.win != nil {
 			s.artifactPage(h, func() {

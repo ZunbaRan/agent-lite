@@ -116,6 +116,7 @@ type AgentLiteModule struct {
 	Backend        modules.BackendSpec     `json:"backend,omitzero"`      // v2 backend spec (e.g. sidecar)
 	SourcePath     string                  `json:"source_path,omitempty"` // directory on disk for dynamically installed modules
 	SourceKind     string                  `json:"source_kind,omitempty"` // "marketplace" | "local_zip" | "local_dir" | ""
+	TrustLevel     string                  `json:"trust_level,omitempty"` // "official" | "signed" | "unsigned"
 	Builtin        bool                    `json:"builtin,omitempty"`
 	Generation     uint64                  `json:"generation,omitempty"`
 	PendingRestart bool                    `json:"pending_restart,omitempty"`
@@ -422,6 +423,7 @@ func convertInstalledModule(im modules.InstalledModule) AgentLiteModule {
 		Backend:        m.Backend,
 		SourcePath:     im.Dir,
 		SourceKind:     im.Record.SourceKind,
+		TrustLevel:     im.Record.TrustLevel,
 		PendingRestart: im.Record.PendingRestart,
 		PendingVersion: im.Record.PendingVersion,
 		Enabled:        im.Record.Enabled,

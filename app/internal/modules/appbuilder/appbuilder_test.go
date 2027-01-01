@@ -143,6 +143,72 @@ export default function App() {
 	}
 }
 
+func TestOfflineEmbeddedLucideAndRechartsWithoutDistDir(t *testing.T) {
+	// Simulate a completely fresh machine with zero ~/.agent_lite/builder-dist (distDir == "").
+	avail := RuntimeAvailability("")
+	for _, mustPkg := range []string{"react", "react/jsx-runtime", "react-dom", "react-dom/client", "twind", "lucide-react", "lucide", "recharts", "@builder/sdk"} {
+		if !avail[mustPkg] {
+			t.Fatalf("expected %q to be available 100%% offline without external builder-dist, got availability=%v", mustPkg, avail)
+		}
+	}
+
+	bundle := SourceBundle{
+		AppID: "fresh-host-bi-dashboard",
+		Title: "Fresh Host Offline BI Dashboard",
+		Entry: "App.tsx",
+		Files: map[string]string{
+			"App.tsx": `
+import React from "react";
+import { Sparkles, TrendingUp } from "lucide-react";
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip } from "recharts";
+
+const data = [{ day: "Mon", kpi: 42 }, { day: "Tue", kpi: 68 }];
+
+export default function App() {
+  return (
+    <div className="p-4">
+      <h1><Sparkles /> <TrendingUp /> Revenue</h1>
+      <ResponsiveContainer width="100%" height={240}>
+        <AreaChart data={data}>
+          <XAxis dataKey="day" />
+          <YAxis />
+          <Tooltip />
+          <Area type="monotone" dataKey="kpi" stroke="#3b82f6" fill="#93c5fd" />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+`,
+		},
+	}
+
+	comp := CompileBundle(bundle, "")
+	if !comp.OK {
+		t.Fatalf("expected zero-distDir compile of lucide-react + recharts to succeed, got: %s", comp.FormatErrors())
+	}
+
+	// Verify .almod promotion also unpacks decompressed lucide-react.mjs and recharts.mjs with distDir == "".
+	tmp := t.TempDir()
+	outDir := filepath.Join(tmp, "mod_out")
+	archivePath := filepath.Join(tmp, "fresh-host-bi-dashboard.almod")
+	exp, err := ExportBundleToModuleDirVersioned(bundle, "", outDir, archivePath, "1.0.0")
+	if err != nil {
+		t.Fatalf("ExportBundleToModuleDirVersioned without distDir failed: %v", err)
+	}
+	for _, rtFile := range []string{"react.mjs", "react-dom.mjs", "twind.mjs", "lucide-react.mjs", "recharts.mjs"} {
+		st, err := os.Stat(filepath.Join(exp.Dir, "web", "runtime", rtFile))
+		if err != nil || st.Size() < 1024 {
+			t.Fatalf("expected decompressed %s in exported .almod runtime, err=%v", rtFile, err)
+		}
+	}
+	inst := modules.NewInstaller(filepath.Join(tmp, "installed_mods"), filepath.Join(tmp, "mod_data"), "0.13.0", nil, nil)
+	rec, err := inst.InstallFromArchive(archivePath, modules.InstallOptions{SourceKind: modules.SourceLocalZip})
+	if err != nil || rec.Version != "1.0.0" {
+		t.Fatalf("InstallFromArchive of offline-exported .almod failed: rec=%+v err=%v", rec, err)
+	}
+}
+
 func TestReactiveSQLiteOptimisticTransactionsOnSnapshotAndRevisionRollback(t *testing.T) {
 	var woken atomic.Int32
 	var lastPrompt atomic.Value

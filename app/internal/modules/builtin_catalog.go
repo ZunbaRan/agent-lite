@@ -11,8 +11,20 @@ import (
 	"agentlite/internal/store"
 )
 
-// OfficialMarketplaceURL is the default public GitHub static index URL.
-const OfficialMarketplaceURL = "https://raw.githubusercontent.com/ZunbaRan/agent-lite/main/marketplace/index.json"
+// OfficialMarketplaceURL is the primary GitHub Releases CDN index URL (immune to
+// raw.githubusercontent.com binary size limits and rate throttling).
+const OfficialMarketplaceURL = "https://github.com/ZunbaRan/agent-lite/releases/latest/download/marketplace-index.json"
+
+// OfficialMarketplaceFallbackURL is the secondary GitHub Raw static mirror when
+// a repository has not uploaded a release asset yet.
+const OfficialMarketplaceFallbackURL = "https://raw.githubusercontent.com/ZunbaRan/agent-lite/main/marketplace/index.json"
+
+// IsOfficialMarketplaceURL reports whether location matches one of the built-in
+// official Agent Lite marketplace endpoints.
+func IsOfficialMarketplaceURL(location string) bool {
+	u := strings.TrimSpace(location)
+	return u == OfficialMarketplaceURL || u == OfficialMarketplaceFallbackURL
+}
 
 //go:embed embedded_catalog/*
 var embeddedCatalogFS embed.FS

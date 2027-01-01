@@ -27,6 +27,9 @@ type InstalledRecord struct {
 	SourceKind     string    `json:"source_kind"`
 	SourceURL      string    `json:"source_url,omitempty"`
 	SHA256         string    `json:"sha256,omitempty"`
+	TrustLevel     string    `json:"trust_level,omitempty"`
+	Signature      string    `json:"signature,omitempty"`
+	Publisher      string    `json:"publisher,omitempty"`
 	InstalledAt    time.Time `json:"installed_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 	PendingVersion string    `json:"pending_version,omitempty"`
@@ -42,12 +45,14 @@ type ModuleGrant struct {
 }
 
 type MarketplaceSource struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	URL     string    `json:"url"`
-	Enabled bool      `json:"enabled"`
-	Builtin bool      `json:"builtin"`
-	AddedAt time.Time `json:"added_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	URL              string    `json:"url"`
+	PublicKey        string    `json:"public_key,omitempty"`
+	RequireSignature bool      `json:"require_signature,omitempty"`
+	Enabled          bool      `json:"enabled"`
+	Builtin          bool      `json:"builtin"`
+	AddedAt          time.Time `json:"added_at"`
 }
 
 // Shared across handles so opening a second store cannot lose a concurrent
@@ -234,6 +239,17 @@ func (s *StateStore) ListSources() ([]MarketplaceSource, error) {
 	err := readJSON(filepath.Join(s.dir, "sources.json"), &sources)
 	if errors.Is(err, os.ErrNotExist) {
 		return []MarketplaceSource{DefaultMarketplaceSource()}, nil
+	}
+	if err == nil && strings.TrimSpace(os.Getenv("AGENT_LITE_MARKETPLACE_URL")) == "" {
+		for i := range sources {
+			if sources[i].Builtin && sources[i].ID == "official" && IsOfficialMarketplaceURL(sources[i].URL) {
+				sources[i].URL = OfficialMarketplaceURL
+				if sources[i].PublicKey == "" {
+					sources[i].PublicKey = OfficialMarketplacePublicKeyHex
+					sources[i].RequireSignature = true
+				}
+			}
+		}
 	}
 	return sources, err
 }

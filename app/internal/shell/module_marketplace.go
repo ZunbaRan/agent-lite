@@ -48,11 +48,12 @@ type modulesHub struct {
 	cancel    context.CancelFunc
 	request   int
 	review    string
+	detail    string
 	previews  map[string]modules.ManifestV2
 
-	path                  string
-	local                 *modules.ManifestV2
-	sourceName, sourceURL string
+	path                                string
+	local                               *modules.ManifestV2
+	sourceName, sourceURL, sourcePubKey string
 }
 
 var moduleHubs sync.Map
@@ -125,7 +126,7 @@ func (h *modulesHub) selectTab(tab int) {
 	h.stopRequest()
 	h.tab, h.problem = tab, ""
 	h.editing, h.removing = "", ""
-	h.review, h.local = "", nil
+	h.review, h.detail, h.local = "", "", nil
 	h.results, h.previews, h.searchErr = nil, nil, nil
 	if tab == hubMarket {
 		h.search()
@@ -207,6 +208,12 @@ func (h *modulesHub) installedModule(m AgentLiteModule) {
 		default:
 			s.consolePill(s.tr("本地导入", "Local import"), lk.Accent.Container, lk.Accent.OnContainer)
 		}
+		switch m.TrustLevel {
+		case modules.TrustOfficial:
+			s.consolePill(s.tr("官方 Ed25519 签名", "Official Ed25519"), theme.OkBg, theme.OkFg)
+		case modules.TrustSigned:
+			s.consolePill(s.tr("Ed25519 已签名", "Ed25519 signed"), lk.Accent.Container, lk.Accent.OnContainer)
+		}
 		if m.PendingRestart {
 			s.consolePill(s.tr("重启后生效", "Restart required"), theme.WaitBg, theme.WaitFg)
 		}
@@ -254,6 +261,21 @@ func (h *modulesHub) installedModule(m AgentLiteModule) {
 			}
 			if m.SourcePath == "" {
 				return
+			}
+			for _, ver := range s.RetainedModuleVersions(m.ID) {
+				if ver == m.Version {
+					continue
+				}
+				targetVer := ver
+				s.consoleQuietBtn("ext-mod-rollback-"+m.ID+"-"+targetVer, fmt.Sprintf(s.tr("回滚至 v%s", "Rollback to v%s"), targetVer), func() {
+					h.mutate(s.tr("正在回滚版本…", "Rolling back…"), func() error {
+						_, err := s.RollbackModule(m.ID, targetVer)
+						return err
+					}, func() {
+						s.viewsSetNotice(fmt.Sprintf(s.tr("%s 已回滚至 v%s", "%s rolled back to v%s"), m.Name, targetVer))
+					})
+				})
+				break
 			}
 			s.consoleQuietBtn("ext-mod-grant-"+m.ID, s.tr("权限与额度", "Permissions & quota"), func() {
 				if h.editing == m.ID {
@@ -426,7 +448,7 @@ func (h *modulesHub) fetch(work func(context.Context) func()) {
 
 func (h *modulesHub) search() {
 	query := strings.TrimSpace(h.query)
-	h.review, h.results, h.searchErr = "", nil, nil
+	h.review, h.detail, h.results, h.searchErr = "", "", nil, nil
 	h.previews = make(map[string]modules.ManifestV2)
 	h.fetch(func(ctx context.Context) func() {
 		items, err := h.SearchMarketplace(ctx, query)
@@ -434,7 +456,90 @@ func (h *modulesHub) search() {
 	})
 }
 
+func formatModuleBytes(n int64) string {
+	if n <= 0 {
+		return ""
+	}
+	const mb = 1024 * 1024
+	if n >= mb {
+		return fmt.Sprintf("%.1f MB", float64(n)/float64(mb))
+	}
+	if n >= 1024 {
+		return fmt.Sprintf("%.0f KB", float64(n)/1024.0)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func (h *modulesHub) trustBadge(trust string) {
+	lk := curLook()
+	switch trust {
+	case modules.TrustOfficial:
+		h.consolePill(h.tr("官方 Ed25519 签名", "Official Ed25519"), theme.OkBg, theme.OkFg)
+	case modules.TrustSigned:
+		h.consolePill(h.tr("Ed25519 已签名", "Ed25519 signed"), lk.Accent.Container, lk.Accent.OnContainer)
+	case modules.TrustInvalid:
+		h.consolePill(h.tr("签名校验失败", "Invalid signature"), theme.ErrBg, theme.ErrFg)
+	}
+}
+
+func (h *modulesHub) beginReleaseReview(m modules.MarketplaceModule, rel modules.ReleaseSpec) {
+	h.review = m.ID
+	h.stopRequest()
+	h.problem = ""
+	if preview, ready := h.previews[m.ID]; ready {
+		h.prepareGrant(preview)
+		h.invalidate()
+		return
+	}
+	h.fetch(func(ctx context.Context) func() {
+		p, err := h.releasePreview(ctx, m, rel)
+		return func() {
+			if err != nil {
+				h.problem = err.Error()
+				h.review = ""
+				return
+			}
+			h.previews[m.ID] = p
+			h.prepareGrant(p)
+		}
+	})
+}
+
+func (h *modulesHub) openMarketDetail(m modules.MarketplaceModule) {
+	h.detail = m.ID
+	h.problem = ""
+	// Auto-inspect manifest for local file:// packages or compact archives (<= 2 MiB)
+	// without stalling slow connections on 25+ MB optional engine downloads.
+	if _, ready := h.previews[m.ID]; !ready {
+		if rel, ok := m.LatestRelease(); ok && (strings.HasPrefix(rel.URL, "file://") || (rel.SizeBytes > 0 && rel.SizeBytes <= 2<<20)) {
+			h.fetch(func(ctx context.Context) func() {
+				p, err := h.releasePreview(ctx, m, rel)
+				return func() {
+					if err == nil {
+						h.previews[m.ID] = p
+					}
+				}
+			})
+			return
+		}
+	}
+	h.invalidate()
+}
+
 func (h *modulesHub) market(mods []AgentLiteModule) {
+	installed := make(map[string]AgentLiteModule, len(mods))
+	for _, m := range mods {
+		installed[m.ID] = m
+	}
+	if h.detail != "" {
+		for _, m := range h.results {
+			if m.ID == h.detail {
+				h.marketDetail(m, installed[m.ID])
+				return
+			}
+		}
+		h.detail = ""
+	}
 	hubRow(func() {
 		h.bindInput("mod-market-query", &h.query, nil).Placeholder(h.tr("按名称、作者或标签搜索", "Search by name, author or tag")).OnSubmit(h.search).
 			Key("mod-market-query").Label(h.tr("搜索模块", "Search modules")).Style(h.consoleInputStyle(), style.Grow(1), style.MinWidth(180))
@@ -463,10 +568,6 @@ func (h *modulesHub) market(mods []AgentLiteModule) {
 	} else if len(h.results) == 0 {
 		hubNote(h.tr("没有匹配的模块，请更换关键词或检查已启用的来源。", "No matches. Try another search or check enabled sources."))
 	}
-	installed := make(map[string]AgentLiteModule, len(mods))
-	for _, m := range mods {
-		installed[m.ID] = m
-	}
 	for _, m := range h.results {
 		h.consoleCard("mod-market-"+m.ID, func() { h.marketCard(m, installed[m.ID]) })
 	}
@@ -485,6 +586,13 @@ func (h *modulesHub) marketCard(m modules.MarketplaceModule, current AgentLiteMo
 		if available {
 			h.consolePill("v"+rel.Version, lk.TonalBg, lk.TonalFg)
 		}
+		if m.Category != "" {
+			h.consolePill(m.Category, lk.TonalBg, theme.Ink2)
+		}
+		if sz := formatModuleBytes(rel.SizeBytes); sz != "" {
+			h.consolePill(sz, lk.TonalBg, theme.Ink2)
+		}
+		h.trustBadge(m.TrustLevel)
 		hubNote(m.Author)
 		switch status {
 		case modules.StatusInstalled:
@@ -510,6 +618,7 @@ func (h *modulesHub) marketCard(m modules.MarketplaceModule, current AgentLiteMo
 		} else {
 			h.consolePill(h.tr("私有存储", "Private storage"), lk.TonalBg, lk.TonalFg)
 		}
+		h.consoleQuietBtn("mod-market-detail-"+m.ID, h.tr("查看详情", "Details"), func() { h.openMarketDetail(m) })
 		if !available {
 			hubNote(h.tr("暂无可用版本", "No release available"))
 			return
@@ -528,28 +637,7 @@ func (h *modulesHub) marketCard(m modules.MarketplaceModule, current AgentLiteMo
 		if status == modules.StatusInstalled {
 			return
 		}
-		open := func() {
-			h.review = m.ID
-			h.stopRequest()
-			h.problem = ""
-			if ready {
-				h.prepareGrant(preview)
-				h.invalidate()
-				return
-			}
-			h.fetch(func(ctx context.Context) func() {
-				p, err := h.releasePreview(ctx, m.ID, rel)
-				return func() {
-					if err != nil {
-						h.problem = err.Error()
-						h.review = ""
-						return
-					}
-					h.previews[m.ID] = p
-					h.prepareGrant(p)
-				}
-			})
-		}
+		open := func() { h.beginReleaseReview(m, rel) }
 		if !ready {
 			h.consoleQuietBtn("mod-market-perms-"+m.ID, h.tr("查看申请权限", "Review permissions"), open)
 		}
@@ -562,10 +650,14 @@ func (h *modulesHub) marketCard(m modules.MarketplaceModule, current AgentLiteMo
 	if h.review != m.ID {
 		return
 	}
+	h.renderReleaseReviewPanel(m, rel, preview, ready)
+}
+
+func (h *modulesHub) renderReleaseReviewPanel(m modules.MarketplaceModule, rel modules.ReleaseSpec, preview modules.ManifestV2, ready bool) {
 	hubHeading(h.tr("安装前权限确认", "Review permissions before installing"))
 	hubNote(m.ID + " · v" + rel.Version + " · " + rel.URL)
 	if !ready {
-		hubNote(h.tr("正在校验安装包并读取权限…", "Verifying package and reading permissions…"))
+		hubNote(h.tr("正在校验安装包（SHA-256 + Ed25519）并读取权限…", "Verifying package (SHA-256 + Ed25519) and reading permissions…"))
 	} else {
 		h.installPermissions(strings.EqualFold(preview.Backend.Type, "sidecar") || preview.Permissions.NativeExecution)
 	}
@@ -583,6 +675,188 @@ func (h *modulesHub) marketCard(m modules.MarketplaceModule, current AgentLiteMo
 			h.invalidate()
 		})
 	})
+}
+
+func (h *modulesHub) marketDetail(m modules.MarketplaceModule, current AgentLiteModule) {
+	lk := curLook()
+	rel, available := m.LatestRelease()
+	status := m.StatusFor(control.AppVersion, current.Version)
+	preview, ready := h.previews[m.ID]
+
+	hubRow(func() {
+		h.consoleQuietBtn("mod-detail-back", "←", func() {
+			h.stopRequest()
+			h.detail, h.review, h.problem = "", "", ""
+			h.invalidate()
+		})
+		name := m.Name
+		if name == "" {
+			name = m.ID
+		}
+		hubHeading(name)
+		if available {
+			h.consolePill("v"+rel.Version, lk.TonalBg, lk.TonalFg)
+		}
+		h.trustBadge(m.TrustLevel)
+		switch status {
+		case modules.StatusInstalled:
+			h.consolePill(h.tr("已安装", "Installed"), theme.OkBg, theme.OkFg)
+		case modules.StatusHostTooOld:
+			h.consolePill(h.tr("需升级宿主", "Host update required"), theme.WaitBg, theme.WaitFg)
+		case modules.StatusUpdateAvailable:
+			h.consolePill(h.tr("可更新", "Update available"), lk.Accent.Container, lk.Accent.OnContainer)
+		default:
+			h.consolePill(h.tr("未安装", "Not installed"), lk.TonalBg, theme.Ink2)
+		}
+		if available && status != modules.StatusInstalled && status != modules.StatusHostTooOld && h.review != m.ID {
+			label := h.tr("安装模组", "Install module")
+			if status == modules.StatusUpdateAvailable {
+				label = h.tr("更新模组", "Update module")
+			}
+			h.consolePrimaryBtn("mod-detail-install-"+m.ID, label, func() { h.beginReleaseReview(m, rel) })
+		}
+	})
+
+	h.consoleCard("mod-detail-hero-"+m.ID, func() {
+		hubNote(m.Description)
+		hubRow(func() {
+			if m.Author != "" {
+				h.consolePill(h.tr("发布者：", "Publisher: ")+m.Author, lk.TonalBg, theme.Ink2)
+			}
+			if m.Category != "" {
+				h.consolePill(m.Category, lk.TonalBg, theme.Ink2)
+			}
+			if m.License != "" {
+				h.consolePill(m.License, lk.TonalBg, theme.Ink2)
+			}
+			if sz := formatModuleBytes(rel.SizeBytes); sz != "" {
+				h.consolePill(h.tr("包体积：", "Size: ")+sz, lk.TonalBg, theme.Ink2)
+			}
+			minHost := rel.MinHostVersion
+			if minHost == "" {
+				minHost = m.MinHostVersion
+			}
+			if minHost != "" {
+				h.consolePill("Agent Lite ≥ "+minHost, lk.TonalBg, theme.Ink2)
+			}
+			if rel.PublishedAt != "" {
+				h.consolePill(rel.PublishedAt, lk.TonalBg, theme.Ink2)
+			}
+		})
+		if len(m.Tags) > 0 {
+			hubNote("#" + strings.Join(m.Tags, "  #"))
+		}
+		if available && len(rel.SHA256) >= 16 {
+			shortSHA := rel.SHA256[:12] + "…" + rel.SHA256[len(rel.SHA256)-6:]
+			hubRow(func() {
+				ui.Text("SHA-256: " + shortSHA).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink2))
+				if len(rel.PublicKey) >= 16 && m.TrustLevel != modules.TrustUnsigned {
+					shortPub := rel.PublicKey[:10] + "…" + rel.PublicKey[len(rel.PublicKey)-6:]
+					ui.Text("Ed25519 PubKey: " + shortPub).Style(style.Font(mono), style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink2))
+				}
+				h.consoleQuietBtn("mod-detail-copy-sha-"+m.ID, h.tr("复制 SHA-256", "Copy SHA-256"), func() {
+					h.copyText(rel.SHA256)
+					h.viewsSetNotice(h.tr("已复制安装包 SHA-256 摘要", "Copied package SHA-256"))
+				})
+			})
+		}
+		if h.review == m.ID {
+			h.renderReleaseReviewPanel(m, rel, preview, ready)
+		}
+	})
+
+	if len(m.Highlights) > 0 || strings.TrimSpace(m.Readme) != "" {
+		h.consoleCard("mod-detail-readme-"+m.ID, func() {
+			if len(m.Highlights) > 0 {
+				hubHeading(h.tr("核心能力亮点", "Highlights"))
+				for _, item := range m.Highlights {
+					hubNote("• " + item)
+				}
+			}
+			if md := strings.TrimSpace(m.Readme); md != "" {
+				hubHeading(h.tr("详细介绍", "Overview"))
+				for _, line := range strings.Split(md, "\n") {
+					trimmed := strings.TrimSpace(line)
+					if trimmed == "" {
+						continue
+					}
+					if strings.HasPrefix(trimmed, "### ") {
+						hubHeading(strings.TrimPrefix(trimmed, "### "))
+					} else {
+						hubNote(strings.ReplaceAll(trimmed, "**", ""))
+					}
+				}
+			}
+		})
+	}
+
+	h.consoleCard("mod-detail-caps-"+m.ID, func() {
+		hubHeading(h.tr("权限声明与组件清单", "Permissions & package manifest"))
+		if ready {
+			hubRow(func() { h.permissionPills(preview) })
+			if len(preview.Pages) > 0 {
+				var titles []string
+				for _, pg := range preview.Pages {
+					titles = append(titles, pg.Title)
+				}
+				hubNote(h.tr("工作台页面：", "Pages: ") + strings.Join(titles, " · "))
+			}
+			if len(preview.Actions) > 0 {
+				hubRow(func() {
+					hubNote(h.tr("动作接口：", "Actions:"))
+					for _, act := range preview.Actions {
+						lbl := act.Name
+						if act.ReadOnly || act.Risk == "read" {
+							lbl += " · RO"
+						}
+						h.consolePill(lbl, lk.TonalBg, theme.Ink2)
+					}
+				})
+			}
+			if len(preview.Collections) > 0 {
+				var cols []string
+				for _, c := range preview.Collections {
+					cols = append(cols, c.Name)
+				}
+				hubNote(h.tr("结构化数据表：", "Collections: ") + strings.Join(cols, ", "))
+			}
+		} else if status == modules.StatusInstalled && current.Version == rel.Version {
+			hubRow(func() { h.permissionPills(modules.ManifestV2{Permissions: current.Permissions}) })
+		} else if available {
+			hubNote(h.tr("安装包默认仅拥有独立私有存储空间；点击下方按钮可在线下载校验安装包并透视完整 module.json 权限清单。", "Modules start with isolated private storage only. Verify the archive below to inspect its full module.json manifest."))
+			hubRow(func() {
+				h.consoleQuietBtn("mod-detail-inspect-"+m.ID, h.tr("校验安装包并预览权限清单", "Verify package & inspect manifest"), func() {
+					h.beginReleaseReview(m, rel)
+				})
+			})
+		}
+	})
+
+	if len(m.Releases) > 0 {
+		h.consoleCard("mod-detail-releases-"+m.ID, func() {
+			hubHeading(h.tr("版本记录与变更日志", "Release history & changelog"))
+			for _, r := range m.Releases {
+				r := r
+				hubRow(func() {
+					h.consolePill("v"+r.Version, lk.TonalBg, lk.TonalFg)
+					if r.PublishedAt != "" {
+						hubNote(r.PublishedAt)
+					}
+					if sz := formatModuleBytes(r.SizeBytes); sz != "" {
+						hubNote(sz)
+					}
+					if trust, verr := modules.VerifyReleaseSignature(m, r); verr == nil {
+						h.trustBadge(trust)
+					} else {
+						h.trustBadge(modules.TrustInvalid)
+					}
+				})
+				if r.Changelog != "" {
+					hubNote(r.Changelog)
+				}
+			}
+		})
+	}
 }
 
 func (h *modulesHub) permissionPills(m modules.ManifestV2) {
@@ -864,45 +1138,52 @@ func archiveModuleManifest(r io.ReaderAt, size int64) (modules.ManifestV2, error
 }
 
 // RegistryIndex does not carry permission declarations. Inspect only a chosen
-// release, without extracting it, and bind the review to the same hash, ID and
-// version that InstallModuleFromMarketplace will enforce.
-func (h *modulesHub) releasePreview(ctx context.Context, id string, rel modules.ReleaseSpec) (modules.ManifestV2, error) {
+// release, without extracting it, and bind the review to the same hash, Ed25519
+// signature, ID and version that InstallModuleFromMarketplace will enforce.
+func (h *modulesHub) releasePreview(ctx context.Context, mod modules.MarketplaceModule, rel modules.ReleaseSpec) (modules.ManifestV2, error) {
 	var empty modules.ManifestV2
-	u, err := url.Parse(rel.URL)
-	if err != nil {
+	if _, err := modules.VerifyReleaseSignature(mod, rel); err != nil {
 		return empty, err
 	}
 	var r io.ReadCloser
-	switch u.Scheme {
-	case "file":
-		if !validModuleFileURL(u) {
-			return empty, fmt.Errorf("invalid local package URL")
-		}
-		f, err := openModuleFile(filepath.FromSlash(u.Path))
+	if rt := h.moduleRuntime(); rt != nil && rt.marketplace != nil {
+		rc, _, err := rt.marketplace.OpenRelease(ctx, rel)
 		if err != nil {
 			return empty, err
 		}
-		r = f
-	case "http", "https":
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.URL, nil)
+		r = rc
+	} else {
+		u, err := url.Parse(rel.URL)
 		if err != nil {
 			return empty, err
 		}
-		client := h.moduleRuntime().marketplace.HTTPClient
-		if client == nil {
-			client = http.DefaultClient
+		switch u.Scheme {
+		case "file":
+			if !validModuleFileURL(u) {
+				return empty, fmt.Errorf("invalid local package URL")
+			}
+			f, err := openModuleFile(filepath.FromSlash(u.Path))
+			if err != nil {
+				return empty, err
+			}
+			r = f
+		case "http", "https":
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.URL, nil)
+			if err != nil {
+				return empty, err
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				return empty, err
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return empty, fmt.Errorf("marketplace: %s", resp.Status)
+			}
+			r = resp.Body
+		default:
+			return empty, fmt.Errorf("invalid package URL")
 		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return empty, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return empty, fmt.Errorf("marketplace: %s", resp.Status)
-		}
-		r = resp.Body
-	default:
-		return empty, fmt.Errorf("invalid package URL")
 	}
 	defer r.Close()
 	b, err := io.ReadAll(io.LimitReader(r, modules.MaxArchiveBytes+1))
@@ -919,7 +1200,7 @@ func (h *modulesHub) releasePreview(ctx context.Context, id string, rel modules.
 	if err != nil {
 		return empty, err
 	}
-	if m.ID != id || m.Version != rel.Version {
+	if m.ID != mod.ID || m.Version != rel.Version {
 		return empty, fmt.Errorf("package identity mismatch")
 	}
 	return m, h.validatePreview(m)
@@ -956,6 +1237,9 @@ func (h *modulesHub) sources() {
 					hubHeading(src.Name)
 					hubNote(src.URL)
 				})
+				if src.PublicKey != "" {
+					h.consolePill("Ed25519", theme.OkBg, theme.OkFg)
+				}
 				if src.Builtin {
 					h.consolePill(h.tr("内置", "Built-in"), curLook().TonalBg, curLook().TonalFg)
 				} else {
@@ -968,30 +1252,39 @@ func (h *modulesHub) sources() {
 		hubHeading(h.tr("添加自定义来源", "Add custom source"))
 		hubNote(h.tr("填写可信的 registry.json 地址，支持 https:// 和 file://。", "Enter a trusted registry.json URL using https:// or file://."))
 		add := func() {
-			name, raw := strings.TrimSpace(h.sourceName), strings.TrimSpace(h.sourceURL)
+			name, raw, pubRaw := strings.TrimSpace(h.sourceName), strings.TrimSpace(h.sourceURL), strings.TrimSpace(h.sourcePubKey)
 			u, err := url.Parse(raw)
+			var pubErr error
+			if pubRaw != "" {
+				_, pubErr = modules.DecodeEd25519PublicKey(pubRaw)
+			}
 			switch {
 			case name == "" || raw == "":
 				h.problem = h.tr("请填写名称和 URL", "Enter a name and URL")
 			case err != nil || !(u.Scheme == "https" && u.Hostname() != "" && u.User == nil || strings.HasPrefix(raw, "file://") && validModuleFileURL(u)):
 				h.problem = h.tr("请输入有效的 https:// 或 file:// 地址", "Enter a valid https:// or file:// URL")
+			case pubErr != nil:
+				h.problem = h.tr("请输入有效的 64 位十六进制或 Base64 Ed25519 公钥", "Enter a valid 32-byte Ed25519 public key (hex or base64)")
 			case slices.ContainsFunc(list, func(src modules.MarketplaceSource) bool { return src.URL == raw }):
 				h.problem = h.tr("此来源已存在", "Source already exists")
 			default:
 				hash := sha256.Sum256([]byte(raw))
 				src := modules.MarketplaceSource{
 					ID: fmt.Sprintf("custom-%x", hash[:8]), Name: name, URL: raw,
+					PublicKey: pubRaw, RequireSignature: pubRaw != "",
 					Enabled: true, AddedAt: time.Now().UTC(),
 				}
 				if save(append(list, src)) {
 					h.setStr("mod-source-name", &h.sourceName, "")
 					h.setStr("mod-source-url", &h.sourceURL, "")
+					h.setStr("mod-source-pubkey", &h.sourcePubKey, "")
 				}
 			}
 			h.invalidate()
 		}
 		h.bindInput("mod-source-name", &h.sourceName, nil).Placeholder(h.tr("来源名称", "Source name")).Key("mod-source-name").Label(h.tr("来源名称", "Source name")).Style(h.consoleInputStyle(), style.Width(style.Fill))
 		h.bindInput("mod-source-url", &h.sourceURL, nil).Placeholder("https://example.org/registry.json").OnSubmit(add).Key("mod-source-url").Label(h.tr("来源 URL", "Source URL")).Style(h.consoleInputStyle(), style.Width(style.Fill))
+		h.bindInput("mod-source-pubkey", &h.sourcePubKey, nil).Placeholder(h.tr("发布者 Ed25519 公钥（可选，填写后强制校验签名）", "Publisher Ed25519 public key (optional, enforces signature check)")).OnSubmit(add).Key("mod-source-pubkey").Label(h.tr("Ed25519 公钥", "Ed25519 public key")).Style(h.consoleInputStyle(), style.Width(style.Fill))
 		hubRow(func() { h.consolePrimaryBtn("mod-source-save", h.tr("添加来源", "Add source"), add) })
 	})
 }

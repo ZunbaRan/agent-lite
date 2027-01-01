@@ -1,5 +1,52 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "Agent Lite Official Modules",
-  "modules": []
+  "public_key": "3372b01170cba8d59ac8270f69e36b219b297f2cbf7849529fbd49264f78385b",
+  "modules": [
+    {
+      "id": "strict-office",
+      "name": "严谨 Office 协作套件",
+      "author": "Agent Lite Official",
+      "publisher_id": "agent-lite-official",
+      "verified_publisher": true,
+      "category": "文档与合同审阅",
+      "license": "Apache-2.0 (GenOffice Engine)",
+      "homepage": "https://github.com/ZunbaRan/agent-lite",
+      "public_key": "3372b01170cba8d59ac8270f69e36b219b297f2cbf7849529fbd49264f78385b",
+      "description": "基于 Apache-2.0 GenOffice 引擎与局域网协作底座的高保真 Office 模组：支持复杂 Word (.docx) 红线修订与页边批注气泡、Excel (.xlsx)、PPT (.pptx)、PDF 原位无损编辑、三层渐进增量读取与内网 @Agent 楼中楼评论。",
+      "highlights": [
+        "完整 OOXML 高保真渲染：复杂表格、红线修订 (Track Changes)、页眉页脚与页边批注气泡原位读写",
+        "四大引擎合一：Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF 统一在一个零云端本地沙箱中运行",
+        "三层渐进增量读取：按章节/选区喂给 Agent，超长标书与法律合同不撑爆上下文",
+        "按需独立安装（~28.2 MB）：按需启用，不增加 Agent Lite 12 MB 基础客户端体积"
+      ],
+      "readme": "### 适用场景\n\n- **合同与法律文书审阅**：保留对方 Word 红线修订痕迹与批注树，支持让 Agent 逐条拟定修订意见并原位写回 `.docx`。\n- **复杂财务与排期表**：完整保留 Excel 多工作表结构、合并单元格与常用函数。\n- **内网多人联审**：与局域网同伴共享审阅会话，支持页边楼中楼讨论与 `@Agent` 辅助核对。\n\n### 安全与隔离\n\n- 运行于独立受限沙箱与只读版本目录，所有文件读写均经宿主权限网关校验。\n- 安装包通过 **SHA-256 完整性摘要** 与 **Ed25519 官方发布者数字签名** 双重验证。",
+      "tags": [
+        "Office",
+        "Word",
+        "合同审阅",
+        "OOXML",
+        "局域网协作",
+        "Apache-2.0"
+      ],
+      "min_host_version": "0.10.0",
+      "latest_version": "1.0.0",
+      "releases": [
+        {
+          "version": "1.0.0",
+          "published_at": "2026-12-31",
+          "min_host_version": "0.10.0",
+          "download_url": "https://github.com/ZunbaRan/agent-lite/releases/download/modules-v1/strict-office-1.0.0.almod",
+          "fallback_urls": [
+            "https://raw.githubusercontent.com/ZunbaRan/agent-lite/main/marketplace/packages/strict-office-1.0.0.almod"
+          ],
+          "sha256": "0c837a669eca54bf04e770fa6b1ebcca9e9245e7b674d1d194bb8ba0484f79ca",
+          "signature": "5762710abad16306f6bcb691fb0f88d4d34a098083db693b6ab4ed112c1af248231b0170e038c8f9f697d6c5cf760148b82d6b25e8e4527fbd7d421bb770a201",
+          "public_key": "3372b01170cba8d59ac8270f69e36b219b297f2cbf7849529fbd49264f78385b",
+          "size_bytes": 29571901,
+          "changelog": "首发可选安装包（不占用 12MB 基础安装包体积）：集成 GenOffice 四大渲染引擎（Docs/Sheets/Slides/PDF）、1.2s 自动保存、页边批注气泡无损写入、三层渐进增量读取与内网 @Agent 楼中楼评论。"
+        }
+      ]
+    }
+  ]
 }

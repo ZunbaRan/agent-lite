@@ -29,32 +29,49 @@ const (
 type RegistryIndex struct {
 	SchemaVersion int                 `json:"schema_version,omitempty"`
 	Name          string              `json:"name,omitempty"`
+	PublicKey     string              `json:"public_key,omitempty"`
 	Modules       []MarketplaceModule `json:"modules"`
 }
 
 type MarketplaceModule struct {
-	ID               string        `json:"id"`
-	Name             string        `json:"name"`
-	Description      string        `json:"description,omitempty"`
-	Author           string        `json:"author,omitempty"`
-	Icon             string        `json:"icon,omitempty"`
-	Tags             []string      `json:"tags,omitempty"`
-	MinHostVersion   string        `json:"min_host_version,omitempty"`
-	LatestVersion    string        `json:"latest_version,omitempty"`
-	Releases         []ReleaseSpec `json:"releases"`
-	SourceID         string        `json:"-"`
-	Status           string        `json:"-"`
-	InstalledVersion string        `json:"-"`
+	ID                string        `json:"id"`
+	Name              string        `json:"name"`
+	Description       string        `json:"description,omitempty"`
+	Author            string        `json:"author,omitempty"`
+	PublisherID       string        `json:"publisher_id,omitempty"`
+	VerifiedPublisher bool          `json:"verified_publisher,omitempty"`
+	Category          string        `json:"category,omitempty"`
+	License           string        `json:"license,omitempty"`
+	Homepage          string        `json:"homepage,omitempty"`
+	Highlights        []string      `json:"highlights,omitempty"`
+	Readme            string        `json:"readme,omitempty"`
+	PublicKey         string        `json:"public_key,omitempty"`
+	Icon              string        `json:"icon,omitempty"`
+	Tags              []string      `json:"tags,omitempty"`
+	MinHostVersion    string        `json:"min_host_version,omitempty"`
+	LatestVersion     string        `json:"latest_version,omitempty"`
+	Releases          []ReleaseSpec `json:"releases"`
+	SourceID          string        `json:"-"`
+	SourceBuiltin     bool          `json:"-"`
+	SourcePublicKey   string        `json:"-"`
+	SourceRequireSig  bool          `json:"-"`
+	TrustLevel        string        `json:"-"`
+	Status            string        `json:"-"`
+	InstalledVersion  string        `json:"-"`
 }
 
 type ReleaseSpec struct {
-	Version        string `json:"version"`
-	URL            string `json:"url,omitempty"`
-	DownloadURL    string `json:"download_url,omitempty"`
-	SHA256         string `json:"sha256"`
-	MinHostVersion string `json:"min_host_version,omitempty"`
-	SizeBytes      int64  `json:"size_bytes,omitempty"`
-	Changelog      string `json:"changelog,omitempty"`
+	Version        string   `json:"version"`
+	PublishedAt    string   `json:"published_at,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	DownloadURL    string   `json:"download_url,omitempty"`
+	FallbackURLs   []string `json:"fallback_urls,omitempty"`
+	SHA256         string   `json:"sha256"`
+	Signature      string   `json:"signature,omitempty"`
+	PublicKey      string   `json:"public_key,omitempty"`
+	MinHostVersion string   `json:"min_host_version,omitempty"`
+	SizeBytes      int64    `json:"size_bytes,omitempty"`
+	Changelog      string   `json:"changelog,omitempty"`
 }
 
 func (r ReleaseSpec) location() string {
@@ -62,6 +79,25 @@ func (r ReleaseSpec) location() string {
 		return r.DownloadURL
 	}
 	return r.URL
+}
+
+// CandidateURLs returns the primary download URL followed by deduplicated
+// fallback mirror URLs.
+func (r ReleaseSpec) CandidateURLs() []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	add(r.location())
+	for _, fb := range r.FallbackURLs {
+		add(fb)
+	}
+	return out
 }
 
 func (m MarketplaceModule) LatestRelease() (ReleaseSpec, bool) {
@@ -79,10 +115,23 @@ func (m MarketplaceModule) LatestRelease() (ReleaseSpec, bool) {
 
 func DefaultMarketplaceSource() MarketplaceSource {
 	location := strings.TrimSpace(os.Getenv("AGENT_LITE_MARKETPLACE_URL"))
+	pubKey := ""
+	requireSig := false
 	if location == "" {
 		location = OfficialMarketplaceURL
+		pubKey = OfficialMarketplacePublicKeyHex
+		requireSig = true
 	}
-	return MarketplaceSource{ID: "official", Name: "Agent Lite", URL: location, Enabled: true, Builtin: true, AddedAt: time.Now().UTC()}
+	return MarketplaceSource{
+		ID:               "official",
+		Name:             "Agent Lite",
+		URL:              location,
+		PublicKey:        pubKey,
+		RequireSignature: requireSig,
+		Enabled:          true,
+		Builtin:          true,
+		AddedAt:          time.Now().UTC(),
+	}
 }
 
 type MarketplaceClient struct {
@@ -173,21 +222,49 @@ func (c *MarketplaceClient) FetchIndex(ctx context.Context, location string) (Re
 		if err := checkID(m.ID, nil); err != nil {
 			return RegistryIndex{}, err
 		}
+		if m.PublicKey == "" && index.PublicKey != "" {
+			m.PublicKey = index.PublicKey
+		}
 		for k := range m.Releases {
 			rel := &m.Releases[k]
 			if rel.location() == "" || !validVersionDir(rel.Version) {
 				return RegistryIndex{}, fmt.Errorf("invalid release for %s", m.ID)
 			}
-			link, err := base.Parse(rel.location())
+			resolveLink := func(raw string) (string, error) {
+				link, err := base.Parse(raw)
+				if err != nil {
+					return "", err
+				}
+				if link.Scheme != "http" && link.Scheme != "https" && !(link.Scheme == "file" && base.Scheme == "file") {
+					return "", fmt.Errorf("invalid release scheme %q", link.Scheme)
+				}
+				return link.String(), nil
+			}
+			resolvedPrimary, err := resolveLink(rel.location())
 			if err != nil {
 				return RegistryIndex{}, err
 			}
-			if link.Scheme != "http" && link.Scheme != "https" && !(link.Scheme == "file" && base.Scheme == "file") {
-				return RegistryIndex{}, fmt.Errorf("invalid release scheme %q", link.Scheme)
-			}
-			rel.URL = link.String()
+			rel.URL = resolvedPrimary
 			if rel.DownloadURL != "" {
 				rel.DownloadURL = rel.URL
+			}
+			if len(rel.FallbackURLs) > 0 {
+				resolvedFallbacks := make([]string, 0, len(rel.FallbackURLs))
+				for _, fb := range rel.FallbackURLs {
+					fb = strings.TrimSpace(fb)
+					if fb == "" {
+						continue
+					}
+					u, ferr := resolveLink(fb)
+					if ferr != nil {
+						return RegistryIndex{}, ferr
+					}
+					resolvedFallbacks = append(resolvedFallbacks, u)
+				}
+				rel.FallbackURLs = resolvedFallbacks
+			}
+			if rel.PublicKey == "" && m.PublicKey != "" {
+				rel.PublicKey = m.PublicKey
 			}
 		}
 	}
@@ -195,7 +272,7 @@ func (c *MarketplaceClient) FetchIndex(ctx context.Context, location string) (Re
 }
 
 func (m MarketplaceModule) matches(q string) bool {
-	fields := []string{m.ID, m.Name, m.Author, m.Description, strings.Join(m.Tags, " ")}
+	fields := []string{m.ID, m.Name, m.Author, m.Category, m.Description, strings.Join(m.Tags, " ")}
 	return strings.Contains(strings.ToLower(strings.Join(fields, " ")), q)
 }
 
@@ -246,9 +323,14 @@ func (c *MarketplaceClient) Search(ctx context.Context, sources []MarketplaceSou
 			continue
 		}
 		index, err := c.FetchIndex(ctx, source.URL)
-		if err != nil && source.Builtin && source.URL == OfficialMarketplaceURL {
-			if fallbackURL, ferr := MaterializeEmbeddedCatalog(c.Installer.modulesDir); ferr == nil {
-				index, err = c.FetchIndex(ctx, fallbackURL)
+		if err != nil && source.Builtin && IsOfficialMarketplaceURL(source.URL) {
+			if source.URL != OfficialMarketplaceFallbackURL {
+				index, err = c.FetchIndex(ctx, OfficialMarketplaceFallbackURL)
+			}
+			if err != nil {
+				if fallbackURL, ferr := MaterializeEmbeddedCatalog(c.Installer.modulesDir); ferr == nil {
+					index, err = c.FetchIndex(ctx, fallbackURL)
+				}
 			}
 		}
 		if err != nil {
@@ -264,16 +346,42 @@ func (c *MarketplaceClient) Search(ctx context.Context, sources []MarketplaceSou
 				continue
 			}
 			m.SourceID = source.ID
+			m.SourceBuiltin = source.Builtin
+			m.SourcePublicKey = source.PublicKey
+			m.SourceRequireSig = source.RequireSignature
 			m.InstalledVersion = versions[m.ID]
 			m.Status = m.StatusFor(c.Installer.hostVersion, m.InstalledVersion)
 			if rel, ok := m.LatestRelease(); ok {
 				m.LatestVersion = rel.Version
+				if trust, verr := VerifyReleaseSignature(m, rel); verr == nil {
+					m.TrustLevel = trust
+				} else {
+					m.TrustLevel = TrustInvalid
+				}
 			}
 			results = append(results, m)
 		}
 	}
 	slices.SortFunc(results, func(a, b MarketplaceModule) int { return strings.Compare(a.ID, b.ID) })
 	return results, errors.Join(errs...)
+}
+
+// OpenRelease opens the first reachable stream among rel.CandidateURLs(),
+// returning the stream and the resolved URL that served it.
+func (c *MarketplaceClient) OpenRelease(ctx context.Context, rel ReleaseSpec) (io.ReadCloser, string, error) {
+	candidates := rel.CandidateURLs()
+	if len(candidates) == 0 {
+		return nil, "", fmt.Errorf("missing release download URL")
+	}
+	var errs []error
+	for _, loc := range candidates {
+		rc, err := c.open(ctx, loc)
+		if err == nil {
+			return rc, loc, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", loc, err))
+	}
+	return nil, "", errors.Join(errs...)
 }
 
 func (c *MarketplaceClient) DownloadAndInstall(ctx context.Context, mod MarketplaceModule, rel ReleaseSpec, opts InstallOptions) (InstalledRecord, error) {
@@ -290,6 +398,10 @@ func (c *MarketplaceClient) DownloadAndInstall(ctx context.Context, mod Marketpl
 	if hash, err := hex.DecodeString(rel.SHA256); err != nil || len(hash) != sha256.Size {
 		return zero, fmt.Errorf("missing or invalid release SHA256")
 	}
+	trust, sigErr := VerifyReleaseSignature(mod, rel)
+	if sigErr != nil {
+		return zero, sigErr
+	}
 	if opts.ExpectedSHA256 != "" && !strings.EqualFold(opts.ExpectedSHA256, rel.SHA256) {
 		return zero, fmt.Errorf("conflicting SHA256")
 	}
@@ -298,7 +410,7 @@ func (c *MarketplaceClient) DownloadAndInstall(ctx context.Context, mod Marketpl
 	}
 	ctx, cancel := context.WithTimeout(ctx, marketplaceTimeout)
 	defer cancel()
-	reader, err := c.open(ctx, rel.location())
+	reader, usedURL, err := c.OpenRelease(ctx, rel)
 	if err != nil {
 		return zero, err
 	}
@@ -307,6 +419,9 @@ func (c *MarketplaceClient) DownloadAndInstall(ctx context.Context, mod Marketpl
 	opts.ExpectedID = mod.ID
 	opts.ExpectedVersion = rel.Version
 	opts.SourceKind = SourceMarketplace
-	opts.SourceURL = rel.location()
+	opts.SourceURL = usedURL
+	opts.TrustLevel = trust
+	opts.Signature = rel.Signature
+	opts.Publisher = mod.Author
 	return c.Installer.installArchive(ctx, reader, rel.SizeBytes, opts)
 }

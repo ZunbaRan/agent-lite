@@ -41,6 +41,31 @@ else
   go tool mygo build
 fi
 
+# Bundle heavy extended Builder offline vendor packs (d3, three, mermaid) into
+# Contents/Resources/builder-dist when available on the build host; lucide-react
+# and recharts are already embedded directly inside the Go binary.
+HOST_BUILDER_DIST="${AGENTLITE_BUILDER_DIST:-$HOME/.agent_lite/builder-dist}"
+APP_BUNDLE="$APP_DIR/build/darwin-arm64/Agent Lite.app"
+if [[ -d "$HOST_BUILDER_DIST" && -d "$APP_BUNDLE" ]]; then
+  RES_DIST="$APP_BUNDLE/Contents/Resources/builder-dist"
+  mkdir -p "$RES_DIST"
+  COPIED_EXT=0
+  for pkg in d3.mjs three.mjs mermaid.mjs; do
+    if [[ -f "$HOST_BUILDER_DIST/$pkg" ]]; then
+      install -m 0644 "$HOST_BUILDER_DIST/$pkg" "$RES_DIST/$pkg"
+      COPIED_EXT=1
+    fi
+  done
+  if [[ "$COPIED_EXT" == "1" ]]; then
+    echo "→ Bundled extended Builder vendor packs (d3/three/mermaid) into Resources/builder-dist"
+    if [[ -n "$IDENT" ]]; then
+      codesign --force --options runtime --sign "$IDENT" "$APP_BUNDLE" || true
+    else
+      codesign --force --sign - "$APP_BUNDLE" || true
+    fi
+  fi
+fi
+
 echo "→ Building agent-lite CLI binary..."
 mkdir -p "$APP_DIR/build/darwin-arm64"
 go build -o "$APP_DIR/build/darwin-arm64/agent-lite" ./cmd/agent-lite

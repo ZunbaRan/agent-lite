@@ -1,15 +1,21 @@
 package appbuilder
 
 import (
+	"bytes"
+	"compress/gzip"
 	"embed"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
-//go:embed embedded_runtime/*.mjs
+//go:embed embedded_runtime/*.mjs embedded_runtime/*.mjs.gz
 var embeddedCoreRuntimeFS embed.FS
+
+var embeddedGzipCache sync.Map
 
 // KnownOfflinePackages maps canonical bare ESM import specifiers to their
 // served file names under `/_runtime/<file>`.
@@ -60,15 +66,18 @@ func ResolveBuilderDist(candidates ...string) string {
 		)
 	}
 	for _, dir := range check {
-		if st, err := os.Stat(filepath.Join(dir, "recharts.mjs")); err == nil && !st.IsDir() {
-			return dir
+		for _, probe := range []string{"three.mjs", "d3.mjs", "mermaid.mjs", "recharts.mjs"} {
+			if st, err := os.Stat(filepath.Join(dir, probe)); err == nil && !st.IsDir() {
+				return dir
+			}
 		}
 	}
 	return ""
 }
 
 // ReadRuntimeAsset resolves `/_runtime/<fileName>` from either the synthesized
-// SDK module, the external `builder-dist` directory, or the embedded core React/Twind FS.
+// SDK module, the external `builder-dist` directory, or the embedded core +
+// gzip-compressed vendor runtime FS (`react`, `twind`, `lucide-react`, `recharts`).
 func ReadRuntimeAsset(distDir, fileName string) ([]byte, bool) {
 	clean := filepath.Base(strings.TrimSpace(fileName))
 	if clean == "" || clean == "." || clean == ".." || !strings.HasSuffix(clean, ".mjs") {
@@ -83,9 +92,26 @@ func ReadRuntimeAsset(distDir, fileName string) ([]byte, bool) {
 			return raw, true
 		}
 	}
-	// Fall back to embedded core runtime (`react`, `react-dom`, `react-jsx-runtime`, `twind`).
+	// Fall back to embedded uncompressed core runtime (`react`, `react-dom`, `react-jsx-runtime`, `twind`).
 	if raw, err := embeddedCoreRuntimeFS.ReadFile("embedded_runtime/" + clean); err == nil && len(raw) > 0 {
 		return raw, true
+	}
+	// Check embedded gzip-compressed vendor runtime (`lucide-react.mjs.gz`, `recharts.mjs.gz`).
+	if cached, ok := embeddedGzipCache.Load(clean); ok {
+		if b, ok := cached.([]byte); ok && len(b) > 0 {
+			return b, true
+		}
+	}
+	if gzRaw, err := embeddedCoreRuntimeFS.ReadFile("embedded_runtime/" + clean + ".gz"); err == nil && len(gzRaw) > 0 {
+		zr, zerr := gzip.NewReader(bytes.NewReader(gzRaw))
+		if zerr == nil {
+			raw, rerr := io.ReadAll(zr)
+			_ = zr.Close()
+			if rerr == nil && len(raw) > 0 {
+				embeddedGzipCache.Store(clean, raw)
+				return raw, true
+			}
+		}
 	}
 	return nil, false
 }

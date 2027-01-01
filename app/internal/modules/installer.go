@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -41,6 +42,9 @@ type InstallOptions struct {
 	ExpectedVersion string
 	SourceKind      string
 	SourceURL       string
+	TrustLevel      string
+	Signature       string
+	Publisher       string
 	InitialGrant    *ModuleGrant
 	PendingRestart  bool
 }
@@ -62,6 +66,9 @@ type releaseInfo struct {
 	SourceKind string `json:"source_kind"`
 	SourceURL  string `json:"source_url,omitempty"`
 	SHA256     string `json:"sha256,omitempty"`
+	TrustLevel string `json:"trust_level,omitempty"`
+	Signature  string `json:"signature,omitempty"`
+	Publisher  string `json:"publisher,omitempty"`
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -341,7 +348,15 @@ func (i *Installer) install(dir, sum string, opts InstallOptions) (InstalledReco
 	if err = os.Rename(dir, dst); err != nil {
 		return zero, err
 	}
-	info := releaseInfo{currentVersion{m.Version, now, hash}, opts.SourceKind, opts.SourceURL, sum}
+	info := releaseInfo{
+		currentVersion: currentVersion{m.Version, now, hash},
+		SourceKind:     opts.SourceKind,
+		SourceURL:      opts.SourceURL,
+		SHA256:         sum,
+		TrustLevel:     opts.TrustLevel,
+		Signature:      opts.Signature,
+		Publisher:      opts.Publisher,
+	}
 	meta := releasePath(base, m.Version)
 	if err = writeJSON(meta, info); err != nil {
 		return zero, errors.Join(err, os.RemoveAll(dst))
@@ -378,6 +393,9 @@ func (r *InstalledRecord) activate(info releaseInfo) {
 	r.SourceKind = info.SourceKind
 	r.SourceURL = info.SourceURL
 	r.SHA256 = info.SHA256
+	r.TrustLevel = info.TrustLevel
+	r.Signature = info.Signature
+	r.Publisher = info.Publisher
 	r.PendingVersion = ""
 	r.PendingRestart = false
 	r.UpdatedAt = time.Now().UTC()
@@ -500,6 +518,51 @@ func versionDir(base, version string) (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// RetainedVersions returns all validated on-disk release versions retained for
+// modID, sorted newest first so callers can offer one-click rollback.
+func (i *Installer) RetainedVersions(modID string) ([]string, error) {
+	if err := checkID(modID, i.builtinIDs); err != nil {
+		return nil, err
+	}
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	base := filepath.Join(i.modulesDir, modID)
+	entries, err := os.ReadDir(filepath.Join(base, "versions"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ent := range entries {
+		ver := ent.Name()
+		if !ent.IsDir() || !validVersionDir(ver) {
+			continue
+		}
+		dir, err := versionDir(base, ver)
+		if err != nil {
+			continue
+		}
+		m, hash, err := i.manifest(dir)
+		if err != nil || m.ID != modID || m.Version != ver {
+			continue
+		}
+		var info releaseInfo
+		if err := readJSON(releasePath(base, ver), &info); err != nil || info.Version != ver || info.ManifestSHA256 != hash {
+			continue
+		}
+		out = append(out, ver)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		if d, ok := compareVersions(b, a); ok {
+			return d
+		}
+		return strings.Compare(b, a)
+	})
+	return out, nil
 }
 
 // Rollback revalidates the retained release before changing the active pointer.

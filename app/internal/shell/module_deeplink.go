@@ -115,7 +115,7 @@ func (s *Shell) OpenModulesMarketplace(query, autoReviewID string) {
 	h.tab = hubMarket
 	h.problem = ""
 	h.editing, h.removing = "", ""
-	h.review, h.local = "", nil
+	h.review, h.detail, h.local = "", "", nil
 	h.results, h.searchErr = nil, nil
 	h.previews = make(map[string]modules.ManifestV2)
 	s.setStr("mod-market-query", &h.query, strings.TrimSpace(query))
@@ -133,7 +133,7 @@ func (s *Shell) OpenModulesMarketplace(query, autoReviewID string) {
 					matched = &items[i]
 					if rel, ok := matched.LatestRelease(); ok {
 						matchedRel = rel
-						preview, previewErr = h.releasePreview(ctx, matched.ID, rel)
+						preview, previewErr = h.releasePreview(ctx, *matched, rel)
 					}
 					break
 				}

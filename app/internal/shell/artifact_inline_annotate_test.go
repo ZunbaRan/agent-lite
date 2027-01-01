@@ -3,7 +3,10 @@ package shell
 import (
 	"bytes"
 	"encoding/base64"
+	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"strings"
 	"testing"
 
@@ -297,5 +300,104 @@ func TestArtifactInlineCellFloatingActions(t *testing.T) {
 	quote := s.ensureDraftEntry(s.DraftSessionID()).ReplyQuoteText
 	if !strings.Contains(quote, "Sheet1!B2") || !strings.Contains(quote, "$124800") {
 		t.Fatalf("expected quoted cell coordinate and value in inline draft quote, got %q", quote)
+	}
+}
+
+func TestWebViewAnnotationZoomScrollLockAndCropImage(t *testing.T) {
+	// 1. Verify mathematical zoom/scroll coordinate invariance (< 0.01 px drift across 75%, 100%, 150% and scroll).
+	bounds := ui.Rect{X: 10, Y: 40, W: 800, H: 600}
+	vp100 := webViewportState{ScrollX: 0, ScrollY: 0, Zoom: 1.0}
+	mark := newWebPageMark(1, "rect", 200, 160, bounds, vp100)
+	mark.extend(360, 280, bounds, vp100)
+	mark.Number = 1
+
+	for _, tc := range []struct {
+		name            string
+		vp              webViewportState
+		wantX0, wantY0  float64
+		wantX1, wantY1  float64
+		expectProjected bool
+	}{
+		{"zoom-100", webViewportState{Zoom: 1.0}, 200, 160, 360, 280, true},
+		{"zoom-150", webViewportState{Zoom: 1.5}, 300, 240, 540, 420, true},
+		{"zoom-75", webViewportState{Zoom: 0.75}, 150, 120, 270, 210, true},
+		{"zoom-150-scrolled", webViewportState{ScrollX: 40, ScrollY: 100, Zoom: 1.5}, 240, 90, 480, 270, true},
+		{"scrolled-offscreen", webViewportState{ScrollY: 900, Zoom: 1.0}, 0, 0, 0, 0, false},
+	} {
+		proj, ok := mark.projectToViewport(bounds.W, bounds.H, tc.vp)
+		if ok != tc.expectProjected {
+			t.Fatalf("%s: expected projected=%v, got %v", tc.name, tc.expectProjected, ok)
+		}
+		if !ok {
+			continue
+		}
+		gotX0, gotY0 := proj.Points[0].X*float64(bounds.W), proj.Points[0].Y*float64(bounds.H)
+		gotX1, gotY1 := proj.Points[1].X*float64(bounds.W), proj.Points[1].Y*float64(bounds.H)
+		if math.Abs(gotX0-tc.wantX0) > 0.01 || math.Abs(gotY0-tc.wantY0) > 0.01 ||
+			math.Abs(gotX1-tc.wantX1) > 0.01 || math.Abs(gotY1-tc.wantY1) > 0.01 {
+			t.Fatalf("%s: drift detected: got (%.2f,%.2f)-(%.2f,%.2f), want (%.2f,%.2f)-(%.2f,%.2f)",
+				tc.name, gotX0, gotY0, gotX1, gotY1, tc.wantX0, tc.wantY0, tc.wantX1, tc.wantY1)
+		}
+	}
+
+	// 2. End-to-end test: pinWebMark attaches annotated CropImage PNG and keeps mark passively rendered when markMode toggles off.
+	s := viewerEnv(t).s
+	d := viewerOpen(t, s, "diagram.mmd", []byte("flowchart TD\nA[Start] --> B[End]\n"))
+	h := d.host
+	v := inlineViewer(s, h)
+
+	// Provide a synthetic 800x600 viewport PNG capture on h.web.testCapture.
+	_ = h.annotationState()
+	h.web.testCapture = func() ([]byte, error) {
+		img := image.NewRGBA(image.Rect(0, 0, 800, 600))
+		for y := 0; y < 600; y++ {
+			for x := 0; x < 800; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: 28, G: 30, B: 36, A: 255})
+			}
+		}
+		var buf bytes.Buffer
+		_ = png.Encode(&buf, img)
+		return buf.Bytes(), nil
+	}
+
+	viewerClick(t, v, s.tr("划区批注", "Mark area"))
+	m := h.annotationState()
+	b := m.overlay.Bounds()
+	// Note: v.Drag uses window coordinates; let's drag a 90x70 box near the center.
+	start := ui.Point{X: b.X + 180, Y: b.Y + 140}
+	end := ui.Point{X: b.X + 270, Y: b.Y + 210}
+	v.Drag(start, end)
+
+	c := enterArtifactComment(t, s, v, "highlight node B")
+	mediaWait(t, s, func() bool {
+		items := s.composerComments()
+		return len(items) == 1 && items[0].CropImage != nil
+	})
+	items := s.composerComments()
+	if len(items) != 1 || items[0].CropImage == nil || items[0].CropImage.MimeType != "image/png" {
+		t.Fatalf("expected annotated CropImage PNG on WebView area comment, got %+v (c=%+v)", items, c)
+	}
+	cropRaw, err := base64.StdEncoding.DecodeString(items[0].CropImage.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cropImg, err := png.Decode(bytes.NewReader(cropRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cropImg.Bounds().Dx() >= 800 && cropImg.Bounds().Dy() >= 600 {
+		t.Fatalf("expected context-padded crop smaller than full 800x600 viewport, got %dx%d", cropImg.Bounds().Dx(), cropImg.Bounds().Dy())
+	}
+
+	// Toggle markMode OFF: committed mark remains in m.pageMarks and passiveHost stays valid!
+	viewerClick(t, v, s.tr("划区批注", "Mark area"))
+	if m.markMode.Peek() || len(m.pageMarks) != 1 || !m.passiveHost.Valid() {
+		t.Fatalf("expected passive mark retained outside markMode: mode=%v marks=%d valid=%v", m.markMode.Peek(), len(m.pageMarks), m.passiveHost.Valid())
+	}
+
+	var attached []agent.ImageAttachment
+	prompt := s.consumeComposerComments(&attached)
+	if len(attached) != 1 || !strings.Contains(prompt, "highlight node B") {
+		t.Fatalf("expected WebView annotated crop image in consumed composer prompt, got %d images, prompt=%q", len(attached), prompt)
 	}
 }

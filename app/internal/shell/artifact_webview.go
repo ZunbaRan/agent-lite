@@ -2,8 +2,13 @@ package shell
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,23 +30,25 @@ import (
 // (including its sessions, bootstrap scripts or bridge) is in this path.
 type artifactWebView struct {
 	*webAnnotations
-	bounds      ui.Element
-	server      *preview.PreviewServer
-	win         *mygo.Window
-	view        *mygo.WebView
-	baseURL     string
-	pdfPage     int
-	source      *artifactSnapshot
-	version     uint64
-	dark        bool
-	slide       int
-	failed      *ui.Signal[bool]
-	mountGen    uint64
-	loadGen     uint64
-	watchActive bool
-	lastSelText string
-	lastSelAt   time.Time
-	off         func()
+	bounds            ui.Element
+	server            *preview.PreviewServer
+	win               *mygo.Window
+	view              *mygo.WebView
+	baseURL           string
+	pdfPage           int
+	source            *artifactSnapshot
+	version           uint64
+	dark              bool
+	slide             int
+	failed            *ui.Signal[bool]
+	mountGen          uint64
+	loadGen           uint64
+	watchActive       bool
+	scrollWatchActive bool
+	testCapture       func() ([]byte, error)
+	lastSelText       string
+	lastSelAt         time.Time
+	off               func()
 }
 
 type artifactGranter interface {
@@ -229,13 +236,18 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 				}
 				w.loadGen++
 				w.watchActive = false
+				w.scrollWatchActive = false
+				marks.scrollX, marks.scrollY = 0, 0
+				marks.repaint()
 				s.watchWebSelection(h, w)
+				s.watchWebViewport(h, w)
 			})
 			// Only arm immediately if the real document already finished loading
 			// before OnDidFinishLoad was registered; never arm against about:blank.
 			if cur := v.Page().URL(); !v.Page().IsLoading() && (cur == url || strings.HasPrefix(cur, url+"#")) {
 				w.loadGen++
 				s.watchWebSelection(h, w)
+				s.watchWebViewport(h, w)
 			}
 		}
 		w.off = h.win.OnClosed(func() {
@@ -346,8 +358,14 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 			zoom.Set(max(50, min(300, zoom.Peek()+n)))
 		}
 		h.zoom = float64(zoom.Peek()) / 100
-		if w := h.web; w != nil && w.view != nil && !w.view.IsDestroyed() {
-			w.view.Page().SetZoomFactor(h.zoom)
+		if w := h.web; w != nil {
+			if w.view != nil && !w.view.IsDestroyed() {
+				w.view.Page().SetZoomFactor(h.zoom)
+				s.syncWebViewportOnce(h, w)
+			}
+			if w.webAnnotations != nil {
+				w.webAnnotations.repaint()
+			}
 		}
 	}
 	d := h.doc
@@ -359,8 +377,8 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 		})
 		artifactIconTool("web-zoom-plus", "+", "", s.tr("放大", "Zoom in"), lucide.Plus(), false, false).OnClick(func() { change(10) })
 	}
-	isOfficeOrPDF := d.kind == "pdf" || d.kind == "docx" || d.kind == "pptx"
-	isLiveWeb := (d.kind == "html" || d.kind == "svg" || d.kind == "mermaid") && s.panel != nil && h.win != nil
+	isOfficeOrPDF := d.kind == "pdf" || d.kind == "docx" || d.kind == "pptx" || d.kind == "mermaid"
+	isLiveWeb := (d.kind == "html" || d.kind == "svg") && s.panel != nil && h.win != nil
 	if !isOfficeOrPDF && !isLiveWeb {
 		if tier == 2 {
 			s.artifactActionOverflow("av-web-more", []artifactAction{
@@ -479,7 +497,7 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 			s.dismissSelectionComment(true)
 			page := h.annotationPage()
 			m.pageMarks = slices.DeleteFunc(m.pageMarks, func(a *webPageMark) bool { return a.page == page })
-			m.overlay.Repaint()
+			m.repaint()
 		})
 	})
 	button := artifactIconTool("web-selection", selLabel, selLabel, selLabel+" · ⌘⌥M / Ctrl+Alt+M", lucide.Quote(), showText, false)
@@ -488,19 +506,155 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyM, request)
 }
 
+// webViewportState captures the live CSS scroll offset and zoom factor of a
+// preview document so area annotations remain anchored to document content
+// across zoom changes (75% / 100% / 150%) and scrolling.
+type webViewportState struct {
+	ScrollX float64
+	ScrollY float64
+	Zoom    float64
+}
+
+func (v webViewportState) effectiveZoom() float64 {
+	if v.Zoom <= 0 {
+		return 1
+	}
+	return v.Zoom
+}
+
+func dipToDocPoint(localX, localY float32, vp webViewportState) [2]float64 {
+	z := vp.effectiveZoom()
+	return [2]float64{
+		vp.ScrollX + float64(localX)/z,
+		vp.ScrollY + float64(localY)/z,
+	}
+}
+
+func docToDIPPoint(pt [2]float64, vp webViewportState) [2]float32 {
+	z := vp.effectiveZoom()
+	return [2]float32{
+		float32((pt[0] - vp.ScrollX) * z),
+		float32((pt[1] - vp.ScrollY) * z),
+	}
+}
+
 // Owned by h.web, independent of the native view that is replaced for
-// each slide. Coordinates are fractions of the document viewport.
+// each slide. Marks store zoom- and scroll-invariant document CSS coordinates.
 type webAnnotations struct {
 	sourceSnapshot *artifactSnapshot
 	markMode       *ui.Signal[bool]
 	markTool       *ui.Signal[string]
 	pageMarks      []*webPageMark
+	scrollX        float64
+	scrollY        float64
 	overlay        ui.Element
+	passiveHost    ui.Element
+}
+
+func (m *webAnnotations) repaint() {
+	if m == nil {
+		return
+	}
+	if m.overlay.Valid() {
+		m.overlay.Repaint()
+	}
+	if m.passiveHost.Valid() {
+		m.passiveHost.Repaint()
+	}
 }
 
 type webPageMark struct {
 	artifact.ImageAnnotation
-	page int
+	page      int
+	docPoints [][2]float64
+}
+
+func newWebPageMark(page int, kind string, localX, localY float32, b ui.Rect, vp webViewportState) *webPageMark {
+	normPt := normalizedPoint(ui.Rect{W: b.W, H: b.H}, localX, localY)
+	docPt := dipToDocPoint(localX, localY, vp)
+	return &webPageMark{
+		page:      page,
+		docPoints: [][2]float64{docPt, docPt},
+		ImageAnnotation: artifact.ImageAnnotation{
+			Kind:   kind,
+			Color:  "blue",
+			Points: []artifact.NormalizedPoint{normPt, normPt},
+		},
+	}
+}
+
+func (a *webPageMark) extend(localX, localY float32, b ui.Rect, vp webViewportState) {
+	normPt := normalizedPoint(ui.Rect{W: b.W, H: b.H}, localX, localY)
+	extendMark(&a.ImageAnnotation, normPt)
+	docPt := dipToDocPoint(localX, localY, vp)
+	if a.Kind != "brush" {
+		if len(a.docPoints) < 2 {
+			a.docPoints = [][2]float64{docPt, docPt}
+		} else {
+			a.docPoints[1] = docPt
+		}
+	} else if len(a.docPoints) == 0 || docPt != a.docPoints[len(a.docPoints)-1] {
+		a.docPoints = append(a.docPoints, docPt)
+	}
+}
+
+func (a *webPageMark) spanDIP(vp webViewportState) float64 {
+	if len(a.docPoints) < 2 {
+		return 0
+	}
+	p0 := docToDIPPoint(a.docPoints[0], vp)
+	loX, hiX := float64(p0[0]), float64(p0[0])
+	loY, hiY := float64(p0[1]), float64(p0[1])
+	for _, dp := range a.docPoints[1:] {
+		p := docToDIPPoint(dp, vp)
+		loX, hiX = min(loX, float64(p[0])), max(hiX, float64(p[0]))
+		loY, hiY = min(loY, float64(p[1])), max(hiY, float64(p[1]))
+	}
+	return max(hiX-loX, hiY-loY)
+}
+
+// projectToViewport projects a document-anchored mark onto the current viewport
+// dimensions (w, h in DIPs) at curVP. Marks scrolled completely outside the
+// visible viewport return ok=false.
+func (a *webPageMark) projectToViewport(w, h float32, curVP webViewportState) (artifact.ImageAnnotation, bool) {
+	if w <= 0 || h <= 0 {
+		return a.ImageAnnotation, false
+	}
+	if len(a.docPoints) < 2 {
+		return a.ImageAnnotation, len(a.Points) >= 2
+	}
+	pts := make([]artifact.NormalizedPoint, len(a.docPoints))
+	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
+	maxX, maxY := float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+	for i, dp := range a.docPoints {
+		dip := docToDIPPoint(dp, curVP)
+		minX, maxX = min(minX, dip[0]), max(maxX, dip[0])
+		minY, maxY = min(minY, dip[1]), max(maxY, dip[1])
+		pts[i] = artifact.NormalizedPoint{
+			X: float64(dip[0]) / float64(w),
+			Y: float64(dip[1]) / float64(h),
+		}
+	}
+	const margin = 24
+	if maxX < -margin || minX > w+margin || maxY < -margin || minY > h+margin {
+		return artifact.ImageAnnotation{}, false
+	}
+	out := a.ImageAnnotation
+	out.Points = pts
+	return out, true
+}
+
+func (h *artifactHost) currentWebViewport() webViewportState {
+	z := h.zoom
+	if z <= 0 {
+		z = 1
+	}
+	var sx, sy float64
+	if h.web != nil && h.web.webAnnotations != nil {
+		sx = h.web.webAnnotations.scrollX
+		sy = h.web.webAnnotations.scrollY
+	}
+	return webViewportState{ScrollX: sx, ScrollY: sy, Zoom: z}
 }
 
 func (h *artifactHost) annotationState() *webAnnotations {
@@ -633,7 +787,22 @@ func (s *Shell) commentWebSelection(h *artifactHost, rect ui.Rect) {
 
 func (s *Shell) artifactPage(h *artifactHost, fallback func()) {
 	m := h.annotationState()
-	ui.Column().Style(artifactFill(), style.Overflow(style.Clip)).Children(func() {
+	col := ui.Column().Style(artifactFill(), style.Overflow(style.Clip))
+	m.passiveHost = col
+	col.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if m.markMode.Peek() {
+			return
+		}
+		page := h.annotationPage()
+		vp := h.currentWebViewport()
+		for _, a := range m.pageMarks {
+			if a.page == page {
+				if proj, ok := a.projectToViewport(r.W, r.H, vp); ok {
+					paintAnnotation(p, r, proj)
+				}
+			}
+		}
+	}).Children(func() {
 		if !s.renderArtifactWeb(h) {
 			fallback()
 		}
@@ -655,17 +824,22 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 	el := ui.Box().Key("web-ink").Label("Annotation canvas").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.ZIndex(20), style.Cursor(style.CursorCrosshair))
 	m.overlay = el
 	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		vp := h.currentWebViewport()
 		for _, a := range m.pageMarks {
 			if a.page == page {
-				paintAnnotation(p, r, a.ImageAnnotation)
+				if proj, ok := a.projectToViewport(r.W, r.H, vp); ok {
+					paintAnnotation(p, r, proj)
+				}
 			}
 		}
 		if live != nil {
-			paintAnnotation(p, r, live.ImageAnnotation)
+			if proj, ok := live.projectToViewport(r.W, r.H, vp); ok {
+				paintAnnotation(p, r, proj)
+			}
 		}
 	}).OnPointer(func(e ui.PointerEvent) {
 		b := el.Bounds()
-		pt := normalizedPoint(ui.Rect{W: b.W, H: b.H}, e.X, e.Y)
+		vp := h.currentWebViewport()
 		switch e.Kind {
 		case ui.PointerPress:
 			if e.Button != 0 {
@@ -676,17 +850,17 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 			if m.markTool.Peek() == "pen" {
 				kind = "brush"
 			}
-			live = &webPageMark{page: page, ImageAnnotation: artifact.ImageAnnotation{Kind: kind, Points: []artifact.NormalizedPoint{pt, pt}}}
+			live = newWebPageMark(page, kind, e.X, e.Y, b, vp)
 		case ui.PointerCancel:
 			live = nil
 		case ui.PointerMove, ui.PointerRelease:
 			if live == nil {
 				return
 			}
-			extendMark(&live.ImageAnnotation, pt)
+			live.extend(e.X, e.Y, b, vp)
 			if e.Kind == ui.PointerRelease {
-				if markSpan(live.Points, b) > 8 {
-					s.pinWebMark(h, m, live, ui.Rect{X: b.X + e.X, Y: b.Y + e.Y, W: 1, H: 1})
+				if live.spanDIP(vp) > 8 {
+					s.pinWebMark(h, m, live, b, vp, ui.Rect{X: b.X + e.X, Y: b.Y + e.Y, W: 1, H: 1})
 				}
 				live = nil
 			}
@@ -695,12 +869,76 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 	})
 }
 
-func (s *Shell) pinWebMark(h *artifactHost, m *webAnnotations, a *webPageMark, drop ui.Rect) {
+// cropAnnotatedViewportImage flattens projMark onto src and crops around the
+// annotated region with generous visual context padding so the Agent sees both
+// the highlighted target and its surrounding layout.
+func cropAnnotatedViewportImage(src image.Image, projMark artifact.ImageAnnotation) ([]byte, error) {
+	annotatedBytes, err := flattenAnnotations(src, []artifact.ImageAnnotation{projMark})
+	if err != nil {
+		return nil, err
+	}
+	if len(projMark.Points) < 2 {
+		return annotatedBytes, nil
+	}
+	annotatedImg, err := png.Decode(bytes.NewReader(annotatedBytes))
+	if err != nil {
+		return annotatedBytes, nil
+	}
+	b := annotatedImg.Bounds()
+	imgW, imgH := b.Dx(), b.Dy()
+	if imgW <= 0 || imgH <= 0 {
+		return annotatedBytes, nil
+	}
+	minNX, maxNX := projMark.Points[0].X, projMark.Points[0].X
+	minNY, maxNY := projMark.Points[0].Y, projMark.Points[0].Y
+	for _, pt := range projMark.Points[1:] {
+		minNX, maxNX = min(minNX, pt.X), max(maxNX, pt.X)
+		minNY, maxNY = min(minNY, pt.Y), max(maxNY, pt.Y)
+	}
+	// If the mark already covers >65% of either axis, keep the full viewport frame.
+	if (maxNX-minNX) > 0.65 || (maxNY-minNY) > 0.65 {
+		return annotatedBytes, nil
+	}
+	padX := max(120, imgW/5)
+	padY := max(120, imgH/5)
+	x0 := max(0, int(math.Floor(minNX*float64(imgW)))-padX)
+	y0 := max(0, int(math.Floor(minNY*float64(imgH)))-padY)
+	x1 := min(imgW, int(math.Ceil(maxNX*float64(imgW)))+padX)
+	y1 := min(imgH, int(math.Ceil(maxNY*float64(imgH)))+padY)
+	// Ensure a minimum readable crop size (320x220 px when available).
+	if minW := min(imgW, 320); x1-x0 < minW {
+		cx := (x0 + x1) / 2
+		x0 = max(0, min(imgW-minW, cx-minW/2))
+		x1 = x0 + minW
+	}
+	if minH := min(imgH, 220); y1-y0 < minH {
+		cy := (y0 + y1) / 2
+		y0 = max(0, min(imgH-minH, cy-minH/2))
+		y1 = y0 + minH
+	}
+	cropRect := image.Rect(0, 0, x1-x0, y1-y0)
+	if cropRect.Dx() <= 0 || cropRect.Dy() <= 0 || (cropRect.Dx() == imgW && cropRect.Dy() == imgH) {
+		return annotatedBytes, nil
+	}
+	dst := image.NewRGBA(cropRect)
+	draw.Draw(dst, cropRect, annotatedImg, image.Point{X: b.Min.X + x0, Y: b.Min.Y + y0}, draw.Src)
+	var out bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&out, dst); err != nil {
+		return annotatedBytes, nil
+	}
+	return out.Bytes(), nil
+}
+
+func (s *Shell) pinWebMark(h *artifactHost, m *webAnnotations, a *webPageMark, overlayBounds ui.Rect, vp webViewportState, drop ui.Rect) {
 	n := 1
 	for _, other := range m.pageMarks {
 		n = max(n, other.Number+1)
 	}
 	a.Number = n
+	if proj, ok := a.projectToViewport(overlayBounds.W, overlayBounds.H, vp); ok {
+		a.Points = proj.Points
+	}
 	m.pageMarks = append(m.pageMarks, a)
 	quote := fmt.Sprintf(s.tr("已划定区域 #%d", "Marked area #%d"), n)
 	if slides := h.doc.current().office.slides; a.page > 0 && a.page <= len(slides) && slides[a.page-1].Title != "" {
@@ -714,14 +952,155 @@ func (s *Shell) pinWebMark(h *artifactHost, m *webAnnotations, a *webPageMark, d
 	sel.Location = s.markLocation(sel.Location, a.ImageAnnotation)
 	sel.Anchor.Data["location"] = sel.Location
 	sel.Anchor.Data["number"], sel.Anchor.Data["kind"], sel.Anchor.Data["points"] = n, a.Kind, a.Points
-	sel.OnCommitted = func(c ComposerComment) { a.Comment = c.Comment; m.overlay.Repaint() }
+	sel.Anchor.Data["doc_points"] = a.docPoints
+	sel.Anchor.Data["zoom"] = vp.effectiveZoom()
+
+	var committedID string
+	sel.OnCommitted = func(c ComposerComment) {
+		committedID = c.ID
+		a.Comment = c.Comment
+		m.repaint()
+	}
 	sel.OnCancelled = func() {
 		if i := slices.Index(m.pageMarks, a); i >= 0 {
 			m.pageMarks = slices.Delete(m.pageMarks, i, i+1)
-			m.overlay.Repaint()
+			m.repaint()
 		}
 	}
 	s.openInlineCommentInput(sel)
+	activeAnchor := s.commentStore().active.Peek()
+
+	// Asynchronously snapshot the live WebView viewport (non-blocking) and attach
+	// an annotated visual PNG crop so the Agent sees the exact highlighted region.
+	var captureFn func() ([]byte, error)
+	if w := h.web; w != nil {
+		if w.testCapture != nil {
+			captureFn = w.testCapture
+		} else if w.view != nil && !w.view.IsDestroyed() {
+			view := w.view
+			captureFn = view.CapturePage
+		}
+	}
+	if captureFn != nil {
+		projSnap := a.ImageAnnotation
+		if proj, ok := a.projectToViewport(overlayBounds.W, overlayBounds.H, vp); ok {
+			projSnap = proj
+		}
+		markNum := n
+		go func() {
+			rawPNG, err := captureFn()
+			if err != nil || len(rawPNG) == 0 {
+				return
+			}
+			srcImg, err := decodeOriginal(rawPNG)
+			if err != nil {
+				return
+			}
+			croppedPNG, err := cropAnnotatedViewportImage(srcImg, projSnap)
+			if err != nil || len(croppedPNG) == 0 {
+				return
+			}
+			att := &agent.ImageAttachment{
+				Data:     base64.StdEncoding.EncodeToString(croppedPNG),
+				MimeType: "image/png",
+				Label:    fmt.Sprintf("web-annotation-%d.png", markNum),
+			}
+			s.onMainNoInv(func() {
+				st := s.commentStore()
+				if activeAnchor != nil && st.active.Peek() == activeAnchor {
+					activeAnchor.CropImage = att
+				}
+				if committedID != "" {
+					items := slices.Clone(st.items.Peek())
+					for i := range items {
+						if items[i].ID == committedID {
+							items[i].CropImage = att
+							st.items.Set(items)
+							break
+						}
+					}
+				}
+			})
+		}()
+	}
+}
+
+func (s *Shell) syncWebViewportOnce(h *artifactHost, w *artifactWebView) {
+	if w == nil || w.view == nil || w.view.IsDestroyed() || w.webAnnotations == nil {
+		return
+	}
+	gen := w.loadGen
+	go func() {
+		pos, err := mygo.EvalAs[struct {
+			ScrollX float64
+			ScrollY float64
+		}](w.view.Page(), `({
+			ScrollX: window.scrollX || window.pageXOffset || (document.documentElement && document.documentElement.scrollLeft) || 0,
+			ScrollY: window.scrollY || window.pageYOffset || (document.documentElement && document.documentElement.scrollTop) || 0
+		})`)
+		if err != nil {
+			return
+		}
+		s.onMainNoInv(func() {
+			if h.web != w || w.loadGen != gen || w.webAnnotations == nil {
+				return
+			}
+			if w.webAnnotations.scrollX != pos.ScrollX || w.webAnnotations.scrollY != pos.ScrollY {
+				w.webAnnotations.scrollX = pos.ScrollX
+				w.webAnnotations.scrollY = pos.ScrollY
+				w.webAnnotations.repaint()
+			}
+		})
+	}()
+}
+
+// watchWebViewport listens for scroll/resize inside WKWebView using a single
+// rAF-coalesced Promise (zero polling, zero untrusted Go bindings) so document
+// marks track live page scrolling smoothly.
+func (s *Shell) watchWebViewport(h *artifactHost, w *artifactWebView) {
+	if h.web != w || w.view == nil || w.view.IsDestroyed() || w.scrollWatchActive || w.webAnnotations == nil {
+		return
+	}
+	w.scrollWatchActive = true
+	gen := w.loadGen
+	go func() {
+		pos, err := mygo.EvalAs[struct {
+			ScrollX float64
+			ScrollY float64
+		}](w.view.Page(), `new Promise(resolve => {
+			let raf = 0;
+			function readPos() {
+				return {
+					ScrollX: window.scrollX || window.pageXOffset || (document.documentElement && document.documentElement.scrollLeft) || 0,
+					ScrollY: window.scrollY || window.pageYOffset || (document.documentElement && document.documentElement.scrollTop) || 0
+				};
+			}
+			function onScroll() {
+				if (raf) return;
+				raf = requestAnimationFrame(() => {
+					raf = 0;
+					window.removeEventListener('scroll', onScroll, true);
+					window.removeEventListener('resize', onScroll, true);
+					resolve(readPos());
+				});
+			}
+			window.addEventListener('scroll', onScroll, {capture: true, passive: true});
+			window.addEventListener('resize', onScroll, {capture: true, passive: true});
+		})`)
+		s.onMainNoInv(func() {
+			if w.loadGen != gen {
+				return
+			}
+			w.scrollWatchActive = false
+			if err != nil || h.web != w || h.doc.host != h || w.webAnnotations == nil || !w.bounds.Valid() {
+				return
+			}
+			w.webAnnotations.scrollX = pos.ScrollX
+			w.webAnnotations.scrollY = pos.ScrollY
+			w.webAnnotations.repaint()
+			s.watchWebViewport(h, w)
+		})
+	}()
 }
 
 // Eval awaits the next completed DOM selection without polling or exposing

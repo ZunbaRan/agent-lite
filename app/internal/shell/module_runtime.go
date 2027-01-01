@@ -846,6 +846,31 @@ func (s *Shell) InstallModuleFromMarketplace(ctx context.Context, mod modules.Ma
 	return rec, nil
 }
 
+func (s *Shell) RetainedModuleVersions(modID string) []string {
+	rt := s.moduleRuntime()
+	if rt == nil || rt.installer == nil {
+		return nil
+	}
+	vers, err := rt.installer.RetainedVersions(modID)
+	if err != nil {
+		return nil
+	}
+	return vers
+}
+
+func (s *Shell) RollbackModule(modID, targetVersion string) (modules.InstalledRecord, error) {
+	rt := s.moduleRuntime()
+	if rt == nil || rt.installer == nil {
+		return modules.InstalledRecord{}, fmt.Errorf("module runtime unavailable")
+	}
+	rec, err := rt.installer.Rollback(modID, targetVersion)
+	if err != nil {
+		return modules.InstalledRecord{}, err
+	}
+	s.afterModuleMutation(modID)
+	return rec, nil
+}
+
 func (s *Shell) UninstallModule(modID string, purgeData bool) error {
 	rt := s.moduleRuntime()
 	if rt == nil {

@@ -4,7 +4,10 @@ import (
 	"archive/zip"
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"pi-go/pkg/ai"
 	"pi-go/pkg/ai/deepseek"
@@ -473,5 +477,120 @@ func TestModuleE2EBuiltinCollision(t *testing.T) {
 	if !ok || !after.Builtin || after.SourcePath != "" || after.Name != before.Name || after.Version != before.Version ||
 		after.HandleAction == nil || !slices.Equal(after.Actions, before.Actions) || after.SkillMarkdown != before.SkillMarkdown {
 		t.Fatal("pixel-stroll was replaced or damaged")
+	}
+}
+
+func TestMarketplaceStoreDetailAndRollbackUI(t *testing.T) {
+	s := newEnv(t).s
+	t.Cleanup(s.CloseModules)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	translatorCheck(t, err)
+	pubHex := hex.EncodeToString(pub)
+
+	makePkg := func(ver string) (string, string) {
+		dir := t.TempDir()
+		manifest := fmt.Sprintf(`{"schema_version":2,"id":"partner-notes","name":"伙伴速记","version":%q,"description":"内网离线速记模组"}`, ver)
+		translatorCheck(t, os.WriteFile(filepath.Join(dir, "module.json"), []byte(manifest), 0600))
+		archivePath := filepath.Join(t.TempDir(), "partner-notes-"+ver+".almod")
+		f, cerr := os.Create(archivePath)
+		translatorCheck(t, cerr)
+		h := sha256.New()
+		zw := zip.NewWriter(io.MultiWriter(f, h))
+		translatorCheck(t, errors.Join(zw.AddFS(os.DirFS(dir)), zw.Close(), f.Close()))
+		return archivePath, fmt.Sprintf("%x", h.Sum(nil))
+	}
+
+	v1Path, v1Sum := makePkg("1.0.0")
+	v2Path, v2Sum := makePkg("1.1.0")
+	srvDir := t.TempDir()
+	v1Raw, _ := os.ReadFile(v1Path)
+	v2Raw, _ := os.ReadFile(v2Path)
+	translatorCheck(t, os.WriteFile(filepath.Join(srvDir, "partner-notes-1.0.0.almod"), v1Raw, 0600))
+	translatorCheck(t, os.WriteFile(filepath.Join(srvDir, "partner-notes-1.1.0.almod"), v2Raw, 0600))
+
+	idx := modules.RegistryIndex{
+		SchemaVersion: 2,
+		Name:          "Partner Store",
+		PublicKey:     pubHex,
+		Modules: []modules.MarketplaceModule{{
+			ID:         "partner-notes",
+			Name:       "伙伴速记",
+			Author:     "Partner Lab",
+			Category:   "办公效率",
+			License:    "Apache-2.0",
+			Highlights: []string{"零云端加密速记", "Ed25519 数字签名保护"},
+			Readme:     "### 场景\n适合离线纪要速记。",
+			Releases: []modules.ReleaseSpec{
+				{
+					Version:     "1.0.0",
+					PublishedAt: "2027-01-01",
+					DownloadURL: "./partner-notes-1.0.0.almod",
+					SHA256:      v1Sum,
+					Signature:   modules.SignRelease(priv, "partner-notes", "1.0.0", v1Sum),
+					SizeBytes:   int64(len(v1Raw)),
+					Changelog:   "首发版本",
+				},
+			},
+		}},
+	}
+	idxRaw, _ := json.Marshal(idx)
+	translatorCheck(t, os.WriteFile(filepath.Join(srvDir, "index.json"), idxRaw, 0600))
+	server := httptest.NewTestServer(t, http.FileServer(http.Dir(srvDir)))
+	s.SetMarketplaceHTTPClient(server.Client())
+	translatorCheck(t, s.SaveMarketplaceSources([]modules.MarketplaceSource{{
+		ID: "partner", Name: "Partner", URL: server.URL + "/index.json",
+		PublicKey: pubHex, RequireSignature: true, Enabled: true,
+	}}))
+
+	v := ui.NewTester(func() {
+		ui.Dynamic(func() { _ = s.revSig().Get(); s.consoleModulesHub() })
+	}, 960, 720)
+	settle(v)
+
+	viewerClick(t, v, s.tr("商店 Marketplace", "Marketplace"))
+	mediaWait(t, s, func() bool { settle(v); return v.HasText("伙伴速记") })
+
+	// Open Store Detail Preview page and verify rich metadata, highlights, and Ed25519 badge.
+	viewerClick(t, v, s.tr("查看详情", "Details"))
+	if !v.HasText("零云端加密速记") && !v.HasText("• 零云端加密速记") {
+		t.Fatalf("expected detail highlights in store detail page, texts=%v", v.Texts())
+	}
+	if !v.HasText(s.tr("版本记录与变更日志", "Release history & changelog")) || !v.HasText(s.tr("Ed25519 已签名", "Ed25519 signed")) {
+		t.Fatalf("expected release history and Ed25519 signed badge in detail page, texts=%v", v.Texts())
+	}
+
+	// Install v1.0.0, then upgrade to v1.1.0, and exercise RollbackModule back to v1.0.0!
+	matches, err := s.SearchMarketplace(t.Context(), "")
+	translatorCheck(t, err)
+	rel1, _ := matches[0].LatestRelease()
+	grant := modules.ModuleGrant{ModuleID: "partner-notes", DailyTokenLimit: 50000}
+	_, err = s.InstallModuleFromMarketplace(t.Context(), matches[0], rel1, &grant)
+	translatorCheck(t, err)
+
+	idx.Modules[0].Releases = append([]modules.ReleaseSpec{{
+		Version:     "1.1.0",
+		DownloadURL: "./partner-notes-1.1.0.almod",
+		SHA256:      v2Sum,
+		Signature:   modules.SignRelease(priv, "partner-notes", "1.1.0", v2Sum),
+		SizeBytes:   int64(len(v2Raw)),
+		Changelog:   "升级版本",
+	}}, idx.Modules[0].Releases...)
+	idxRaw, _ = json.Marshal(idx)
+	translatorCheck(t, os.WriteFile(filepath.Join(srvDir, "index.json"), idxRaw, 0600))
+
+	matches2, err := s.SearchMarketplace(t.Context(), "")
+	translatorCheck(t, err)
+	rel2, _ := matches2[0].LatestRelease()
+	_, err = s.InstallModuleFromMarketplace(t.Context(), matches2[0], rel2, &grant)
+	translatorCheck(t, err)
+
+	if vers := s.RetainedModuleVersions("partner-notes"); len(vers) != 2 || vers[0] != "1.1.0" || vers[1] != "1.0.0" {
+		t.Fatalf("expected 2 retained versions, got %v", vers)
+	}
+	rolled, err := s.RollbackModule("partner-notes", "1.0.0")
+	translatorCheck(t, err)
+	if rolled.Version != "1.0.0" {
+		t.Fatalf("expected active version 1.0.0 after rollback, got %s", rolled.Version)
 	}
 }

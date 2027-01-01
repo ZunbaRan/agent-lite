@@ -273,14 +273,14 @@ func waitForPrompt(t *testing.T, fake *agent.Fake, substr string) {
 	t.Helper()
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		for _, p := range fake.Prompts {
+		for _, p := range fake.PromptsCopy() {
 			if strings.Contains(p, substr) {
 				return
 			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("expected prompt containing %q, got %v", substr, fake.Prompts)
+	t.Fatalf("expected prompt containing %q, got %v", substr, fake.PromptsCopy())
 }
 
 func TestSetupCardMultiProviderAntigravityACP(t *testing.T) {

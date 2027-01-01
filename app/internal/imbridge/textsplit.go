@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-// splitMarkdown is Alma's discord splitDiscordMessage (discord/chunks.go)
+// splitMarkdown is Agent Lite's discord splitDiscordMessage (discord/chunks.go)
 // with the unit of length as a parameter: a cut prefers a newline, then a
 // space, in the back half of the window, never splits a rune, and closes a
 // code fence it cuts inside, reopening it with its language in the next part.

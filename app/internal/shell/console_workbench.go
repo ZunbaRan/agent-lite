@@ -39,7 +39,7 @@ func (s *Shell) imMarkdownOpts() *markdown.Options {
 func (s *Shell) markdownOptsWithCodeBg(codeBlockBg style.Color) *markdown.Options {
 	opts := &markdown.Options{
 		Theme: &markdown.Theme{
-			FontSize:            13,  // Alma 3-tier type: 13 body
+			FontSize:            13,  // 3-tier type: 13 body
 			CodeFont:            mono,
 			LineHeight:          1.6, // prose line-height
 			Text:                theme.Ink,
@@ -153,7 +153,7 @@ type wbExtState struct {
 	wbTASess          string
 	wbTAGen           uint64
 
-	// 1b. Alma-style reactive worklog & step collapse/expand signals
+	// 1b. native reactive worklog & step collapse/expand signals
 	wlOpenSigs        map[int]*ui.Signal[bool]
 	wlOpenMsgPtrs     map[int]*message
 	wlUserToggled     map[int]bool
@@ -203,7 +203,7 @@ type wbExtState struct {
 	scriptModalOpen bool
 	scriptDraft     string
 
-	// 6. Right panel navigation, Alma Explorer, diff filter & inline review annotations
+	// 6. Right panel navigation, Workspace Explorer, diff filter & inline review annotations
 	rightTabScroll     *ui.ScrollState
 	headerMoreOpen     *ui.Signal[bool]
 	explorerOpen       bool
@@ -1453,11 +1453,11 @@ func (s *Shell) wbEnsureWorklogReboundSig(wlID int) *ui.Signal[float32] {
 }
 
 // wbTriggerWorklogRebound is retired: a folded worklog lands on its
-// zero-bounce fold alone, with no rebound after it (Alma calm motion). It
+// zero-bounce fold alone, with no rebound after it (calm motion). It
 // is kept, doing nothing, for its callers; the signal stays at rest.
 func (s *Shell) wbTriggerWorklogRebound(wlID int) {}
 
-// wbOnTurnDone triggers Alma's post-TurnDone smooth auto-collapse on the
+// wbOnTurnDone triggers Agent Lite's post-TurnDone smooth auto-collapse on the
 // completed turn's worklog. On headless tests (s.panel == nil) it collapses
 // synchronously with zero timers; on live desktop windows it holds a calm
 // 380ms breathing beat and then flips openSig via onMainNoInv so MyGo runs the
@@ -3568,7 +3568,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				hasStreamingAgent = true
 			}
 
-			// Mid-loop commentary emitted before/between tool calls (Alma-style):
+			// Mid-loop commentary emitted before/between tool calls (native):
 			// flush any preceding Thought/Tool worklog above it and render the
 			// natural Markdown message inline without a heavy post-turn footer.
 			if aMsg.provisional {
@@ -3582,7 +3582,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 				continue
 			}
 
-			// Group Worklog + Alma Adaptive Paced Fade-in Streaming Markdown + LiveHeightFloor + Calm Post-Settled Footer
+			// Group Worklog + Adaptive Paced Fade-in Streaming Markdown + LiveHeightFloor + Calm Post-Settled Footer
 			turnOuter := ui.Column().Key(fmt.Sprintf("wba-%d", aMsg.id)).Style(style.Width(style.Fill))
 			var turnContent ui.Element
 			turnSettled := s.wbTurnTailSettledSig(aMsg)
@@ -3779,7 +3779,7 @@ func (s *Shell) consoleWbComposer(inSig *ui.Signal[string], focusSig *ui.Signal[
 		s.consoleComposerMetaStripEnhanced()
 		s.renderComposerCommentPill()
 
-		// Compact T3 Composer Card with Alma single-pass orbiting glow ring when running
+		// Compact T3 Composer Card with single-pass orbiting glow ring when running
 		ui.Box().Key("c-wb-comp-frame").Style(style.Width(style.Fill), style.Position(style.Relative)).Children(func() {
 			busySig := s.streamBusySig()
 			ui.Column().Key("c-wb-comp").Style(

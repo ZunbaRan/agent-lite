@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -2169,10 +2167,8 @@ func (s *Shell) consoleFilesView() {
 								ui.Text(s.tr("工作区文件索引", "Workspace File Index")).Style(style.FontSize(15), style.FontWeight(600), style.TextColor(theme.Ink))
 								ui.Spacer()
 								if s.mem != nil {
-									s.consoleQuietBtn("fs-reveal-finder", s.tr("在 Finder 中打开", "Reveal in Finder"), func() {
-										if runtime.GOOS == "darwin" {
-											_ = exec.Command("open", s.mem.Root()).Start()
-										}
+									s.consoleQuietBtn("fs-reveal-finder", s.tr("在 "+s.fileManagerName()+" 中打开", "Reveal in "+s.fileManagerName()), func() {
+										_ = openLocalPath(s.mem.Root())
 									})
 								}
 							})
@@ -3735,10 +3731,11 @@ func (s *Shell) locateArtifactFile(f apps.FileArtifact) {
 		s.consoleToast(fmt.Sprintf(s.tr("已定位至项目 #%s 文件", "Located in project #%s files"), pid))
 		return
 	}
-	if strings.TrimSpace(f.Path) != "" && runtime.GOOS == "darwin" && s.panel != nil {
-		_ = exec.Command("open", "-R", f.Path).Start()
-		s.consoleToast(s.tr("已在 Finder 中定位该文件", "Revealed in Finder"))
-		return
+	if strings.TrimSpace(f.Path) != "" && s.panel != nil {
+		if err := revealInFileManager(f.Path); err == nil {
+			s.consoleToast(s.tr("已在 "+s.fileManagerName()+" 中定位该文件", "Revealed in "+s.fileManagerName()))
+			return
+		}
 	}
 	s.consoleSwitchView(cViewFiles)
 	s.consoleToast(s.tr("已跳转至文件视图", "Opened Files"))
@@ -3746,8 +3743,8 @@ func (s *Shell) locateArtifactFile(f apps.FileArtifact) {
 
 // ==================== VIEW 7: SETTINGS ====================
 //
-// The Settings shell (sidebar, header, page dispatch) is settings_alma_shell.go;
-// its pages are settings_alma_pages.go.
+// The Settings shell (sidebar, header, page dispatch) is settings_shell.go;
+// its pages are settings_pages.go.
 
 func (s *Shell) consoleSettingsTeamTab() {
 	ve := viewsExt(s)

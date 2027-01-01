@@ -3,7 +3,6 @@ package shell
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -269,7 +268,7 @@ func (s *Shell) teamOpenURL(u string) {
 	if u == "" || s.panel == nil {
 		return
 	}
-	if err := exec.Command("open", u).Start(); err != nil {
+	if err := openExternalURL(u); err != nil {
 		s.viewsSetNotice(err.Error())
 	}
 }

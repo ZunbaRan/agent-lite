@@ -125,9 +125,10 @@ const (
 )
 
 // doubleTapCmdDetector is a pure-Go deterministic edge detector for two clean
-// solo Command (⌘) press-and-release taps completed within 340ms with zero
-// intervening keyDown or mouseDown events.
+// solo Command (⌘) press-and-release taps completed within 340ms (or window,
+// where set) with zero intervening keyDown or mouseDown events.
 type doubleTapCmdDetector struct {
+	window        time.Duration
 	state         dtCmdState
 	waitAllUp     bool
 	seqStart      time.Time
@@ -138,6 +139,13 @@ type doubleTapCmdDetector struct {
 func (d *doubleTapCmdDetector) abort(requireRelease bool) {
 	d.state = dtCmdIdle
 	d.waitAllUp = requireRelease
+}
+
+func (d *doubleTapCmdDetector) limit() time.Duration {
+	if d.window > 0 {
+		return d.window
+	}
+	return doubleTapCmdWindow
 }
 
 func (d *doubleTapCmdDetector) step(now time.Time, flags uint64, keyDownCount, mouseDownCount uint32) bool {
@@ -153,7 +161,7 @@ func (d *doubleTapCmdDetector) step(now time.Time, flags uint64, keyDownCount, m
 
 	// If the first tap expired while Command was already released, return to idle
 	// before evaluating this sample so a new Command press starts a fresh sequence.
-	if d.state == dtCmdFirstUp && now.Sub(d.seqStart) > doubleTapCmdWindow {
+	if d.state == dtCmdFirstUp && now.Sub(d.seqStart) > d.limit() {
 		d.state = dtCmdIdle
 	}
 
@@ -174,7 +182,7 @@ func (d *doubleTapCmdDetector) step(now time.Time, flags uint64, keyDownCount, m
 		return false
 
 	case dtCmdFirstDown:
-		if badMods || keyDownCount != d.baseKeyDown || mouseDownCount != d.baseMouseDown || now.Sub(d.seqStart) > doubleTapCmdWindow {
+		if badMods || keyDownCount != d.baseKeyDown || mouseDownCount != d.baseMouseDown || now.Sub(d.seqStart) > d.limit() {
 			d.abort(cmdDown || badMods)
 			return false
 		}
@@ -194,7 +202,7 @@ func (d *doubleTapCmdDetector) step(now time.Time, flags uint64, keyDownCount, m
 		return false
 
 	case dtCmdSecondDown:
-		if badMods || keyDownCount != d.baseKeyDown || mouseDownCount != d.baseMouseDown || now.Sub(d.seqStart) > doubleTapCmdWindow {
+		if badMods || keyDownCount != d.baseKeyDown || mouseDownCount != d.baseMouseDown || now.Sub(d.seqStart) > d.limit() {
 			d.abort(cmdDown || badMods)
 			return false
 		}

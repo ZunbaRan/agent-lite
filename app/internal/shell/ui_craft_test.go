@@ -78,7 +78,7 @@ func (b *stubTokenEconBackend) recount() {
 	b.stats.OffloadedImages = off
 }
 
-func TestAlmaCraftSoftDarkSessionNavAndContextSteward(t *testing.T) {
+func TestUICraftSoftDarkSessionNavAndContextSteward(t *testing.T) {
 	defer theme.SetSkin(theme.SkinPaper)
 	e := newEnv(t)
 

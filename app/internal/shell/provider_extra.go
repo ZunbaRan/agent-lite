@@ -220,7 +220,7 @@ func (s *Shell) quotaResetLabel(resetsAt string, now time.Time) string {
 	}
 }
 
-// renderQuotaBars draws one 2-line Alma-style fill-to-remaining bar per live bucket:
+// renderQuotaBars draws one 2-line native fill-to-remaining bar per live bucket:
 // top row has `Group · Window` unclipped on the left and `剩余 88% · 2 小时 21 分后重置`
 // on the right; bottom row is a full-width 6px progress bar. Expired buckets are skipped.
 func (s *Shell) renderQuotaBars(key string, buckets []ProviderQuotaBucket) {

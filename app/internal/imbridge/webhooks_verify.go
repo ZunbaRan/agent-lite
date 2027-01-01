@@ -1,6 +1,6 @@
 package imbridge
 
-// Ported from Alma (server-go/internal/webhooks/verify.go), with the header
+// Adapted for Agent Lite, with the header
 // names of this app added.
 // MIT License, Copyright (c) 2025-2026 yetone.
 
@@ -22,12 +22,12 @@ import (
 
 // Verify kinds: how a sender proves a delivery is theirs.
 const (
-	WebhookHMAC     = "hmac"     // X-Agent-Lite-Signature, X-Alma-Signature (or X-Hub-Signature-256, X-Signature-256): sha256=<hex HMAC of the body>
+	WebhookHMAC     = "hmac"     // X-Agent-Lite-Signature (or X-Hub-Signature-256, X-Signature-256): sha256=<hex HMAC of the body>
 	WebhookGitHub   = "github"   // X-Hub-Signature-256
 	WebhookStripe   = "stripe"   // Stripe-Signature: t=…,v1=…
 	WebhookSlack    = "slack"    // X-Slack-Signature + X-Slack-Request-Timestamp
 	WebhookStandard = "standard" // Standard Webhooks / Svix: webhook-id, webhook-timestamp, webhook-signature
-	WebhookToken    = "token"    // the secret itself: Authorization: Bearer, X-Agent-Lite-Token, X-Alma-Token, X-Gitlab-Token or ?token=
+	WebhookToken    = "token"    // the secret itself: Authorization: Bearer, X-Agent-Lite-Token, X-Gitlab-Token or ?token=
 )
 
 // WebhookKinds lists the verify kinds, the default first.
@@ -86,7 +86,7 @@ func VerifyWebhook(kind, secret string, h http.Header, q url.Values, body []byte
 	case WebhookGitHub, WebhookHMAC, "":
 		names := []string{"X-Hub-Signature-256"}
 		if kind != WebhookGitHub {
-			names = []string{"X-Agent-Lite-Signature", "X-Alma-Signature", "X-Hub-Signature-256", "X-Signature-256", "X-Signature"}
+			names = []string{"X-Agent-Lite-Signature", "X-Hub-Signature-256", "X-Signature-256", "X-Signature"}
 		}
 		for _, n := range names {
 			v := h.Get(n)
@@ -168,7 +168,7 @@ func VerifyWebhook(kind, secret string, h http.Header, q url.Values, body []byte
 		if a := h.Get("Authorization"); a != "" {
 			got = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(a, "Bearer "), "bearer "))
 		}
-		for _, n := range []string{"X-Agent-Lite-Token", "X-Alma-Token", "X-Gitlab-Token", "X-Webhook-Token"} {
+		for _, n := range []string{"X-Agent-Lite-Token", "X-Gitlab-Token", "X-Webhook-Token"} {
 			if got == "" {
 				got = h.Get(n)
 			}

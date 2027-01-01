@@ -3,11 +3,17 @@
 package pigo
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"syscall"
 )
+
+// hookCommand runs a hook's command line in the shell.
+func hookCommand(ctx context.Context, command string) *exec.Cmd {
+	return exec.CommandContext(ctx, "/bin/sh", "-c", command)
+}
 
 // configureHookProcessGroup starts the hook in its own process group and
 // makes context cancellation (timeout) kill the whole group, so grandchildren

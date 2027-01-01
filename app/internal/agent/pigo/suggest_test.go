@@ -129,7 +129,7 @@ func TestParseNextSuggestions_HighlightAndDualToneLeadTail(t *testing.T) {
 	}
 }
 
-// ---------- Alma replies: any provider, one answer per turn, 0..3 ----------
+// ---------- Structured replies: any provider, one answer per turn, 0..3 ----------
 
 // stubStream answers every call with text, and records the model and key
 // it was called with.
@@ -400,7 +400,7 @@ func TestParseRepliesZeroToThreeUltraShort(t *testing.T) {
 	if !replyTooLong(long) || !replyTooLong(strings.Repeat("字", 30)) || replyTooLong("改成用环境变量配置") || replyTooLong("Why did the first approach fail?") {
 		t.Fatalf("quick replies are at most ~12 English words or ~20 Chinese characters")
 	}
-	// The prompt asks for the Alma rules and still for the highlight fields.
+	// The prompt asks for the reply rules and still for the highlight fields.
 	for _, w := range []string{"0 to 3", "12 English words", "20 characters", `"items": []`, "highlight_quote", "recommended", "lead", "tail", "Never copy a sentence"} {
 		if !strings.Contains(nextPromptSystem, w) {
 			t.Errorf("nextPromptSystem is missing %q", w)

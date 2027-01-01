@@ -3,13 +3,12 @@ package ptyterm
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
-	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -26,12 +25,35 @@ var (
 	ErrClosed = errors.New("ptyterm: session closed")
 )
 
+// terminal is a shell attached to the system's pseudo-terminal: a Unix PTY or
+// a Windows pseudo console (ConPTY).
+type terminal interface {
+	// Read returns the terminal's output, and an error once it has ended.
+	Read(p []byte) (int, error)
+	Write(p []byte) (int, error)
+	Resize(cols, rows int) error
+	Pid() int
+	// Wait returns when the shell has exited. It is called once.
+	Wait() error
+
+	// Session.Close calls these in order, and the next of terminate and kill
+	// only when the shell outlives the one before.
+
+	// hangup closes the terminal, which ends Read; running tells whether the
+	// shell still is.
+	hangup(running bool) error
+	terminate()
+	kill()
+	// release frees what is left, after Wait and Read have returned or have
+	// been given up on.
+	release()
+}
+
 // Session manages a live interactive shell attached to a real pseudo-terminal.
 type Session struct {
 	mu       sync.RWMutex
 	writeMu  sync.Mutex
-	master   *os.File
-	cmd      *exec.Cmd
+	term     terminal
 	pid      int
 	cwd      string
 	running  bool
@@ -45,8 +67,9 @@ type Session struct {
 	waitDone chan struct{}
 }
 
-// New spawns an interactive shell ($SHELL or /bin/zsh) inside a real PTY with
-// TERM=xterm-256color.
+// New spawns an interactive shell inside a real pseudo-terminal with
+// TERM=xterm-256color: $SHELL or /bin/zsh, and on Windows PowerShell or
+// cmd.exe.
 func New(cwd string, env []string, cols, rows int) (*Session, error) {
 	if cols <= 0 {
 		cols = defaultCols
@@ -64,34 +87,14 @@ func New(cwd string, env []string, cols, rows int) (*Session, error) {
 		}
 	}
 
-	shell := resolveShell()
-	master, slave, err := openPTY()
+	term, err := startTerminal(workDir, buildEnv(env), cols, rows)
 	if err != nil {
 		return nil, err
 	}
-	if err := setWinsize(master.Fd(), cols, rows); err != nil {
-		_ = master.Close()
-		_ = slave.Close()
-		return nil, err
-	}
-
-	cmd := exec.Command(shell)
-	cmd.Dir = workDir
-	cmd.Env = buildEnv(env)
-	configureCmdPTY(cmd, slave)
-
-	if err := cmd.Start(); err != nil {
-		_ = master.Close()
-		_ = slave.Close()
-		return nil, fmt.Errorf("ptyterm: start shell %s: %w", shell, err)
-	}
-	// Parent no longer needs the slave end once the child has inherited it.
-	_ = slave.Close()
 
 	s := &Session{
-		master:   master,
-		cmd:      cmd,
-		pid:      cmd.Process.Pid,
+		term:     term,
+		pid:      term.Pid(),
 		cwd:      workDir,
 		running:  true,
 		cols:     cols,
@@ -99,6 +102,9 @@ func New(cwd string, env []string, cols, rows int) (*Session, error) {
 		buf:      newAnsiLineBuffer(DefaultMaxLines),
 		readDone: make(chan struct{}),
 		waitDone: make(chan struct{}),
+	}
+	if runtime.GOOS == "windows" {
+		s.buf.screenRows = rows
 	}
 	s.buf.onOSC7 = func(newCwd string) {
 		if newCwd != "" {
@@ -112,23 +118,22 @@ func New(cwd string, env []string, cols, rows int) (*Session, error) {
 	return s, nil
 }
 
-// Write sends raw bytes to the PTY master.
+// Write sends raw bytes to the terminal.
 func (s *Session) Write(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
 	s.mu.RLock()
-	if s.closed || s.master == nil {
-		s.mu.RUnlock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
 		return ErrClosed
 	}
-	master := s.master
-	s.mu.RUnlock()
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := master.Write(data)
+	_, err := s.term.Write(data)
 	return err
 }
 
@@ -143,23 +148,24 @@ func (s *Session) Interrupt() error {
 	return s.Write([]byte{0x03})
 }
 
-// Resize updates the PTY terminal dimensions and notifies the foreground process
-// group via TIOCSWINSZ / SIGWINCH.
+// Resize updates the terminal's dimensions and lets the program in it know.
 func (s *Session) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
 		return fmt.Errorf("ptyterm: invalid size %dx%d", cols, rows)
 	}
 	s.mu.Lock()
-	if s.closed || s.master == nil {
+	if s.closed {
 		s.mu.Unlock()
 		return ErrClosed
 	}
-	master := s.master
 	s.cols = cols
 	s.rows = rows
+	if s.buf.screenRows > 0 {
+		s.buf.screenRows = rows
+	}
 	s.mu.Unlock()
 
-	return setWinsize(master.Fd(), cols, rows)
+	return s.term.Resize(cols, rows)
 }
 
 // SnapshotLines returns up to maxLines most recent ANSI-cleaned display lines.
@@ -195,7 +201,7 @@ func (s *Session) Cwd() string {
 	return s.cwd
 }
 
-// Close terminates the shell process group, closes the PTY master, and waits
+// Close ends the shell and what it started, closes the terminal, and waits
 // briefly for cleanup so no child processes or goroutines leak. Safe to call multiple times.
 func (s *Session) Close() error {
 	s.mu.Lock()
@@ -206,30 +212,20 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.closed = true
-	master := s.master
-	pid := s.pid
 	stillRunning := s.running
 	s.mu.Unlock()
 
-	var closeErr error
-	if stillRunning {
-		signalProcessGroup(pid, syscall.SIGHUP)
-	}
-	if master != nil {
-		if err := master.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-			closeErr = err
-		}
-	}
-
-	// Wait gracefully for shell exit; escalate to SIGTERM then SIGKILL if needed.
+	closeErr := s.term.hangup(stillRunning)
+	// Wait gracefully for shell exit; escalate if needed.
 	if !waitChan(s.waitDone, 400*time.Millisecond) {
-		signalProcessGroup(pid, syscall.SIGTERM)
+		s.term.terminate()
 		if !waitChan(s.waitDone, 500*time.Millisecond) {
-			signalProcessGroup(pid, syscall.SIGKILL)
+			s.term.kill()
 			waitChan(s.waitDone, 2*time.Second)
 		}
 	}
 	waitChan(s.readDone, 1*time.Second)
+	s.term.release()
 	return closeErr
 }
 
@@ -237,7 +233,7 @@ func (s *Session) readLoop() {
 	defer close(s.readDone)
 	tmp := make([]byte, 4096)
 	for {
-		n, err := s.master.Read(tmp)
+		n, err := s.term.Read(tmp)
 		if n > 0 {
 			s.mu.Lock()
 			s.buf.write(tmp[:n])
@@ -248,9 +244,6 @@ func (s *Session) readLoop() {
 			}
 		}
 		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EIO) {
-				return
-			}
 			return
 		}
 	}
@@ -258,7 +251,7 @@ func (s *Session) readLoop() {
 
 func (s *Session) waitLoop() {
 	defer close(s.waitDone)
-	_ = s.cmd.Wait()
+	_ = s.term.Wait()
 
 	s.mu.Lock()
 	s.running = false
@@ -279,18 +272,6 @@ func waitChan(ch <-chan struct{}, d time.Duration) bool {
 	case <-timer.C:
 		return false
 	}
-}
-
-func resolveShell() string {
-	if sh := strings.TrimSpace(os.Getenv("SHELL")); sh != "" {
-		if fi, err := os.Stat(sh); err == nil && !fi.IsDir() {
-			return sh
-		}
-	}
-	if fi, err := os.Stat("/bin/zsh"); err == nil && !fi.IsDir() {
-		return "/bin/zsh"
-	}
-	return "/bin/sh"
 }
 
 func buildEnv(extra []string) []string {
@@ -322,6 +303,14 @@ type ansiLineBuffer struct {
 	lines    []string
 	cur      []rune
 	col      int
+
+	// screenRows is the screen's height when the terminal draws it by moving
+	// the cursor, as ConPTY does where a Unix PTY passes on spaces and
+	// newlines. Zero leaves cursor movements out. row is the cursor's row
+	// then, from 0.
+	screenRows int
+	row        int
+	csiBuf     []byte
 
 	state   parseState
 	oscBuf  []byte
@@ -415,6 +404,7 @@ func (b *ansiLineBuffer) write(p []byte) {
 			switch c {
 			case '[':
 				b.state = stateCSI
+				b.csiBuf = b.csiBuf[:0]
 			case ']':
 				b.state = stateOSC
 				b.oscBuf = b.oscBuf[:0]
@@ -441,8 +431,12 @@ func (b *ansiLineBuffer) write(p []byte) {
 					if b.col < len(b.cur) {
 						b.cur = b.cur[:b.col]
 					}
+				} else if b.screenRows > 0 {
+					b.moveCursor(c, string(b.csiBuf))
 				}
 				b.state = stateNormal
+			} else if len(b.csiBuf) < 32 {
+				b.csiBuf = append(b.csiBuf, c)
 			}
 
 		case stateOSC:
@@ -498,7 +492,54 @@ func (b *ansiLineBuffer) handleOSC(payload string) {
 		return
 	}
 	if decoded, err := url.PathUnescape(u.Path); err == nil && decoded != "" {
-		b.onOSC7(decoded)
+		b.onOSC7(osc7Dir(runtime.GOOS, decoded))
+	}
+}
+
+// osc7Dir is the directory a file URL's path names on goos: Windows paths
+// have a slash before the drive ("/C:/Users").
+func osc7Dir(goos, path string) string {
+	if goos == "windows" && len(path) >= 3 && path[0] == '/' && path[2] == ':' {
+		return strings.ReplaceAll(path[1:], "/", `\`)
+	}
+	return path
+}
+
+// moveCursor follows the cursor movements ConPTY draws lines with. Lines
+// already finished are never changed: a move up starts a new one.
+func (b *ansiLineBuffer) moveCursor(final byte, params string) {
+	arg := func(i int) int { // 1 when left out, as all of these default to
+		fields := strings.Split(params, ";")
+		if i < len(fields) {
+			if n, err := strconv.Atoi(fields[i]); err == nil && n > 0 {
+				return min(n, 1<<15)
+			}
+		}
+		return 1
+	}
+	switch final {
+	case 'C': // forward
+		b.col += arg(0)
+	case 'D': // back
+		b.col = max(0, b.col-arg(0))
+	case 'G': // to column
+		b.col = arg(0) - 1
+	case 'X': // erase characters
+		for i := b.col; i < min(len(b.cur), b.col+arg(0)); i++ {
+			b.cur[i] = ' '
+		}
+	case 'H', 'f': // to row and column
+		row, col := min(arg(0), b.screenRows)-1, arg(1)-1
+		for b.row < row {
+			b.commitLine()
+		}
+		if row < b.row {
+			if len(b.cur) > 0 {
+				b.commitLine()
+			}
+			b.row = row
+		}
+		b.col = col
 	}
 }
 
@@ -524,6 +565,9 @@ func (b *ansiLineBuffer) commitLine() {
 	}
 	b.cur = b.cur[:0]
 	b.col = 0
+	if b.row < b.screenRows-1 { // the last row scrolls
+		b.row++
+	}
 }
 
 func (b *ansiLineBuffer) snapshot(maxLines int) []string {

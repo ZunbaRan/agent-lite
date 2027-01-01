@@ -89,10 +89,10 @@ func (f *fragment) cardPath() []cardLink {
 			for _, page := range s.moduleRegistry().ActivePages() {
 				if page.Module.ID == mod {
 					rootID := SurfaceFragmentID("module:" + mod + "/" + page.Page.ID)
-					if rootID != f.id && page.Module.Name != here.title {
-						return []cardLink{{rootID, page.Module.Name}, here}
+					if rootID == f.id || strings.EqualFold(page.Module.Name, here.title) {
+						return []cardLink{here}
 					}
-					break
+					return []cardLink{{rootID, page.Module.Name}, here}
 				}
 			}
 		}

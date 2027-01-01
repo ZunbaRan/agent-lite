@@ -329,7 +329,7 @@ func (s *Shell) ensureBoardWindow(bp *BoardBlueprint) {
 		}
 		s.board.win = mygo.NewWindow(mygo.WindowOptions{
 			Title: winTitle, Panel: true, Hidden: true, Frameless: true, Transparent: true,
-			DisableShadow: true, Width: bw + 2*cardPad, Height: bh + 2*cardPad,
+			DisableShadow: true, DisableResize: true, Width: bw + 2*cardPad, Height: bh + 2*cardPad,
 			Content: ui.View(s.boardView),
 		})
 		s.board.win.OnClose(func(e *mygo.CloseEvent) {

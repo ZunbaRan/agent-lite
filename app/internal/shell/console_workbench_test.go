@@ -622,7 +622,7 @@ func TestWorkbenchLiveEventsAndSessionRestoreRenderT3Worklog(t *testing.T) {
 	settle(ct)
 
 	joined := strings.Join(ct.Texts(), " | ")
-	// Alma-style post-TurnDone auto-collapse: summary trigger & final answer stay visible while steps collapse.
+	// native post-TurnDone auto-collapse: summary trigger & final answer stay visible while steps collapse.
 	for _, want := range []string{"执行用时", "3 步", "已检查完毕"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("auto-collapsed T3 worklog missing %q in: %s", want, joined)

@@ -686,7 +686,7 @@ func TestQuotaGlanceRemovedFromSidebar(t *testing.T) {
 	settle(ct)
 	for _, unwanted := range []string{"Antigravity 5h", "Antigravity 7d", "62%"} {
 		if ct.HasText(unwanted) {
-			t.Fatalf("sidebar foot must not display quota glance %q (aligned with Alma/ds-bot): %q", unwanted, ct.Texts())
+			t.Fatalf("sidebar foot must not display quota glance %q (aligned with reference): %q", unwanted, ct.Texts())
 		}
 	}
 }
@@ -709,7 +709,7 @@ func TestWorklogPinHoldsTheHeader(t *testing.T) {
 }
 
 func TestStreamRevealTiming(t *testing.T) {
-	r := almaStreamReveal()
+	r := nativeStreamReveal()
 	if r.CatchUp != 180*time.Millisecond || r.Fade != 320*time.Millisecond {
 		t.Fatalf("stream reveal = catch-up %v, fade %v; want 180ms / 320ms", r.CatchUp, r.Fade)
 	}

@@ -15,7 +15,7 @@ import (
 	"agentlite/internal/theme"
 )
 
-// ==================== SETTINGS PAGES (ALMA GRID) ====================
+// ==================== SETTINGS PAGES (AGENT LITE GRID) ====================
 //
 // Three definitions keep the integration pages apart:
 //

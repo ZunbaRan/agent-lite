@@ -14,7 +14,7 @@ import (
 )
 
 // SendOutcome says what is known about a message we tried to send. The three
-// states follow Alma's feishubridge ("sent" / "failed" / "unknown"): a send
+// states follow Agent Lite's feishubridge ("sent" / "failed" / "unknown"): a send
 // that timed out may well have arrived, so it is never repeated blindly.
 // MIT License, Copyright (c) 2025-2026 yetone.
 type SendOutcome string

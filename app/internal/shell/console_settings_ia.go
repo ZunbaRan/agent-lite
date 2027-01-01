@@ -995,7 +995,7 @@ func (s *Shell) consoleSettingsMCPSection() {
 }
 
 // settingsTabMaxWidth is the page column's widest: one width for every tab
-// (Alma's sgPageMaxW), so the content edge never jumps between tabs.
+// (Agent Lite's sgPageMaxW), so the content edge never jumps between tabs.
 func settingsTabMaxWidth(string) float32 { return sgPageMaxW }
 
 // ==================== CHAT-TO-SETTING NATURAL LANGUAGE ROUTER ====================

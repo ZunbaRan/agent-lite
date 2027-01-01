@@ -16,7 +16,7 @@ import (
 )
 
 // The commit-after-handling rule this store serves (a cursor is saved only
-// once the message behind it was handled) follows Alma's raftbridge.
+// once the message behind it was handled) follows Agent Lite's raftbridge.
 // MIT License, Copyright (c) 2025-2026 yetone.
 
 const (

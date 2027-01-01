@@ -408,7 +408,7 @@ func (s *Shell) renderProvidersSettingCard(host SurfaceHost) {
 		s.renderSettingCardChrome("providers", "c-set-providers", host, detail)
 		return
 	}
-	// Settings → 模型: Alma's split. A 208px list card of every provider
+	// Settings → 模型: Agent Lite's split. A 208px list card of every provider
 	// beside the selected provider's detail card; with none selected the
 	// detail card says what the list is for.
 	ui.Row().Key("c-set-providers").Style(style.Width(style.Fill), style.Align(style.Start), style.Gap(sgCardGap)).Children(func() {
@@ -1525,7 +1525,7 @@ func (s *Shell) renderOpenAIAuthBody(st Settings, p *providerUIState, showHeader
 			})
 		}
 
-		// Alma RemoteSignInDialog modal card: opens over the Settings page without
+		// RemoteSignInDialog modal card: opens over the Settings page without
 		// pushing the account card down, and supports both browser redirect and
 		// manual callback URL / authorization code paste.
 		if oa.State == "signing-in" && p.openAIChallenge != nil {
@@ -1935,7 +1935,7 @@ func (s *Shell) renderAntigravityACPBody(st Settings, p *providerUIState, showHe
 				})
 			})
 
-			// Alma RemoteSignInDialog modal card when waiting for Google OAuth
+			// RemoteSignInDialog modal card when waiting for Google OAuth
 			if acc.State == "waiting" && ch != nil {
 				chSnap := *ch
 				cancelACPSignIn := func() {

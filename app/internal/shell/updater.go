@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -26,8 +28,9 @@ import (
 // In-place app updater supporting:
 //  1. Signed Ed25519 manifests via mygo.Updater when configured in mygo.json.
 //  2. GitHub Releases fallback (ZunbaRan/agent-lite) with automatic version
-//     check, upgrade popup card (`builtin:update`), and in-place macOS DMG
-//     update via `ditto` (preserving macOS TCC permissions).
+//     check and upgrade popup card (`builtin:update`). On macOS the DMG is
+//     applied in place via `ditto` (preserving macOS TCC permissions); on
+//     Windows the installer is downloaded and run as the app quits.
 
 const (
 	githubLatestReleaseAPI = "https://api.github.com/repos/ZunbaRan/agent-lite/releases/latest"
@@ -53,12 +56,14 @@ type updateState struct {
 	version           string
 	notes             string
 	releaseURL        string
-	dmgURL            string
+	assetURL          string
 	downloaded        int64
 	total             int64
 	errMsg            string
 	checkedAt         time.Time
 	popupShownVersion string
+	// downloadPath is the Windows installer or archive waiting to be opened.
+	downloadPath string
 
 	// Optional hooks for unit tests.
 	enabledFn  func() bool
@@ -81,8 +86,14 @@ func (s *Shell) updaterEnabled() bool {
 	if mygo.Updater.Enabled() {
 		return true
 	}
-	// GitHub Releases check + in-place DMG updater works in packaged macOS builds.
-	return runtime.GOOS == "darwin"
+	// GitHub Releases has a DMG for macOS and an installer for Windows.
+	return runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+}
+
+// updatesInPlace reports whether an update replaces the app where it is, as
+// against downloading an installer for the user to run.
+func (s *Shell) updatesInPlace() bool {
+	return runtime.GOOS != "windows" || s.upd.pending != nil || mygo.Updater.Enabled()
 }
 
 func (s *Shell) startAutoUpdateCheck() {
@@ -120,7 +131,7 @@ type releaseCheckResult struct {
 	version    string
 	notes      string
 	releaseURL string
-	dmgURL     string
+	assetURL   string
 }
 
 func (s *Shell) checkUpdates(manual bool) {
@@ -130,7 +141,7 @@ func (s *Shell) checkUpdates(manual bool) {
 	if !s.updaterEnabled() {
 		if manual {
 			s.upd.status = updError
-			s.upd.errMsg = s.tr("当前开发环境未启用原地更新。", "In-place updates activate in packaged macOS .app builds.")
+			s.upd.errMsg = s.tr("当前开发环境未启用原地更新。", "Updates activate in packaged builds.")
 			s.upd.checkedAt = time.Now()
 			s.invalidate()
 		}
@@ -188,7 +199,7 @@ func (s *Shell) checkUpdates(manual bool) {
 				s.upd.version = ""
 				s.upd.notes = ""
 				s.upd.releaseURL = ""
-				s.upd.dmgURL = ""
+				s.upd.assetURL = ""
 				s.upd.status = updUpToDate
 				if manual {
 					s.toast(s.tr("当前已是最新版本 v"+curVer, "Agent Lite is up to date (v"+curVer+")"))
@@ -200,7 +211,7 @@ func (s *Shell) checkUpdates(manual bool) {
 			s.upd.version = res.version
 			s.upd.notes = res.notes
 			s.upd.releaseURL = res.releaseURL
-			s.upd.dmgURL = res.dmgURL
+			s.upd.assetURL = res.assetURL
 			s.upd.status = updAvailable
 			s.toast(fmt.Sprintf(s.tr("发现新版本 v%s", "Update v%s available"), res.version))
 
@@ -275,21 +286,60 @@ func checkGitHubLatestReleaseAPI(ctx context.Context, currentVersion string) (*r
 	if latest == "" || !isNewerSemver(latest, currentVersion) {
 		return nil, nil
 	}
-	dmgURL := ""
-	for _, a := range payload.Assets {
-		low := strings.ToLower(a.Name)
-		if strings.HasSuffix(low, ".dmg") {
-			if strings.Contains(low, runtime.GOARCH) || dmgURL == "" {
-				dmgURL = a.BrowserDownloadURL
-			}
-		}
+	names := make([]string, len(payload.Assets))
+	for i, a := range payload.Assets {
+		names[i] = a.Name
+	}
+	assetURL := ""
+	if i := pickReleaseAsset(runtime.GOOS, runtime.GOARCH, names); i >= 0 {
+		assetURL = payload.Assets[i].BrowserDownloadURL
 	}
 	return &releaseCheckResult{
 		version:    latest,
 		notes:      strings.TrimSpace(payload.Body),
 		releaseURL: payload.HTMLURL,
-		dmgURL:     dmgURL,
+		assetURL:   assetURL,
 	}, nil
+}
+
+// pickReleaseAsset returns the index of the release file that installs the
+// app on goos, or -1: a DMG on macOS, preferably goarch's; on Windows an
+// installer, or else a windows zip, neither made for another architecture.
+func pickReleaseAsset(goos, goarch string, names []string) int {
+	best, bestScore := -1, 0
+	for i, name := range names {
+		low := strings.ToLower(name)
+		arch := assetArch(low)
+		score := 0
+		switch {
+		case goos == "darwin" && strings.HasSuffix(low, ".dmg"):
+			score = 1
+		case goos == "windows" && arch != "" && arch != goarch:
+		case goos == "windows" && strings.HasSuffix(low, ".exe"):
+			score = 3
+		case goos == "windows" && strings.HasSuffix(low, ".zip") && strings.Contains(low, "windows"):
+			score = 1
+		}
+		if score > 0 && arch == goarch {
+			score++
+		}
+		if score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	return best
+}
+
+// assetArch is the GOARCH a release file's lower-case name says it is for,
+// or "".
+func assetArch(low string) string {
+	switch {
+	case strings.Contains(low, "arm64"), strings.Contains(low, "aarch64"):
+		return "arm64"
+	case strings.Contains(low, "amd64"), strings.Contains(low, "x86_64"), strings.Contains(low, "x64"):
+		return "amd64"
+	}
+	return ""
 }
 
 func checkGitHubLatestReleaseRedirect(ctx context.Context, currentVersion string) (*releaseCheckResult, error) {
@@ -322,15 +372,13 @@ func checkGitHubLatestReleaseRedirect(ctx context.Context, currentVersion string
 	if latest == "" || !isNewerSemver(latest, currentVersion) {
 		return nil, nil
 	}
-	arch := runtime.GOARCH
-	if arch == "" {
-		arch = "arm64"
+	res := &releaseCheckResult{version: latest, releaseURL: loc}
+	// The redirect lists no files. The DMG's name is known; elsewhere the
+	// update opens the release's page.
+	if runtime.GOOS == "darwin" {
+		res.assetURL = fmt.Sprintf("%s/%s/agent-lite-%s-%s.dmg", githubDownloadBase, tag, latest, runtime.GOARCH)
 	}
-	return &releaseCheckResult{
-		version:    latest,
-		releaseURL: loc,
-		dmgURL:     fmt.Sprintf("%s/%s/agent-lite-%s-%s.dmg", githubDownloadBase, tag, latest, arch),
-	}, nil
+	return res, nil
 }
 
 // isNewerSemver compares major.minor.patch tuples (ignoring leading "v" and
@@ -374,19 +422,20 @@ func (s *Shell) installUpdate() {
 	if s.upd.status == updDownloading {
 		return
 	}
-	if s.upd.pending == nil && s.upd.dmgURL == "" {
+	if s.upd.pending == nil && s.upd.assetURL == "" {
 		if s.upd.releaseURL != "" {
-			_ = exec.Command("open", s.upd.releaseURL).Start()
+			_ = openExternalURL(s.upd.releaseURL)
 		}
 		return
 	}
 	up := s.upd.pending
-	dmgURL := s.upd.dmgURL
+	assetURL := s.upd.assetURL
 	ver := s.upd.version
 	s.upd.status = updDownloading
 	s.upd.downloaded = 0
 	s.upd.total = 0
 	s.upd.errMsg = ""
+	s.upd.downloadPath = ""
 	s.invalidate()
 
 	installFn := s.upd.installFn
@@ -401,13 +450,16 @@ func (s *Shell) installUpdate() {
 			})
 		}
 		var err error
+		downloaded := ""
 		switch {
 		case installFn != nil:
 			err = installFn(ctx, up, prog)
 		case up != nil:
 			err = up.Install(ctx, prog)
+		case runtime.GOOS == "windows":
+			downloaded, err = downloadUpdatePackage(ctx, assetURL, updateDownloadDir(), prog)
 		default:
-			err = installInPlaceFromDMG(ctx, dmgURL, prog)
+			err = installInPlaceFromDMG(ctx, assetURL, prog)
 		}
 		s.onMain(func() {
 			if err != nil {
@@ -417,31 +469,20 @@ func (s *Shell) installUpdate() {
 				return
 			}
 			s.upd.status = updReady
-			s.toast(fmt.Sprintf(s.tr("v%s 已原地安装完成，重启即可切换", "v%s installed in-place — restart to finish"), ver))
+			s.upd.downloadPath = downloaded
+			if downloaded != "" {
+				s.toast(fmt.Sprintf(s.tr("v%s 已下载：%s", "v%s downloaded: %s"), ver, downloaded))
+			} else {
+				s.toast(fmt.Sprintf(s.tr("v%s 已原地安装完成，重启即可切换", "v%s installed in-place — restart to finish"), ver))
+			}
 			s.invalidate()
 		})
 	}()
 }
 
-// installInPlaceFromDMG downloads the release DMG, mounts it read-only, and
-// applies an in-place `ditto` update over the running .app bundle (never
-// deleting the bundle directory so macOS TCC permissions stay intact).
-func installInPlaceFromDMG(ctx context.Context, dmgURL string, progress func(downloaded, total int64)) error {
-	if runtime.GOOS != "darwin" {
-		return errors.New("in-place DMG upgrade is supported on macOS only")
-	}
-	targetBundle, err := runningAppBundlePath()
-	if err != nil {
-		return err
-	}
-	tmpDir, err := os.MkdirTemp("", "agentlite-update-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	dmgPath := filepath.Join(tmpDir, "update.dmg")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dmgURL, nil)
+// downloadFile saves what link gives at dst.
+func downloadFile(ctx context.Context, link, dst string, progress func(downloaded, total int64)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
 		return err
 	}
@@ -454,7 +495,7 @@ func installInPlaceFromDMG(ctx context.Context, dmgURL string, progress func(dow
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download failed: HTTP %d", resp.StatusCode)
 	}
-	out, err := os.Create(dmgPath)
+	out, err := os.Create(dst)
 	if err != nil {
 		return err
 	}
@@ -483,7 +524,63 @@ func installInPlaceFromDMG(ctx context.Context, dmgURL string, progress func(dow
 			return rerr
 		}
 	}
-	if err := out.Close(); err != nil {
+	return out.Close()
+}
+
+// updateDownloadDir is where a Windows update is saved: the user may have to
+// find it again.
+func updateDownloadDir() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		dir := filepath.Join(home, "Downloads")
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			return dir
+		}
+	}
+	return os.TempDir()
+}
+
+// downloadUpdatePackage saves the release file at link in dir and returns
+// its path. A partial download never has the file's name.
+func downloadUpdatePackage(ctx context.Context, link, dir string, progress func(downloaded, total int64)) (string, error) {
+	u, err := url.Parse(link)
+	if err != nil {
+		return "", err
+	}
+	name := path.Base(u.Path)
+	if ext := strings.ToLower(path.Ext(name)); (ext != ".exe" && ext != ".zip") || strings.ContainsAny(name, `\/:*?"<>|`) {
+		return "", fmt.Errorf("unexpected update file %q", name)
+	}
+	dst := filepath.Join(dir, name)
+	part := dst + ".part"
+	defer os.Remove(part)
+	if err := downloadFile(ctx, link, part, progress); err != nil {
+		return "", err
+	}
+	if err := os.Rename(part, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// installInPlaceFromDMG downloads the release DMG, mounts it read-only, and
+// applies an in-place `ditto` update over the running .app bundle (never
+// deleting the bundle directory so macOS TCC permissions stay intact).
+func installInPlaceFromDMG(ctx context.Context, dmgURL string, progress func(downloaded, total int64)) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("in-place DMG upgrade is supported on macOS only")
+	}
+	targetBundle, err := runningAppBundlePath()
+	if err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp("", "agentlite-update-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	dmgPath := filepath.Join(tmpDir, "update.dmg")
+	if err := downloadFile(ctx, dmgURL, dmgPath, progress); err != nil {
 		return err
 	}
 
@@ -549,7 +646,42 @@ func (s *Shell) relaunchForUpdate() {
 		s.upd.relaunchFn()
 		return
 	}
+	if file := s.upd.downloadPath; file != "" {
+		s.openDownloadedUpdate(file)
+		return
+	}
 	mygo.App.Relaunch()
+}
+
+// openDownloadedUpdate runs a downloaded installer and quits, so that it can
+// replace the app's files. An archive is the user's to unpack.
+func (s *Shell) openDownloadedUpdate(file string) {
+	installer := strings.EqualFold(filepath.Ext(file), ".exe")
+	open := revealInFileManager
+	if installer {
+		open = openLocalPath // through Explorer, which asks for elevation if needed
+	}
+	if err := open(file); err != nil {
+		s.upd.status = updError
+		s.upd.errMsg = err.Error()
+		s.invalidate()
+		return
+	}
+	if installer {
+		mygo.App.Quit()
+	}
+}
+
+// updateReadyAction names what relaunchForUpdate does.
+func (s *Shell) updateReadyAction() string {
+	switch strings.ToLower(filepath.Ext(s.upd.downloadPath)) {
+	case "":
+		return s.tr("重启以完成更新", "Restart to Update")
+	case ".exe":
+		return s.tr("退出并安装", "Quit and Install")
+	default:
+		return s.tr("查看更新包", "Show Download")
+	}
 }
 
 func (s *Shell) updateSummaryText() string {
@@ -563,10 +695,13 @@ func (s *Shell) updateSummaryText() string {
 	case updDownloading:
 		if s.upd.total > 0 {
 			pct := int(s.upd.downloaded * 100 / s.upd.total)
-			return fmt.Sprintf(s.tr("正在原地下载安装 v%s… %d%%", "Downloading v%s… %d%%"), s.upd.version, pct)
+			return fmt.Sprintf(s.tr("正在下载 v%s… %d%%", "Downloading v%s… %d%%"), s.upd.version, pct)
 		}
-		return fmt.Sprintf(s.tr("正在原地下载安装 v%s…", "Downloading v%s…"), s.upd.version)
+		return fmt.Sprintf(s.tr("正在下载 v%s…", "Downloading v%s…"), s.upd.version)
 	case updReady:
+		if s.upd.downloadPath != "" {
+			return fmt.Sprintf(s.tr("v%s 已下载 · ", "v%s downloaded · "), s.upd.version) + s.updateReadyAction()
+		}
 		return fmt.Sprintf(s.tr("v%s 已原地安装完成 · 重启即可切换", "v%s installed in-place · restart to switch"), s.upd.version)
 	case updError:
 		if s.upd.errMsg != "" {
@@ -574,6 +709,9 @@ func (s *Shell) updateSummaryText() string {
 		}
 		return s.tr("检查更新失败", "Update check failed")
 	default:
+		if s.updaterEnabled() && !s.updatesInPlace() {
+			return s.tr("当前 v", "Current v") + s.appVersion()
+		}
 		if s.updaterEnabled() {
 			return s.tr("当前 v", "Current v") + s.appVersion() + s.tr(" · 支持原地升级（保留系统授权）", " · in-place updates ready")
 		}
@@ -643,20 +781,28 @@ func (f *fragment) updateCardView() {
 			})
 
 			headline := s.tr("保持最新体验，原生原地升级", "Stay up to date with in-place updates")
+			note := s.tr("原地更新会保留已授予的 macOS 系统权限与本机数据。", "In-place updates preserve your macOS permissions and local data.")
+			if !s.updatesInPlace() {
+				headline = s.tr("保持最新体验", "Stay up to date")
+				note = s.tr("更新会保留本机数据。", "Updates keep your local data.")
+			}
 			switch s.upd.status {
 			case updAvailable:
 				headline = fmt.Sprintf(s.tr("Agent Lite v%s 已发布", "Agent Lite v%s is available"), newVer)
 			case updDownloading:
-				headline = fmt.Sprintf(s.tr("正在原地升级到 v%s…", "Updating in-place to v%s…"), newVer)
+				headline = fmt.Sprintf(s.tr("正在升级到 v%s…", "Updating to v%s…"), newVer)
 			case updReady:
 				headline = fmt.Sprintf(s.tr("v%s 已就绪，重启即完成", "v%s is installed — restart to finish"), newVer)
+				if s.upd.downloadPath != "" {
+					headline = fmt.Sprintf(s.tr("v%s 已下载", "v%s is downloaded"), newVer)
+				}
 			case updUpToDate:
 				headline = fmt.Sprintf(s.tr("当前已是最新版本 v%s", "You are on the latest v%s"), curVer)
 			case updError:
 				headline = s.tr("更新遇到一点小问题", "Update couldn't complete")
 			}
 			ui.Text(headline).Style(style.Font(theme.Display), style.FontSize(17.5), style.FontWeight(600), style.LetterSpacing(-0.3), style.TextColor(theme.Ink))
-			ui.Text(s.tr("原地更新会保留已授予的 macOS 系统权限与本机数据。", "In-place updates preserve your macOS permissions and local data.")).
+			ui.Text(note).
 				Style(style.FontSize(11.5), style.LineHeight(1.4), style.TextColor(theme.Ink2))
 		})
 
@@ -712,7 +858,11 @@ func (f *fragment) updateCardView() {
 		ui.Column().Key("upd-actions").Style(style.Gap(8)).Children(func() {
 			switch s.upd.status {
 			case updAvailable:
-				btnEl(fmt.Sprintf(s.tr("立即原地升级 v%s", "Install v%s In-Place"), newVer), btnPrimary, true).Key("upd-card-install").
+				install := s.tr("立即原地升级 v%s", "Install v%s In-Place")
+				if !s.updatesInPlace() {
+					install = s.tr("下载 v%s", "Download v%s")
+				}
+				btnEl(fmt.Sprintf(install, newVer), btnPrimary, true).Key("upd-card-install").
 					Style(style.Width(style.Fill)).OnClick(func() {
 					s.installUpdate()
 				})
@@ -727,12 +877,12 @@ func (f *fragment) updateCardView() {
 					})
 					if s.upd.releaseURL != "" {
 						mini("upd-web", s.tr("发行页 ↗", "Notes ↗")).OnClick(func() {
-							_ = exec.Command("open", s.upd.releaseURL).Start()
+							_ = openExternalURL(s.upd.releaseURL)
 						})
 					}
 				})
 			case updReady:
-				btnEl(s.tr("立即重启完成更新 →", "Restart to Update →"), btnPrimary, true).Key("upd-card-relaunch").
+				btnEl(s.updateReadyAction()+" →", btnPrimary, true).Key("upd-card-relaunch").
 					Style(style.Width(style.Fill)).OnClick(func() {
 					s.relaunchForUpdate()
 				})
@@ -746,7 +896,7 @@ func (f *fragment) updateCardView() {
 					})
 					if s.upd.releaseURL != "" {
 						btnEl(s.tr("下载页 ↗", "Release ↗"), btnGhost, true).Key("upd-card-web").OnClick(func() {
-							_ = exec.Command("open", s.upd.releaseURL).Start()
+							_ = openExternalURL(s.upd.releaseURL)
 						})
 					}
 				})

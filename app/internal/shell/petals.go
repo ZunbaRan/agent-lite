@@ -219,7 +219,7 @@ func (s *Shell) petalList() []petal {
 	list = append(list, petal{
 		id:    "explore",
 		label: s.tr("探索", "Explore"),
-		sub:   "⌘K",
+		sub:   cmdKey("K"),
 		tone:  seedTone(theme.SeedIris),
 		run:   s.openExplore,
 	})
@@ -367,7 +367,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 	// Detect clicks on blank space / other apps outside Agent Lite windows
 	// and trigger exit animations immediately (0 ms delay).
 	down := macos.LeftMouseDown()
-	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
+	if down && !s.mouseWasDown && !s.ballDragging && !s.pointInOwnWindow(pt) {
 		s.hidePetals()
 		s.hideExplore()
 		s.dismissLiteOnOutsideClick()

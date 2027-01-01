@@ -4,9 +4,11 @@ package ptyterm
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -16,6 +18,67 @@ type winsize struct {
 	Col    uint16
 	Xpixel uint16
 	Ypixel uint16
+}
+
+// unixPTY is a shell on a Unix pseudo-terminal, leading its own session.
+type unixPTY struct {
+	*os.File // the master end
+	cmd      *exec.Cmd
+}
+
+func startTerminal(dir string, env []string, cols, rows int) (terminal, error) {
+	shell := resolveShell()
+	master, slave, err := openPTY()
+	if err != nil {
+		return nil, err
+	}
+	// The child inherits the slave end; the parent never needs it after.
+	defer slave.Close()
+	if err := setWinsize(master.Fd(), cols, rows); err != nil {
+		_ = master.Close()
+		return nil, err
+	}
+
+	cmd := exec.Command(shell)
+	cmd.Dir = dir
+	cmd.Env = env
+	configureCmdPTY(cmd, slave)
+	if err := cmd.Start(); err != nil {
+		_ = master.Close()
+		return nil, fmt.Errorf("ptyterm: start shell %s: %w", shell, err)
+	}
+	return &unixPTY{File: master, cmd: cmd}, nil
+}
+
+func (p *unixPTY) Pid() int    { return p.cmd.Process.Pid }
+func (p *unixPTY) Wait() error { return p.cmd.Wait() }
+
+func (p *unixPTY) Resize(cols, rows int) error { return setWinsize(p.Fd(), cols, rows) }
+
+func (p *unixPTY) hangup(running bool) error {
+	if running {
+		signalProcessGroup(p.Pid(), syscall.SIGHUP)
+	}
+	if err := p.File.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		return err
+	}
+	return nil
+}
+
+func (p *unixPTY) terminate() { signalProcessGroup(p.Pid(), syscall.SIGTERM) }
+func (p *unixPTY) kill()      { signalProcessGroup(p.Pid(), syscall.SIGKILL) }
+func (p *unixPTY) release()   {}
+
+func resolveShell() string {
+	if sh := strings.TrimSpace(os.Getenv("SHELL")); sh != "" {
+		if fi, err := os.Stat(sh); err == nil && !fi.IsDir() {
+			return sh
+		}
+	}
+	if fi, err := os.Stat("/bin/zsh"); err == nil && !fi.IsDir() {
+		return "/bin/zsh"
+	}
+	return "/bin/sh"
 }
 
 func openPTY() (master *os.File, slave *os.File, err error) {

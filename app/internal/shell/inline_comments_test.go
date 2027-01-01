@@ -230,7 +230,7 @@ func TestInlineCommentSessionAndRetry(t *testing.T) {
 }
 
 // Navigation stays put while opening, editing and switching documents in a narrow dock.
-func TestAlmaWorkbenchRightPanel(t *testing.T) {
+func TestWorkbenchRightPanel(t *testing.T) {
 	s := viewerEnv(t).s
 	s.ShowConsole("test")
 	sid := s.StartWorkbenchSession("Header").ID

@@ -2,8 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -716,18 +714,15 @@ func (f *fragment) workspaceMemoryTab() {
 	ui.Column().Key("ws-mem-list").Style(style.Gap(8)).Children(func() {
 		ui.Row().Style(style.Align(style.Center)).Children(func() {
 			ui.Text("~/.agent_lite/workspace").Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.Grow(1), style.SingleLine(true))
-			if runtime.GOOS == "darwin" {
-				ui.Box().Key("ws-open-finder").Style(
-					style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
-					style.Hover(style.Background(theme.Ink.Alpha(0.1))),
-					style.Cursor(style.CursorPointer), style.NoShrink(true),
-				).Role(ui.RoleButton).Label(s.tr("在访达打开", "Reveal in Finder")).Children(func() {
-					ui.Text(s.tr("访达打开 ↗", "Finder ↗")).Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
-				}).OnClick(func() {
-					root := sum.Root
-					go func() { _ = exec.Command("open", root).Run() }()
-				})
-			}
+			ui.Box().Key("ws-open-finder").Style(
+				style.Padding(3, 8), style.Radius(999), style.Background(theme.Paper2),
+				style.Hover(style.Background(theme.Ink.Alpha(0.1))),
+				style.Cursor(style.CursorPointer), style.NoShrink(true),
+			).Role(ui.RoleButton).Label(s.tr("在 "+s.fileManagerName()+" 中打开", "Reveal in "+s.fileManagerName())).Children(func() {
+				ui.Text(s.fileManagerName()+" ↗").Style(style.FontSize(10), style.FontWeight(600), style.TextColor(theme.Ink2), style.SingleLine(true))
+			}).OnClick(func() {
+				_ = openLocalPath(sum.Root)
+			})
 		})
 
 		memItem := func(key, scope, name, label, sub string, icon *ui.SVG) {

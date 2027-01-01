@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -82,7 +83,7 @@ type liteState struct {
 	turnHovered    map[string]bool
 	nowFn          func() time.Time // optional clock override for unit tests
 
-	// 120Hz Alma-grade streaming Markdown options cache (theme + live/headless).
+	// 120Hz native 120Hz streaming Markdown options cache (theme + live/headless).
 	streamMdOpts *markdown.Options
 	streamMdKey  string
 
@@ -131,7 +132,7 @@ func (s *Shell) resetLiteScroll() {
 }
 
 // liteStreamMarkdownOpts returns a theme-cached *markdown.Options configured
-// with Alma's 120Hz per-word GPU fade on live desktop windows and synchronous
+// with Agent Lite's 120Hz per-word GPU fade on live desktop windows and synchronous
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
 func (s *Shell) liteStreamMarkdownOpts() *markdown.Options {
 	live := s.panel != nil && !s.reduceMotion()
@@ -141,7 +142,7 @@ func (s *Shell) liteStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.imMarkdownOpts()
 	if live {
-		opts.Reveal = almaStreamReveal()
+		opts.Reveal = nativeStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,
@@ -171,7 +172,7 @@ func (s *Shell) liteShouldShowPhasePill() bool {
 // override); headless tests unmount cleanly on single frames when allowHeadlessExit
 // is false.
 func (s *Shell) liteCollapsibleSpringAttr(dur time.Duration, bounce float64, allowHeadlessExit bool) style.Attr {
-	bounce = 0 // Alma Calm: folds land once, no overshoot
+	bounce = 0 // Calm Motion: folds land once, no overshoot
 	tr := ui.Animate(&ui.Transition{
 		Opacity: true,
 		Pose:    true,
@@ -202,7 +203,7 @@ func (s *Shell) liteInnerFadePoseAttr(enterY, enterScale float32, dur time.Durat
 func (s *Shell) liteInnerFadePoseOpts(enterY, enterScale float32, dur time.Duration, bounce float64, exitDur, enterDelay time.Duration, allowHeadlessExit bool) style.Attr {
 	enterPose := style.Transform{Y: enterY, Scale: enterScale}
 	exitPose := style.Transform{Y: enterY * 0.6, Scale: enterScale}
-	bounce = 0 // Alma Calm: no overshoot on default entrances
+	bounce = 0 // Calm Motion: no overshoot on default entrances
 	enterAnim := ui.Animation{
 		Delay:  enterDelay,
 		Spring: ui.SpringOptions{Duration: dur, Bounce: bounce},
@@ -1101,10 +1102,21 @@ func (s *Shell) LiteView() {
 		// async NSWindow.setFrame during live growth/animation so the Lite bar
 		// stays rock-solid vertically with zero pogo-jumping.
 		colSize := col.Size()
+		var lastRegionH int
 		ui.Effect(func() {
 			sz := colSize.Get()
 			if sz.Height > 0 {
 				s.lite.contentH = min(liteMaxH, int(sz.Height+0.5)+2*litePad)
+				h := min(liteMaxH-2*litePad, int(sz.Height+0.5)+8)
+				if runtime.GOOS != "darwin" && s.lite.win != nil && h != lastRegionH {
+					lastRegionH = h
+					s.lite.win.SetInputRegion([]mygo.Rectangle{{
+						X:      max(0, litePad-4),
+						Y:      max(0, liteMaxH-litePad-h),
+						Width:  liteW + 8,
+						Height: h + 8,
+					}})
+				}
 			}
 		})
 	})
@@ -1729,7 +1741,7 @@ func (s *Shell) liteChips() {
 				style.Pressed(style.Scale(0.95)),
 			).Label(lbl).Role(ui.RoleButton)
 			s.enter(b, fmt.Sprint("l:chip:", s.chipsRound, i, ch.ID), poseDeal, style.Transform{},
-				stagger(curve(curveSignature, 750), 120*time.Millisecond, 75*time.Millisecond, i)) // the one signature overshoot (Alma Calm)
+				stagger(curve(curveSignature, 750), 120*time.Millisecond, 75*time.Millisecond, i)) // the one signature overshoot (Calm Motion)
 			b.Children(func() {
 				ui.Text(lbl).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(theme.Ink), style.GroupHover(style.TextColor(theme.OnSecContainer)), style.SingleLine(true), style.Margin(style.AutoMargin, 0))
 			}).OnClick(func() {
@@ -1741,7 +1753,7 @@ func (s *Shell) liteChips() {
 
 // liteBarMount mounts the Lite capsule once so the TextInput never loses focus
 // or IME composition across reactive updates, while animating cushioned spring
-// expand/collapse and Alma's single-pass orbiting perimeter glow ring on the GPU.
+// expand/collapse and Agent Lite's single-pass orbiting perimeter glow ring on the GPU.
 func (s *Shell) liteBarMount(inSig *ui.Signal[string], focusSig *ui.Signal[bool]) {
 	c := ui.Current()
 	st := streamExt(s)

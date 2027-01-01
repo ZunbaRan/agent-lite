@@ -182,7 +182,7 @@ func TestArtifactComplexSafety(t *testing.T) {
 		h := &artifactHost{doc: d}
 		v := ui.NewTester(func() { ui.Current().SetTheme(theme.Pieces()); s.artifactPreview(h) }, 320, 300)
 		settle(v)
-		if v.HasText(s.tr("用系统默认应用打开", "Open with default app")) || !v.HasText(s.tr("查看源码", "View source")) || !v.HasText(s.tr("在访达中显示", "Reveal file")) {
+		if v.HasText(s.tr("用系统默认应用打开", "Open with default app")) || !v.HasText(s.tr("查看源码", "View source")) || !v.HasText(s.tr("在 "+s.fileManagerName()+" 中显示", "Reveal file")) {
 			t.Fatal(v.Texts())
 		}
 	}

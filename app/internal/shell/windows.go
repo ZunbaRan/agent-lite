@@ -32,7 +32,7 @@ const (
 func (s *Shell) Run() {
 	s.panel = mygo.NewWindow(mygo.WindowOptions{
 		Title: "Agent Lite", Panel: true, Hidden: true, Frameless: true, Transparent: true,
-		DisableShadow: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad,
+		DisableShadow: true, DisableResize: true, Width: panelW + 2*panelPad, Height: panelH + panelChipsH + 2*panelPad,
 		MinWidth: 340 + 2*panelPad, MinHeight: 380 + panelChipsH + 2*panelPad,
 		Page:     mygo.PageOptions{DevTools: mygo.DevToolsEnabled},
 		StateKey: "panel", Content: ui.View(s.PanelView),
@@ -211,6 +211,7 @@ func (s *Shell) placePanel(source string) {
 		Width:  pw + 2*panelPad,
 		Height: ph + panelChipsH + 2*panelPad,
 	})
+	s.syncPanelInputRegion()
 }
 
 func clamp(v, lo, hi int) int {

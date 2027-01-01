@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -1101,10 +1102,21 @@ func (s *Shell) LiteView() {
 		// async NSWindow.setFrame during live growth/animation so the Lite bar
 		// stays rock-solid vertically with zero pogo-jumping.
 		colSize := col.Size()
+		var lastRegionH int
 		ui.Effect(func() {
 			sz := colSize.Get()
 			if sz.Height > 0 {
 				s.lite.contentH = min(liteMaxH, int(sz.Height+0.5)+2*litePad)
+				h := min(liteMaxH-2*litePad, int(sz.Height+0.5)+8)
+				if runtime.GOOS != "darwin" && s.lite.win != nil && h != lastRegionH {
+					lastRegionH = h
+					s.lite.win.SetInputRegion([]mygo.Rectangle{{
+						X:      max(0, litePad-4),
+						Y:      max(0, liteMaxH-litePad-h),
+						Width:  liteW + 8,
+						Height: h + 8,
+					}})
+				}
 			}
 		})
 	})

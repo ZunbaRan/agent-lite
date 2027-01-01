@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -98,9 +99,14 @@ func (s *Shell) syncAllWindowVibrancy() {
 	if theme.Skin() == theme.SkinGlass {
 		vib = mygo.VibrancyGlass
 	}
-	for _, w := range []*mygo.Window{s.console.win, s.panel, s.lite.win} {
-		if w != nil {
-			w.SetVibrancy(vib)
+	if s.console.win != nil {
+		s.console.win.SetVibrancy(vib)
+	}
+	if runtime.GOOS == "darwin" {
+		for _, w := range []*mygo.Window{s.panel, s.lite.win} {
+			if w != nil {
+				w.SetVibrancy(vib)
+			}
 		}
 	}
 }

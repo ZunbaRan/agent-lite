@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,6 +56,37 @@ type panelState struct {
 	stepToggled  map[int]bool
 	turnDoneAt   time.Time
 	turnDoneGen  uint64
+	lastRegion   [3]int
+}
+
+// syncPanelInputRegion restricts the transparent outer panel window's mouse hit
+// area on Windows/Linux to the visible card (plus inline chips when shown), so
+// the 14px shadow inset and 112px bottom chips reserve pass clicks through to
+// apps behind the panel.
+func (s *Shell) syncPanelInputRegion() {
+	if runtime.GOOS == "darwin" || s.panel == nil {
+		return
+	}
+	pw, ph := s.panelCardW(), s.panelCardH()
+	hasChips := 0
+	if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
+		hasChips = 1
+	}
+	key := [3]int{pw, ph, hasChips}
+	if s.ps.lastRegion == key {
+		return
+	}
+	s.ps.lastRegion = key
+	h := ph
+	if hasChips == 1 {
+		h = ph + 12 + panelChipsH
+	}
+	s.panel.SetInputRegion([]mygo.Rectangle{{
+		X:      panelPad,
+		Y:      panelPad,
+		Width:  pw,
+		Height: h,
+	}})
 }
 
 func (s *Shell) panelScroll() *panelScrollState {
@@ -277,6 +309,7 @@ func (s *Shell) PanelView() {
 	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
 		s.SyncDraftSignal(inSig)
 		s.drainToasts()
+		s.syncPanelInputRegion()
 	})
 
 	buildCard := func(card ui.Element) {
@@ -480,6 +513,7 @@ func (s *Shell) panelResizeGrip() {
 						return
 					}
 					s.panel.SetBounds(next)
+					s.syncPanelInputRegion()
 				})
 			}
 		case ui.PointerRelease, ui.PointerCancel:

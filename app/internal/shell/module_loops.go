@@ -93,13 +93,17 @@ type loopsShellState struct {
 	addPromptDraft       string
 	addTitleDraft        string
 	addIconDraft         string
-	addDomainDraft       string
-	addRubricDraft       string
-	addMustReportDraft   []string
-	addObjectiveDraft    string
-	addSchedulePreset    string
-	addSemanticOn        bool
-	addScopeAll          bool
+	addDomainDraft         string
+	addPackIDDraft         string
+	addTemplateIDDraft     string
+	addPackVerDraft        string
+	addRubricDraft         string
+	addMustReportDraft     []string
+	addMetricsDraft        []modules.LoopMetricDefSpec
+	addObjectiveDraft      string
+	addSchedulePreset      string
+	addSemanticChoice      string // "" => scope-coupled DefaultSemanticMode; "on" / "off" => explicit user choice
+	addScopeAll            bool
 	addSelectedProjs     map[string]bool
 	archiveMenuInsightID   string
 	expandedCandDiff       map[string]bool
@@ -179,9 +183,9 @@ func (s *Shell) loopsState() *loopsShellState {
 			loopSubTab:        "tasks",
 			taskFilter:        loop.InsightActive,
 			insightSubTab:     "solutions",
-			addSchedulePreset: "workday_morning",
-			addSemanticOn:     true,
-			addIconDraft:      "🔄",
+			addSchedulePreset:      "workday_morning",
+			addSemanticChoice:      "",
+			addIconDraft:           "🔄",
 			addScopeAll:            true,
 			addSelectedProjs:       map[string]bool{},
 			expandedCandDiff:       map[string]bool{},
@@ -494,10 +498,10 @@ func (s *Shell) collectAccessibleLoopProjects() []loop.ProjectRef {
 			scope = "personal"
 		}
 		// Note: project.EffectiveScope defaults local "general" projects to "isolated"
-		// ("never leaves this Mac to a Team Server"). Since Loops runs 100% locally on
-		// this Mac and the user explicitly designed Loops to inspect all local + LAN +
-		// Cloud projects accessible on this computer, only explicit "vault" projects
-		// require opt-in exclusion from wildcard "all projects" Loops.
+		// ("never syncs to a Team Server"). Only explicit "vault" projects are marked
+		// Isolated here: wildcard "all projects" Loops exclude vaults automatically, and
+		// DefaultSemanticMode defaults AI model egress OFF whenever scope is open-ended
+		// ("all projects") or includes any vault project unless explicitly enabled.
 		isolated := strings.EqualFold(strings.TrimSpace(p.Scope), "vault") ||
 			strings.EqualFold(strings.TrimSpace(p.Kind), "vault") ||
 			strings.EqualFold(strings.TrimSpace(viewsExt(s).projectScopes[p.ID]), "vault")
@@ -862,6 +866,7 @@ func (s *Shell) ManageLoopTool(ctx context.Context, op string, args map[string]a
 			}
 			draft.ProjectIDs = pids
 		}
+		draft.SemanticMode = loop.DefaultSemanticMode(draft.ProjectIDs, svc.AccessibleProjects())
 		if sm := str("semantic_mode"); sm == loop.SemanticModeOn || sm == loop.SemanticModeOff {
 			draft.SemanticMode = sm
 		}

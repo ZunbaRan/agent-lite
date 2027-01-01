@@ -37,6 +37,24 @@ type SemanticConfig struct {
 	PromptHash string
 }
 
+// DefaultSemanticMode returns the scope-coupled default SemanticMode for a new Loop:
+//   - Explicit, vault-free project selection (len(projectIDs) > 0, zero Isolated vault projects): "on"
+//   - Open-ended "all accessible projects" (len(projectIDs) == 0) or any vault project included: "off"
+//
+// This guarantees open-ended multi-project Loops never silently egress files to an external
+// LLM without deliberate consent, while targeted project Loops deliver immediate AI review out of the box.
+func DefaultSemanticMode(projectIDs []string, accessible []ProjectRef) string {
+	if len(projectIDs) == 0 {
+		return SemanticModeOff
+	}
+	for _, p := range accessible {
+		if p.Isolated && slices.Contains(projectIDs, p.ID) {
+			return SemanticModeOff
+		}
+	}
+	return SemanticModeOn
+}
+
 // EffectiveSemanticConfig resolves whether a Loop should run the incremental Flash
 // semantic pass and computes a deterministic prompt hash (excluding model name so
 // switching default models never invalidates the cache).
@@ -61,10 +79,8 @@ func EffectiveSemanticConfig(l Loop) SemanticConfig {
 	}
 	sort.Strings(semRules)
 
-	enabled := strings.EqualFold(strings.TrimSpace(l.SemanticMode), SemanticModeOn) || len(semRules) > 0
-	if strings.EqualFold(strings.TrimSpace(l.SemanticMode), SemanticModeOff) && len(semRules) == 0 {
-		enabled = false
-	}
+	mode := strings.ToLower(strings.TrimSpace(l.SemanticMode))
+	enabled := mode == SemanticModeOn || (mode == "" && len(semRules) > 0)
 	goal := strings.TrimSpace(l.Objective)
 	if idx := strings.Index(goal, "\n\n巡检基线目标："); idx > 0 {
 		goal = strings.TrimSpace(goal[:idx])

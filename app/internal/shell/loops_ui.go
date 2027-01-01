@@ -412,7 +412,7 @@ func (s *Shell) renderLoopsOverviewList(
 	})
 }
 
-func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, _ *loopsShellState, nav loopsNav, projects []loop.ProjectRef, accent theme.SeedPalette, compact bool) {
+func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, st *loopsShellState, nav loopsNav, projects []loop.ProjectRef, accent theme.SeedPalette, compact bool) {
 	ui.Column().Key("loops-zero").Style(
 		style.Width(style.Fill), style.Padding(18), style.Gap(14), style.Radius(16),
 		style.Background(theme.SurfaceContainer), style.BorderWidth(1), style.BorderColor(theme.Line),
@@ -454,7 +454,11 @@ func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, _ *loopsShellStat
 				).Children(func() {
 					ui.Text(s.tr("启用并体检", "Enable")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(accent.OnContainer), style.SingleLine(true))
 				}).OnClick(func() {
-					s.instantiatePackTemplate(svc, pk, tpl, nil)
+					var pids []string
+					if st.filterProjectID != "" {
+						pids = []string{st.filterProjectID}
+					}
+					s.instantiatePackTemplate(svc, pk, tpl, pids)
 				})
 			})
 		}
@@ -486,6 +490,7 @@ func (s *Shell) instantiatePackTemplate(svc *loop.Service, pk loop.PackCatalogEn
 		SchedulePreset: firstNonEmptyLoopStr(tpl.DefaultSchedule, "workday_morning"),
 		RubricMD:       tpl.RubricMarkdown,
 		MustReport:     pk.Spec.MustReport,
+		SemanticMode:   loop.SemanticModeOff,
 		Status:         loop.StatusActive,
 	}, specs)
 	if err != nil {
@@ -1040,7 +1045,7 @@ func (s *Shell) renderLoopRubricEditor(svc *loop.Service, st *loopsShellState, l
 					fg = iris.OnContainer
 				}
 				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-				ui.Text("提示：可在下方 RUBRIC.md 中添加「- 语义：审查对外宣传稿是否含有绝对化违禁词」定义自由业务核查口径。").Style(
+				ui.Text("提示：开启 AI 语义审查后，可在下方 RUBRIC.md 中添加「- 语义：审查对外宣传稿是否含有绝对化违禁词」定义自由核查口径。").Style(
 					style.FontSize(11), style.TextColor(theme.Ink3),
 				)
 			})
@@ -1722,8 +1727,23 @@ func (s *Shell) executeLoopsCopilotInstruction(svc *loop.Service, st *loopsShell
 		return "已启动巡检，正在核查增量变更文档与指标…"
 	}
 
-	// 5. Create a new cross-project Loop from natural-language sentence
+	// 5. Create a new cross-project Loop from explicit natural-language inspection instruction
+	hasInspectIntent := isExplicitCreate ||
+		strings.Contains(text, "检查") || strings.Contains(text, "核查") ||
+		strings.Contains(text, "监控") || strings.Contains(text, "审查") ||
+		strings.Contains(text, "巡检") || strings.Contains(text, "预警") ||
+		strings.Contains(lower, "check") || strings.Contains(lower, "audit") || strings.Contains(lower, "monitor")
+	if !hasInspectIntent {
+		return "你可以直接输入明确的巡检指令，例如：\n• 「新建巡检：核查合同违约责任上限与续签窗口」\n• 在建议详情页输入「方案 A 把 X 改为 Y」修订草稿\n• 输入「规则加上：忽略…」写入当前 Loop 的 RUBRIC.md"
+	}
+
 	draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(text)
+	if st.filterProjectID != "" {
+		draft.ProjectIDs = []string{st.filterProjectID}
+	} else if len(snap.nonVaultProjects) == 1 {
+		draft.ProjectIDs = []string{snap.nonVaultProjects[0].ID}
+	}
+	draft.SemanticMode = loop.DefaultSemanticMode(draft.ProjectIDs, snap.projects)
 	var specs []loop.MetricSpec
 	for _, d := range mdefs {
 		specs = append(specs, loop.MetricSpec{Def: d})
@@ -1740,7 +1760,11 @@ func (s *Shell) executeLoopsCopilotInstruction(svc *loop.Service, st *loopsShell
 			s.loopsToast(rec.Summary)
 		}
 	})
-	return fmt.Sprintf("已为你创建跨项目巡检「%s %s」（按需 AI 语义审查已开启）并启动首轮基线体检。", created.Icon, created.Title)
+	modeDesc := "0-Token 确定性规则模式"
+	if created.SemanticMode == loop.SemanticModeOn {
+		modeDesc = "按需 AI 语义审查已开启"
+	}
+	return fmt.Sprintf("已为你创建巡检「%s %s」（%s）并启动首轮基线体检。", created.Icon, created.Title, modeDesc)
 }
 
 func (s *Shell) loopBgCtx() (ctx interface {
@@ -1910,12 +1934,30 @@ func (s *Shell) openAddLoopModal(preselectProjectID string) {
 
 func (s *Shell) openAddLoopModalForSurface(preselectProjectID, surfaceKey string) {
 	st := s.loopsState()
+	snap := s.getLoopsSnapshot()
+	if preselectProjectID == "" {
+		preselectProjectID = st.filterProjectID
+	}
+	if preselectProjectID == "" && len(snap.nonVaultProjects) == 1 {
+		preselectProjectID = snap.nonVaultProjects[0].ID
+	}
 	st.addModalOpen = true
 	st.addModalSurface = surfaceKey
 	st.addManualMode = false
+	st.addSchedulePreset = "workday_morning"
+	st.addSemanticChoice = ""
+	st.addIconDraft = "🔄"
 	st.addDomainDraft = ""
+	st.addPackIDDraft = ""
+	st.addTemplateIDDraft = ""
+	st.addPackVerDraft = ""
 	st.addRubricDraft = ""
 	st.addMustReportDraft = nil
+	st.addMetricsDraft = nil
+	st.addTitleDraft = ""
+	st.addObjectiveDraft = ""
+	s.setStr("loops:add:title", &st.addTitleDraft, "")
+	s.setStr("loops:add:obj", &st.addObjectiveDraft, "")
 	st.addSelectedProjs = map[string]bool{}
 	if preselectProjectID != "" {
 		st.addScopeAll = false
@@ -1967,6 +2009,13 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 		return pids
 	}
 
+	effectiveSemanticMode := func() string {
+		if st.addSemanticChoice == loop.SemanticModeOn || st.addSemanticChoice == loop.SemanticModeOff {
+			return st.addSemanticChoice
+		}
+		return loop.DefaultSemanticMode(selectedProjectIDs(), allProjects)
+	}
+
 	modalSub := "设定长期巡检目标，本机自动跨所选项目测算确定性指标并生成 A/B 改进方案。"
 	packMaxH := float32(132)
 	if nav.sc.compact {
@@ -1980,6 +2029,10 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			ui.Text("巡检范围：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
 			s.renderProjectTabPill("add-scope-all", fmt.Sprintf("全部可访问项目 (%d)", nonVaultCount), 0, false, st.addScopeAll, func() {
 				st.addScopeAll = true
+				// Reset narrow-scope AI consent when widening to open-ended "all projects"
+				if st.addSemanticChoice == loop.SemanticModeOn {
+					st.addSemanticChoice = ""
+				}
 				s.bumpLoopsRevOnUI()
 			})
 			s.renderProjectTabPill("add-scope-pick", "指定项目组合", 0, false, !st.addScopeAll, func() {
@@ -2001,28 +2054,40 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					}
 					s.renderProjectTabPill("pick-p-"+p.ID, lbl, 0, false, on, func() {
 						st.addSelectedProjs[p.ID] = !on
+						// Adding an isolated vault project resets implicit/prior AI egress consent back to default off
+						if !on && p.Isolated && st.addSemanticChoice == loop.SemanticModeOn {
+							st.addSemanticChoice = ""
+						}
 						s.bumpLoopsRevOnUI()
 					})
 				}
 			})
 		}
 
-		// 2. Schedule frequency selector & On-Demand AI Semantic Extraction toggle
+		// 2. Schedule frequency selector & Scope-Coupled On-Demand AI Semantic Extraction toggle
 		s.renderSchedulePresetSelector("add-sched", st.addSchedulePreset, func(picked string) {
 			st.addSchedulePreset = picked
 			s.bumpLoopsRevOnUI()
 		})
 
-		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-			ui.Text("语义模式：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
-			s.renderProjectTabPill("add-sem-on", "✨ 按需 AI 语义审查（仅变更文件调用 Flash）", 0, false, st.addSemanticOn, func() {
-				st.addSemanticOn = true
-				s.touchLoopsUI()
+		semOn := effectiveSemanticMode() == loop.SemanticModeOn
+		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+				ui.Text("语义模式：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+				s.renderProjectTabPill("add-sem-on", "✨ 按需 AI 语义审查（仅变更文件调用 Flash）", 0, false, semOn, func() {
+					st.addSemanticChoice = loop.SemanticModeOn
+					s.touchLoopsUI()
+				})
+				s.renderProjectTabPill("add-sem-off", "仅确定性规则（0 Token）", 0, false, !semOn, func() {
+					st.addSemanticChoice = loop.SemanticModeOff
+					s.touchLoopsUI()
+				})
 			})
-			s.renderProjectTabPill("add-sem-off", "仅确定性规则（0 Token）", 0, false, !st.addSemanticOn, func() {
-				st.addSemanticOn = false
-				s.touchLoopsUI()
-			})
+			semHint := "默认跨全部项目仅运行本地确定性规则（0 Token）；指定具体非金库项目后自动开启 AI 语义审查，也可手动切换。"
+			if semOn {
+				semHint = "将对所选项目文档脱敏密钥后调用 Flash 模型（每轮最多 6 份，未改文档命中本地缓存 0 Token）。"
+			}
+			ui.Text(semHint).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 		})
 
 		if !st.addManualMode {
@@ -2041,11 +2106,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				if st.addSchedulePreset != "" {
 					draft.SchedulePreset = st.addSchedulePreset
 				}
-				if st.addSemanticOn {
-					draft.SemanticMode = loop.SemanticModeOn
-				} else {
-					draft.SemanticMode = loop.SemanticModeOff
-				}
+				draft.SemanticMode = effectiveSemanticMode()
 				var specs []loop.MetricSpec
 				for _, d := range mdefs {
 					specs = append(specs, loop.MetricSpec{Def: d})
@@ -2070,10 +2131,10 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 
 			modalFieldLabel("一句话巡检目标（自动匹配行业指标、抽取器与 RUBRIC 规则）")
 			s.bindArea("loops:add:prompt", &st.addPromptDraft, nil).Lines(2, 4).
-				Placeholder("例如：每天早间检查所有项目合同有没有漏写违约赔偿上限，并预警 30 天内到期续签协议…").
+				Placeholder("例如：检查所选项目合同有没有漏写违约赔偿上限，并预警 30 天内到期续签协议…").
 				Key("loops-add-prompt-in").Style(modalAreaStyle())
 
-			modalFieldLabel("或直接选用预置泛业务巡检包")
+			modalFieldLabel("或直接选用预置泛业务巡检包（默认本地确定性规则 · 0 Token）")
 			ui.ScrollView().Key("modal-pk-sv").Style(style.Width(style.Fill), style.MaxHeight(packMaxH)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for _, pk := range s.AvailableLoopPacks() {
@@ -2092,6 +2153,8 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 									s.loopsToast("请至少勾选一个巡检项目")
 									return
 								}
+								st.addPromptDraft = ""
+								s.setStr("loops:add:prompt", &st.addPromptDraft, "")
 								st.addModalOpen = false
 								tplCopy := tpl
 								if st.addSchedulePreset != "" {
@@ -2106,15 +2169,19 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 
 			modalFooter(func() {
 				s.consoleQuietBtn("add-loop-manual", "手动填写字段", func() {
-					// Preserve synthesized pack Domain, Icon, Rubric, and MustReport when switching to manual mode (L-32)!
+					// Preserve synthesized pack Domain, Icon, Rubric, MustReport, and Metrics when switching to manual mode (L-32)!
 					prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
 					if prompt != "" {
-						draft, _ := loop.SynthesizeCustomLoopFromPrompt(prompt)
+						draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(prompt)
 						st.addTitleDraft = draft.Title
 						st.addIconDraft = draft.Icon
 						st.addDomainDraft = draft.Domain
+						st.addPackIDDraft = draft.PackID
+						st.addTemplateIDDraft = draft.TemplateID
+						st.addPackVerDraft = draft.PackVersion
 						st.addRubricDraft = draft.RubricMD
 						st.addMustReportDraft = draft.MustReport
+						st.addMetricsDraft = mdefs
 						st.addObjectiveDraft = draft.Objective
 						s.setStr("loops:add:title", &st.addTitleDraft, draft.Title)
 						s.setStr("loops:add:obj", &st.addObjectiveDraft, draft.Objective)
@@ -2138,6 +2205,9 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					return
 				}
 				synth, mdefs := loop.SynthesizeCustomLoopFromPrompt(title + " " + obj)
+				if len(st.addMetricsDraft) > 0 {
+					mdefs = st.addMetricsDraft
+				}
 				var specs []loop.MetricSpec
 				for _, d := range mdefs {
 					specs = append(specs, loop.MetricSpec{Def: d})
@@ -2148,18 +2218,17 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				if len(mustRep) == 0 {
 					mustRep = synth.MustReport
 				}
-				semMode := loop.SemanticModeOff
-				if st.addSemanticOn {
-					semMode = loop.SemanticModeOn
-				}
 				created, err := svc.Store().CreateLoop(loop.Loop{
+					PackID:         firstNonEmptyLoopStr(st.addPackIDDraft, synth.PackID),
+					TemplateID:     firstNonEmptyLoopStr(st.addTemplateIDDraft, synth.TemplateID),
+					PackVersion:    firstNonEmptyLoopStr(st.addPackVerDraft, synth.PackVersion),
 					Title:          title,
 					Icon:           firstNonEmptyLoopStr(st.addIconDraft, synth.Icon),
 					Domain:         domain,
 					Objective:      obj,
 					RubricMD:       rubric,
 					MustReport:     mustRep,
-					SemanticMode:   semMode,
+					SemanticMode:   effectiveSemanticMode(),
 					ProjectIDs:     selectedProjectIDs(),
 					SchedulePreset: st.addSchedulePreset,
 				}, specs)
@@ -2167,6 +2236,8 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					s.loopsToast(err.Error())
 					return
 				}
+				st.addPromptDraft = ""
+				s.setStr("loops:add:prompt", &st.addPromptDraft, "")
 				st.addModalOpen = false
 				nav.navigate(created.ID, "")
 				s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {

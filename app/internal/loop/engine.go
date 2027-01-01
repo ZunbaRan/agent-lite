@@ -460,6 +460,9 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		len(snap.Projects), len(snap.Files), len(brandNew), len(finalActive))
 	if semCfg.Enabled && semStats.EligibleDocs > 0 {
 		summary += fmt.Sprintf(" · AI 语义：%d 份模型核查 / %d 份命中缓存", semStats.LLMCalls, semStats.CacheHits)
+		if len(semRetainDocs) > 0 {
+			summary += fmt.Sprintf("（另有 %d 份待后续轮次续扫）", len(semRetainDocs))
+		}
 	}
 	if len(queuedOverflow) > 0 {
 		summary += fmt.Sprintf("，另有 %d 项候选排队待展示", len(queuedOverflow))

@@ -785,3 +785,147 @@ func TestLoopsCUARegressions_DeleteSnapshotXLSXSingleCandidateAndFloatingCardMod
 		t.Fatalf("P1-C regression: Loops project count stayed stale after project deletion! texts=%v", ct.Texts())
 	}
 }
+
+func TestLoopsScopeCoupledDefaultsAndSemanticHardOff(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	t.Cleanup(func() { e.s.CloseModules() })
+
+	var brokerCalls atomic.Int32
+	e.s.wikiLLM = func(_ context.Context, _, _ string, _ int) (string, error) {
+		brokerCalls.Add(1)
+		return `{"findings":[]}`, nil
+	}
+	_ = e.s.ModelBroker()
+
+	pA, err := e.s.mem.CreateProjectSpace("proj-a", "营销中心", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pB, err := e.s.mem.CreateProjectSpace("proj-b", "法务中心", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pVault, err := e.s.mem.CreateProjectSpace("proj-v", "高管私密金库", "vault", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.s.bizSetProjectScope(pVault.ID, "vault")
+	_ = os.WriteFile(filepath.Join(e.s.mem.Root(), "projects", pA.ID, "copy.md"), []byte("# 宣传稿\n普通功能介绍正文。\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(e.s.mem.Root(), "projects", pB.ID, "contract.md"), []byte("# 合同\n普通服务协议正文。\n"), 0o600)
+
+	e.s.openModuleBoardPage(loopsModuleID, loopsPageID)
+	settle(ct)
+
+	// 1. Multi-project unfiltered dashboard: Scope=All, Schedule=workday_morning, Semantic=OFF (0 Token)
+	if err := ct.Click("新建 Loop"); err != nil {
+		t.Fatalf("click 新建 Loop: %v", err)
+	}
+	settle(ct)
+	st := e.s.loopsState()
+	if !st.addScopeAll || st.addSchedulePreset != "workday_morning" {
+		t.Fatalf("expected Scope=All & workday_morning, got scopeAll=%v sched=%q", st.addScopeAll, st.addSchedulePreset)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "默认跨全部项目仅运行本地确定性规则（0 Token）") {
+		t.Fatalf("expected all-project default semantic mode OFF caption; got: %v", ct.Texts())
+	}
+
+	// Mutate controls + type draft -> Cancel -> Reopen: controls reset cleanly, typed prompt draft preserved!
+	_ = ct.Click("仅手动")
+	_ = ct.Click("✨ 按需 AI 语义审查（仅变更文件调用 Flash）")
+	e.s.setStr("loops:add:prompt", &st.addPromptDraft, "审查营销稿合规性")
+	_ = ct.Click("取消")
+	settle(ct)
+
+	// 2. Filter dashboard to Project A -> Open modal -> pre-scoped to Project A & Semantic=ON!
+	st.filterProjectID = pA.ID
+	if err := ct.Click("新建 Loop"); err != nil {
+		t.Fatalf("click 新建 Loop (filtered): %v", err)
+	}
+	settle(ct)
+	if st.addScopeAll || !st.addSelectedProjs[pA.ID] || st.addSchedulePreset != "workday_morning" {
+		t.Fatalf("expected preselected pA & reset workday_morning, got scopeAll=%v sel=%+v sched=%q",
+			st.addScopeAll, st.addSelectedProjs, st.addSchedulePreset)
+	}
+	if gotPrompt := e.s.strSig("loops:add:prompt", &st.addPromptDraft).Peek(); gotPrompt != "审查营销稿合规性" {
+		t.Fatalf("expected prompt draft preserved across cancel, got %q", gotPrompt)
+	}
+	if !strings.Contains(strings.Join(ct.Texts(), " | "), "将对所选项目文档脱敏密钥后调用 Flash 模型") {
+		t.Fatalf("expected explicit single-project scope to default Semantic=ON; got: %v", ct.Texts())
+	}
+
+	// 3. Consent reset on scope widening or adding vault project:
+	st.addSemanticChoice = loop.SemanticModeOn
+	if err := ct.Click("🔒 高管私密金库"); err != nil {
+		t.Fatalf("click vault project pill: %v", err)
+	}
+	settle(ct)
+	if st.addSemanticChoice != "" || loop.DefaultSemanticMode([]string{pA.ID, pVault.ID}, e.s.collectAccessibleLoopProjects()) != loop.SemanticModeOff {
+		t.Fatalf("expected adding vault project to reset semantic mode back to OFF")
+	}
+	_ = ct.Click("✓ 🔒 高管私密金库") // untick vault
+	st.addSemanticChoice = loop.SemanticModeOn
+	_ = ct.Click("全部可访问项目 (2)")
+	settle(ct)
+	if st.addSemanticChoice != "" {
+		t.Fatalf("expected widening to all projects to clear narrow-scope semantic ON choice")
+	}
+	_ = ct.Click("取消")
+	settle(ct)
+
+	// 4. Co-Pilot casual message ("你好") MUST NOT create an unintended Loop!
+	st.filterProjectID = ""
+	e.s.setStr("loops:cp:in", &st.copilotInput, "你好")
+	settle(ct)
+	if err := ct.Click("执行"); err != nil {
+		t.Fatalf("click Co-Pilot 执行: %v", err)
+	}
+	settle(ct)
+	loopsNow, _ := e.s.LoopsService().Store().ListLoops()
+	if len(loopsNow) != 0 {
+		t.Fatalf("Co-Pilot greeting '你好' should not create a Loop, got %+v", loopsNow)
+	}
+
+	// 5. MCP / Tool create_loop: no project_ids => SemanticModeOff (0 LLM calls); explicit project_ids => SemanticModeOn!
+	brokerCalls.Store(0)
+	resAll, err := e.s.ManageLoopTool(t.Context(), "create_loop", map[string]any{
+		"prompt": "检查合同条款",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopAll := resAll.(map[string]any)["loop"].(loop.Loop)
+	if loopAll.SemanticMode != loop.SemanticModeOff || brokerCalls.Load() != 0 {
+		t.Fatalf("expected create_loop without project_ids to default SemanticModeOff (0 LLM calls), got mode=%q calls=%d",
+			loopAll.SemanticMode, brokerCalls.Load())
+	}
+
+	// 6. Hard OFF guarantee: SemanticModeOff + "- 语义：..." in RUBRIC.md MUST STILL make 0 LLM calls!
+	_, err = e.s.ManageLoopTool(t.Context(), "update_rubric", map[string]any{
+		"loop_id":   loopAll.ID,
+		"rubric_md": "- 语义：审查所有文档禁用词",
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.LoopsService().RunLoop(t.Context(), loopAll.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if brokerCalls.Load() != 0 {
+		t.Fatalf("SemanticMode=off was bypassed by RUBRIC.md '语义：' line! calls=%d", brokerCalls.Load())
+	}
+
+	// Explicit non-vault project_ids => defaults SemanticModeOn!
+	resScoped, err := e.s.ManageLoopTool(t.Context(), "create_loop", map[string]any{
+		"prompt":      "审查营销文案违禁词",
+		"project_ids": []any{pA.ID},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopScoped := resScoped.(map[string]any)["loop"].(loop.Loop)
+	if loopScoped.SemanticMode != loop.SemanticModeOn || brokerCalls.Load() == 0 {
+		t.Fatalf("expected scoped create_loop to default SemanticModeOn and invoke Flash LLM, got mode=%q calls=%d",
+			loopScoped.SemanticMode, brokerCalls.Load())
+	}
+}

@@ -154,7 +154,7 @@ func BuiltinLoopPacks() []PackCatalogEntry {
 						Title:           "加固合同关键条款与履约风控",
 						Icon:            "⚖️",
 						Objective:       "巡检所有项目中的合同、协议与商务条款文档，核查违约责任上限缺失、自动续约终止通知窗口临近及付款账期不一致风险。",
-						DefaultSchedule: "daily_morning",
+						DefaultSchedule: "workday_morning",
 						Metrics:         []string{"missing_liability_cap_contracts", "upcoming_renewal_deadlines"},
 						Extractors:      []string{"contract_liability_cap", "contract_renewal_window"},
 						RubricMarkdown: `# 合同与法务风控评审准则
@@ -225,7 +225,7 @@ func BuiltinLoopPacks() []PackCatalogEntry {
 						Title:           "监控客户高频痛点与应收账款健康",
 						Icon:            "🧭",
 						Objective:       "持续扫描反馈台账与财务回款记录，捕捉重复出现却未沉淀标准解答的用户痛点，以及逾期超过 30 天的待催收账款。",
-						DefaultSchedule: "daily_morning",
+						DefaultSchedule: "workday_morning",
 						Metrics:         []string{"open_complaint_rows", "overdue_receivables_count"},
 						RubricMarkdown: `# 运营与客户反馈巡检准则
 - 相同根因的客户反馈应合并为一条高信噪比 Insight，并罗列多条原始记录作为证据。
@@ -275,7 +275,7 @@ func BuiltinLoopPacks() []PackCatalogEntry {
 						Title:           "保持工程健康与产品体验卓越度",
 						Icon:            "🛠️",
 						Objective:       "跨本地代码项目巡检首次体验断点、静默吞错、TODO/FIXME 遗留风险点与跨模块配置不一致。",
-						DefaultSchedule: "daily_morning",
+						DefaultSchedule: "workday_morning",
 						Metrics:         []string{"code_debt_markers"},
 						RubricMarkdown: `# 工程健康与产品卓越度准则
 - 聚焦真正影响用户首次上手、数据完整性或跨模块契约的问题，不报纯代码格式偏好。

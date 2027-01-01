@@ -70,11 +70,26 @@ func easingOvershoots(e ui.Easing) bool {
 }
 
 // reduceMotion reports whether macOS / desktop Reduce Motion is active on a live window.
-// Safe to call outside a ui.View in headless unit tests (returns false when s.panel == nil).
-func (s *Shell) reduceMotion() bool {
+// Safe to call inside a ui.View, inside reactive Memos/Bindings flushed outside a window
+// frame, and in headless unit tests (returns false when s.panel == nil).
+func (s *Shell) reduceMotion() (rm bool) {
 	if s == nil || s.panel == nil {
 		return false
 	}
+	s.queueMu.Lock()
+	var c *ui.Context
+	if n := len(s.uiCtxs); n > 0 {
+		c = s.uiCtxs[n-1]
+	}
+	s.queueMu.Unlock()
+	if c != nil {
+		return c.Preferences().ReduceMotion
+	}
+	defer func() {
+		if recover() != nil {
+			rm = false
+		}
+	}()
 	return ui.Current().Preferences().ReduceMotion
 }
 

@@ -883,13 +883,22 @@ func (s *Shell) IsSurfaceTornOut(id string) bool {
 // Project, Settings category, individual Setting item, or Built-in App as a
 // live floating desktop card.
 func (s *Shell) TearOutSurface(id string) (*fragment, error) {
+	return s.TearOutSurfaceWithOrigin(id, "user")
+}
+
+// TearOutSurfaceWithOrigin opens or refreshes a floating desktop card while respecting
+// non-interactive origins ("reload" / "agent") so background refreshes never steal focus.
+func (s *Shell) TearOutSurfaceWithOrigin(id, origin string) (*fragment, error) {
+	if origin == "" {
+		origin = "user"
+	}
 	spec, ok := s.LookupSurface(id)
 	if !ok {
 		return nil, fmt.Errorf("unknown surface %q", id)
 	}
-	applog.Info("ui", "surface_tear_out", "surface", spec.ID, "kind", spec.Kind)
+	applog.Info("ui", "surface_tear_out", "surface", spec.ID, "kind", spec.Kind, "origin", origin)
 	if spec.Kind == SurfaceKindBuiltinApp {
-		f := s.openFragment(spec.TargetParam, nil, "user")
+		f := s.openFragment(spec.TargetParam, nil, origin)
 		s.invalidate()
 		return f, nil
 	}
@@ -902,7 +911,7 @@ func (s *Shell) TearOutSurface(id string) (*fragment, error) {
 		s.prepareSessionCard(spec.TargetParam, false)
 	}
 	fragID := SurfaceFragmentID(spec.ID)
-	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, "user")
+	f := s.openFragment(fragID, map[string]string{"surface": spec.ID}, origin)
 	s.invalidate()
 	return f, nil
 }

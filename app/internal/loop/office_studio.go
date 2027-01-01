@@ -98,6 +98,18 @@ func classifyStudioMember(canonProjRoot, realPath, rel string) (kind, studioRoot
 			}
 		}
 	}
+	// Case 3: Studio Slides HTML slide `<studioRoot>/project/slides/<slide>.html`
+	if idx := strings.Index(normRel, "project/slides/"); idx >= 0 && strings.HasSuffix(strings.ToLower(normRel), ".html") {
+		slidesDir := filepath.Dir(realPath)
+		projectDir := filepath.Dir(slidesDir)
+		candRoot := filepath.Dir(projectDir)
+		if isWithinRoot(canonProjRoot, candRoot) {
+			if st, err := os.Stat(filepath.Join(candRoot, "project", "deck.json")); err == nil && !st.IsDir() {
+				slideID := strings.TrimSuffix(filepath.Base(realPath), filepath.Ext(realPath))
+				return "slides", candRoot, slideID
+			}
+		}
+	}
 	return "", "", ""
 }
 
@@ -117,6 +129,10 @@ func projectOfficeBytes(proj ProjectRef, rel, ext, contentHash string, raw []byt
 		built, valid = projectDOCX(raw)
 	case ".xlsx":
 		built, valid = projectXLSX(raw)
+	case ".pptx":
+		built, valid = projectPPTX(raw)
+	case ".pdf":
+		built, valid = projectPDF(raw)
 	default:
 		return officeProjection{}, false
 	}

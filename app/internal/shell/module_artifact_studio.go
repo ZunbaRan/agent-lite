@@ -56,6 +56,7 @@ type studioShellState struct {
 	preferStudio       map[string]bool // sessionID -> prefer studio over traditional file preview
 	webviews           map[studioWebViewKey]*mygo.WebView
 	webviewCompact     map[studioWebViewKey]bool // the shell each WebView was last told to use
+	pendingFocusCell   map[string]string         // canonicalRoot -> "Sheet!Cell" target focus
 	onWinClose         map[*mygo.Window]func()
 	boardRoot          string // selected artifact root on the dedicated Board page
 	boardDetailOpen    bool
@@ -78,9 +79,10 @@ func (s *Shell) studioState() *studioShellState {
 			selectedRoot:   map[string]string{},
 			rootSessions:   map[string]string{},
 			preferStudio:   map[string]bool{},
-			webviews:       map[studioWebViewKey]*mygo.WebView{},
-			webviewCompact: map[studioWebViewKey]bool{},
-			onWinClose:     map[*mygo.Window]func(){},
+			webviews:         map[studioWebViewKey]*mygo.WebView{},
+			webviewCompact:   map[studioWebViewKey]bool{},
+			pendingFocusCell: map[string]string{},
+			onWinClose:       map[*mygo.Window]func(){},
 		}
 		studioStates[s] = st
 	}
@@ -644,6 +646,10 @@ func (s *Shell) hasActiveStudioArtifact() bool {
 // studioHostURL adds the host's view options to an editor URL and keeps its
 // own parameters (lang, al_skin). artboard shows one Design board alone.
 func studioHostURL(viewURL string, compact bool, artboard string) string {
+	return studioHostURLWithCell(viewURL, compact, artboard, "")
+}
+
+func studioHostURLWithCell(viewURL string, compact bool, artboard, focusCell string) string {
 	u, err := url.Parse(viewURL)
 	if err != nil {
 		return viewURL
@@ -655,8 +661,59 @@ func studioHostURL(viewURL string, compact bool, artboard string) string {
 	if artboard != "" {
 		q.Set("al_artboard", artboard)
 	}
+	if strings.TrimSpace(focusCell) != "" {
+		q.Set("al_cell", strings.TrimSpace(focusCell))
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+func (s *Shell) setStudioSheetsFocusCell(root, cellAddr string) {
+	if s == nil {
+		return
+	}
+	canon := canonicalTargetKey(root)
+	addr := strings.TrimSpace(cellAddr)
+	if canon == "" || addr == "" {
+		return
+	}
+	st := s.studioState()
+	st.mu.Lock()
+	if st.pendingFocusCell == nil {
+		st.pendingFocusCell = map[string]string{}
+	}
+	st.pendingFocusCell[canon] = addr
+	var livePages []*mygo.Page
+	for k, wv := range st.webviews {
+		if wv != nil && !wv.IsDestroyed() && canonicalTargetKey(k.root) == canon {
+			livePages = append(livePages, wv.Page())
+		}
+	}
+	st.mu.Unlock()
+
+	if len(livePages) > 0 {
+		rawAddr, _ := json.Marshal(addr)
+		js := fmt.Sprintf(`typeof window.__AGENTLITE_JUMP_CELL__ === "function" && window.__AGENTLITE_JUMP_CELL__(%s)`, string(rawAddr))
+		for _, pg := range livePages {
+			go func(p *mygo.Page) {
+				_, _ = p.Eval(js)
+			}(pg)
+		}
+	}
+}
+
+func (s *Shell) peekStudioFocusCell(root string) string {
+	if s == nil {
+		return ""
+	}
+	canon := canonicalTargetKey(root)
+	if canon == "" {
+		return ""
+	}
+	st := s.studioState()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.pendingFocusCell[canon]
 }
 
 func studioCompactScript(compact bool) string {
@@ -668,16 +725,28 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 		return nil, fmt.Errorf("webview unavailable")
 	}
 	key := studioWebViewKey{win: win, slot: slot, root: res.Root}
+	canonRoot := canonicalTargetKey(res.Root)
 	st := s.studioState()
 	st.mu.Lock()
+	focusCell := st.pendingFocusCell[canonRoot]
 	if existing := st.webviews[key]; existing != nil && !existing.IsDestroyed() {
 		changed := st.webviewCompact[key] != compact
 		st.webviewCompact[key] = compact
+		if focusCell != "" {
+			delete(st.pendingFocusCell, canonRoot)
+		}
 		st.mu.Unlock()
 		if changed {
 			// Morph in place: a reload would lose the editor's state.
 			go func(p *mygo.Page) {
 				_, _ = p.Eval(studioCompactScript(compact))
+			}(existing.Page())
+		}
+		if focusCell != "" {
+			rawAddr, _ := json.Marshal(focusCell)
+			js := fmt.Sprintf(`typeof window.__AGENTLITE_JUMP_CELL__ === "function" && window.__AGENTLITE_JUMP_CELL__(%s)`, string(rawAddr))
+			go func(p *mygo.Page) {
+				_, _ = p.Eval(js)
 			}(existing.Page())
 		}
 		return existing, nil
@@ -688,7 +757,7 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 	s.ArtifactStudioServer().SetHostSkin(skin)
 	bg := oabridge.StudioBackgroundForSkin(skin)
 	wv, err := win.NewWebView(mygo.WebViewOptions{
-		URL:               studioHostURL(res.ViewURL, compact, artboard),
+		URL:               studioHostURLWithCell(res.ViewURL, compact, artboard, focusCell),
 		BackgroundColor:   bg,
 		ScrollToContainer: false,
 	})
@@ -701,11 +770,19 @@ func (s *Shell) studioWebViewFor(win *mygo.Window, slot string, res oabridge.Ope
 		// The card may have crossed the breakpoint while the page was loading.
 		st.mu.Lock()
 		curCompact := st.webviewCompact[key]
+		curFocus := st.pendingFocusCell[canonRoot]
+		if curFocus != "" {
+			delete(st.pendingFocusCell, canonRoot)
+		}
 		st.mu.Unlock()
-		go func(p *mygo.Page, js string) {
+		go func(p *mygo.Page, js, cell string) {
 			_, _ = p.Eval(js)
 			_, _ = p.Eval(studioCompactScript(curCompact))
-		}(wv.Page(), fmt.Sprintf(`typeof window.__AGENTLITE_SET_SKIN__ === "function" && window.__AGENTLITE_SET_SKIN__(%s)`, string(rawSkin)))
+			if cell != "" {
+				rawAddr, _ := json.Marshal(cell)
+				_, _ = p.Eval(fmt.Sprintf(`typeof window.__AGENTLITE_JUMP_CELL__ === "function" && window.__AGENTLITE_JUMP_CELL__(%s)`, string(rawAddr)))
+			}
+		}(wv.Page(), fmt.Sprintf(`typeof window.__AGENTLITE_SET_SKIN__ === "function" && window.__AGENTLITE_SET_SKIN__(%s)`, string(rawSkin)), curFocus)
 	})
 	st.mu.Lock()
 	if prev := st.webviews[key]; prev != nil && prev != wv && !prev.IsDestroyed() {
@@ -823,7 +900,7 @@ func (s *Shell) renderStudioLiveView(win *mygo.Window, slot string, res oabridge
 			style.FontSize(14), style.FontWeight(600), style.TextColor(theme.Ink),
 		)
 		ui.Text(res.Root).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink2))
-		ui.Text(studioHostURL(res.ViewURL, compact, artboard)).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
+		ui.Text(studioHostURLWithCell(res.ViewURL, compact, artboard, s.peekStudioFocusCell(res.Root))).Style(style.Font(mono), style.FontSize(11.5), style.TextColor(theme.Ink3))
 		if lanInfo, _ := s.ArtifactStudioServer().GetLANShare(res.Root); lanInfo.Enabled {
 			ui.Text("LAN: " + lanInfo.URL + " (" + lanInfo.Role + ")").Style(
 				style.Font(mono), style.FontSize(11.5), style.TextColor(theme.OkFg),

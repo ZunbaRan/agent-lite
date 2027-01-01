@@ -48,11 +48,11 @@ func isContractDocument(f ScannedFile) bool {
 	if base == "readme.md" || base == "changelog.md" {
 		return false
 	}
-	if f.StudioKind == "sheets" {
+	if f.StudioKind == "sheets" || f.StudioKind == "slides" {
 		return false
 	}
 	switch f.Ext {
-	case ".xlsx", ".csv", ".tsv", ".json", ".yaml", ".yml", ".go", ".ts", ".tsx", ".js":
+	case ".xlsx", ".pptx", ".csv", ".tsv", ".json", ".yaml", ".yml", ".go", ".ts", ".tsx", ".js":
 		return false
 	}
 	if contractFilenameRE.MatchString(f.RelPath) {
@@ -79,7 +79,7 @@ func isCommitmentDocument(f ScannedFile) bool {
 	if isMetaBoilerplateFile(f.RelPath) {
 		return false
 	}
-	if f.Ext != ".md" && f.Ext != ".txt" && f.Ext != ".docx" && f.StudioKind != "docs" {
+	if f.Ext != ".md" && f.Ext != ".txt" && f.Ext != ".docx" && f.Ext != ".pdf" && f.StudioKind != "docs" {
 		return false
 	}
 	if meetingDocHintRE.MatchString(f.RelPath) {

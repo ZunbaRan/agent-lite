@@ -330,6 +330,12 @@ func (s *Shell) openFragmentInit(id string, params map[string]string, by string,
 	s.recordRecentAppAsync(id)
 	if f := s.frags.byID(id); f != nil {
 		f.setParams(params)
+		if by == "reload" {
+			// Background content reload on an already-open floating card: refresh its view
+			// in place without calling win.Show() or focusCard() so active foreground apps never lose focus!
+			s.invalidate()
+			return f
+		}
 		s.ensurePageWindow(f)
 		if f.parked() && !(by == "agent" && f.stowed) {
 			s.focusCard(f)

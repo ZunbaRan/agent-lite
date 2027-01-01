@@ -142,11 +142,11 @@ func isSemanticEligibleFile(l Loop, sf ScannedFile) bool {
 	if sf.Isolated && !slices.Contains(l.ProjectIDs, sf.ProjectID) {
 		return false
 	}
-	if sf.StudioKind == "docs" || sf.StudioKind == "sheets" {
+	if sf.StudioKind == "docs" || sf.StudioKind == "sheets" || sf.StudioKind == "slides" {
 		return true
 	}
 	switch sf.Ext {
-	case ".md", ".txt", ".docx", ".xlsx", ".csv", ".tsv":
+	case ".md", ".txt", ".docx", ".xlsx", ".pptx", ".pdf", ".csv", ".tsv":
 		return true
 	default:
 		return false
@@ -204,14 +204,29 @@ func (svc *Service) runSemanticPass(
 	cacheHits := 0
 	providerHalted := llm == nil
 
-	// Sort files deterministically so changed files are processed predictably.
+	// Sort files by goal/rule keyword relevance first, then most-recently-modified first,
+	// with SourceKey as deterministic tie-breaker so projects with >6 files evaluate the
+	// most relevant and active business documents on the very first run!
 	files := make([]ScannedFile, 0, len(snap.Files))
 	for _, sf := range snap.Files {
 		if isSemanticEligibleFile(l, sf) {
 			files = append(files, sf)
 		}
 	}
+	queryTerms := extractSemanticQueryTerms(cfg)
+	scores := make(map[string]int, len(files))
+	for _, sf := range files {
+		scores[sf.SourceKey] = scoreSemanticDocRelevance(queryTerms, sf)
+	}
 	sort.Slice(files, func(i, j int) bool {
+		si, sj := scores[files[i].SourceKey], scores[files[j].SourceKey]
+		if si != sj {
+			return si > sj
+		}
+		ti, tj := files[i].ModTime.UTC().Unix(), files[j].ModTime.UTC().Unix()
+		if ti != tj {
+			return ti > tj
+		}
 		return files[i].SourceKey < files[j].SourceKey
 	})
 
@@ -352,6 +367,68 @@ func semanticInsightEvidenceStillPresent(ins Insight, snap WorkspaceSnapshot) bo
 		}
 	}
 	return true
+}
+
+var semanticTermSplitRE = regexp.MustCompile(`[\p{Han}]{2,}|[A-Za-z0-9_]{3,}`)
+
+var semanticQueryStopwords = map[string]bool{
+	"检查": true, "核查": true, "审查": true, "巡检": true, "监控": true, "所有": true,
+	"全部": true, "项目": true, "文档": true, "文件": true, "是否": true, "含有": true,
+	"存在": true, "以及": true, "或者": true, "check": true, "audit": true, "review": true,
+}
+
+func extractSemanticQueryTerms(cfg SemanticConfig) []string {
+	raw := cfg.Goal + "\n" + strings.Join(cfg.Rules, "\n")
+	matches := semanticTermSplitRE.FindAllString(strings.ToLower(raw), 48)
+	seen := map[string]bool{}
+	var terms []string
+	add := func(t string) {
+		if t == "" || semanticQueryStopwords[t] || seen[t] {
+			return
+		}
+		seen[t] = true
+		terms = append(terms, t)
+	}
+	for _, m := range matches {
+		runes := []rune(m)
+		if len(runes) >= 2 && len(runes) <= 6 {
+			add(m)
+		} else if len(runes) > 6 && runes[0] >= 0x4E00 {
+			// Split long Chinese phrases into overlapping 2-rune bigrams so e.g. "宣传文案禁用词" matches "宣传" & "文案"
+			for k := 0; k+2 <= len(runes) && len(terms) < 32; k += 2 {
+				add(string(runes[k : k+2]))
+			}
+		} else {
+			add(m)
+		}
+	}
+	return terms
+}
+
+func scoreSemanticDocRelevance(terms []string, sf ScannedFile) int {
+	if len(terms) == 0 {
+		return 0
+	}
+	baseLower := strings.ToLower(filepath.Base(sf.RelPath))
+	relLower := strings.ToLower(sf.RelPath)
+	head := sf.Content
+	if r := []rune(head); len(r) > 4000 {
+		head = string(r[:4000])
+	}
+	headLower := strings.ToLower(head)
+
+	score := 0
+	for _, t := range terms {
+		if strings.Contains(baseLower, t) {
+			score += 4
+		} else if strings.Contains(relLower, t) {
+			score += 2
+		}
+		if strings.Contains(headLower, t) {
+			score += 1
+		}
+	}
+	return score
 }
 
 func buildSemanticUserPrompt(cfg SemanticConfig, excerpt string) string {
@@ -530,7 +607,8 @@ func buildVerifiedSemanticInsight(
 	// Build grounded A/B Solutions directly so LLM exact_original -> exact_replacement works on text, .docx, .xlsx, and Studio!
 	orig := strings.TrimSpace(strings.ReplaceAll(rf.ExactOriginal, "\r\n", "\n"))
 	repl := strings.TrimSpace(strings.ReplaceAll(rf.ExactReplacement, "\r\n", "\n"))
-	canSplice := orig != "" && repl != "" && orig != repl &&
+	canSplice := sf.Ext != ".pdf" && sf.StudioKind != "slides" &&
+		orig != "" && repl != "" && orig != repl &&
 		!strings.Contains(orig, memory.RedactedSecret) &&
 		!strings.Contains(repl, memory.RedactedSecret) &&
 		strings.Count(sf.Content, orig) == 1 &&
@@ -635,6 +713,21 @@ func buildStructuredSolutionPayload(sf ScannedFile, unit *ProjectedUnit, orig, r
 	case ".docx":
 		ed := []StructuredEdit{{
 			Op:             "replace",
+			ExpectOriginal: orig,
+			Replacement:    repl,
+			Rationale:      rationale,
+		}}
+		b, _ := json.Marshal(ed)
+		return DeliverOfficePatch, string(b)
+	case ".pptx":
+		slideSheet := ""
+		if unit != nil {
+			slideSheet = unit.Sheet
+		}
+		ed := []StructuredEdit{{
+			Op:             "replace",
+			Sheet:          slideSheet,
+			Locator:        slideSheet,
 			ExpectOriginal: orig,
 			Replacement:    repl,
 			Rationale:      rationale,

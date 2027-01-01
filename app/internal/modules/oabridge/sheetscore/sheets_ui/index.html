@@ -1334,7 +1334,12 @@ attributeFilter: ['data-al-skin', 'data-theme', 'data-mode', 'class', 'style']
 const resizeObs = new ResizeObserver(() => { clampScroll(state.scrollX, state.scrollY); scheduleRender();}); resizeObs.observe($('grid-stage'));
 async function loadWorkbookState() { const snap = await apiJson('_api/sheet/read', {method: 'POST', headers: { 'content-type': 'application/json' },
 body: JSON.stringify({ kind: 'state' })
-}); applyServerState(snap);} async function loadComments() { try {
+}); applyServerState(snap); state.loadedOnce = true;
+if (state.pendingJumpCell) { const jc = state.pendingJumpCell; state.pendingJumpCell = ''; jumpToThread({ anchor: jc }); }
+}
+window.__AGENTLITE_JUMP_CELL__ = (addr) => { const clean = String(addr || '').trim(); if (!clean) return;
+if (!state.loadedOnce || !Array.isArray(state.sheets) || !state.sheets.length) { state.pendingJumpCell = clean; return; }
+jumpToThread({ anchor: clean }); }; async function loadComments() { try {
 const res = await apiJson('_api/comments'); state.comments = Array.isArray(res.threads) ? res.threads : [];} catch (_) { state.comments = []; }
 syncComments(); } function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
 $('fx-input').readOnly = !editable; $('import-btn').disabled = !editable;
@@ -1346,7 +1351,11 @@ if (payload && Array.isArray(payload.sheets)) { applyServerState(payload); retur
 es.addEventListener('comments', (ev) => { try { const threads = JSON.parse(ev.data || '[]');
 if (Array.isArray(threads)) { state.comments = threads; syncComments(); }} catch (_) {} });} (async function boot() { initColorMenus();
 refreshSkinPalette(); rebuildMetrics();scheduleRender(); try { state.session = await apiJson('_api/session');} catch (_) {} applyRoleRestrictions();
-try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { showToast('加载工作簿失败：' + err.message); } connectSSE();
+try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { showToast('加载工作簿失败：' + err.message); }
+const initCellParam = new URLSearchParams(location.search).get('al_cell') || new URLSearchParams(location.search).get('cell') || decodeURIComponent(location.hash.replace(/^#(?:al_cell=|cell=)?/, ''));
+if (initCellParam) { window.__AGENTLITE_JUMP_CELL__(initCellParam); }
+window.addEventListener('hashchange', () => { const hc = decodeURIComponent(location.hash.replace(/^#(?:al_cell=|cell=)?/, '')); if (hc) window.__AGENTLITE_JUMP_CELL__(hc); });
+connectSSE();
 if (!state.editing) $('grid-stage').focus(); })();})();
 </script>
 </body>

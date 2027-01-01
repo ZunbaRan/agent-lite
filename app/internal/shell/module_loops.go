@@ -1113,7 +1113,7 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 		}
 
 		ext := strings.ToLower(filepath.Ext(it.TargetPath))
-		isBinaryOrStudio := it.Kind == loop.DeliverOfficePatch || it.Kind == loop.DeliverStudioPatch || ext == ".docx" || ext == ".xlsx"
+		isBinaryOrStudio := it.Kind == loop.DeliverOfficePatch || it.Kind == loop.DeliverStudioPatch || ext == ".docx" || ext == ".xlsx" || ext == ".pptx"
 		if cand, cerr := svc.Store().GetLoopCandidateByItem(it.ID); cerr == nil && (isBinaryOrStudio || cand.Surface != "") {
 			if cand.State == loop.CandidateStatePending {
 				if perr := s.PromoteLoopCandidate(cand.ID); perr != nil {
@@ -1148,6 +1148,8 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 				patched, rerr = loop.PatchDOCXBytes(rawLive, ops)
 			case ".xlsx":
 				patched, rerr = loop.PatchXLSXBytes(rawLive, ops)
+			case ".pptx":
+				patched, rerr = loop.PatchPPTXBytes(rawLive, ops)
 			default:
 				rerr = errors.New("不支持的二进制产物格式")
 			}

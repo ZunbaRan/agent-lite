@@ -202,6 +202,10 @@ func artifactKindAndMIMEForExt(ext string) (kind, mime string) {
 		return "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	case ".xlsx":
 		return "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".pptx":
+		return "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case ".pdf":
+		return "pdf", "application/pdf"
 	case ".csv":
 		return "csv", "text/csv"
 	case ".md", ".markdown":
@@ -355,6 +359,15 @@ func (s *Shell) StageChangeSetCandidates(cs loop.ChangeSet) {
 				}
 				var perr error
 				candBytes, perr = loop.PatchXLSXBytes(liveBytes, ops)
+				if perr != nil {
+					continue
+				}
+			case ".pptx":
+				if len(ops) == 0 {
+					continue
+				}
+				var perr error
+				candBytes, perr = loop.PatchPPTXBytes(liveBytes, ops)
 				if perr != nil {
 					continue
 				}
@@ -841,6 +854,11 @@ func (s *Shell) OpenChangeItemInPreviewOrStudio(cs loop.ChangeSet, it loop.Chang
 		if oerr != nil {
 			return oerr
 		}
+		if rt.studioKind == "sheets" {
+			if focusAddr := s.resolveLoopStudioSheetsFocusCell(rt.studioRoot, it); focusAddr != "" {
+				s.setStudioSheetsFocusCell(res.Root, focusAddr)
+			}
+		}
 		st := s.studioState()
 		st.mu.Lock()
 		st.boardRoot = res.Root
@@ -869,6 +887,47 @@ func (s *Shell) OpenChangeItemInPreviewOrStudio(cs loop.ChangeSet, it loop.Chang
 		Host:   HostFloatingCard,
 		Origin: "library",
 	})
+}
+
+func (s *Shell) resolveLoopStudioSheetsFocusCell(studioRoot string, it loop.ChangeItem) string {
+	var ops []loop.StructuredEdit
+	if it.EditOpsJSON != "" {
+		_ = json.Unmarshal([]byte(it.EditOpsJSON), &ops)
+	}
+	if len(ops) > 0 {
+		sh := strings.TrimSpace(ops[0].Sheet)
+		cl := strings.TrimSpace(ops[0].Cell)
+		if cl != "" {
+			if sh != "" {
+				return sh + "!" + cl
+			}
+			return cl
+		}
+		if strings.TrimSpace(ops[0].ExpectOriginal) != "" {
+			if hitSh, hitCl, err := locateStudioSheetCellByText(s.ArtifactStudioServer(), studioRoot, ops[0].ExpectOriginal); err == nil && hitCl != "" {
+				if hitSh != "" {
+					return hitSh + "!" + hitCl
+				}
+				return hitCl
+			}
+		}
+	}
+	// Fallback: parse "[Sheet!Cell]" projection prefix from unified diff lines (e.g. "- [费率明细!B2] ...")
+	for _, ln := range strings.Split(it.DiffPreview, "\n") {
+		trim := strings.TrimSpace(strings.TrimLeft(ln, "+- "))
+		if strings.HasPrefix(trim, "[") {
+			if end := strings.IndexByte(trim, ']'); end > 1 {
+				inside := trim[1:end]
+				if bang := strings.IndexByte(inside, '!'); bang > 0 && bang+1 < len(inside) {
+					ref := inside[bang+1:]
+					if _, _, ok := sheetscore.ParseCellRef(ref); ok {
+						return inside
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // ==================== CANDIDATE BANNER UI (ZERO SQLITE QUERIES PER FRAME) ====================

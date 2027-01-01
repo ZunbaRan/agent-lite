@@ -3,14 +3,18 @@ package loop
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"agentlite/internal/artifact/formats"
 	"agentlite/internal/memory"
@@ -676,4 +680,206 @@ func readZipMemberForTest(t *testing.T, raw []byte, name string) []byte {
 	}
 	t.Fatalf("zip member %q not found", name)
 	return nil
+}
+
+func buildTestPPTXBytes(t *testing.T, slideTitle string, splitBodyRuns []string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writePart := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePart("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+	writePart("ppt/presentation.xml", `<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>`)
+	writePart("ppt/_rels/presentation.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`)
+
+	var bodyRuns strings.Builder
+	for _, r := range splitBodyRuns {
+		bodyRuns.WriteString(`<a:r><a:rPr sz="2000" b="1"/><a:t>`)
+		bodyRuns.WriteString(r)
+		bodyRuns.WriteString(`</a:t></a:r>`)
+	}
+	writePart("ppt/slides/slide1.xml", `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree>`+
+		`<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="8000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>`+slideTitle+`</a:t></a:r></a:p></p:txBody></p:sp>`+
+		`<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="1200000"/><a:ext cx="8000000" cy="1500000"/></a:xfrm></p:spPr><p:txBody><a:p>`+bodyRuns.String()+`</a:p></p:txBody></p:sp>`+
+		`</p:spTree></p:cSld></p:sld>`)
+	writePart("ppt/slides/_rels/slide1.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func buildFlateUTF16PDFBytes(t *testing.T, lines []string) []byte {
+	t.Helper()
+	var stream strings.Builder
+	stream.WriteString("BT\n/F1 12 Tf\n72 720 Td\n")
+	for i, ln := range lines {
+		if i > 0 {
+			stream.WriteString("0 -18 Td\n")
+		}
+		u16 := utf16.Encode([]rune(ln))
+		raw := make([]byte, 2+2*len(u16))
+		raw[0], raw[1] = 0xFE, 0xFF
+		for k, v := range u16 {
+			raw[2+2*k] = byte(v >> 8)
+			raw[2+2*k+1] = byte(v)
+		}
+		stream.WriteString("<" + strings.ToUpper(hex.EncodeToString(raw)) + "> Tj\n")
+	}
+	stream.WriteString("ET\n")
+
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	if _, err := zw.Write([]byte(stream.String())); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+	fmt.Fprintf(&pdf, "4 0 obj << /Length %d /Filter /FlateDecode >>\nstream\n", zbuf.Len())
+	pdf.Write(zbuf.Bytes())
+	pdf.WriteString("\nendstream\nendobj\n%%EOF\n")
+	return pdf.Bytes()
+}
+
+func TestPPTXStudioSlidesPDFAndSemanticPriorityOrdering(t *testing.T) {
+	dir := t.TempDir()
+	projStd := filepath.Join(dir, "proj-std")
+	projExec := filepath.Join(dir, "proj-exec")
+	if err := os.MkdirAll(projStd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projExec, "deck-studio", "project", "slides"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = os.WriteFile(filepath.Join(projStd, "norm.md"), []byte("# 集团商务标准\n企业级框架违约金日费率：0.10 %\n"), 0o644)
+
+	// 1. Split-run .pptx deck with 0.06 %
+	pptxBytes := buildTestPPTXBytes(t, "2027 政企方案汇报", []string{"企业级框架", "违约金日费率：", "0.06 %"})
+	if err := os.WriteFile(filepath.Join(projExec, "pitch_deck.pptx"), pptxBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Studio Slides HTML slide with 0.07 %
+	_ = os.WriteFile(filepath.Join(projExec, "deck-studio", "project", "deck.json"), []byte(`{"title":"销售宣讲稿"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(projExec, "deck-studio", "project", "slides", "01-cover.html"),
+		[]byte(`<html><head><style>.x{color:red}</style></head><body><h1>大客户报价</h1><p>企业级框架违约金日费率：0.07 %</p></body></html>`), 0o644)
+
+	// 3. Real FlateDecode UTF-16BE .pdf contract (missing liability cap + conflicting 0.08 %) + image-only unreadable .pdf
+	pdfBytes := buildFlateUTF16PDFBytes(t, []string{
+		"政企云托管服务合同",
+		"甲方：青石园区  乙方：松海云",
+		"第一条 企业级框架违约金日费率：0.08 %",
+		"第二条 乙方按期交付云主机资源。",
+	})
+	if err := os.WriteFile(filepath.Join(projExec, "service_contract.pdf"), pdfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projExec, "scan_only.pdf"), []byte("%PDF-1.4\n1 0 obj << /Subtype /Image >>\nstream\n\x00\xff\xfe\nendstream\n%%EOF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Add 8 filler .md files alphabetically BEFORE z_promo_copy.md so alphabetical drain (cap=6) would MISS z_promo_copy.md on Run #1!
+	oldTime := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 1; i <= 8; i++ {
+		fp := filepath.Join(projExec, fmt.Sprintf("a_archive_%02d.md", i))
+		_ = os.WriteFile(fp, []byte(fmt.Sprintf("# 历史备忘 %d\n内部会议签到记录。\n", i)), 0o644)
+		_ = os.Chtimes(fp, oldTime, oldTime)
+	}
+	promoPath := filepath.Join(projExec, "z_promo_banner.md")
+	_ = os.WriteFile(promoPath, []byte("# 宣传横幅\n我们提供全行业第一、零故障保底的政企云平台。\n"), 0o644)
+
+	store, err := OpenStore(filepath.Join(dir, "loops.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	svc := NewService(store, func() []ProjectRef {
+		return []ProjectRef{
+			{ID: "aa-std", Title: "集团标准", Dir: projStd},
+			{ID: "bb-exec", Title: "政企执行", Dir: projExec},
+		}
+	})
+	var seenPromoInRun1 atomic.Bool
+	svc.SetLLM(func(ctx context.Context, tier, system, prompt string, maxTokens int) (string, int, error) {
+		if strings.Contains(prompt, "全行业第一、零故障保底") {
+			seenPromoInRun1.Store(true)
+			return `{"findings":[{"severity":"high","title":"宣传横幅含绝对化广告词","why":"违反广告法要求","quote":"我们提供全行业第一、零故障保底的政企云平台。","exact_original":"全行业第一、零故障保底","exact_replacement":"高可用、多活容灾","conservative_action":"法务复核"}]}`, 400, nil
+		}
+		return `{"findings":[]}`, 100, nil
+	})
+
+	l, err := store.CreateLoop(Loop{
+		Title:        "全格式口径与宣传审查",
+		Domain:       "legal",
+		Objective:    "审查宣传横幅广告禁用词，并核查合同责任上限与费率冲突",
+		ProjectIDs:   []string{"aa-std", "bb-exec"},
+		SemanticMode: SemanticModeOn,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.RunLoop(context.Background(), l.ID, true); err != nil {
+		t.Fatalf("RunLoop: %v", err)
+	}
+	if !seenPromoInRun1.Load() {
+		t.Fatalf("expected relevance + recency ordering to evaluate z_promo_banner.md in Run #1 despite 8 a_archive_*.md files!")
+	}
+
+	allActive, _ := store.ListInsights(l.ID, InsightActive)
+	allQueued, _ := store.ListInsights(l.ID, InsightQueued)
+	combined := append(allActive, allQueued...)
+
+	hitPPTX, hitSlides, hitPDFConflict, hitPDFCap := false, false, false, false
+	for _, ins := range combined {
+		for _, ev := range ins.Evidence {
+			if strings.Contains(ev.Path, "pitch_deck.pptx") && ins.RuleID == "cross-doc-number-conflict" {
+				hitPPTX = true
+			}
+			if strings.Contains(filepath.ToSlash(ev.Path), "deck-studio/project/slides/01-cover.html") && ins.RuleID == "cross-doc-number-conflict" {
+				hitSlides = true
+			}
+			if strings.Contains(ev.Path, "service_contract.pdf") && ins.RuleID == "cross-doc-number-conflict" {
+				hitPDFConflict = true
+				if len(ins.Solutions) > 0 && ins.Solutions[0].DeliverableKind != DeliverCopyPack {
+					t.Fatalf("PDF conflict solution A must use safe DeliverCopyPack, got %s", ins.Solutions[0].DeliverableKind)
+				}
+			}
+			if strings.Contains(ev.Path, "service_contract.pdf") && ins.RuleID == "legal-missing-liability-cap" {
+				hitPDFCap = true
+			}
+		}
+	}
+	if !hitPPTX || !hitSlides || !hitPDFConflict || !hitPDFCap {
+		t.Fatalf("expected pptx=%v slides=%v pdfConflict=%v pdfCap=%v; insights=%+v",
+			hitPPTX, hitSlides, hitPDFConflict, hitPDFCap, combined)
+	}
+
+	// Verify PatchPPTXBytes patches split-run DrawingML <a:t> ("0.06 %" -> "0.10 %") and passes formats.ParsePPTX!
+	patchedPPTX, err := PatchPPTXBytes(pptxBytes, []StructuredEdit{{
+		Op:             "replace",
+		Sheet:          "Slide1",
+		ExpectOriginal: "0.06 %",
+		Replacement:    "0.10 %",
+	}})
+	if err != nil {
+		t.Fatalf("PatchPPTXBytes: %v", err)
+	}
+	parsedDeck, err := formats.ParsePPTX(patchedPPTX)
+	if err != nil || len(parsedDeck.Slides) != 1 || !strings.Contains(strings.Join(parsedDeck.Slides[0].Body, " "), "0.10 %") {
+		t.Fatalf("patched PPTX verification failed: err=%v deck=%+v", err, parsedDeck)
+	}
 }

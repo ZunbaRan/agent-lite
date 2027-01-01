@@ -684,6 +684,10 @@ func TestLoopsCUARegressions_DeleteSnapshotXLSXSingleCandidateAndFloatingCardMod
 		t.Fatalf("OpenChangeItemInPreviewOrStudio: %v", err)
 	}
 	settle(ct)
+	// Verify Studio Sheets URL carries al_cell=Sheet1!B2 automatic cell focus parameter!
+	if !strings.Contains(strings.Join(ct.Texts(), " "), "al_cell=Sheet1%21B2") {
+		t.Fatalf("expected Studio Sheets view URL to auto-focus conflicting cell Sheet1!B2; texts=%v", ct.Texts())
+	}
 	if err := ct.Click("采纳并晋升"); err != nil {
 		t.Fatalf("click 采纳并晋升 in Studio: %v", err)
 	}
@@ -942,5 +946,17 @@ func TestLoopsScopeCoupledDefaultsAndSemanticHardOff(t *testing.T) {
 	if loopScoped.SemanticMode != loop.SemanticModeOn || brokerCalls.Load() == 0 {
 		t.Fatalf("expected scoped create_loop to default SemanticModeOn and invoke Flash LLM, got mode=%q calls=%d",
 			loopScoped.SemanticMode, brokerCalls.Load())
+	}
+
+	// 7. Verify TearOutSurfaceWithOrigin(..., "reload") does NOT bump z-order / steal focus on an already-open card!
+	f1, err := e.s.TearOutSurface("module:" + loopsModuleID + "/" + loopsPageID)
+	if err != nil || f1 == nil {
+		t.Fatalf("TearOutSurface: %v", err)
+	}
+	zBefore := f1.z
+	e.s.frags.z += 5
+	fReload, err := e.s.TearOutSurfaceWithOrigin("module:"+loopsModuleID+"/"+loopsPageID, "reload")
+	if err != nil || fReload != f1 || f1.z != zBefore {
+		t.Fatalf("expected reload origin not to raise/focus existing floating card (zBefore=%d, zNow=%d)", zBefore, f1.z)
 	}
 }

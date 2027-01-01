@@ -2337,7 +2337,7 @@ func (s *Shell) renderEditSolutionModal(svc *loop.Service, st *loopsShellState) 
 		st.editingSolSurface = ""
 		s.touchLoopsUI()
 	}
-	s.consoleModalDialog("loops-edit-sol", "编辑方案规格与修订草稿", "修改后会递增方案版本号，并自动重新生成待审变更 Diff 与行动包。", 560, closeFn, func() {
+	s.consoleModalDialogWithFooter("loops-edit-sol", "编辑方案规格与修订草稿", "修改后会递增方案版本号，并自动重新生成待审变更 Diff 与行动包。", 560, closeFn, func() {
 		modalFieldLabel("方案标题")
 		s.bindInput("loops:es:title", &st.editSolTitleDraft, nil).Placeholder("方案标题").Key("es-title").Style(style.Width(style.Fill), s.consoleInputStyle())
 		modalFieldLabel("方案摘要")
@@ -2348,27 +2348,26 @@ func (s *Shell) renderEditSolutionModal(svc *loop.Service, st *loopsShellState) 
 			modalFieldLabel("目标文档建议全文")
 			s.bindArea("loops:es:file", &st.editSolFileDraft, nil).Lines(3, 6).Placeholder("目标文档建议全文").Key("es-file").Style(modalAreaStyle())
 		}
-		modalFooter(func() {
-			s.consoleQuietBtn("es-cancel", "取消", closeFn)
-			s.loopsPrimaryBtn("es-save", "保存方案修改", func() {
-				t := s.strSig("loops:es:title", &st.editSolTitleDraft).Peek()
-				sum := s.strSig("loops:es:sum", &st.editSolSummaryDraft).Peek()
-				sp := s.strSig("loops:es:spec", &st.editSolSpecDraft).Peek()
-				fl := st.editSolFileDraft
-				if fl != "" {
-					fl = s.strSig("loops:es:file", &st.editSolFileDraft).Peek()
+	}, func() {
+		s.consoleQuietBtn("es-cancel", "取消", closeFn)
+		s.loopsPrimaryBtn("es-save", "保存方案修改", func() {
+			t := s.strSig("loops:es:title", &st.editSolTitleDraft).Peek()
+			sum := s.strSig("loops:es:sum", &st.editSolSummaryDraft).Peek()
+			sp := s.strSig("loops:es:spec", &st.editSolSpecDraft).Peek()
+			fl := st.editSolFileDraft
+			if fl != "" {
+				fl = s.strSig("loops:es:file", &st.editSolFileDraft).Peek()
+			}
+			sol, err := svc.Store().ReviseSolution(st.editingSolID, t, sum, sp, fl, "", "human")
+			if err == nil && sol.LatestChangeSet != nil {
+				if cs, serr := svc.StartSolution(sol.ID); serr == nil {
+					s.StageChangeSetCandidates(cs)
 				}
-				sol, err := svc.Store().ReviseSolution(st.editingSolID, t, sum, sp, fl, "", "human")
-				if err == nil && sol.LatestChangeSet != nil {
-					if cs, serr := svc.StartSolution(sol.ID); serr == nil {
-						s.StageChangeSetCandidates(cs)
-					}
-				}
-				st.editingSolID = ""
-				st.editingSolSurface = ""
-				s.bumpLoopsRevOnUI()
-				s.loopsToast("已保存方案修改")
-			})
+			}
+			st.editingSolID = ""
+			st.editingSolSurface = ""
+			s.bumpLoopsRevOnUI()
+			s.loopsToast("已保存方案修改")
 		})
 	})
 }
@@ -2379,7 +2378,7 @@ func (s *Shell) renderAddMetricModal(svc *loop.Service, st *loopsShellState, loo
 		st.metricModalSurface = ""
 		s.touchLoopsUI()
 	}
-	s.consoleModalDialog("loops-add-metric", "新增确定性业务指标", "所有指标均通过本机类型化查询确定性测算，禁止大模型主观打分。", 500, closeFn, func() {
+	s.consoleModalDialogWithFooter("loops-add-metric", "新增确定性业务指标", "所有指标均通过本机类型化查询确定性测算，禁止大模型主观打分。", 500, closeFn, func() {
 		modalFieldLabel("指标统计类型")
 		ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 			kindPill := func(src, op, lbl string) {
@@ -2407,10 +2406,9 @@ func (s *Shell) renderAddMetricModal(svc *loop.Service, st *loopsShellState, loo
 			modalFieldLabel("筛选匹配值（留空则统计该列非空记录；输入 empty 统计缺失项）")
 			s.bindInput("loops:am:val", &st.mValDraft, nil).Placeholder("例如：待处理 或 empty").Key("am-val").Style(style.Width(style.Fill), s.consoleInputStyle())
 		}
-
-		modalFooter(func() {
-			s.consoleQuietBtn("am-cancel", "取消", closeFn)
-			s.loopsPrimaryBtn("am-save", "冻结并测算指标", func() {
+	}, func() {
+		s.consoleQuietBtn("am-cancel", "取消", closeFn)
+		s.loopsPrimaryBtn("am-save", "冻结并测算指标", func() {
 				name := strings.TrimSpace(s.strSig("loops:am:name", &st.mNameDraft).Peek())
 				unit := strings.TrimSpace(s.strSig("loops:am:unit", &st.mUnitDraft).Peek())
 				fld := strings.TrimSpace(s.strSig("loops:am:field", &st.mFieldDraft).Peek())
@@ -2452,7 +2450,6 @@ func (s *Shell) renderAddMetricModal(svc *loop.Service, st *loopsShellState, loo
 					s.loopsToast("已冻结新指标并完成基线测算")
 				})
 			})
-		})
 	})
 }
 

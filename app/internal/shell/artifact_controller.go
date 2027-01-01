@@ -422,7 +422,11 @@ func (c *ArtifactController) present(fresh *artifactDocState, in OpenArtifactInt
 	}
 	wasDocked := false
 	if in.Host == HostFloatingCard {
-		_, _ = s.TearOutSurface("artifact:" + d.meta.ID)
+		tearOrigin := "user"
+		if in.Origin == "reload" {
+			tearOrigin = "reload"
+		}
+		_, _ = s.TearOutSurfaceWithOrigin("artifact:"+d.meta.ID, tearOrigin)
 	} else {
 		if f := s.frags.byID(SurfaceFragmentID("artifact:" + d.meta.ID)); f != nil {
 			s.closeFragment(f, "dock")

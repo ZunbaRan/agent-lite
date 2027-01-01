@@ -160,7 +160,8 @@ func quickStatRoot(out *[]QuickStatEntry, proj ProjectRef, rootDir, prefix strin
 		}
 		ext := strings.ToLower(filepath.Ext(name))
 		studioKind := detectStudioFile(rel, name)
-		if !textExts[ext] && studioKind == "" && ext != ".pdf" && ext != ".docx" && ext != ".xlsx" {
+		isStudioSlideHTML := strings.Contains(filepath.ToSlash(rel), "project/slides/") && ext == ".html"
+		if !textExts[ext] && studioKind == "" && !isStudioSlideHTML && ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx" {
 			return nil
 		}
 		_, fi, valid := resolveSafeRegularFile(canonRoot, path)
@@ -226,7 +227,8 @@ func ScanProjects(l Loop, accessible []ProjectRef, now time.Time) WorkspaceSnaps
 			continue
 		}
 		snap.Rows = append(snap.Rows, parseRowsFromFile(f)...)
-		if (f.Ext == ".md" || f.Ext == ".txt" || f.Ext == ".docx" || f.Ext == ".xlsx" || f.StudioKind == "docs" || f.StudioKind == "sheets") && !isMetaBoilerplateFile(f.RelPath) {
+		if (f.Ext == ".md" || f.Ext == ".txt" || f.Ext == ".docx" || f.Ext == ".xlsx" || f.Ext == ".pptx" || f.Ext == ".pdf" ||
+			f.StudioKind == "docs" || f.StudioKind == "sheets" || f.StudioKind == "slides") && !isMetaBoilerplateFile(f.RelPath) {
 			figures = append(figures, extractNamedFigures(f)...)
 		}
 	}
@@ -313,7 +315,8 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 		}
 		ext := strings.ToLower(filepath.Ext(name))
 		studioKind := detectStudioFile(rel, name)
-		if !textExts[ext] && studioKind == "" && ext != ".pdf" && ext != ".docx" && ext != ".xlsx" {
+		isStudioSlideHTML := strings.Contains(filepath.ToSlash(rel), "project/slides/") && ext == ".html"
+		if !textExts[ext] && studioKind == "" && !isStudioSlideHTML && ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx" {
 			return nil
 		}
 		realPath, fi, valid := resolveSafeRegularFile(canonRoot, path)
@@ -325,7 +328,7 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 			studioKind, studioRoot, studioTab = sk, sr, stTab
 		}
 		maxBytes := int64(maxScanFileBytes)
-		if ext == ".docx" || ext == ".xlsx" {
+		if ext == ".docx" || ext == ".xlsx" || ext == ".pptx" || ext == ".pdf" {
 			maxBytes = maxOfficeScanFileBytes
 		}
 		// Oversized documents (> cap) are recorded as unreadable rather than
@@ -386,7 +389,7 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 		var projRows []ScannedRow
 		var readable bool
 
-		if ext == ".docx" || ext == ".xlsx" {
+		if ext == ".docx" || ext == ".xlsx" || ext == ".pptx" {
 			if projOut, ok := projectOfficeBytes(proj, rel, ext, h, raw); ok {
 				readable = true
 				content = projOut.Content
@@ -395,7 +398,17 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 				projRows = projOut.Rows
 			}
 		} else if ext == ".pdf" && studioKind == "" {
-			readable = false
+			if projOut, ok := projectOfficeBytes(proj, rel, ext, h, raw); ok {
+				readable = true
+				content = projOut.Content
+				lines = projOut.Lines
+				units = projOut.Units
+				projRows = projOut.Rows
+			} else {
+				readable = false
+			}
+		} else if studioKind == "slides" && ext == ".html" {
+			content, lines, readable = projectStudioSlideHTML(raw)
 		} else {
 			trimmedRaw := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) // Strip UTF-8 BOM
 			readable = utf8.Valid(trimmedRaw) && !bytes.Contains(trimmedRaw, []byte{0})

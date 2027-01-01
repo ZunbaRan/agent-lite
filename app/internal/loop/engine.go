@@ -605,7 +605,7 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 		}
 
 		isBinaryOffice := sol.DeliverableKind == DeliverOfficePatch ||
-			(hasLiveSF && (liveSF.Ext == ".docx" || liveSF.Ext == ".xlsx"))
+			(hasLiveSF && (liveSF.Ext == ".docx" || liveSF.Ext == ".xlsx" || liveSF.Ext == ".pptx"))
 		isStudioSheets := hasLiveSF && liveSF.StudioKind == "sheets"
 
 		proposedForLive := sol.DraftContent
@@ -1265,8 +1265,11 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 						break
 					}
 				}
-				if sfB.StudioKind == "docs" || sfB.StudioKind == "sheets" || sfB.Ext == ".docx" || sfB.Ext == ".xlsx" {
+				if sfB.StudioKind == "docs" || sfB.StudioKind == "sheets" || sfB.Ext == ".docx" || sfB.Ext == ".xlsx" || sfB.Ext == ".pptx" {
 					kindA, opsJSONA = buildStructuredSolutionPayload(sfB, hitUnit, ev2.RowKey, ev1.RowKey, ins.Title)
+				} else if sfB.Ext == ".pdf" || sfB.StudioKind == "slides" {
+					kindA = DeliverCopyPack
+					draftA = ""
 				}
 			}
 		}
@@ -1284,7 +1287,7 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 
 		draftB := baseText
 		kindB := DeliverProposalDiff
-		if sf0, ok := filesByKey[targetPID+"::"+targetPath]; ok && (sf0.Ext == ".docx" || sf0.Ext == ".xlsx" || sf0.StudioKind == "sheets") {
+		if sf0, ok := filesByKey[targetPID+"::"+targetPath]; ok && (sf0.Ext == ".docx" || sf0.Ext == ".xlsx" || sf0.Ext == ".pptx" || sf0.Ext == ".pdf" || sf0.StudioKind == "sheets" || sf0.StudioKind == "slides") {
 			kindB = DeliverCopyPack
 			draftB = ""
 		} else if draftB != "" {
@@ -1320,6 +1323,9 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 					Rationale:   ins.Title,
 				}})
 				opsJSONA = string(b)
+			} else if sf0.Ext == ".pdf" || sf0.Ext == ".pptx" || sf0.StudioKind == "slides" {
+				kindA = DeliverCopyPack
+				draftA = ""
 			} else if sf0.StudioKind == "docs" {
 				kindA = DeliverStudioPatch
 				lastLine := ""

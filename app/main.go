@@ -714,7 +714,11 @@ func start() error {
 	mcp.SetLoopController(sh)
 	mcp.SetEarlySamplesController(sh)
 	mcp.SetTakeoverController(sh)
-	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
+	studioSrv := sh.ArtifactStudioServer()
+	if studioSrv != nil {
+		studioSrv.SetWebSearchFunc(mcp.SearchWebSnippets)
+	}
+	mcp.SetArtifactStudio(studioSrv, sh.OnStudioArtifactOpened)
 	mcp.SetStrictOfficeProvider(sh.StrictOfficeServer, sh.OnStrictOfficeOpened)
 	mcp.SetArtifactBuilderProvider(sh.ArtifactBuilderServer, sh.OnBuilderAppOpened)
 	mcp.SetAppContainer(sh.AppContainer())

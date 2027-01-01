@@ -559,6 +559,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 			}
 		}
 		s.observeToolEndBatchProgress(sessionID, e.Tool, matchedArgs, e.Result, e.IsError)
+		s.observeToolEndForSkillRecorder(sessionID, e.Tool, matchedArgs, e.Result, e.IsError)
 	case agent.Error:
 		st.running = false
 		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -602,6 +603,118 @@ func (s *Shell) RecordSkillStep(step RecordedStep) bool {
 		return false
 	}
 	return recordReplayExt(s).recorder.RecordObservedStep(step)
+}
+
+func isIgnoredSkillRecorderTool(base string) bool {
+	switch base {
+	case "", "show_chips", "show_card", "open_fragment", "update_fragment", "close_fragment",
+		"report_early_samples", "request_takeover", "bg_task_read", "skill_read", "memory", "catalog_list":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstNonEmptyMapString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok {
+				if trimmed := strings.TrimSpace(s); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// observeToolEndForSkillRecorder automatically feeds completed non-sensitive tool calls
+// from live chat/workbench turns into the rolling 20-step skill capture ring and any
+// active recording session, dropping steps containing secrets or credentials.
+func (s *Shell) observeToolEndForSkillRecorder(sessionID, toolName, argsJSON, result string, isErr bool) {
+	if s == nil || isErr {
+		return
+	}
+	base := normalizedToolName(toolName)
+	if isIgnoredSkillRecorderTool(base) {
+		return
+	}
+	var args map[string]any
+	if strings.TrimSpace(argsJSON) != "" {
+		_ = json.Unmarshal([]byte(argsJSON), &args)
+	}
+	// Never capture steps whose arguments contain API keys, bearer tokens, private keys, or passwords.
+	if strings.TrimSpace(argsJSON) != "" && len(ScanOutboundSecrets(argsJSON, nil)) > 0 {
+		st := recordReplayExt(s)
+		st.recorder.mu.Lock()
+		st.recorder.redactedCount++
+		st.recorder.mu.Unlock()
+		return
+	}
+
+	step := RecordedStep{
+		Kind:         "tool_call",
+		ControlLabel: base,
+		Timestamp:    time.Now().UTC(),
+	}
+
+	switch base {
+	case "desktop_act":
+		action := strings.ToLower(firstNonEmptyMapString(args, "action"))
+		step.App = firstNonEmptyMapString(args, "app")
+		step.ControlLabel = firstNonEmptyMapString(args, "ref", "label", "action")
+		step.RawValue = firstNonEmptyMapString(args, "text", "value", "keys")
+		switch action {
+		case "type_text", "ax_set_value":
+			step.Kind = "control_input"
+			step.SemanticIntent = fmt.Sprintf("在 %s 的「%s」输入内容", step.App, step.ControlLabel)
+		case "desktop_guide":
+			return
+		default:
+			step.Kind = "control_click"
+			step.SemanticIntent = fmt.Sprintf("在 %s 执行 %s（%s）", step.App, action, step.ControlLabel)
+		}
+	case "desktop_inspect":
+		step.Kind = "app_focus"
+		step.App = firstNonEmptyMapString(args, "app")
+		step.ControlLabel = "inspect"
+		step.SemanticIntent = fmt.Sprintf("检查桌面应用 %s 窗口状态", step.App)
+	case "write", "edit", "artifact_manage", "artifact_studio", "strict_office", "send_file", "send_media":
+		step.Kind = "file_export"
+		pathOrTitle := firstNonEmptyMapString(args, "path", "file_path", "output_path", "title", "name", "root")
+		step.RawValue = pathOrTitle
+		if pathOrTitle != "" {
+			step.SemanticIntent = fmt.Sprintf("通过 %s 生成或写入 %s", base, pathOrTitle)
+		} else {
+			step.SemanticIntent = fmt.Sprintf("通过 %s 导出产物", base)
+		}
+	case "bash":
+		cmd := firstNonEmptyMapString(args, "command", "cmd")
+		if len([]rune(cmd)) > 160 {
+			cmd = string([]rune(cmd)[:160]) + "…"
+		}
+		step.RawValue = cmd
+		step.SemanticIntent = fmt.Sprintf("执行终端命令：%s", cmd)
+	case "web_search":
+		q := firstNonEmptyMapString(args, "query", "url")
+		step.RawValue = q
+		step.SemanticIntent = fmt.Sprintf("检索或抓取网页：%s", q)
+	default:
+		val := firstNonEmptyMapString(args, "path", "file_path", "query", "url", "target", "title", "to", "recipient", "command", "text")
+		if len([]rune(val)) > 140 {
+			val = string([]rune(val)[:140]) + "…"
+		}
+		step.RawValue = val
+		if val != "" {
+			step.SemanticIntent = fmt.Sprintf("调用 %s（%s）", base, val)
+		} else {
+			step.SemanticIntent = fmt.Sprintf("调用工具 %s", base)
+		}
+	}
+	if len(ScanOutboundSecrets(step.RawValue+" "+step.SemanticIntent, nil)) > 0 {
+		step.Sensitive = true
+	}
+	_ = s.RecordSkillStep(step)
 }
 
 // StartSkillRecording starts an explicit skill recording session on the Shell.

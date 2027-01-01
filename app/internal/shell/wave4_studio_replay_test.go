@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
 	"agentlite/internal/modules/oabridge/canvascore"
 	"agentlite/internal/sysmgr"
@@ -459,5 +460,38 @@ func TestWave4RecordReplayPostHocCaptureDryRunAndSkillStoreSave(t *testing.T) {
 	}
 	if !strings.Contains(sk.Content, "## 所需输入") || !strings.Contains(sk.Content, "## 操作") || !strings.Contains(sk.Content, "## 验收") {
 		t.Fatalf("saved SKILL.md content invalid:\n%s", sk.Content)
+	}
+}
+
+func TestWave4_LiveToolEndFeedsSkillCaptureRingWithSecretRedaction(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+
+	// Simulate real tool executions in a live turn: web_search, write, desktop_act,
+	// noisy show_chips (ignored), and a secret-bearing bash command (auto-redacted!).
+	s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "web_search", ToolID: "t1", Args: `{"query":"Linear pricing 2027-04"}`})
+	s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "web_search", ToolID: "t1", Result: "Pricing found"})
+
+	s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "bash", ToolID: "t-sec", Args: `{"command":"curl -H 'Authorization: Bearer sk-live1234567890abcdef123456' https://api.example.com"}`})
+	s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "bash", ToolID: "t-sec", Result: "200 OK"})
+
+	s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "show_chips", ToolID: "t-ui", Args: `{"chips":["ok"]}`})
+	s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "show_chips", ToolID: "t-ui", Result: "ok"})
+
+	s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "desktop_act", ToolID: "t2", Args: `{"app":"Notes","action":"type_text","ref":"body","text":"2027-04 月度汇总"}`})
+	s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "desktop_act", ToolID: "t2", Result: "verified"})
+
+	s.applyEvent(agent.Event{Kind: agent.ToolStart, Tool: "write", ToolID: "t3", Args: `{"path":"/tmp/monthly-report-2027-04.md","content":"# ok"}`})
+	s.applyEvent(agent.Event{Kind: agent.ToolEnd, Tool: "write", ToolID: "t3", Result: "wrote file"})
+
+	draft := s.CaptureRecentSkillSteps(10, "live-monthly-sync", "自动从真实工具执行流提炼月度同步技能")
+	if len(draft.Steps) != 3 {
+		t.Fatalf("expected 3 captured semantic steps (dropping secret bash & show_chips), got %d: %+v", len(draft.Steps), draft.Steps)
+	}
+	if strings.Contains(draft.Markdown, "sk-live1234567890abcdef123456") {
+		t.Fatalf("secret leaked into synthesized SKILL.md:\n%s", draft.Markdown)
+	}
+	if !strings.Contains(draft.Markdown, "{{month}}") || !strings.Contains(draft.Markdown, "{{output_path}}") {
+		t.Fatalf("expected parameterized placeholders in synthesized SKILL.md:\n%s", draft.Markdown)
 	}
 }

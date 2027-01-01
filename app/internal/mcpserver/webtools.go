@@ -11,6 +11,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -48,6 +50,48 @@ func (s *Server) SetWebSearch(apiKey func() string) {
 // SetWebSearchBaseURL overrides the DeepSeek API base URL (used in tests).
 func (s *Server) SetWebSearchBaseURL(baseURL string) {
 	s.webBaseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+}
+
+// SearchWebSnippets executes a bounded live web search using the configured
+// DeepSeek Search key and returns compact snippets plus the top result URL.
+// Returns ("", "", nil) when no web search key is configured so callers can
+// fall back gracefully to LLM-only analysis.
+func (s *Server) SearchWebSnippets(ctx context.Context, query string, count int) (string, string, error) {
+	if s == nil {
+		return "", "", nil
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "", "", nil
+	}
+	key := s.resolveWebAPIKey()
+	if key == "" {
+		return "", "", nil
+	}
+	if count <= 0 || count > 5 {
+		count = 3
+	}
+	res, metaAny, err := s.runWebSearch(ctx, key, webSearchIn{Query: q, Count: count}, q)
+	if err != nil {
+		return "", "", err
+	}
+	if res == nil || res.IsError {
+		return "", "", fmt.Errorf("web search unavailable")
+	}
+	var snippet string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok && strings.TrimSpace(tc.Text) != "" {
+			snippet = tc.Text
+			break
+		}
+	}
+	topURL := ""
+	if meta, ok := metaAny.(map[string]any); ok {
+		if items, ok := meta["results"].([]map[string]any); ok && len(items) > 0 {
+			topURL, _ = items[0]["url"].(string)
+		}
+	}
+	return snippet, strings.TrimSpace(topURL), nil
 }
 
 var webSearchSchema = json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"url":{"type":"string"},"count":{"type":"integer"},"need_content":{"type":"boolean"}}}`)

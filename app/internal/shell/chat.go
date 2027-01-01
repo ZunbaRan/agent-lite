@@ -1076,6 +1076,7 @@ func (s *Shell) applyEvent(e agent.Event) {
 			}
 		}
 		s.observeToolEndBatchProgress(s.activeSessID(), e.Tool, matchedArgs, e.Result, e.IsError)
+		s.observeToolEndForSkillRecorder(s.activeSessID(), e.Tool, matchedArgs, e.Result, e.IsError)
 		toolBase := normalizedToolName(e.Tool)
 		if toolBase == "show_chips" {
 			// Keep active markdown.Stream mounted cleanly with zero full rebuild across ALL modes.

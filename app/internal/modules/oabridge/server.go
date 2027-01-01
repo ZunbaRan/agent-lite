@@ -177,6 +177,7 @@ type OpenResult struct {
 type Server struct {
 	mu          sync.RWMutex
 	broker       Broker
+	webSearch    WebSearchFunc
 	hubReturnURL string
 	downloads   string
 	hostSkin    string
@@ -661,6 +662,7 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 		if serr != nil {
 			return OpenResult{}, serr
 		}
+		sh.SetAICellEvaluator(s.makeSheetAIEvaluator(art.ID))
 		sh.SetFrameCallback(func(frame map[string]any) {
 			s.emit(art, "sheet", frame, "")
 		})

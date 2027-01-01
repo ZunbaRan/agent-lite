@@ -218,6 +218,11 @@ func defaultAICellEvaluator(_ context.Context, in AICellEvalInput) (AICellEvalRe
 	}, nil
 }
 
+// DefaultAICellEvaluator provides a deterministic offline/test fallback when no LLM is wired.
+func DefaultAICellEvaluator(ctx context.Context, in AICellEvalInput) (AICellEvalResult, error) {
+	return defaultAICellEvaluator(ctx, in)
+}
+
 // SetAICellEvaluator wires a custom LLM/web-research evaluator for AI research columns.
 func (h *Host) SetAICellEvaluator(fn AICellEvaluator) {
 	h.mu.Lock()

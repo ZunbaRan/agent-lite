@@ -369,6 +369,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	}
 	// Per-turn error state is keyed by the session that produced the event,
 	// even if the user switches sessions before its TurnDone (PM-188).
+	s.observeTaskEvent(sessionID, e)
 	s.noteTurnEvent(sessionID, e)
 	if sessionID == s.sess.activeID || (s.sess.activeID == "" && sessionID == mainSessionID) {
 		s.applyEvent(e)

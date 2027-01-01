@@ -214,6 +214,12 @@ func TestMigrationBundleMovesAProjectAsItIs(t *testing.T) {
 	if got, _ := main.RoomMessages(ada, pid, AllRooms, 0, 0); !sameJSON(got, lanRoom) || len(got) != 3 {
 		t.Fatalf("room after the move:\n got %+v\nwant %+v", got, lanRoom)
 	}
+	// Assignment is scoped to the source server's member IDs. It is not
+	// part of the exported public task, even when handles happen to match.
+	if len(lanRuns) != 1 || lanRuns[0].Assignee != ada.UID || !lanRuns[0].AssignedToMe || lanRuns[0].AssigneeHandle != ada.Handle {
+		t.Fatalf("source assignment: %+v", lanRuns)
+	}
+	lanRuns[0].Assignee, lanRuns[0].AssigneeHandle, lanRuns[0].AssignedToMe = "", "", false
 	if got, _ := main.TaskRuns(ada, pid); !sameJSON(got, lanRuns) || len(got) != 1 || got[0].Status != TaskRunRunning {
 		t.Fatalf("task runs after the move:\n got %+v\nwant %+v", got, lanRuns)
 	}

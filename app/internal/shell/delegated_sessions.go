@@ -408,6 +408,9 @@ func (s *Shell) SendMessageToChatSession(ctx context.Context, req mcpserver.Send
 		turnCtx string
 	)
 	s.runOnUI(func() {
+		if sendErr = s.taskControlError(sessID); sendErr != nil {
+			return
+		}
 		rec := s.sessionByID(sessID)
 		if rec == nil {
 			sendErr = fmt.Errorf("session %q not found", sessID)
@@ -562,6 +565,7 @@ func (s *Shell) dispatchMediaToSessionRuntime(sessID, wirePrompt string, queued,
 
 func (s *Shell) onDelegatedDispatchError(sessID, errText string) {
 	s.onMain(func() {
+		s.observeTaskEvent(sessID, agent.Event{Kind: agent.Error})
 		if s.activeSessID() == sessID {
 			s.chat.running = false
 			s.notice(errText, true)
@@ -782,6 +786,9 @@ func delegatedTurnStatus(aborted bool, errText string) string {
 func (s *Shell) onDelegatedTurnFinishedLocked(sessID string, aborted bool, errText string) {
 	s.broadcastDelegatedChange()
 	s.onClaudeProjectTurnFinishedLocked(sessID, aborted, errText)
+	if l := s.taskLive[sessID]; l != nil && l.active != nil {
+		s.finishTaskCommand(l, aborted, errText)
+	}
 
 	rec := s.sessionByID(sessID)
 	if rec == nil || rec.RelationKind != "delegated" {

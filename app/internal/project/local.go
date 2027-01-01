@@ -679,6 +679,11 @@ func hashFile(p string) (string, error) {
 // writeFileAtomic writes data beside path under a dot-prefixed temporary name
 // (which every walker here skips) and renames it into place.
 func writeFileAtomic(p string, data []byte) error {
+	return writeFileAtomicMode(p, data, 0o600)
+}
+
+// Set the final permissions before the new version becomes visible.
+func writeFileAtomicMode(p string, data []byte, mode fs.FileMode) error {
 	dir := filepath.Dir(p)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -693,20 +698,19 @@ func writeFileAtomic(p string, data []byte) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(name)
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
+	if err = tmp.Close(); err == nil {
+		err = os.Rename(name, p)
 	}
-	if err := os.Rename(name, p); err != nil {
+	if err != nil {
+		_ = os.Chmod(name, 0o600) // Windows cannot remove a read-only temp file.
 		_ = os.Remove(name)
-		return err
 	}
-	return nil
+	return err
 }
 
 // isTransientName matches the "<name>.tmp.<nanos>" files memory's atomic

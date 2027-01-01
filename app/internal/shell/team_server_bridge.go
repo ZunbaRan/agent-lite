@@ -95,6 +95,7 @@ func (s *Shell) InitTeamClient() {
 		_ = control.SaveServerClient(dir, cfg)
 	}
 	s.syncTeamPeerLinksAndProjects()
+	s.taskReceipts.resume(s.dir, s.teamProjects())
 	_ = s.IMService()
 	s.SyncIMRuntimeHosts()
 	if !s.team.inline {
@@ -105,6 +106,8 @@ func (s *Shell) InitTeamClient() {
 // Close closes the TeamDevice link and background schedulers when the app quits.
 func (s *Shell) Close() {
 	s.closeLoops()
+	s.dropTaskRelays("")
+	s.taskReceipts.close()
 	s.closeIMRuntime()
 	s.stopEmbeddedLANProjectHost()
 	t := &s.team

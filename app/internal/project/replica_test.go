@@ -947,6 +947,17 @@ func TestReplicaSync(t *testing.T) {
 			t.Fatalf("a viewer's files are read-only on disk: %v %v", fi.Mode(), err)
 		}
 	}
+	// Check while pushLocked is still scanning. Checking after syncNow
+	// misses a temporary project-wide chmod during viewer conflict repair.
+	notice := team.hooks.Notice
+	team.hooks.Notice = func(id, text string) {
+		if runtime.GOOS != "windows" {
+			if fi, err := os.Stat(at("OVERVIEW.md")); err != nil || fi.Mode().Perm()&0o222 != 0 {
+				t.Fatalf("viewer overview writable during sync: %v %v", fi, err)
+			}
+		}
+		notice(id, text)
+	}
 	// A stray file is moved aside and never uploaded.
 	mustWrite(t, at("stray.md"), "should not be here\n")
 	n := len(notices)

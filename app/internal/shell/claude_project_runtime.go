@@ -423,6 +423,10 @@ func (s *Shell) SpawnProjectThread(ctx context.Context, req mcpserver.ProjectThr
 }
 
 func (s *Shell) spawnProjectThread(req mcpserver.ProjectThreadSpawnRequest, media promptMedia) (mcpserver.ProjectThreadItem, error) {
+	return s.spawnProjectThreadForRun(req, media, "")
+}
+
+func (s *Shell) spawnProjectThreadForRun(req mcpserver.ProjectThreadSpawnRequest, media promptMedia, runID string) (mcpserver.ProjectThreadItem, error) {
 	promptText := strings.TrimSpace(req.Prompt)
 	if promptText == "" {
 		return mcpserver.ProjectThreadItem{}, fmt.Errorf("prompt is required")
@@ -551,14 +555,22 @@ func (s *Shell) spawnProjectThread(req mcpserver.ProjectThreadSpawnRequest, medi
 			_, _ = s.mem.SessionDir(childID)
 		}
 
+		if runID != "" {
+			// Register before dispatch, including for fast local replies.
+			s.linkRoomTaskRunThread(projID, runID, childID)
+			if project.TeamProjectID(projID) {
+				s.liveFor(projID, runID, childID)
+			}
+		}
 		thState := ClaudeThreadState{
-			SessionID: childID,
-			Title:     title,
-			Status:    ProjThreadWorking,
-			Target:    target,
-			WorkDir:   workDir,
-			CreatedAt: now,
-			UpdatedAt: now,
+			RoomTaskRunID: runID,
+			SessionID:     childID,
+			Title:         title,
+			Status:        ProjThreadWorking,
+			Target:        target,
+			WorkDir:       workDir,
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		}
 		if queuedOffline {
 			thState.Status = ProjThreadWaiting
@@ -637,6 +649,9 @@ func (s *Shell) sendProjectThreadMessage(req mcpserver.ProjectThreadSendRequest,
 			return
 		}
 
+		if sendErr = s.taskControlError(sessID); sendErr != nil {
+			return
+		}
 		wasRunning = s.isSessionRunningLocked(sessID)
 		now := time.Now()
 		userMsg = &message{
@@ -1100,6 +1115,10 @@ func (s *Shell) onClaudeProjectTurnFinishedLocked(sessID string, aborted bool, e
 		c.Threads[sessID] = th
 	})
 
+	if l := s.taskLive[sessID]; l != nil && l.foreignDone != nil {
+		s.consumeSuperviseCallback(sessID)
+		return // No personal coordinator, IM channel, or project-wide summary.
+	}
 	// Notify bound channels (Feishu / Telegram) according to NotifyPolicy.
 	if !aborted {
 		if cfg.NotifyPolicy == ProjNotifyEveryReply || (cfg.NotifyPolicy == ProjNotifyNeedsYou && nextStatus == ProjThreadWaiting) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -280,11 +281,20 @@ func TestUnifiedIMServerlessLANDirectWhisperLiaisonCollabAndUI(t *testing.T) {
 	}
 	_ = hostEnv.s.IMService().SyncAll(t.Context())
 
-	// In headless mode (no live LLM backendFactory), @xiaolin's Liaison immediately queues an owner consult card!
-	consults, err := hostBridge.IMLiaisonConsults(t.Context())
-	if err != nil || len(consults) == 0 {
-		t.Fatalf("expected LiaisonConsultPrompt for @xiaolin, got list=%+v err=%v", consults, err)
-	}
+	// A background sync may have received the message first. Delivery runs
+	// outside the host sync lock, so wait for this exchange's own card.
+	waitFor(t, 2*time.Second, "owner consult for "+exMsg.ExchangeID, func() bool {
+		consults, err := hostBridge.IMLiaisonConsults(t.Context())
+		if err != nil {
+			t.Fatalf("IMLiaisonConsults: %v", err)
+		}
+		for _, consult := range consults {
+			if consult.ExchangeID == exMsg.ExchangeID {
+				return true
+			}
+		}
+		return false
+	})
 	if _, err := hostBridge.IMAnswerLiaisonConsult(t.Context(), exMsg.ExchangeID, "周五下午三点没问题，接口文档在共享项目 OVERVIEW.md 里"); err != nil {
 		t.Fatalf("IMAnswerLiaisonConsult: %v", err)
 	}

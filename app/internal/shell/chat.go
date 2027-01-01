@@ -685,6 +685,10 @@ func (s *Shell) dispatchAttachments(text, origin string, steer bool, imgs []agen
 }
 
 func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, imgs []agent.ImageAttachment, files []string, consumeDraft bool, wbPrefix string) {
+	if err := s.taskControlError(s.activeSessID()); err != nil {
+		s.consoleToast(err.Error())
+		return
+	}
 	text = strings.TrimSpace(text)
 	imgs = slices.Clone(imgs)
 	files = slices.Clone(files)

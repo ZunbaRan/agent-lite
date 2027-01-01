@@ -132,35 +132,42 @@ type RoomMention struct {
 // RoomMessage is one message of a project room. Seq grows by one with every
 // message of the project, whatever the room.
 type RoomMessage struct {
-	ID          string        `json:"id"`
-	ProjectID   string        `json:"project_id"`
-	RoomID      string        `json:"room_id"`
-	Seq         int64         `json:"seq"`
-	Author      string        `json:"author"` // @handle, set by the server
-	DisplayName string        `json:"display_name,omitempty"`
-	AuthorKind  string        `json:"author_kind"` // "member" | "agent" | "guest" | "system"
-	Body        string        `json:"body"`
-	Mentions    []RoomMention `json:"mentions,omitempty"`
-	ReplyTo     string        `json:"reply_to,omitempty"`
-	TaskRunID   string        `json:"task_run_id,omitempty"` // the run this message asked for
-	CreatedAt   time.Time     `json:"created_at"`
+	CommandNumber int64         `json:"command_number,omitempty"`
+	ID            string        `json:"id"`
+	ProjectID     string        `json:"project_id"`
+	RoomID        string        `json:"room_id"`
+	Seq           int64         `json:"seq"`
+	Author        string        `json:"author"` // @handle, set by the server
+	DisplayName   string        `json:"display_name,omitempty"`
+	AuthorKind    string        `json:"author_kind"` // "member" | "agent" | "guest" | "system"
+	Body          string        `json:"body"`
+	Mentions      []RoomMention `json:"mentions,omitempty"`
+	ReplyTo       string        `json:"reply_to,omitempty"`
+	TaskRunID     string        `json:"task_run_id,omitempty"` // the run this message asked for
+	CreatedAt     time.Time     `json:"created_at"`
 }
 
 // RoomMessageInput posts a message. AuthorKind "agent" marks what a member's
 // agent wrote; an agent's own @agent starts nothing. SpawnTaskRun asks for a
 // task run without a mention. TaskTitle and Touches describe the run.
 type RoomMessageInput struct {
-	RoomID       string   `json:"room_id,omitempty"`
-	Body         string   `json:"body"`
-	ReplyTo      string   `json:"reply_to,omitempty"`
-	AuthorKind   string   `json:"author_kind,omitempty"`
-	SpawnTaskRun bool     `json:"spawn_task_run,omitempty"`
-	TaskTitle    string   `json:"task_title,omitempty"`
-	Touches      []string `json:"touches,omitempty"`
+	RestrictSession bool     `json:"restrict_session,omitempty"`
+	SessionMembers  []string `json:"session_members,omitempty"`
+	RoomID          string   `json:"room_id,omitempty"`
+	Body            string   `json:"body"`
+	ReplyTo         string   `json:"reply_to,omitempty"`
+	AuthorKind      string   `json:"author_kind,omitempty"`
+	SpawnTaskRun    bool     `json:"spawn_task_run,omitempty"`
+	TaskTitle       string   `json:"task_title,omitempty"`
+	Touches         []string `json:"touches,omitempty"`
 }
 
 // TaskRun is one piece of work a room message asked for.
 type TaskRun struct {
+	// User-specific projection. Never stored with the public task or migrated.
+	Assignee        string    `json:"assignee,omitempty"`
+	AssignedToMe    bool      `json:"assigned_to_me,omitempty"`
+	AssigneeHandle  string    `json:"assignee_handle,omitempty"`
 	ID              string    `json:"id"`
 	ProjectID       string    `json:"project_id"`
 	RoomID          string    `json:"room_id"`
@@ -189,13 +196,14 @@ func (r TaskRun) Active() bool { return r.Status != TaskRunLanded && r.Status !=
 // TaskRunUpdate changes a run. Empty fields are kept. A ClaimEpoch that is
 // set is the epoch the runner believes it holds.
 type TaskRunUpdate struct {
-	Status     string   `json:"status,omitempty"`
-	RunnerNode string   `json:"runner_node,omitempty"`
-	ClaimEpoch int64    `json:"claim_epoch,omitempty"`
-	Touches    []string `json:"touches,omitempty"`
-	Summary    string   `json:"summary,omitempty"`
-	ProposalID string   `json:"proposal_id,omitempty"`
-	ArtifactID string   `json:"artifact_id,omitempty"`
+	StartIfQueued bool     `json:"start_if_queued,omitempty"` // atomically elect one desktop for a new task
+	Status        string   `json:"status,omitempty"`
+	RunnerNode    string   `json:"runner_node,omitempty"`
+	ClaimEpoch    int64    `json:"claim_epoch,omitempty"`
+	Touches       []string `json:"touches,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	ProposalID    string   `json:"proposal_id,omitempty"`
+	ArtifactID    string   `json:"artifact_id,omitempty"`
 }
 
 // RoomPostResult is the answer to a posted message: the message, and the
@@ -471,11 +479,15 @@ func (s *Shared) RoomMessages(a Actor, pid, roomID string, afterSeq int64, limit
 	if err != nil {
 		return nil, err
 	}
+	normalized := strings.ToLower(strings.TrimSpace(roomID))
+	if (a.guest != "" && normalized == AllRooms) || strings.HasPrefix(normalized, taskRoomPrefix) {
+		return nil, ErrForbidden
+	}
 	if limit <= 0 {
 		limit = roomListDefault
 	}
 	limit = min(limit, roomListMax)
-	where, args := `project_id = ?`, []any{r.id}
+	where, args := `project_id = ? AND room_id NOT LIKE 'task.%'`, []any{r.id}
 	if strings.TrimSpace(roomID) != AllRooms {
 		room, err := cleanRoomID(roomID)
 		if err != nil {
@@ -551,7 +563,12 @@ func (s *Shared) PostRoomMessage(a Actor, pid string, in RoomMessageInput) (Room
 		AuthorKind: kind, Body: body, Mentions: ParseRoomMentions(body), ReplyTo: reply, CreatedAt: millis(now),
 	}
 	var run *TaskRun
-	if in.SpawnTaskRun || (kind != AuthorAgent && mentionsAgent(msg.Mentions)) {
+	if strings.HasPrefix(room, taskRoomPrefix) {
+		if a.guest != "" || a.system {
+			return RoomPostResult{}, ErrForbidden
+		}
+		return RoomPostResult{}, ErrInvalid
+	} else if in.SpawnTaskRun || (kind != AuthorAgent && mentionsAgent(msg.Mentions)) {
 		title, err := cleanWorkTitle(in.TaskTitle)
 		if err != nil {
 			return RoomPostResult{}, err
@@ -569,6 +586,26 @@ func (s *Shared) PostRoomMessage(a Actor, pid string, in RoomMessageInput) (Room
 		}
 		msg.TaskRunID = run.ID
 	}
+	if in.RestrictSession && (a.Guest() || a.system) {
+		return RoomPostResult{}, ErrForbidden
+	}
+	if (in.RestrictSession && run == nil) || (!in.RestrictSession && len(in.SessionMembers) != 0) {
+		return RoomPostResult{}, ErrInvalid
+	}
+	initial := sessionState{Creator: a.UID, Assignee: a.UID, Epoch: 1, Restricted: in.RestrictSession, Access: map[string]Role{}}
+	for _, uid := range in.SessionMembers {
+		if uid == a.UID {
+			continue
+		}
+		role := s.activeMemberRole(r.id, uid)
+		if role == "" {
+			return RoomPostResult{}, ErrInvalid
+		}
+		initial.Access[uid] = RoleViewer
+		if role.CanEdit() {
+			initial.Access[uid] = RoleEditor
+		}
+	}
 	claimed := false
 	err = s.inTx(func(tx *sql.Tx) error {
 		if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) + 1 FROM project_room_messages WHERE project_id = ?`, r.id).Scan(&msg.Seq); err != nil {
@@ -576,6 +613,11 @@ func (s *Shared) PostRoomMessage(a Actor, pid string, in RoomMessageInput) (Room
 		}
 		if run != nil {
 			run.SourceMsgSeq = msg.Seq
+			if !a.Guest() && !a.system {
+				if err := s.saveSession(tx, r.id, run.ID, initial); err != nil {
+					return err
+				}
+			}
 			if len(run.Touches) > 0 || strings.TrimSpace(in.TaskTitle) != "" {
 				board, err := heldBoardTx(tx, r.id)
 				if err != nil {
@@ -615,7 +657,7 @@ func (s *Shared) PostRoomMessage(a Actor, pid string, in RoomMessageInput) (Room
 func (s *Shared) TaskRuns(a Actor, pid string) ([]TaskRun, error) {
 	s.lock()
 	defer s.unlock()
-	r, _, err := s.access(a, pid, needView)
+	r, role, err := s.access(a, pid, needView)
 	if err != nil {
 		return nil, err
 	}
@@ -626,6 +668,11 @@ func (s *Shared) TaskRuns(a Actor, pid string) ([]TaskRun, error) {
 	out, err := scanTaskRuns(rows)
 	if err != nil {
 		return nil, err
+	}
+	if !a.Guest() && !a.system && len(out) > 0 {
+		if err := s.projectAssignees(r.id, a.UID, role, out); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -643,7 +690,7 @@ func (s *Shared) TaskRuns(a Actor, pid string) ([]TaskRun, error) {
 func (s *Shared) UpdateTaskRun(a Actor, pid, runID string, in TaskRunUpdate) (TaskRun, error) {
 	s.lock()
 	defer s.unlock()
-	r, _, err := s.access(a, pid, needEdit)
+	r, role, err := s.access(a, pid, needEdit)
 	if err != nil {
 		return TaskRun{}, err
 	}
@@ -673,6 +720,22 @@ func (s *Shared) UpdateTaskRun(a Actor, pid, runID string, in TaskRunUpdate) (Ta
 			return err
 		}
 		from := cur.Status
+		if in.StartIfQueued && (from != TaskRunQueued || to != TaskRunRunning) {
+			return fmt.Errorf("%w: task is no longer queued", ErrInvalid)
+		}
+		st, err := loadSession(tx, r.id, cur.ID)
+		if err != nil {
+			return err
+		}
+		if !st.effective(a.UID, role).CanEdit() || (st.Runner != "" && !st.executor(a)) {
+			return ErrForbidden
+		}
+		if in.StartIfQueued || st.Runner != "" {
+			if a.Guest() || a.system {
+				return ErrForbidden
+			}
+			in.RunnerNode = a.At()
+		}
 		if to == "" {
 			to = from
 		}
@@ -779,6 +842,14 @@ func (s *Shared) UpdateTaskRun(a Actor, pid, runID string, in TaskRunUpdate) (Ta
 				to = TaskRunNeedsRebase
 			}
 		}
+		if in.StartIfQueued && to == TaskRunRunning {
+			st.Runner = a.UID
+			st.Device = a.DeviceID
+			st.revoke()
+			if err = s.saveSession(tx, r.id, cur.ID, st); err != nil {
+				return err
+			}
+		}
 		cur.Status = to
 		cur.UpdatedAt = millis(now)
 		out = cur
@@ -824,7 +895,13 @@ func (c *Client) RoomMessages(ctx context.Context, projectID, roomID string, aft
 // PostRoomMessage writes a message to a project room.
 func (c *Client) PostRoomMessage(ctx context.Context, projectID string, in RoomMessageInput) (RoomPostResult, error) {
 	var out RoomPostResult
-	err := c.call(ctx, http.MethodPost, projectPath(projectID, "chat"), in, &out)
+	// Older servers ignore unknown JSON keys. Use a distinct route so a
+	// restricted session can never be silently created as project-wide.
+	path := projectPath(projectID, "chat")
+	if in.RestrictSession || len(in.SessionMembers) != 0 {
+		path += "/restricted"
+	}
+	err := c.call(ctx, http.MethodPost, path, in, &out)
 	return out, err
 }
 

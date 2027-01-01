@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,13 @@ type Team struct {
 	syncLocks map[string]*sync.Mutex
 }
 
+// ChangeKindSession carries no contents or identifiers of private threads.
+// Streaming updates must not trigger replica, room, or proposal sync.
+const (
+	ChangeKindSession           = "task_session"
+	ChangeKindSessionAssignment = "task_session_assignment"
+)
+
 // TeamHooks connects a Team to device state it does not own. Every hook is
 // optional.
 type TeamHooks struct {
@@ -51,6 +59,8 @@ type TeamHooks struct {
 	Rekeyed func(oldID, newID string)
 	// Removed runs after a replica was deleted (left, removed, purged).
 	Removed func(projectID string)
+	// SessionChanged only refreshes a mounted task session.
+	SessionChanged func(projectID string)
 	// Changed runs after a replica's content changed.
 	Changed func(projectID string)
 	// Notice reports something the user should read, such as a conflict copy.
@@ -594,7 +604,12 @@ func (t *Team) HandleChangedForHost(ctx context.Context, serverID, kind, id stri
 		return
 	}
 	switch kind {
-	case "artifacts", ChangeKindChat, ChangeKindTaskRuns:
+	case ChangeKindSession:
+		if t.hooks.SessionChanged != nil {
+			t.hooks.SessionChanged(slug)
+		}
+		return
+	case "artifacts", ChangeKindChat, ChangeKindTaskRuns, ChangeKindSessionAssignment:
 		// Deliverables, the room and its task runs live on the server only:
 		// there is nothing to pull.
 		changed()
@@ -655,15 +670,21 @@ func (t *Team) fetchInto(ctx context.Context, c *Client, slug, rel string, st *r
 		return err
 	}
 	if !same {
-		_ = os.Chmod(abs, 0o600)
-		if err := writeFileAtomic(abs, data); err != nil {
+		mode := fs.FileMode(0o600)
+		if !writable {
+			mode = 0o400
+		}
+		if runtime.GOOS == "windows" {
+			// Windows requires write access on the one file being replaced.
+			_ = os.Chmod(abs, 0o600)
+		}
+		if err := writeFileAtomicMode(abs, data, mode); err != nil {
 			if !writable {
 				_ = os.Chmod(abs, 0o400)
 			}
 			return err
 		}
-	}
-	if !writable {
+	} else if !writable {
 		_ = os.Chmod(abs, 0o400)
 	}
 	f := st.Files[rel]
@@ -777,7 +798,9 @@ func (t *Team) pullFrom(ctx context.Context, slug string, follow bool) error {
 						t.notice(slug, fmt.Sprintf("%s 已被 %s 在服务器上删除；你的本地修改保存在 %s", rel, e.UpdatedBy, kept))
 					}
 				} else {
-					_ = os.Chmod(abs, 0o600)
+					if runtime.GOOS == "windows" {
+						_ = os.Chmod(abs, 0o600)
+					}
 					_ = os.Remove(abs)
 				}
 				changed = true
@@ -890,8 +913,8 @@ func (t *Team) pushLocked(ctx context.Context, slug string) error {
 	}
 	role := t.role(slug)
 	if !role.CanEdit() {
-		// Putting the server's version back needs a writable tree.
-		setWritable(dir, true)
+		// Only a repaired file needs replacement. Never unlock the entire
+		// viewer replica during the scan, even for a short time.
 		defer setWritable(dir, false)
 	}
 

@@ -220,7 +220,10 @@ func (s *Server) onProjectChange(ev project.ChangeEvent) {
 	if ev.Kind == wire.KindMembers && s.rooms != nil {
 		s.rooms.closeProject(ev.ProjectID)
 	}
-	s.guests.ring(ev.ProjectID) // the web portal's long polls
+	// A web guest cannot see a task session, including its activity timing.
+	if ev.Kind != project.ChangeKindSession && ev.Kind != project.ChangeKindSessionAssignment {
+		s.guests.ring(ev.ProjectID)
+	}
 	if s.hub == nil || len(ev.Notify) == 0 {
 		return
 	}

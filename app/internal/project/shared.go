@@ -94,7 +94,7 @@ func OpenShared(root string, db *sql.DB, opts SharedOptions) (*Shared, error) {
 	if opts.Now != nil {
 		s.mem.SetClock(opts.Now)
 	}
-	for _, schema := range []string{workItemsSchema, memoryLogSchema, chatRoomsSchema, migrationSchema} {
+	for _, schema := range []string{workItemsSchema, memoryLogSchema, chatRoomsSchema, sessionSchema, migrationSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			return nil, fmt.Errorf("project: create the shared tables: %w", err)
 		}
@@ -926,6 +926,9 @@ func (s *Shared) Purge(a Actor, pid string) error {
 			`DELETE FROM project_memory_compactions WHERE project_id = ?`,
 			`DELETE FROM project_room_messages WHERE project_id = ?`,
 			`DELETE FROM project_task_runs WHERE project_id = ?`,
+			`DELETE FROM project_task_sessions WHERE project_id = ?`,
+			`DELETE FROM project_session_posts WHERE project_id = ?`,
+			`DELETE FROM project_session_turns WHERE project_id = ?`,
 			`DELETE FROM project_moves WHERE project_id = ?`,
 		} {
 			if _, err := tx.Exec(q, r.id); err != nil {
@@ -1010,6 +1013,11 @@ func (s *Shared) SetMember(a Actor, pid, userRef string, role Role) ([]Member, e
 	if cur, ok := s.roleOf(r.id, uid); ok && cur == RoleOwner && role != RoleOwner && s.owners(r.id) <= 1 {
 		return nil, fmt.Errorf("%w: a project always keeps at least one owner", ErrInvalid)
 	}
+	if !role.CanEdit() {
+		if err := s.forgetSessionMember(r.id, uid, false); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := s.db.Exec(`INSERT INTO project_members (project_id, uid, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(project_id, uid) DO UPDATE SET role = excluded.role`, r.id, uid, string(role), a.UID, s.now().Unix()); err != nil {
 		return nil, err
@@ -1074,6 +1082,9 @@ func (s *Shared) RemoveMember(a Actor, pid, userRef string) ([]Member, error) {
 	}
 	if cur == RoleOwner && s.owners(r.id) <= 1 {
 		return nil, fmt.Errorf("%w: a project always keeps at least one owner", ErrInvalid)
+	}
+	if err := s.forgetSessionMember(r.id, uid, true); err != nil {
+		return nil, err
 	}
 	if _, err := s.db.Exec(`DELETE FROM project_members WHERE project_id = ? AND uid = ?`, r.id, uid); err != nil {
 		return nil, err

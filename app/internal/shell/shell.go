@@ -39,6 +39,9 @@ import (
 
 // Shell holds the app's state and windows.
 type Shell struct {
+	taskLive     map[string]*taskLive
+	taskReceipts taskReceiptOutbox
+
 	artifactSvc *artifact.Service
 	artifactUI  *ArtifactController
 	commentUI   *composerCommentStore

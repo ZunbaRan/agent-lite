@@ -25,6 +25,7 @@ var (
 // Actor is the authenticated caller of a Shared operation. The server fills
 // it from the bearer token; nothing a client sends can change it.
 type Actor struct {
+	DeviceID    string // authenticated device, never taken from request body
 	UID         string
 	Handle      string
 	DisplayName string

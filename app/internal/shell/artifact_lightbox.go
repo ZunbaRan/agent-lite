@@ -31,23 +31,86 @@ type artifactLightbox struct {
 	pending       *SelectionAnchor
 	scale, dx, dy float32 // zero scale means fit
 	drag          bool
+	draggingPin   int
 	last          ui.Point
 	stroke        *artifact.ImageAnnotation
 	drafts        map[int]*annotationDraft
 }
 type annotationDraft struct {
-	marks   []artifact.ImageAnnotation
-	summary *ui.Signal[string]
-	loaded  bool
+	marks     []artifact.ImageAnnotation
+	pinDrafts map[string]*ui.Signal[string]
+	keepLayer *ui.Signal[bool]
+	summary   *ui.Signal[string]
+	loaded    bool
 }
 
 func (l *artifactLightbox) draft() *annotationDraft {
 	d := l.drafts[l.index]
 	if d == nil {
-		d = &annotationDraft{summary: ui.NewSignal("")}
+		d = &annotationDraft{
+			pinDrafts: make(map[string]*ui.Signal[string]),
+			keepLayer: ui.NewSignal(false),
+			summary:   ui.NewSignal(""),
+		}
 		l.drafts[l.index] = d
 	}
+	if d.pinDrafts == nil {
+		d.pinDrafts = make(map[string]*ui.Signal[string])
+	}
+	if d.keepLayer == nil {
+		d.keepLayer = ui.NewSignal(false)
+	}
 	return d
+}
+
+func (d *annotationDraft) pinDraft(a artifact.ImageAnnotation) *ui.Signal[string] {
+	if d.pinDrafts == nil {
+		d.pinDrafts = make(map[string]*ui.Signal[string])
+	}
+	key := a.ID
+	if key == "" {
+		key = fmt.Sprintf("mark-%d", a.Number)
+	}
+	sig, ok := d.pinDrafts[key]
+	if !ok {
+		sig = ui.NewSignal(a.Comment)
+		d.pinDrafts[key] = sig
+	} else if a.Comment != "" && sig.Peek() == "" {
+		sig.Set(a.Comment)
+	}
+	return sig
+}
+
+func (d *annotationDraft) syncPinDrafts() {
+	for i := range d.marks {
+		key := d.marks[i].ID
+		if key == "" {
+			key = fmt.Sprintf("mark-%d", d.marks[i].Number)
+		}
+		if sig, ok := d.pinDrafts[key]; ok {
+			d.marks[i].Comment = sig.Peek()
+		}
+	}
+}
+
+func (d *annotationDraft) nextMarkNumber() int {
+	n := 1
+	for _, m := range d.marks {
+		if m.Number >= n {
+			n = m.Number + 1
+		}
+	}
+	return n
+}
+
+func (d *annotationDraft) pinCount() int {
+	n := 0
+	for _, m := range d.marks {
+		if m.Kind == "pin" {
+			n++
+		}
+	}
+	return n
 }
 func (s *Shell) lightboxSignal() *ui.Signal[*artifactLightbox] {
 	if s.lightbox == nil {
@@ -74,7 +137,8 @@ func (s *Shell) presentLightbox(group []agent.MessagePart, index int, pending st
 		bitmap: ui.NewSignal[*ui.Bitmap](nil), status: ui.NewSignal(""),
 		editing: ui.NewSignal(false), busy: ui.NewSignal(false),
 		tool: ui.NewSignal("rect"), revision: ui.NewSignal(0),
-		drafts: make(map[int]*annotationDraft),
+		draggingPin: -1,
+		drafts:      make(map[int]*annotationDraft),
 	}
 	s.lightboxSignal().Set(l)
 	s.selectLightbox(l, index)
@@ -110,7 +174,7 @@ func (s *Shell) selectLightbox(l *artifactLightbox, index int) {
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancelLoad = cancel
 	l.scale, l.dx, l.dy = 0, 0, 0
-	l.drag, l.stroke = false, nil
+	l.drag, l.draggingPin, l.stroke = false, -1, nil
 	l.bitmap.Set(nil)
 	l.status.Set(s.tr("载入中…", "Loading…"))
 	l.changed()
@@ -223,16 +287,47 @@ func (s *Shell) imagePointer(l *artifactLightbox, e ui.PointerEvent) {
 	case ui.PointerPress:
 		l.last = ui.Point{X: e.X, Y: e.Y}
 		l.drag = true
+		if l.editing.Peek() && e.Button == 0 && l.tool.Peek() == "pin" && r.Contains(l.last) {
+			s.cancelImageMark(l)
+			d := l.draft()
+			if idx := hitTestPin(d.marks, r, e.X, e.Y); idx >= 0 {
+				l.draggingPin = idx
+			} else {
+				n := d.nextMarkNumber()
+				id := fmt.Sprintf("pin-%d", n)
+				pin := artifact.ImageAnnotation{
+					ID:     id,
+					Number: n,
+					Kind:   "pin",
+					Color:  "blue",
+					Points: []artifact.NormalizedPoint{pt},
+				}
+				d.marks = append(d.marks, pin)
+				_ = d.pinDraft(pin)
+				l.draggingPin = len(d.marks) - 1
+				l.changed()
+			}
+			break
+		}
 		if l.editing.Peek() && e.Button == 0 && l.tool.Peek() != "pan" && r.Contains(l.last) {
 			s.cancelImageMark(l)
-			n := len(l.draft().marks) + 1
+			n := l.draft().nextMarkNumber()
 			l.stroke = &artifact.ImageAnnotation{Kind: l.tool.Peek(), Color: "blue", Number: n, ID: fmt.Sprint(n), Points: []artifact.NormalizedPoint{pt, pt}}
 		}
 	case ui.PointerMove, ui.PointerRelease:
 		if !l.drag {
 			return
 		}
-		if a := l.stroke; a != nil {
+		if l.draggingPin >= 0 {
+			d := l.draft()
+			if l.draggingPin < len(d.marks) && len(d.marks[l.draggingPin].Points) > 0 {
+				d.marks[l.draggingPin].Points[0] = pt
+			}
+			if e.Kind == ui.PointerRelease {
+				l.draggingPin = -1
+				l.changed()
+			}
+		} else if a := l.stroke; a != nil {
 			extendMark(a, pt)
 			if e.Kind == ui.PointerRelease {
 				if markSpan(a.Points, r) > 0 {
@@ -249,6 +344,7 @@ func (s *Shell) imagePointer(l *artifactLightbox, e ui.PointerEvent) {
 		l.drag = e.Kind != ui.PointerRelease
 	case ui.PointerCancel:
 		l.drag = false
+		l.draggingPin = -1
 		l.stroke = nil
 	}
 	l.canvas.Repaint()
@@ -351,10 +447,18 @@ func (s *Shell) mountLightbox() {
 	})
 }
 func (s *Shell) annotationSidebar(l *artifactLightbox) {
-	labels := map[string]string{"rect": s.tr("矩形", "Rectangle"), "ellipse": s.tr("椭圆", "Ellipse"), "arrow": s.tr("箭头", "Arrow"), "brush": s.tr("画笔", "Brush"), "pan": s.tr("平移", "Pan")}
-	ui.Column().Style(style.Width(264), style.Gap(10), style.Height(style.Fill), style.Padding(8)).Children(func() {
+	labels := map[string]string{
+		"pin":     s.tr("多点锚定", "Pin"),
+		"rect":    s.tr("矩形", "Rectangle"),
+		"ellipse": s.tr("椭圆", "Ellipse"),
+		"arrow":   s.tr("箭头", "Arrow"),
+		"brush":   s.tr("画笔", "Brush"),
+		"pan":     s.tr("平移", "Pan"),
+	}
+	ui.Column().Style(style.Width(276), style.Gap(10), style.Height(style.Fill), style.Padding(8)).Children(func() {
 		ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-			for _, kind := range []string{"rect", "ellipse", "arrow", "brush", "pan"} {
+			for _, kind := range []string{"pin", "rect", "ellipse", "arrow", "brush", "pan"} {
+				kind := kind
 				mini(kind, labels[kind]).Style(style.When(func() bool { return l.tool.Get() == kind }, style.Background(theme.SecContainer))).OnClick(func() { l.tool.Set(kind) })
 			}
 		})
@@ -362,25 +466,49 @@ func (s *Shell) annotationSidebar(l *artifactLightbox) {
 			mini("undo", s.tr("撤销", "Undo")).OnClick(func() {
 				d := l.draft()
 				if len(d.marks) > 0 {
+					last := d.marks[len(d.marks)-1]
+					delete(d.pinDrafts, last.ID)
 					d.marks = d.marks[:len(d.marks)-1]
 					l.changed()
 				}
 			})
-			mini("clear", s.tr("清空", "Clear")).OnClick(func() { l.draft().marks = nil; l.changed() })
+			mini("clear", s.tr("清空", "Clear")).OnClick(func() {
+				d := l.draft()
+				d.marks = nil
+				d.pinDrafts = make(map[string]*ui.Signal[string])
+				l.changed()
+			})
 		})
 		ui.Dynamic(func() {
 			_ = l.revision.Get()
 			d := l.draft()
+			if l.tool.Get() == "pin" {
+				fine(s.tr("点击图片连续打点 #1/#2/#3，拖动锚点可调整位置。", "Click to drop numbered pins #1/#2/#3; drag any pin to reposition."))
+			}
 			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill)).Children(func() {
 				ui.Column().Style(style.Gap(8), style.Width(style.Fill)).Children(func() {
 					for i, a := range d.marks {
-						ui.Text(fmt.Sprintf("%d   %s", a.Number, labels[a.Kind])).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						v := ui.NewSignal(a.Comment)
+						i, a := i, a
+						header := fmt.Sprintf("#%d   %s", a.Number, labels[a.Kind])
+						if a.Kind == "pin" && len(a.Points) > 0 {
+							header = fmt.Sprintf("#%d · %s (%.0f%%, %.0f%%)", a.Number, labels[a.Kind], a.Points[0].X*100, a.Points[0].Y*100)
+						}
+						ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+							ui.Text(header).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(theme.Ink2), style.Grow(1))
+							mini("del-mark-"+a.ID, "×").OnClick(func() {
+								if i < len(d.marks) {
+									delete(d.pinDrafts, d.marks[i].ID)
+									d.marks = slices.Delete(d.marks, i, i+1)
+									l.changed()
+								}
+							})
+						})
+						v := d.pinDraft(a)
 						note := ui.TextArea(v).Lines(2, 4).Placeholder(s.tr("此处如何修改？", "Describe the change")).OnChange(func() {
 							if i < len(d.marks) {
 								d.marks[i].Comment = v.Peek()
 							}
-						}).Style(fieldStyle(), style.Width(style.Fill))
+						}).Key("pin-note-"+a.ID).Label(fmt.Sprintf("Pin #%d instruction", a.Number)).Style(fieldStyle(), style.Width(style.Fill))
 						// Clicking into this mark's sidebar note transfers it to
 						// the batch editor rather than discarding the drawing.
 						note.OnPressInside(func() {
@@ -392,10 +520,66 @@ func (s *Shell) annotationSidebar(l *artifactLightbox) {
 					}
 				})
 			})
-			ui.TextArea(d.summary).Lines(3, 5).Placeholder(s.tr("总体说明", "Overall instructions")).Style(fieldStyle(), style.Width(style.Fill))
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					sw("pin-keep-layer", s.tr("下轮保留标注层", "Keep layer next round"), d.keepLayer.Get(), func(on bool) {
+						d.keepLayer.Set(on)
+					})
+				})
+				ui.Text(s.tr("下轮保留标注层", "Keep layer next round")).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+			})
+			ui.TextArea(d.summary).Lines(2, 4).Placeholder(s.tr("总体说明", "Overall instructions")).Style(fieldStyle(), style.Width(style.Fill))
+			if pinCount := d.pinCount(); pinCount > 0 {
+				lbl := fmt.Sprintf(s.tr("一次提交全部 %d 处锚点改动", "Submit all %d pin edits"), len(d.marks))
+				primaryButton(lbl).Key("pin-submit-batch").Disabled(func() bool { return l.busy.Get() || l.bitmap.Get() == nil }).OnClick(func() { s.submitMultiPinBatch(l) })
+			} else {
+				primaryButton(s.tr("发送给 AI 修改", "Send edits to AI")).Disabled(func() bool { return l.busy.Get() || l.bitmap.Get() == nil }).OnClick(func() { s.sendAnnotations(l) })
+			}
 		})
-		primaryButton(s.tr("发送给 AI 修改", "Send edits to AI")).Disabled(func() bool { return l.busy.Get() || l.bitmap.Get() == nil }).OnClick(func() { s.sendAnnotations(l) })
 	})
+}
+
+func (s *Shell) submitMultiPinBatch(l *artifactLightbox) {
+	if l.busy.Peek() || s.lightbox.Peek() != l || l.sid != s.activeSessID() || l.bitmap.Peek() == nil {
+		return
+	}
+	if s.needsSetup() {
+		l.status.Set(s.tr("请先完成设置", "Finish setup first"))
+		return
+	}
+	d := l.draft()
+	d.syncPinDrafts()
+	if len(d.marks) == 0 {
+		return
+	}
+	marks, summary, keep := slices.Clone(d.marks), d.summary.Peek(), d.keepLayer.Peek()
+	p, sid, c := l.group[l.index], l.sid, s.thumbs
+	l.busy.Set(true)
+	if !c.submit(func() {
+		prompt, att, err := prepareMultiPinBatch(c.svc, sid, p, marks, summary)
+		s.onMainNoInv(func() {
+			if s.lightbox.Peek() != l || s.activeSessID() != sid {
+				return
+			}
+			l.busy.Set(false)
+			if err != nil {
+				l.status.Set(s.tr("保存多点锚定标注失败", "Cannot save multi-pin annotations"))
+				return
+			}
+			if keep {
+				l.status.Set(fmt.Sprintf(s.tr("已提交 %d 处锚点，标注层已保留", "Submitted %d pins (layer kept)"), len(marks)))
+				l.changed()
+			} else {
+				d.marks = nil
+				d.pinDrafts = make(map[string]*ui.Signal[string])
+				s.closeLightbox()
+			}
+			s.dispatchUserMessageWithImages(prompt, "image-multi-pin", false, []agent.ImageAttachment{att})
+		})
+	}) {
+		l.busy.Set(false)
+		l.status.Set(s.tr("图片队列已满", "Image queue full"))
+	}
 }
 func (s *Shell) sendAnnotations(l *artifactLightbox) {
 	if l.busy.Peek() || s.lightbox.Peek() != l || l.sid != s.activeSessID() || l.bitmap.Peek() == nil {

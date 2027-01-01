@@ -137,6 +137,21 @@ func (s *Shell) artifactEditorTools(h *artifactHost, tier int) {
 func (s *Shell) renderArtifactEditor(h *artifactHost) {
 	d, x := h.doc, h.doc.current()
 	st := h.editor
+	if d.kind == "markdown" && x.buffer != nil {
+		docKey := "artifact:" + d.meta.ID
+		if d.meta.ID == "" {
+			docKey = "artifact:" + d.meta.Title
+		}
+		ui.Watch(func() uint64 { return st.Version() }, func(_, _ uint64) {
+			s.TrackDocDependencies(docKey, x.buffer.String())
+			evidenceExt(s).depRev.Set(evidenceExt(s).depRev.Peek() + 1)
+		})
+		s.TrackDocDependencies(docKey, x.buffer.String())
+		s.renderDocDependencyBanner(docKey, x.buffer.String(), func(updated string) {
+			x.buffer.Set(updated)
+			s.invalidateArtifactHost(h)
+		})
+	}
 	var el ui.Element
 	st.OnGutterClick = func(line int) {
 		a := artifactLineAnchor(x, line, line)

@@ -259,13 +259,50 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 		return
 	case "markdown":
 		if x.buffer != nil {
-			opts := s.wbMarkdownOpts()
-			opts.ShareSelection = true
-			ui.ScrollView().TrackScroll(h.scroll).Style(artifactFill(), style.Padding(14)).Children(func() {
-				el := ui.Column().Selectable().Style(style.Width(style.Fill)).Children(func() {
-					markdown.View(normalizeDigitLeadingInlineMath(x.buffer.String()), opts)
+			docKey := "artifact:" + d.meta.ID
+			if d.meta.ID == "" {
+				docKey = "artifact:" + d.meta.Title
+			}
+			rawDoc := x.buffer.String()
+			s.TrackDocDependencies(docKey, rawDoc)
+			onApplyDoc := func(updated string) {
+				if x.buffer != nil {
+					x.buffer.Set(updated)
+					s.invalidateArtifactHost(h)
+				}
+			}
+			ui.Column().Style(artifactFill(), style.Overflow(style.Clip)).Children(func() {
+				s.renderAILensStrip(docKey, d.meta.Title, rawDoc, d.meta.ID, x.rev.ID, func() {
+					mini("av-loupe-btn-"+d.meta.ID, s.tr("⚖️ 对比关键块", "⚖️ Compare Key Blocks")).OnClick(func() {
+						st := evidenceExt(s)
+						if st.loupeOpen.Peek() && st.loupeDocKey == docKey {
+							s.CloseKeyBlockLoupe()
+							return
+						}
+						docs := s.collectComparableDocsForArtifact(d)
+						s.OpenKeyBlockLoupe(docKey, docs)
+					})
 				})
-				s.watchArtifactMarkdown(h, x, el)
+				s.renderKeyBlockLoupe("av-" + d.meta.ID)
+				s.renderDocDependencyBanner(docKey, rawDoc, onApplyDoc)
+				ui.ScrollView().TrackScroll(h.scroll).Style(artifactFill(), style.Padding(14)).Children(func() {
+					lensSt := aiLensExt(s)
+					evSt := evidenceExt(s)
+					ui.DynamicOn(func() string {
+						armed := lensSt.armedLensID.Get() != ""
+						depRev := evSt.depRev.Get()
+						_, hasLights := s.activeDocDependencies(docKey)
+						return fmt.Sprintf("%t:%t:%d", armed, hasLights, depRev)
+					}, func(_ string) {
+						opts := s.wbMarkdownOpts()
+						opts.ShareSelection = true
+						opts = s.configureMarkdownReviewBlocks(opts, docKey, d.meta.Title, x.buffer.String(), d.meta.ID, x.rev.ID, onApplyDoc)
+						el := ui.Column().Selectable().Style(style.Width(style.Fill)).Children(func() {
+							markdown.View(normalizeDigitLeadingInlineMath(x.buffer.String()), opts)
+						})
+						s.watchArtifactMarkdown(h, x, el)
+					})
+				})
 			})
 			return
 		}

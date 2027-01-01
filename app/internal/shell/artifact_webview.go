@@ -540,11 +540,14 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 		artifactIconTool("web-mark", markLabel, markLabel, markLabel, lucide.Highlighter(), showText, m.markMode.Get()).OnClick(toggleMark)
 	})
 	ui.Show(m.markMode, func() {
-		for _, tool := range []string{"rect", "pen"} {
+		for _, tool := range []string{"rect", "pen", "pin"} {
 			tool := tool
 			label, ico := s.tr("框选", "Box"), lucide.Square()
-			if tool == "pen" {
+			switch tool {
+			case "pen":
 				label, ico = s.tr("划线", "Pen"), lucide.PenTool()
+			case "pin":
+				label, ico = s.tr("多点锚定", "Pin"), lucide.MapPin()
 			}
 			ui.Dynamic(func() {
 				artifactIconTool("web-"+tool, label, label, label, ico, showText, m.markTool.Get() == tool).OnClick(func() { m.markTool.Set(tool) })
@@ -678,8 +681,12 @@ func (a *webPageMark) projectToViewport(w, h float32, curVP webViewportState) (a
 	if w <= 0 || h <= 0 {
 		return a.ImageAnnotation, false
 	}
-	if len(a.docPoints) < 2 {
-		return a.ImageAnnotation, len(a.Points) >= 2
+	minPts := 2
+	if a.Kind == "pin" {
+		minPts = 1
+	}
+	if len(a.docPoints) < minPts {
+		return a.ImageAnnotation, len(a.Points) >= minPts
 	}
 	pts := make([]artifact.NormalizedPoint, len(a.docPoints))
 	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
@@ -879,6 +886,7 @@ func (s *Shell) artifactPage(h *artifactHost, fallback func()) {
 
 func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) {
 	var live *webPageMark
+	var draggingPin *webPageMark
 	el := ui.Box().Key("web-ink").Label("Annotation canvas").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0), style.ZIndex(20), style.Cursor(style.CursorCrosshair))
 	m.overlay = el
 	el.DrawOver(func(p *ui.Painter, r ui.Rect) {
@@ -904,6 +912,36 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 				return
 			}
 			s.dismissSelectionComment(true)
+			if m.markTool.Peek() == "pin" {
+				// Hit-test existing pins on this page to drag-reposition without duplicating.
+				for i := len(m.pageMarks) - 1; i >= 0; i-- {
+					cand := m.pageMarks[i]
+					if cand.page != page || cand.Kind != "pin" {
+						continue
+					}
+					if proj, ok := cand.projectToViewport(b.W, b.H, vp); ok && len(proj.Points) > 0 {
+						px := float32(proj.Points[0].X) * b.W
+						py := float32(proj.Points[0].Y) * b.H
+						if math.Hypot(float64(e.X-px), float64(e.Y-py)) <= 18 {
+							draggingPin = cand
+							return
+						}
+					}
+				}
+				pin := newWebPageMark(page, "pin", e.X, e.Y, b, vp)
+				pin.docPoints = pin.docPoints[:1]
+				pin.Points = pin.Points[:1]
+				n := 1
+				for _, other := range m.pageMarks {
+					n = max(n, other.Number+1)
+				}
+				pin.Number = n
+				pin.ID = fmt.Sprintf("web-pin-%d", n)
+				m.pageMarks = append(m.pageMarks, pin)
+				draggingPin = pin
+				m.repaint()
+				return
+			}
 			kind := "rect"
 			if m.markTool.Peek() == "pen" {
 				kind = "brush"
@@ -911,7 +949,19 @@ func (s *Shell) webDrawingOverlay(h *artifactHost, m *webAnnotations, page int) 
 			live = newWebPageMark(page, kind, e.X, e.Y, b, vp)
 		case ui.PointerCancel:
 			live = nil
+			draggingPin = nil
 		case ui.PointerMove, ui.PointerRelease:
+			if draggingPin != nil {
+				normPt := normalizedPoint(ui.Rect{W: b.W, H: b.H}, e.X, e.Y)
+				docPt := dipToDocPoint(e.X, e.Y, vp)
+				draggingPin.Points = []artifact.NormalizedPoint{normPt}
+				draggingPin.docPoints = [][2]float64{docPt}
+				if e.Kind == ui.PointerRelease {
+					draggingPin = nil
+				}
+				m.repaint()
+				return
+			}
 			if live == nil {
 				return
 			}

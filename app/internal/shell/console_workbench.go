@@ -64,6 +64,7 @@ func (s *Shell) markdownOptsWithCodeBg(codeBlockBg style.Color) *markdown.Option
 	s.configureMarkdownMedia(opts)
 	s.configureMarkdownMath(opts)
 	s.configureMarkdownMermaid(opts)
+	s.configureMarkdownConsensus(opts)
 	return opts
 }
 

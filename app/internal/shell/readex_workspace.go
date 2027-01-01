@@ -377,6 +377,8 @@ func (v *readexPane) renderTopBar(total int) {
 
 		ui.Spacer()
 
+		s.renderAILensPills("readex:"+ws.ID, ws.Title, readexDocBody(ws), "", "", false)
+
 		svc := s.ReadexService()
 		if svc == nil {
 			return
@@ -1362,16 +1364,38 @@ func (v *readexPane) renderDocument(wide *ui.Memo[bool]) {
 			opts.AnchorBlock = readexAnchorBlock
 
 			doc := readexDocBody(ws)
+			rxDocKey := "readex:" + ws.ID
+			s.TrackDocDependencies(rxDocKey, doc)
+			onApplyRxDoc := func(updated string) {
+				if svc := s.ReadexService(); svc != nil && ws.ID != "" {
+					_, _ = svc.UpdateWorkspaceDoc(ws.ID, ws.DocTitle, updated, ws.DocArtifactID, ws.DocRevisionID)
+					st.bumpWorkspaceRev()
+				}
+			}
+			if v.sc.compact {
+				s.renderAILensStrip(rxDocKey, ws.Title, doc, "", "", nil)
+			}
+			s.renderDocDependencyBanner(rxDocKey, doc, onApplyRxDoc)
 			if strings.TrimSpace(doc) == "" {
 				ui.Text(s.tr("正文还是空的。在底部切到「✦ 改写」，描述想要的内容即可生成。", "No text yet. Switch the composer to ✦ Rewrite and describe what you need.")).
 					Style(style.FontSize(12.5), style.TextColor(theme.Ink3))
 			}
-			view = markdown.View(normalizeDigitLeadingInlineMath(doc), opts)
-			st.docViews[v.key] = view
-			if anchor := st.pendingAnchor[v.key]; anchor != "" {
-				delete(st.pendingAnchor, v.key)
-				c.After(0, func() { view.ScrollToAnchor(anchor) })
-			}
+			lensSt := aiLensExt(s)
+			evSt := evidenceExt(s)
+			ui.DynamicOn(func() string {
+				armed := lensSt.armedLensID.Get() != ""
+				depRev := evSt.depRev.Get()
+				_, hasLights := s.activeDocDependencies(rxDocKey)
+				return fmt.Sprintf("%t:%t:%d", armed, hasLights, depRev)
+			}, func(_ string) {
+				renderOpts := s.configureMarkdownReviewBlocks(opts, rxDocKey, ws.Title, doc, "", "", onApplyRxDoc)
+				view = markdown.View(normalizeDigitLeadingInlineMath(doc), renderOpts)
+				st.docViews[v.key] = view
+				if anchor := st.pendingAnchor[v.key]; anchor != "" {
+					delete(st.pendingAnchor, v.key)
+					c.After(0, func() { view.ScrollToAnchor(anchor) })
+				}
+			})
 		})
 	})
 }

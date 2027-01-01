@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"math"
 	"strconv"
+	"strings"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
@@ -30,10 +31,35 @@ func normalizedPoint(r ui.Rect, x, y float32) artifact.NormalizedPoint {
 	return artifact.NormalizedPoint{X: float64(min(1, max(0, (x-r.X)/r.W))), Y: float64(min(1, max(0, (y-r.Y)/r.H)))}
 }
 
+// hitTestPin returns the index of the topmost spatial pin within hit radius of
+// (x, y) inside image rectangle r, or -1 if no pin was hit.
+func hitTestPin(marks []artifact.ImageAnnotation, r ui.Rect, x, y float32) int {
+	const hitRadius = 18.0
+	for i := len(marks) - 1; i >= 0; i-- {
+		a := marks[i]
+		if a.Kind != "pin" || len(a.Points) == 0 {
+			continue
+		}
+		_, at := annotationPath(a, r, 1)
+		if math.Hypot(float64(x-at[0]), float64(y-at[1])) <= hitRadius {
+			return i
+		}
+	}
+	return -1
+}
+
 // The painter and PNG exporter share the exact path and badge anchor.
 func annotationPath(a artifact.ImageAnnotation, r ui.Rect, unit float32) ([][2]float32, [2]float32) {
 	xy := func(p artifact.NormalizedPoint) [2]float32 {
 		return [2]float32{r.X + r.W*float32(p.X), r.Y + r.H*float32(p.Y)}
+	}
+	if a.Kind == "pin" {
+		if len(a.Points) == 0 {
+			return nil, [2]float32{}
+		}
+		pt := xy(a.Points[0])
+		pad := 14 * unit
+		return nil, [2]float32{max(r.X+pad, min(r.X+r.W-pad, pt[0])), max(r.Y+pad, min(r.Y+r.H-pad, pt[1]))}
 	}
 	if len(a.Points) < 2 {
 		return nil, [2]float32{}
@@ -65,6 +91,22 @@ func annotationPath(a artifact.ImageAnnotation, r ui.Rect, unit float32) ([][2]f
 }
 
 func paintAnnotation(p *ui.Painter, r ui.Rect, a artifact.ImageAnnotation) {
+	if a.Kind == "pin" {
+		if len(a.Points) == 0 {
+			return
+		}
+		_, at := annotationPath(a, r, 1)
+		x, y := at[0], at[1]
+		p.Fill(ui.Rect{X: x - 16, Y: y - 16, W: 32, H: 32}, annotationBlue.Alpha(.20), 16)
+		p.Fill(ui.Rect{X: x - 13, Y: y - 13, W: 26, H: 26}, theme.PureWhite, 13)
+		p.Fill(ui.Rect{X: x - 11, Y: y - 11, W: 22, H: 22}, annotationBlue, 11)
+		if a.Number > 0 {
+			if l := p.ShapeText(strconv.Itoa(a.Number), style.Of(style.FontSize(12), style.FontWeight(700)), 24); l != nil {
+				p.Text(l, x-l.Width/2, y-l.Height/2, theme.PureWhite)
+			}
+		}
+		return
+	}
 	path, at := annotationPath(a, r, 1)
 	if len(path) < 2 {
 		return
@@ -117,9 +159,27 @@ func flattenAnnotations(src image.Image, marks []artifact.ImageAnnotation) ([]by
 	}
 	for _, a := range marks {
 		ink := legacyInk
-		if a.Color == "blue" {
+		if a.Color == "blue" || a.Kind == "pin" {
 			blue := annotationBlue
 			ink = image.NewUniform(color.RGBA{blue.R, blue.G, blue.B, 255})
+		}
+		if a.Kind == "pin" {
+			if len(a.Points) == 0 {
+				continue
+			}
+			_, at := annotationPath(a, r, unit)
+			x, y := int(at[0]+.5), int(at[1]+.5)
+			disk(x, y, int(14*unit), image.White)
+			disk(x, y, int(12*unit), ink)
+			if a.Number > 0 {
+				label := strconv.Itoa(a.Number)
+				glyph := image.NewRGBA(image.Rect(0, 0, len(label)*7, 13))
+				d := font.Drawer{Dst: glyph, Src: image.White, Face: basicfont.Face7x13, Dot: fixed.P(0, 11)}
+				d.DrawString(label)
+				w, h := int(min(float32(16), float32(glyph.Bounds().Dx()))*unit), int(13*unit)
+				xdraw.BiLinear.Scale(dst, image.Rect(x-w/2, y-h/2, x-w/2+w, y-h/2+h), glyph, glyph.Bounds(), draw.Over, nil)
+			}
+			continue
 		}
 		path, at := annotationPath(a, r, unit)
 		if len(path) < 2 {
@@ -239,6 +299,89 @@ func prepareAnnotation(svc *artifact.Service, sid string, p agent.MessagePart, m
 	}
 	att = agent.ImageAttachment{Data: base64.StdEncoding.EncodeToString(data), MimeType: "image/png", Label: fmt.Sprintf("annotations-%d.png", len(marks))}
 	return annotationPrompt(p, marks, summary), att, nil
+}
+
+// multiPinPrompt formats a structured batch prompt mapping every numbered
+// spatial pin (#1, #2, #3...) and its normalized (x%, y%) coordinate to its
+// editing instruction for single-turn multi-anchor image/WebView edits.
+func multiPinPrompt(p agent.MessagePart, marks []artifact.ImageAnnotation, summary string) string {
+	type pinSpec struct {
+		Number  int     `json:"number"`
+		Kind    string  `json:"kind"`
+		XPct    float64 `json:"x_pct"`
+		YPct    float64 `json:"y_pct"`
+		Comment string  `json:"comment"`
+	}
+	pins := make([]pinSpec, 0, len(marks))
+	var lines []string
+	for _, a := range marks {
+		var xPct, yPct float64
+		if len(a.Points) > 0 {
+			xPct = math.Round(a.Points[0].X*1000) / 10
+			yPct = math.Round(a.Points[0].Y*1000) / 10
+		}
+		pins = append(pins, pinSpec{
+			Number:  a.Number,
+			Kind:    a.Kind,
+			XPct:    xPct,
+			YPct:    yPct,
+			Comment: strings.TrimSpace(a.Comment),
+		})
+		inst := strings.TrimSpace(a.Comment)
+		if inst == "" {
+			inst = "(请优化此锚点位置)"
+		}
+		lines = append(lines, fmt.Sprintf("#%d (%.0f%%, %.0f%%) -> %s", a.Number, xPct, yPct, inst))
+	}
+	data, _ := json.Marshal(map[string]any{
+		"artifact_id": p.ArtifactID,
+		"revision_id": p.RevisionID,
+		"summary":     strings.TrimSpace(summary),
+		"pins":        pins,
+	})
+	var sb strings.Builder
+	sb.WriteString("[multi-pin-edit]\n")
+	sb.Write(data)
+	sb.WriteString("\n[/multi-pin-edit]\n")
+	fmt.Fprintf(&sb, "请按图中编号空间锚点一次完成全部 %d 处改动（输出最终成图时请勿保留编号标注）：\n", len(marks))
+	sb.WriteString(strings.Join(lines, "\n"))
+	if s := strings.TrimSpace(summary); s != "" {
+		sb.WriteString("\n总体要求：")
+		sb.WriteString(s)
+	}
+	return sb.String()
+}
+
+// prepareMultiPinBatch saves all spatial pins/annotations onto the artifact
+// revision, flattens ALL numbered pins onto ONE annotated PNG, and builds the
+// structured multi-anchor prompt.
+func prepareMultiPinBatch(svc *artifact.Service, sid string, p agent.MessagePart, marks []artifact.ImageAnnotation, summary string) (string, agent.ImageAttachment, error) {
+	var att agent.ImageAttachment
+	p, err := annotationSource(svc, sid, p, true)
+	if err != nil {
+		return "", att, err
+	}
+	if err = svc.SaveAnnotations(p.ArtifactID, p.RevisionID, marks); err != nil {
+		return "", att, err
+	}
+	raw, err := svc.Blobs.Read(p.AssetID)
+	if err != nil {
+		return "", att, err
+	}
+	src, err := decodeOriginal(raw)
+	if err != nil {
+		return "", att, err
+	}
+	data, err := flattenAnnotations(src, marks)
+	if err != nil {
+		return "", att, err
+	}
+	att = agent.ImageAttachment{
+		Data:     base64.StdEncoding.EncodeToString(data),
+		MimeType: "image/png",
+		Label:    fmt.Sprintf("multi-pin-%d.png", len(marks)),
+	}
+	return multiPinPrompt(p, marks, summary), att, nil
 }
 
 func extendMark(a *artifact.ImageAnnotation, pt artifact.NormalizedPoint) {

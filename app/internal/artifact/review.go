@@ -238,10 +238,14 @@ func (s *Service) SaveAnnotations(artifactID, revisionID string, annotations []I
 	for _, a := range annotations {
 		switch a.Kind {
 		case "rect", "ellipse", "arrow", "brush":
+			if len(a.Points) < 2 {
+				return ErrInvalid
+			}
+		case "pin":
+			if len(a.Points) < 1 {
+				return ErrInvalid
+			}
 		default:
-			return ErrInvalid
-		}
-		if len(a.Points) < 2 {
 			return ErrInvalid
 		}
 		for _, p := range a.Points {

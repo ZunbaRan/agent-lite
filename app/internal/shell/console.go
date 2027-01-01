@@ -527,6 +527,7 @@ func (s *Shell) HideConsole() {
 	s.closeLightbox()
 	s.console.open = false
 	s.closeConsoleOverlays()
+	s.onConsoleHiddenInlineWidgets()
 	if s.console.win != nil && s.console.win.IsVisible() {
 		s.console.win.Hide()
 	}

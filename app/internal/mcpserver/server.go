@@ -214,6 +214,7 @@ type Server struct {
 	inlineWidgetCapable func(sessionID string) bool
 	inlineTurnMu       sync.Mutex
 	inlineTurnAliases  map[string]map[string]bool
+	inlineTurnPending  map[string]map[string]bool
 	inlineTurnSeq      map[string]int
 	cuMu               sync.Mutex
 	cuDriver           ComputerUseDriver

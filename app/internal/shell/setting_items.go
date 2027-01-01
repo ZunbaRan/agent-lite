@@ -2517,7 +2517,13 @@ func (s *Shell) GetSettingSnapshot(id string) (SettingItemSnapshot, bool) {
 			Value:    s.IsInlineHTMLWidgetsEnabled(),
 		}, true
 	case "widget-m0-probe":
-		out, _ := s.runInlineWidgetM0ProbeCommand("telemetry")
+		if !s.inlineWidgetProbeAllowed() {
+			return SettingItemSnapshot{}, false
+		}
+		out, err := s.runInlineWidgetM0ProbeCommand("telemetry")
+		if err != nil {
+			return SettingItemSnapshot{}, false
+		}
 		return SettingItemSnapshot{
 			ID:       "widget-m0-probe",
 			Tab:      "developer",

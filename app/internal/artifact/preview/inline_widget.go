@@ -16,6 +16,7 @@ type InlineWidgetGrantOptions struct {
 	Source           string
 	Title            string
 	Dark             bool
+	Expanded         bool
 	InitialModelJSON []byte
 	InitialPrivJSON  []byte
 	Epoch            uint64
@@ -58,7 +59,7 @@ func SafeJSInlineJSON(raw []byte) string {
 	return r.Replace(trimmed)
 }
 
-func inlineWidgetThemeCSS(dark bool) string {
+func inlineWidgetThemeCSS(dark, expanded bool) string {
 	lightVars := `--al-bg:#F8F9FB;--al-card:#FFFFFF;--al-ink:#1A1C21;--al-ink2:#44474F;--al-muted:#6E7381;` +
 		`--al-border:#E2E5EC;--al-surface:#F1F3F7;--al-primary:#2563EB;--al-primary-fg:#FFFFFF;` +
 		`--al-accent:#EFF4FF;--al-accent-fg:#1D4ED8;--al-ok:#16A34A;--al-warn:#D97706;--al-err:#DC2626;` +
@@ -73,6 +74,10 @@ func inlineWidgetThemeCSS(dark bool) string {
 	if dark {
 		active = darkVars
 	}
+	bodyOverflow := `height:auto!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;`
+	if expanded {
+		bodyOverflow = `height:auto!important;min-height:100%!important;margin:0!important;padding:0!important;overflow-x:hidden!important;overflow-y:auto!important;`
+	}
 	return `<style id="__al_widget_style">` +
 		`:root{` + active +
 		`--background:var(--al-bg);--foreground:var(--al-ink);--card:var(--al-card);--card-foreground:var(--al-ink);` +
@@ -84,7 +89,7 @@ func inlineWidgetThemeCSS(dark bool) string {
 		`:root[data-al-theme="light"]{` + lightVars + `}` +
 		`:root[data-al-theme="dark"]{` + darkVars + `}` +
 		`*,*::before,*::after{box-sizing:border-box}` +
-		`html,body{height:auto!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;` +
+		`html,body{` + bodyOverflow +
 		`background:var(--al-bg);color:var(--al-ink);font:13.5px/1.55 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;` +
 		`-webkit-font-smoothing:antialiased;}` +
 		`#__al_widget_root{display:flow-root;width:100%;height:auto!important;min-height:0!important;padding:12px 14px;overflow-x:hidden;}` +
@@ -117,9 +122,10 @@ func buildInlineWidgetDocument(opts InlineWidgetGrantOptions) string {
 	}
 
 	bootstrap := `<meta charset="utf-8"><meta name="referrer" content="no-referrer">` +
-		inlineWidgetThemeCSS(opts.Dark) +
+		inlineWidgetThemeCSS(opts.Dark, opts.Expanded) +
 		`<script>(function(){` +
 		`var __epoch=` + strconv.FormatUint(epoch, 10) + `;` +
+		`var __expanded=` + strconv.FormatBool(opts.Expanded) + `;` +
 		`var __seq=0;` +
 		`var __frozen=false;` +
 		`var __lastPromptAt=0;` +
@@ -135,6 +141,19 @@ func buildInlineWidgetDocument(opts InlineWidgetGrantOptions) string {
 		`var __rafScheduled=false;` +
 		`try{document.documentElement.setAttribute("data-al-theme","` + modeStr + `");}catch(_){}` +
 		`function __clone(v){return v===undefined||v===null?null:JSON.parse(JSON.stringify(v));}` +
+		`function __utf8Bytes(s){` +
+		`if(!s)return 0;` +
+		`if(typeof TextEncoder==="function"){return new TextEncoder().encode(s).length;}` +
+		`var n=0;for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);` +
+		`if(c<128){n+=1;}else if(c<2048){n+=2;}else if(c>=0xD800&&c<=0xDBFF&&i+1<s.length){var c2=s.charCodeAt(i+1);if(c2>=0xDC00&&c2<=0xDFFF){n+=4;i++;}else{n+=3;}}else{n+=3;}}` +
+		`return n;` +
+		`}` +
+		`function __jsonDepth(v,d){` +
+		`if(v===null||typeof v!=="object"){return d;}` +
+		`var nd=d+1;if(nd>16){return nd;}` +
+		`if(Array.isArray(v)){var m=nd;for(var i=0;i<v.length;i++){var x=__jsonDepth(v[i],nd);if(x>m)m=x;if(m>16)return m;}return m;}` +
+		`var ks=Object.keys(v),m2=nd;for(var j=0;j<ks.length;j++){var y=__jsonDepth(v[ks[j]],nd);if(y>m2)m2=y;if(m2>16)return m2;}return m2;` +
+		`}` +
 		`function __push(ev){` +
 		`ev.epoch=__epoch;` +
 		`if(ev.kind==="resize"){` +
@@ -156,9 +175,10 @@ func buildInlineWidgetDocument(opts InlineWidgetGrantOptions) string {
 		`if(next!==null&&typeof next!=="object"){return Promise.reject(new TypeError("setWidgetState expects an object or null"));}` +
 		`var mc=next&&next.modelContent!==undefined?__clone(next.modelContent):null;` +
 		`var pc=next&&next.privateContent!==undefined?__clone(next.privateContent):null;` +
+		`if(__jsonDepth(mc,0)>16||__jsonDepth(pc,0)>16){return Promise.reject(new RangeError("widgetState exceeds max nesting depth (16)"));}` +
 		`var encM=mc===null?"":JSON.stringify(mc);` +
 		`var encP=pc===null?"":JSON.stringify(pc);` +
-		`if((encM.length+encP.length)>16384){return Promise.reject(new RangeError("widgetState exceeds 16 KiB limit"));}` +
+		`if((__utf8Bytes(encM)+__utf8Bytes(encP))>16384){return Promise.reject(new RangeError("widgetState exceeds 16 KiB UTF-8 limit"));}` +
 		`__seq+=1;` +
 		`__state=(mc===null&&pc===null)?null:{modelContent:mc,privateContent:pc};` +
 		`__push({kind:"state",seq:__seq,modelContent:mc,privateContent:pc});` +
@@ -203,7 +223,7 @@ func buildInlineWidgetDocument(opts InlineWidgetGrantOptions) string {
 		`};` +
 		`function __measure(){` +
 		`__rafScheduled=false;` +
-		`if(__ratchetLocked)return;` +
+		`if(__expanded||__ratchetLocked)return;` +
 		`var root=document.getElementById("__al_widget_root")||document.body;` +
 		`if(!root)return;` +
 		`var rect=root.getBoundingClientRect();` +

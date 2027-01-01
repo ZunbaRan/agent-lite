@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -187,5 +188,91 @@ func TestInlineWidgetSurfaceFallbackNoRawFenceLeakAndCopySanitization(t *testing
 	}
 	if !ttCard.HasText("渠道季度退款增量") {
 		t.Fatalf("torn-out session card missing native widget summary card: %q", ttCard.Texts())
+	}
+}
+
+func TestInlineWidgetProbeOwnershipIsolationAndErrorRecovery(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+	st, err := artifact.OpenStore(filepath.Join(t.TempDir(), "art.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s.SetArtifactService(artifact.NewService(st, artifact.NewBlobStore(filepath.Join(t.TempDir(), "blobs"))))
+
+	// 1. Create a normal user workbench session with the exact same title as the M0 probe.
+	userRec := s.StartWorkbenchSession(widgetM0ProbeSessionTitle, t.TempDir())
+	if userRec.ID == "" {
+		t.Fatal("failed to create user workbench session")
+	}
+	s.SetDraftText(userRec.ID, "user precious draft")
+
+	// Running probe refund + cleanup must NEVER touch, overwrite, or delete userRec!
+	if _, err := s.runInlineWidgetM0ProbeCommand("refund"); err != nil {
+		t.Fatalf("probe refund: %v", err)
+	}
+	probeID := s.inlineWidgets().probeSessionID
+	if probeID == "" || probeID == userRec.ID {
+		t.Fatalf("probe reused user session! probeID=%q userRec.ID=%q", probeID, userRec.ID)
+	}
+	if _, err := s.runInlineWidgetM0ProbeCommand("cleanup"); err != nil {
+		t.Fatalf("probe cleanup: %v", err)
+	}
+	if s.sessionByID(userRec.ID) == nil {
+		t.Fatal("probe cleanup deleted a same-titled user session!")
+	}
+	if got := s.DraftText(userRec.ID); got != "user precious draft" {
+		t.Fatalf("probe modified user session draft: got %q", got)
+	}
+
+	// 2. flushInlineWidgetStateSync must revert invalid/oversized in-memory state back to the last confirmed snapshot.
+	a, err := s.artifactSvc.Create(artifact.CreateInput{
+		Kind: "html", Title: "Chart", MIME: "text/html", SessionID: userRec.ID, Author: "agent", Content: []byte("<p>hi</p>"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	del, err := s.artifactSvc.RecordDelivery(artifact.DeliveryRecord{
+		SessionID: userRec.ID, Role: "assistant", EntryID: "e1", Kind: artifact.DeliveryArtifact,
+		ArtifactID: a.ID, RevisionID: a.HeadRevisionID, Name: "Chart", MIME: "text/html",
+		Widget: &artifact.WidgetMeta{Version: 1, Alias: "chart-1", Display: "inline"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := deliveryPart(del)
+	inst := s.ensureInlineWidgetInstance(userRec.ID, part)
+	inst.lastSavedSeq = 1
+	inst.modelJSON = []byte(`{"ok":true}`)
+	inst.dirtySave = true
+	s.flushInlineWidgetStateSync(inst)
+	if string(inst.persistedModelJSON) != `{"ok":true}` {
+		t.Fatalf("expected confirmed persistedModelJSON, got %q", string(inst.persistedModelJSON))
+	}
+
+	// Now simulate an oversized write (> 16 KiB UTF-8): must fail validation and roll back to last confirmed snapshot.
+	inst.lastSavedSeq = 2
+	inst.modelJSON = []byte(`{"big":"` + strings.Repeat("图", 6000) + `"}`)
+	inst.dirtySave = true
+	s.flushInlineWidgetStateSync(inst)
+	if string(inst.modelJSON) != `{"ok":true}` {
+		t.Fatalf("expected invalid write reverted to last confirmed snapshot, got len=%d", len(inst.modelJSON))
+	}
+
+	// 3. expandInlineWidget must NOT leave expandedInPreview=true when Open fails (missing delivery/artifact).
+	badPart := agent.MessagePart{DeliveryID: "nonexistent-del", ArtifactID: "nonexistent-art", RevisionID: "nonexistent-rev"}
+	s.expandInlineWidget(userRec.ID, badPart, inst)
+	if inst.expandedInPreview {
+		t.Fatal("expandInlineWidget left expandedInPreview=true after Open failed")
+	}
+
+	// 4. onConsoleHiddenInlineWidgets marks mounted instances offscreen and clears focus/pointer flags.
+	inst.inViewport = true
+	inst.focused = true
+	inst.pointerDown = true
+	s.onConsoleHiddenInlineWidgets()
+	if inst.inViewport || inst.focused || inst.pointerDown {
+		t.Fatalf("expected hidden console to clear inViewport/focused/pointerDown, got %+v", inst)
 	}
 }

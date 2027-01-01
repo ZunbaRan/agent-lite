@@ -202,6 +202,7 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 				Source:           x.buffer.String(),
 				Title:            d.meta.Title,
 				Dark:             dark,
+				Expanded:         true,
 				InitialModelJSON: initModel,
 				InitialPrivJSON:  initPriv,
 				Epoch:            inlineEpoch,

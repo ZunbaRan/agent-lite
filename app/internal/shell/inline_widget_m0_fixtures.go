@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,114 +15,54 @@ import (
 	"agentlite/internal/artifact"
 )
 
-// resolveExpandedInlineWidgetGrant checks whether an artifactDocState opened in
-// the right-hand Preview pane corresponds to a session inline widget delivery,
-// returning its deliveryID, next single-writer epoch, and saved state JSON.
-func (s *Shell) resolveExpandedInlineWidgetGrant(d *artifactDocState, x *artifactSnapshot) (deliveryID string, epoch uint64, modelJSON, privJSON []byte) {
-	if s == nil || s.artifactSvc == nil || d == nil || x == nil || d.kind != "html" || d.session == "" || d.meta.ID == "" {
-		return "", 0, nil, nil
-	}
-	list, err := s.artifactSvc.ListDeliveries(d.session)
-	if err != nil {
-		return "", 0, nil, nil
-	}
-	for i := len(list) - 1; i >= 0; i-- {
-		rec := list[i]
-		if rec.Role != "user" && !rec.Hidden && rec.ArtifactID == d.meta.ID &&
-			(rec.RevisionID == x.rev.ID || x.rev.ID == "") &&
-			rec.Widget != nil && strings.EqualFold(rec.Widget.Display, "inline") {
-			deliveryID = rec.ID
-			break
-		}
-	}
-	if deliveryID == "" {
-		return "", 0, nil, nil
-	}
-	epoch = 2
-	if stRec, serr := s.artifactSvc.GetWidgetState(normalizeSessID(d.session), deliveryID, x.rev.ID); serr == nil {
-		epoch = stRec.Epoch + 1
-		modelJSON = stRec.ModelContent
-		privJSON = stRec.PrivateContent
-	}
-	return deliveryID, epoch, modelJSON, privJSON
-}
-
-// watchExpandedInlineWidgetEvents pulls state & follow-up prompt events from an
-// expanded inline widget inside the right-hand Preview pane (`ScrollToContainer: false`),
-// persisting state under its assigned single-writer `w.inlineEpoch`.
-func (s *Shell) watchExpandedInlineWidgetEvents(h *artifactHost, w *artifactWebView, targetSessID, widgetTitle string) {
-	if s == nil || h == nil || w == nil || h.web != w || w.view == nil || w.view.IsDestroyed() || w.promptWatchActive || w.inlineDeliveryID == "" {
-		return
-	}
-	w.promptWatchActive = true
-	gen := w.loadGen
-	sourceSnap := h.doc.current()
-	wv := w.view
-	go func() {
-		events, err := mygo.EvalAs[[]inlineWidgetHostEvent](wv.Page(), `(typeof window.__alAwaitHostEvents === "function") ? window.__alAwaitHostEvents() : new Promise(function(){})`)
-		s.onMainNoInv(func() {
-			if h.web != w || w.loadGen != gen || h.doc == nil || h.doc.host != h || h.doc.current() != sourceSnap || w.view == nil || w.view.IsDestroyed() {
-				return
-			}
-			w.promptWatchActive = false
-			if err != nil {
-				return
-			}
-			for _, ev := range events {
-				if ev.Epoch != 0 && ev.Epoch != w.inlineEpoch {
-					continue
-				}
-				switch ev.Kind {
-				case "state":
-					if ev.Seq > w.inlineLastSeq && s.artifactSvc != nil {
-						w.inlineLastSeq = ev.Seq
-						_, _ = s.artifactSvc.SaveWidgetState(artifact.WidgetStateRecord{
-							SessionID:      normalizeSessID(targetSessID),
-							DeliveryID:     w.inlineDeliveryID,
-							RevisionID:     w.inlineRevisionID,
-							Version:        1,
-							Epoch:          w.inlineEpoch,
-							Seq:            ev.Seq,
-							ModelContent:   trimNullJSON(ev.ModelJSON),
-							PrivateContent: trimNullJSON(ev.PrivJSON),
-						})
-					}
-				case "prompt":
-					if strings.TrimSpace(ev.Prompt) != "" {
-						s.handleInteractiveWidgetPrompt(targetSessID, widgetTitle, ev.Prompt, string(ev.ModelJSON))
-					}
-				}
-			}
-			s.watchExpandedInlineWidgetEvents(h, w, targetSessID, widgetTitle)
-		})
-	}()
-}
-
 // ==================== M0 / M1 DETERMINISTIC DUAL-PLATFORM PROBE HARNESS ====================
 
 const widgetM0ProbeSessionTitle = "M0 Inline Widget Probe"
 
-func (s *Shell) ensureWidgetM0ProbeWorkbenchSession() string {
-	for _, rec := range s.sess.records {
-		if rec.Title == widgetM0ProbeSessionTitle && rec.Kind == "workbench" {
-			if s.activeSessID() != rec.ID {
-				s.switchSession(rec.ID)
-			}
-			return rec.ID
+// inlineWidgetProbeAllowed restricts the M0 probe harness strictly to unit tests
+// (headless s.panel == nil) or explicit opt-in via AGENT_LITE_WIDGET_PROBE=1.
+func (s *Shell) inlineWidgetProbeAllowed() bool {
+	if s == nil {
+		return false
+	}
+	if s.panel == nil {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("AGENT_LITE_WIDGET_PROBE")) == "1"
+}
+
+// ensureWidgetM0ProbeWorkbenchSession returns the dedicated probe-owned
+// workbench session ID. It NEVER matches arbitrary user sessions by title and
+// NEVER falls back to s.activeSessID() on creation failure.
+func (s *Shell) ensureWidgetM0ProbeWorkbenchSession() (string, error) {
+	mgr := s.inlineWidgets()
+	if mgr == nil {
+		return "", fmt.Errorf("inline widget manager unavailable")
+	}
+	mgr.mu.Lock()
+	ownedID := mgr.probeSessionID
+	mgr.mu.Unlock()
+	if ownedID != "" && s.sessionByID(ownedID) != nil {
+		if s.activeSessID() != ownedID {
+			s.switchSession(ownedID)
 		}
+		return ownedID, nil
 	}
 	dir := ""
 	if s.mem != nil {
 		dir = s.mem.Root()
 	}
 	rec := s.StartWorkbenchSession(widgetM0ProbeSessionTitle, dir)
-	if rec.ID != "" {
-		if s.activeSessID() != rec.ID {
-			s.switchSession(rec.ID)
-		}
-		return rec.ID
+	if strings.TrimSpace(rec.ID) == "" {
+		return "", fmt.Errorf("failed to create dedicated probe workbench session")
 	}
-	return s.activeSessID()
+	mgr.mu.Lock()
+	mgr.probeSessionID = rec.ID
+	mgr.mu.Unlock()
+	if s.activeSessID() != rec.ID {
+		s.switchSession(rec.ID)
+	}
+	return rec.ID, nil
 }
 
 func (s *Shell) createInlineWidgetProbeDelivery(sessID, entryID, alias, title, caption, htmlSrc string) (artifact.DeliveryRecord, error) {
@@ -161,6 +102,9 @@ func (s *Shell) runInlineWidgetM0ProbeCommand(rawCmd string) (string, error) {
 	if s == nil || s.artifactSvc == nil {
 		return "", fmt.Errorf("artifact service unavailable")
 	}
+	if !s.inlineWidgetProbeAllowed() {
+		return "", fmt.Errorf("widget_m0_probe is disabled (set AGENT_LITE_WIDGET_PROBE=1 to enable)")
+	}
 	cmd := strings.TrimSpace(rawCmd)
 	low := strings.ToLower(cmd)
 
@@ -168,7 +112,10 @@ func (s *Shell) runInlineWidgetM0ProbeCommand(rawCmd string) (string, error) {
 	case low == "refund":
 		s.ShowConsole("cli")
 		s.consoleSwitchView(cViewChat)
-		sid := s.ensureWidgetM0ProbeWorkbenchSession()
+		sid, err := s.ensureWidgetM0ProbeWorkbenchSession()
+		if err != nil {
+			return "", err
+		}
 		s.clearSmartSuggestions(true)
 		s.evictInlineWidgetsForSession(sid)
 		_ = s.artifactSvc.DeleteSessionWidgetStates(sid)
@@ -237,7 +184,10 @@ func (s *Shell) runInlineWidgetM0ProbeCommand(rawCmd string) (string, error) {
 	case low == "ratchet_and_shrink":
 		s.ShowConsole("cli")
 		s.consoleSwitchView(cViewChat)
-		sid := s.ensureWidgetM0ProbeWorkbenchSession()
+		sid, err := s.ensureWidgetM0ProbeWorkbenchSession()
+		if err != nil {
+			return "", err
+		}
 		s.clearSmartSuggestions(true)
 		s.evictInlineWidgetsForSession(sid)
 
@@ -315,7 +265,10 @@ func (s *Shell) runInlineWidgetM0ProbeCommand(rawCmd string) (string, error) {
 	case low == "history_50":
 		s.ShowConsole("cli")
 		s.consoleSwitchView(cViewChat)
-		sid := s.ensureWidgetM0ProbeWorkbenchSession()
+		sid, err := s.ensureWidgetM0ProbeWorkbenchSession()
+		if err != nil {
+			return "", err
+		}
 		s.clearSmartSuggestions(true)
 		s.evictInlineWidgetsForSession(sid)
 
@@ -453,12 +406,13 @@ func (s *Shell) runInlineWidgetM0ProbeCommand(rawCmd string) (string, error) {
 		return string(raw), nil
 
 	case low == "cleanup":
+		mgr := s.inlineWidgets()
 		var probeID string
-		for _, rec := range s.sess.records {
-			if rec.Title == widgetM0ProbeSessionTitle {
-				probeID = rec.ID
-				break
-			}
+		if mgr != nil {
+			mgr.mu.Lock()
+			probeID = mgr.probeSessionID
+			mgr.probeSessionID = ""
+			mgr.mu.Unlock()
 		}
 		if probeID != "" {
 			s.evictInlineWidgetsForSession(probeID)

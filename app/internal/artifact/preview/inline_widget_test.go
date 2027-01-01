@@ -55,3 +55,28 @@ func TestGrantInlineWidgetZeroNetworkCSPAndScriptBreakoutSafety(t *testing.T) {
 		t.Fatalf("expected nested <html>/<body> stripped inside #__al_widget_root, got: %s", inner)
 	}
 }
+
+func TestGrantInlineWidgetExpandedAllowsVerticalScrollAndMatchesUTF8DepthGuards(t *testing.T) {
+	s := server(t)
+	u, err := s.GrantInlineWidget(InlineWidgetGrantOptions{
+		Source:   "<div style='height:2400px'>tall dashboard</div><button id='end'>Done</button>",
+		Title:    "Tall Dashboard",
+		Dark:     false,
+		Expanded: true,
+		Epoch:    2,
+		TTL:      time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := s.request(t, http.MethodGet, u, "", http.StatusOK)
+	if !strings.Contains(body, "overflow-y:auto!important") {
+		t.Fatalf("expanded inline widget must allow vertical scrolling, got:\n%s", body)
+	}
+	if !strings.Contains(body, "var __expanded=true;") {
+		t.Fatalf("expected __expanded=true flag in expanded document")
+	}
+	if !strings.Contains(body, "__utf8Bytes") || !strings.Contains(body, "__jsonDepth") {
+		t.Fatalf("expected UTF-8 byte length and JSON nesting depth validators in JS bootstrap")
+	}
+}

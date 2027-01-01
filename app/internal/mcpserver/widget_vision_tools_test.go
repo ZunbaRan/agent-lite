@@ -485,7 +485,7 @@ func TestSendWidget_InlineAliasSuppressionAndSummaryFallback(t *testing.T) {
 		t.Fatalf("unexpected stored WidgetMeta on deliveries: %+v", delivered)
 	}
 
-	// 4. When host inline switch is disabled, display degrades to "summary" without popping open Preview.
+	// 4. When host inline switch is disabled, display degrades to "summary" without popping open Preview or proposing an inline fence.
 	capable = false
 	out3 := artifactCall(t, studioCS, "send_widget", map[string]any{
 		"title":   "Fallback Chart",
@@ -495,5 +495,66 @@ func TestSendWidget_InlineAliasSuppressionAndSummaryFallback(t *testing.T) {
 	})
 	if out3["display"] != "summary" || openerCalls != 0 {
 		t.Fatalf("expected summary fallback with 0 opener calls, got %#v openerCalls=%d", out3, openerCalls)
+	}
+	if fence3, _ := out3["fence"].(string); fence3 != "" {
+		t.Fatalf("summary fallback must not propose an inline fence, got %q", fence3)
+	}
+}
+
+func TestSendWidget_WorkbenchUnfinalizedDuplicateAndCrossTurnReuse(t *testing.T) {
+	s := artifactServer(t)
+	_, studio, _ := s.SessionServersForKind("wb-dup-check", "workbench")
+	client := connectMCPServer(t, studio)
+
+	// First call in unfinalized turn (EntryID == "") succeeds.
+	txt1, isErr1 := call(t, client, "send_widget", map[string]any{
+		"title": "Refund 1", "html": "<p>r1</p>", "display": "inline", "id": "refund",
+	})
+	if isErr1 {
+		t.Fatalf("first send_widget unexpectedly failed: %s", txt1)
+	}
+
+	// Second call with the same alias before BindAssistantDelivery MUST fail.
+	txt2, isErr2 := call(t, client, "send_widget", map[string]any{
+		"title": "Refund 2", "html": "<p>r2</p>", "display": "inline", "id": "refund",
+	})
+	if !isErr2 || !strings.Contains(txt2, "duplicate widget id") {
+		t.Fatalf("expected duplicate widget id rejection in unfinalized workbench turn, got isErr=%v txt=%q", isErr2, txt2)
+	}
+
+	// Once turn 1 is finalized via BindAssistantDelivery, turn 2 may reuse id="refund".
+	rows, err := s.artifactSvc.ListDeliveries("wb-dup-check")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected 1 committed delivery, got len=%d err=%v", len(rows), err)
+	}
+	if err := s.artifactSvc.BindAssistantDelivery("wb-dup-check", rows[0].ID, "entry-turn-1", "tc-1"); err != nil {
+		t.Fatalf("BindAssistantDelivery: %v", err)
+	}
+
+	// Concurrent race in turn 2: exactly 1 succeeds and 1 fails with duplicate id.
+	type res struct {
+		txt   string
+		isErr bool
+	}
+	ch := make(chan res, 2)
+	for range 2 {
+		go func() {
+			txt, bad := call(t, client, "send_widget", map[string]any{
+				"title": "Refund Next", "html": "<p>r-next</p>", "display": "inline", "id": "refund",
+			})
+			ch <- res{txt: txt, isErr: bad}
+		}()
+	}
+	okCount, errCount := 0, 0
+	for range 2 {
+		r := <-ch
+		if r.isErr {
+			errCount++
+		} else {
+			okCount++
+		}
+	}
+	if okCount != 1 || errCount != 1 {
+		t.Fatalf("concurrent same-turn duplicate check: want 1 ok and 1 rejected, got ok=%d err=%d", okCount, errCount)
 	}
 }

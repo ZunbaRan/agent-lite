@@ -2,6 +2,7 @@ package shell
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -17,6 +18,7 @@ import (
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"agentlite/internal/agent"
+	"agentlite/internal/applog"
 	"agentlite/internal/artifact"
 	"agentlite/internal/artifact/preview"
 	"agentlite/internal/modules/oabridge"
@@ -66,11 +68,13 @@ type inlineWidgetInstance struct {
 	title             string
 	caption           string
 	artifactID        string
-	epoch             uint64
-	lastSavedSeq      uint64
-	modelJSON         []byte
-	privJSON          []byte
-	dirtySave         bool
+	epoch              uint64
+	lastSavedSeq       uint64
+	modelJSON          []byte
+	privJSON           []byte
+	persistedModelJSON []byte
+	persistedPrivJSON  []byte
+	dirtySave          bool
 	saveTimerCancel   func()
 	offscreenCancel   func()
 	server            *preview.PreviewServer
@@ -120,6 +124,7 @@ type inlineWidgetManager struct {
 	settleCancel     func()
 	followUpPending  bool
 	creatingNow      bool
+	probeSessionID   string
 }
 
 var (
@@ -514,6 +519,38 @@ func (s *Shell) armInlineWidgetOffscreenTimer(inst *inlineWidgetInstance) {
 	}
 }
 
+// onConsoleHiddenInlineWidgets marks every mounted inline widget offscreen and
+// starts its grace-period hard Destroy timer whenever the Console window is
+// hidden, preventing hidden windows from retaining idle WebView processes.
+func (s *Shell) onConsoleHiddenInlineWidgets() {
+	if s == nil {
+		return
+	}
+	mgr := s.inlineWidgets()
+	if mgr == nil {
+		return
+	}
+	mgr.mu.Lock()
+	list := make([]*inlineWidgetInstance, 0, len(mgr.instances))
+	for _, inst := range mgr.instances {
+		list = append(list, inst)
+	}
+	mgr.mu.Unlock()
+	now := time.Now()
+	for _, inst := range list {
+		inst.inViewport = false
+		inst.focused = false
+		inst.pointerDown = false
+		if inst.offscreenSince.IsZero() {
+			inst.offscreenSince = now
+		}
+		if inst.view != nil && !inst.view.IsDestroyed() {
+			go func(p *mygo.Page) { _, _ = p.Eval(`window.__alSetVisibility && window.__alSetVisibility(false)`) }(inst.view.Page())
+			s.armInlineWidgetOffscreenTimer(inst)
+		}
+	}
+}
+
 func widthBucketOf(w float32) int {
 	if w <= 0 {
 		return 640
@@ -626,6 +663,8 @@ func (s *Shell) ensureInlineWidgetInstance(sessID string, p agent.MessagePart) *
 				inst.epoch = rec.Epoch + 1
 				inst.modelJSON = rec.ModelContent
 				inst.privJSON = rec.PrivateContent
+				inst.persistedModelJSON = slices.Clone(rec.ModelContent)
+				inst.persistedPrivJSON = slices.Clone(rec.PrivateContent)
 			}
 		}
 		mgr.instances[key] = inst
@@ -655,8 +694,7 @@ func (s *Shell) flushInlineWidgetStateSync(inst *inlineWidgetInstance) {
 	if !inst.dirtySave || inst.lastSavedSeq == 0 {
 		return
 	}
-	inst.dirtySave = false
-	_, _ = s.artifactSvc.SaveWidgetState(artifact.WidgetStateRecord{
+	saved, err := s.artifactSvc.SaveWidgetState(artifact.WidgetStateRecord{
 		SessionID:      inst.key.SessionID,
 		DeliveryID:     inst.key.DeliveryID,
 		RevisionID:     inst.key.RevisionID,
@@ -666,6 +704,21 @@ func (s *Shell) flushInlineWidgetStateSync(inst *inlineWidgetInstance) {
 		ModelContent:   inst.modelJSON,
 		PrivateContent: inst.privJSON,
 	})
+	if err != nil {
+		applog.Warn("widget", "save_state_failed", "session", inst.key.SessionID, "delivery", inst.key.DeliveryID, "err", err)
+		if errors.Is(err, artifact.ErrInvalid) || errors.Is(err, artifact.ErrTooLarge) {
+			// Invalid/oversized payload will never succeed; revert in-memory snapshot to last confirmed persisted state.
+			inst.dirtySave = false
+			inst.modelJSON = slices.Clone(inst.persistedModelJSON)
+			inst.privJSON = slices.Clone(inst.persistedPrivJSON)
+		}
+		return
+	}
+	inst.dirtySave = false
+	if saved {
+		inst.persistedModelJSON = slices.Clone(inst.modelJSON)
+		inst.persistedPrivJSON = slices.Clone(inst.privJSON)
+	}
 }
 
 func (s *Shell) scheduleInlineWidgetStateSave(inst *inlineWidgetInstance) {
@@ -1168,10 +1221,6 @@ func (s *Shell) expandInlineWidget(sessID string, p agent.MessagePart, inst *inl
 		return
 	}
 	done := func() {
-		if inst != nil {
-			inst.expandedInPreview = true
-			s.evictInlineWidgetInstance(inst, true)
-		}
 		in := OpenArtifactIntent{
 			SessionID:  sessID,
 			DeliveryID: p.DeliveryID,
@@ -1183,7 +1232,23 @@ func (s *Shell) expandInlineWidget(sessID string, p agent.MessagePart, inst *inl
 		if in.DeliveryID != "" {
 			in.ArtifactID, in.RevisionID = "", ""
 		}
-		_ = s.artifacts().Open(in)
+		if err := s.artifacts().Open(in); err != nil {
+			applog.Warn("widget", "expand_open_failed", "session", sessID, "delivery", p.DeliveryID, "err", err)
+			if inst != nil {
+				inst.expandedInPreview = false
+				inst.evictedSig.Set(false)
+				inst.epoch++
+				inst.lastSavedSeq = 0
+				s.evictInlineWidgetInstance(inst, false)
+				s.mountInlineWidgetWebView(inst, true)
+				s.invalidate()
+			}
+			return
+		}
+		if inst != nil {
+			inst.expandedInPreview = true
+			s.evictInlineWidgetInstance(inst, true)
+		}
 	}
 
 	if inst == nil || inst.view == nil || inst.view.IsDestroyed() || s.panel == nil {
@@ -1252,6 +1317,91 @@ func (s *Shell) notifyExpandedWidgetPreviewClosed(sessID, artifactID, revisionID
 		s.evaluateInlineWidgetViewport()
 		s.invalidate()
 	}
+}
+
+// resolveExpandedInlineWidgetGrant checks whether an artifactDocState opened in
+// the right-hand Preview pane corresponds to a session inline widget delivery,
+// returning its deliveryID, next single-writer epoch, and saved state JSON.
+func (s *Shell) resolveExpandedInlineWidgetGrant(d *artifactDocState, x *artifactSnapshot) (deliveryID string, epoch uint64, modelJSON, privJSON []byte) {
+	if s == nil || s.artifactSvc == nil || d == nil || x == nil || d.kind != "html" || d.session == "" || d.meta.ID == "" {
+		return "", 0, nil, nil
+	}
+	list, err := s.artifactSvc.ListDeliveries(d.session)
+	if err != nil {
+		return "", 0, nil, nil
+	}
+	for i := len(list) - 1; i >= 0; i-- {
+		rec := list[i]
+		if rec.Role != "user" && !rec.Hidden && rec.ArtifactID == d.meta.ID &&
+			(rec.RevisionID == x.rev.ID || x.rev.ID == "") &&
+			rec.Widget != nil && strings.EqualFold(rec.Widget.Display, "inline") {
+			deliveryID = rec.ID
+			break
+		}
+	}
+	if deliveryID == "" {
+		return "", 0, nil, nil
+	}
+	epoch = 2
+	if stRec, serr := s.artifactSvc.GetWidgetState(normalizeSessID(d.session), deliveryID, x.rev.ID); serr == nil {
+		epoch = stRec.Epoch + 1
+		modelJSON = stRec.ModelContent
+		privJSON = stRec.PrivateContent
+	}
+	return deliveryID, epoch, modelJSON, privJSON
+}
+
+// watchExpandedInlineWidgetEvents pulls state & follow-up prompt events from an
+// expanded inline widget inside the right-hand Preview pane (`ScrollToContainer: false`),
+// persisting state under its assigned single-writer `w.inlineEpoch`.
+func (s *Shell) watchExpandedInlineWidgetEvents(h *artifactHost, w *artifactWebView, targetSessID, widgetTitle string) {
+	if s == nil || h == nil || w == nil || h.web != w || w.view == nil || w.view.IsDestroyed() || w.promptWatchActive || w.inlineDeliveryID == "" {
+		return
+	}
+	w.promptWatchActive = true
+	gen := w.loadGen
+	sourceSnap := h.doc.current()
+	wv := w.view
+	go func() {
+		events, err := mygo.EvalAs[[]inlineWidgetHostEvent](wv.Page(), `(typeof window.__alAwaitHostEvents === "function") ? window.__alAwaitHostEvents() : new Promise(function(){})`)
+		s.onMainNoInv(func() {
+			if h.web != w || w.loadGen != gen || h.doc == nil || h.doc.host != h || h.doc.current() != sourceSnap || w.view == nil || w.view.IsDestroyed() {
+				return
+			}
+			w.promptWatchActive = false
+			if err != nil {
+				return
+			}
+			for _, ev := range events {
+				if ev.Epoch != 0 && ev.Epoch != w.inlineEpoch {
+					continue
+				}
+				switch ev.Kind {
+				case "state":
+					if ev.Seq > w.inlineLastSeq && s.artifactSvc != nil {
+						w.inlineLastSeq = ev.Seq
+						if _, serr := s.artifactSvc.SaveWidgetState(artifact.WidgetStateRecord{
+							SessionID:      normalizeSessID(targetSessID),
+							DeliveryID:     w.inlineDeliveryID,
+							RevisionID:     w.inlineRevisionID,
+							Version:        1,
+							Epoch:          w.inlineEpoch,
+							Seq:            ev.Seq,
+							ModelContent:   trimNullJSON(ev.ModelJSON),
+							PrivateContent: trimNullJSON(ev.PrivJSON),
+						}); serr != nil {
+							applog.Warn("widget", "expanded_save_state_failed", "session", targetSessID, "delivery", w.inlineDeliveryID, "err", serr)
+						}
+					}
+				case "prompt":
+					if strings.TrimSpace(ev.Prompt) != "" {
+						s.handleInteractiveWidgetPrompt(targetSessID, widgetTitle, ev.Prompt, string(ev.ModelJSON))
+					}
+				}
+			}
+			s.watchExpandedInlineWidgetEvents(h, w, targetSessID, widgetTitle)
+		})
+	}()
 }
 
 // ==================== NATIVE RENDERING SURFACES ====================

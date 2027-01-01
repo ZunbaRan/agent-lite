@@ -106,36 +106,101 @@ func (s *Server) addWidgetAndVisionTools() {
 	addStudio(s, "artifact_visual_qa", "Run fast structural layout checks and out-of-band visual QA on HTML/SVG/Mermaid/DOCX/PPTX/XLSX deliverables before sending to the user.", s.artifactVisualQA)
 }
 
-func (s *Server) allocateWidgetAlias(sessionID, turnID, rawID string) (string, error) {
-	turnKey := strings.TrimSpace(sessionID) + "::" + strings.TrimSpace(turnID)
+func (s *Server) allocateWidgetAlias(sessionID, turnID, rawID string) (string, func(), error) {
+	sess := strings.TrimSpace(sessionID)
+	turn := strings.TrimSpace(turnID)
 	alias := strings.ToLower(strings.TrimSpace(rawID))
 	if alias != "" && !reWidgetAlias.MatchString(alias) {
-		return "", fmt.Errorf("invalid widget id %q: must match [a-z0-9][a-z0-9-]{0,31}", rawID)
+		return "", nil, fmt.Errorf("invalid widget id %q: must match [a-z0-9][a-z0-9-]{0,31}", rawID)
 	}
+
 	s.inlineTurnMu.Lock()
 	defer s.inlineTurnMu.Unlock()
-	if s.inlineTurnAliases == nil {
-		s.inlineTurnAliases = map[string]map[string]bool{}
-		s.inlineTurnSeq = map[string]int{}
+
+	if turn != "" {
+		turnKey := sess + "::" + turn
+		if s.inlineTurnAliases == nil {
+			s.inlineTurnAliases = map[string]map[string]bool{}
+			s.inlineTurnSeq = map[string]int{}
+		}
+		used := s.inlineTurnAliases[turnKey]
+		if used == nil {
+			used = map[string]bool{}
+			s.inlineTurnAliases[turnKey] = used
+		}
+		if alias != "" {
+			if used[alias] {
+				return "", nil, fmt.Errorf("duplicate widget id %q in the same turn; choose a distinct id per widget", alias)
+			}
+			used[alias] = true
+			return alias, func() {
+				s.inlineTurnMu.Lock()
+				delete(s.inlineTurnAliases[turnKey], alias)
+				s.inlineTurnMu.Unlock()
+			}, nil
+		}
+		for {
+			s.inlineTurnSeq[turnKey]++
+			cand := fmt.Sprintf("widget-%d", s.inlineTurnSeq[turnKey])
+			if !used[cand] {
+				used[cand] = true
+				return cand, func() {
+					s.inlineTurnMu.Lock()
+					delete(s.inlineTurnAliases[turnKey], cand)
+					s.inlineTurnMu.Unlock()
+				}, nil
+			}
+		}
 	}
-	used := s.inlineTurnAliases[turnKey]
-	if used == nil {
-		used = map[string]bool{}
-		s.inlineTurnAliases[turnKey] = used
+
+	// No explicit TurnID (e.g. Workbench SessionServersForKind before
+	// BindAssistantDelivery sets EntryID at TurnDone): deduplicate against both
+	// in-flight calls and unfinalized assistant deliveries (EntryID == "") for
+	// this session, while allowing completed turns to reuse semantic aliases.
+	if s.inlineTurnPending == nil {
+		s.inlineTurnPending = map[string]map[string]bool{}
+	}
+	pending := s.inlineTurnPending[sess]
+	if pending == nil {
+		pending = map[string]bool{}
+		s.inlineTurnPending[sess] = pending
+	}
+	unfinalized := map[string]bool{}
+	if s.artifactSvc != nil && sess != "" {
+		if list, err := s.artifactSvc.ListDeliveries(sess); err == nil {
+			for _, rec := range list {
+				if rec.Role == "assistant" && !rec.Hidden && strings.TrimSpace(rec.EntryID) == "" && rec.Widget != nil {
+					if a := strings.ToLower(strings.TrimSpace(rec.Widget.Alias)); a != "" {
+						unfinalized[a] = true
+					}
+				}
+			}
+		}
 	}
 	if alias != "" {
-		if turnID != "" && used[alias] {
-			return "", fmt.Errorf("duplicate widget id %q in the same turn; choose a distinct id per widget", alias)
+		if pending[alias] || unfinalized[alias] {
+			return "", nil, fmt.Errorf("duplicate widget id %q in the same turn; choose a distinct id per widget", alias)
 		}
-		used[alias] = true
-		return alias, nil
+		pending[alias] = true
+		return alias, func() {
+			s.inlineTurnMu.Lock()
+			if m := s.inlineTurnPending[sess]; m != nil {
+				delete(m, alias)
+			}
+			s.inlineTurnMu.Unlock()
+		}, nil
 	}
-	for {
-		s.inlineTurnSeq[turnKey]++
-		cand := fmt.Sprintf("widget-%d", s.inlineTurnSeq[turnKey])
-		if !used[cand] {
-			used[cand] = true
-			return cand, nil
+	for n := 1; ; n++ {
+		cand := fmt.Sprintf("widget-%d", n)
+		if !pending[cand] && !unfinalized[cand] {
+			pending[cand] = true
+			return cand, func() {
+				s.inlineTurnMu.Lock()
+				if m := s.inlineTurnPending[sess]; m != nil {
+					delete(m, cand)
+				}
+				s.inlineTurnMu.Unlock()
+			}, nil
 		}
 	}
 }
@@ -177,13 +242,20 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	}
 
 	var alias string
+	var releaseAlias func()
 	if reqDisplay == "inline" || strings.TrimSpace(in.ID) != "" {
 		var aerr error
-		alias, aerr = s.allocateWidgetAlias(inv.SessionID, inv.TurnID, in.ID)
+		alias, releaseAlias, aerr = s.allocateWidgetAlias(inv.SessionID, inv.TurnID, in.ID)
 		if aerr != nil {
 			return fail("%v", aerr)
 		}
 	}
+	committed := false
+	defer func() {
+		if releaseAlias != nil && (strings.TrimSpace(inv.TurnID) == "" || !committed) {
+			releaseAlias()
+		}
+	}()
 
 	a, err := s.artifactSvc.Create(artifact.CreateInput{
 		Kind:          "html",
@@ -223,6 +295,7 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	if err != nil {
 		return fail("%v", err)
 	}
+	committed = true
 	if s.deliveryHandler != nil {
 		s.deliveryHandler(rec)
 	}
@@ -255,7 +328,7 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	if alias != "" {
 		out["id"] = alias
 	}
-	if reqDisplay == "inline" {
+	if effectiveDisplay == "inline" {
 		out["fence"] = "```al-widget\n" + alias + "\n```"
 		var warnings []string
 		if reViewportHeightUnit.MatchString(in.HTML) {

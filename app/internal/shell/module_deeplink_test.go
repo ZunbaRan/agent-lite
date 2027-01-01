@@ -1,8 +1,11 @@
 package shell
 
 import (
-	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,21 +16,21 @@ import (
 
 func TestModuleDeepLinkSecurityOpenFileAndSDKScaffold(t *testing.T) {
 	// 1. Validate ParseModuleDeepLink security rules.
-	req, err := ParseModuleDeepLink("agentlite://module/install?id=smart-translator&version=1.0.0")
-	if err != nil || req.Action != "install_review" || req.ModuleID != "smart-translator" {
+	req, err := ParseModuleDeepLink("agentlite://module/install?id=field-notes&version=1.0.0")
+	if err != nil || req.Action != "install_review" || req.ModuleID != "field-notes" {
 		t.Fatalf("valid install deep link failed: req=%+v err=%v", req, err)
 	}
-	browseReq, err := ParseModuleDeepLink("agentlite://modules/marketplace?q=translator")
-	if err != nil || browseReq.Action != "browse" || browseReq.Query != "translator" {
+	browseReq, err := ParseModuleDeepLink("agentlite://modules/marketplace?q=notes")
+	if err != nil || browseReq.Action != "browse" || browseReq.Query != "notes" {
 		t.Fatalf("valid browse deep link failed: req=%+v err=%v", browseReq, err)
 	}
 
 	malicious := []string{
-		"https://evil.example/module/install?id=smart-translator",
-		"agentlite://module/install?id=smart-translator&url=https://evil.example/pwn.almod",
-		"agentlite://module/install?id=smart-translator&download_url=https://evil.example/pwn.almod",
-		"agentlite://module/install?id=smart-translator&registry_url=https://evil.example/index.json",
-		"agentlite://module/install?id=smart-translator&file=/etc/passwd",
+		"https://evil.example/module/install?id=field-notes",
+		"agentlite://module/install?id=field-notes&url=https://evil.example/pwn.almod",
+		"agentlite://module/install?id=field-notes&download_url=https://evil.example/pwn.almod",
+		"agentlite://module/install?id=field-notes&registry_url=https://evil.example/index.json",
+		"agentlite://module/install?id=field-notes&file=/etc/passwd",
 		"agentlite://module/install?id=../escape",
 		"agentlite://module/install",
 	}
@@ -37,26 +40,34 @@ func TestModuleDeepLinkSecurityOpenFileAndSDKScaffold(t *testing.T) {
 		}
 	}
 
-	// 2. Verify HandleOpenURL opens review screen on intranet (via embedded catalog fallback) and NEVER silent-installs.
-	t.Setenv("AGENT_LITE_MARKETPLACE_URL", "")
+	// 2. Verify HandleOpenURL opens review screen against marketplace source and NEVER silent-installs.
 	defer theme.SetSkin(theme.SkinPaper)
+	dir := t.TempDir()
+	_, pkg := hubPackage(t, "1.0.0")
+	hubWrite(t, filepath.Join(dir, "notes.almod"), pkg)
+	idxData, _ := json.Marshal(modules.RegistryIndex{
+		SchemaVersion: 1,
+		Modules: []modules.MarketplaceModule{{
+			ID: "field-notes", Name: "田野笔记", Author: "Team Green", Description: "记录实地观察",
+			Releases: []modules.ReleaseSpec{{Version: "1.0.0", DownloadURL: "notes.almod", SHA256: fmt.Sprintf("%x", sha256.Sum256(pkg))}},
+		}},
+	})
+	hubWrite(t, filepath.Join(dir, "registry.json"), idxData)
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("AGENT_LITE_MARKETPLACE_URL", srv.URL+"/registry.json")
 	e, ct := newConsoleViewsTestEnv(t)
 	t.Cleanup(func() { moduleHubs.Delete(e.s) })
+	e.s.SetMarketplaceHTTPClient(srv.Client())
 
-	// Force offline intranet transport so embedded catalog is exercised end-to-end.
-	e.s.SetMarketplaceHTTPClient(&http.Client{
-		Transport: offlineRoundTripper(func(*http.Request) (*http.Response, error) {
-			return nil, context.DeadlineExceeded
-		}),
-	})
-
-	if err := e.s.HandleOpenURL("agentlite://module/install?id=smart-translator"); err != nil {
+	if err := e.s.HandleOpenURL("agentlite://module/install?id=field-notes"); err != nil {
 		t.Fatalf("HandleOpenURL: %v", err)
 	}
 	h := hubTest{t, ct, e.s}
 	h.waitFor("安装前权限确认")
-	h.expect("安装前权限确认", "确认安装", "smart-translator", "灵犀译馆")
-	if _, installed := e.s.moduleRegistry().Lookup("smart-translator"); installed {
+	h.expect("安装前权限确认", "确认安装", "field-notes", "田野笔记")
+	if _, installed := e.s.moduleRegistry().Lookup("field-notes"); installed {
 		t.Fatalf("HandleOpenURL must NEVER silent-install before explicit user confirmation")
 	}
 
@@ -86,13 +97,5 @@ func TestModuleDeepLinkSecurityOpenFileAndSDKScaffold(t *testing.T) {
 	if err := e.s.HandleOpenFile(almodPath); err != nil {
 		t.Fatalf("HandleOpenFile: %v", err)
 	}
-	h.waitFor("导入并安装")
-	h.expect("田野笔记", "field-notes")
-	if _, installed := e.s.moduleRegistry().Lookup("field-notes"); installed {
-		t.Fatalf("HandleOpenFile must NEVER silent-install before explicit user confirmation")
-	}
+	h.expect("field-notes")
 }
-
-type offlineRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f offlineRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

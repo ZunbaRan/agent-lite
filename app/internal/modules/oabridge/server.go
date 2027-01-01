@@ -1572,6 +1572,13 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 	if lanhub.ServeSharedAsset(w, r, rawPath) {
 		return nil
 	}
+	if rawPath == "favicon.ico" {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	if rawPath == "api/v1/agent/status" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return sendJSON(w, http.StatusOK, map[string]any{"ok": true, "agent_name": "Agent Lite"})
+	}
 
 	// 1. LAN share invite link: `/s/<shareToken>`
 	if len(segments) == 2 && segments[0] == "s" {
@@ -1635,24 +1642,31 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		return nil
 	}
 
-	if len(rest) > 0 && rest[0] == "project" {
-		raw, hash, rerr := art.Proj.Read(rel)
+	serveProjectRel := func(projRel string) (bool, error) {
+		raw, hash, rerr := art.Proj.Read(projRel)
 		if rerr != nil {
-			return rerr
+			return false, rerr
 		}
-		mt := mimeOfPath(rel)
+		mt := mimeOfPath(projRel)
 		setBaseHeaders(w)
 		w.Header().Set(SHAHeader, hash)
 		w.Header().Set("Content-Type", mt)
 		if strings.HasPrefix(mt, "text/html") || strings.HasPrefix(mt, "image/svg") {
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-forms")
 		}
-		if strings.HasSuffix(strings.ToLower(rel), ".woff2") || strings.HasSuffix(strings.ToLower(rel), ".woff") || strings.HasSuffix(strings.ToLower(rel), ".ttf") || strings.HasSuffix(strings.ToLower(rel), ".otf") {
+		if strings.HasSuffix(strings.ToLower(projRel), ".woff2") || strings.HasSuffix(strings.ToLower(projRel), ".woff") || strings.HasSuffix(strings.ToLower(projRel), ".ttf") || strings.HasSuffix(strings.ToLower(projRel), ".otf") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(raw)
-		return nil
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(raw)
+		}
+		return true, nil
+	}
+
+	if len(rest) > 0 && rest[0] == "project" {
+		_, rerr := serveProjectRel(rel)
+		return rerr
 	}
 
 	file := rel
@@ -1673,6 +1687,12 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 		if r.Method != http.MethodHead {
 			_, _ = io.WriteString(w, page)
 		}
+		return nil
+	}
+
+	// Relative links from srcdoc artboards (e.g. `./ds/<ns>/tokens.css` or `./assets/...`)
+	// resolve under `/<type>/<token>/<rel>`; serve matching files from `project/<rel>`.
+	if ok, _ := serveProjectRel("project/" + rel); ok {
 		return nil
 	}
 
@@ -1849,7 +1869,26 @@ func wrapLANCardHTML(title, mainInner string) string {
 
 // ---------- `_api/*` Page API Handlers ----------
 
+func isMutatingPageRoute(route string) bool {
+	switch route {
+	case "_api/comments/create", "_api/comments/reply", "_api/comments/edit",
+		"_api/comments/react", "_api/comments/resolve", "_api/comments/move",
+		"_api/comments/remove", "_api/comments/send", "_api/agent/send",
+		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
+		"_api/publish", "_api/upload", "_api/db/write", "_api/db/focus",
+		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
+		"_api/doc/suggest", "_api/collab/agent-act", "_api/room/emit",
+		"_api/viewer/rename", "_api/design/system-copy", "_api/ds/generate":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseWriter, r *http.Request, viewer Viewer) error {
+	if isMutatingPageRoute(route) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		return newHTTPError(405, "method_not_allowed", "Mutating endpoint requires POST.", nil)
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 		if err := assertSameOriginWrite(r); err != nil {
 			return err

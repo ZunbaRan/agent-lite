@@ -149,6 +149,8 @@ func artifactKind(a artifact.Artifact) string {
 			return "html"
 		case "svg", "image/svg+xml":
 			return "svg"
+		case "mmd", "mermaid", "text/vnd.mermaid", "text/x-mermaid":
+			return "mermaid"
 		case "pdf", "application/pdf":
 			return "pdf"
 		case "app", "application/vnd.agentlite.app+json", "application/vnd.agentlite.app-bundle+json":

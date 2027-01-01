@@ -334,8 +334,15 @@ func (ch *readexCollabHub) ensureWebPortalLocked(s *Shell) error {
 			labVals := map[string]any{}
 			var labID, labTitle string
 			if len(tabs) > 0 {
-				labID, labTitle = tabs[0].ID, tabs[0].Title
-				if inst := s.readexLabInstance(wsID, tabs[0]); inst != nil {
+				chosen := tabs[0]
+				for _, tb := range tabs {
+					if tb.ID == ws.ActiveLabID {
+						chosen = tb
+						break
+					}
+				}
+				labID, labTitle = chosen.ID, chosen.Title
+				if inst := s.readexLabInstance(wsID, chosen); inst != nil {
 					for k, v := range inst.ValuesCopy() {
 						switch v.Kind {
 						case uilab.KindNumber:

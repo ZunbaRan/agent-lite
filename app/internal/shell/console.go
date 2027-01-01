@@ -250,6 +250,7 @@ func (s *Shell) consoleRightPanel(wb bool) {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(6, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
 				if modID, pageID := s.activePreviewFullModuleTarget(); modID != "" {
 					mini("av-full-mod", s.tr("全屏打开 ↗", "Full Screen ↗")).OnClick(func() {
+						s.focusActivePreviewBeforeFullScreen(modID)
 						s.pushConsoleNavFrame(s.currentConsoleNavFrame())
 						iaExt(s).navRestoring = true
 						s.openModuleBoardPage(modID, pageID)
@@ -261,6 +262,29 @@ func (s *Shell) consoleRightPanel(wb bool) {
 			})
 			s.consoleWbPreviewSurface()
 		})
+	}
+}
+
+func (s *Shell) focusActivePreviewBeforeFullScreen(modID string) {
+	switch modID {
+	case artifactBuilderModuleID:
+		if res, _, ok := s.activeBuilderAppForWorkbench(); ok && res.ArtifactID != "" {
+			st := s.builderState()
+			st.mu.Lock()
+			st.boardAppID = res.ArtifactID
+			st.boardDetailOpen = true
+			st.boardGalleryForced = false
+			st.mu.Unlock()
+		}
+	case artifactStudioModuleID:
+		if res, _, ok := s.activeStudioArtifactForWorkbench(); ok && res.Root != "" {
+			st := s.studioState()
+			st.mu.Lock()
+			st.boardRoot = res.Root
+			st.boardDetailOpen = true
+			st.boardGalleryForced = false
+			st.mu.Unlock()
+		}
 	}
 }
 

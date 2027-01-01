@@ -85,6 +85,12 @@ func artifactGrantPage(p artifactGranter, kind, title string, x *artifactSnapsho
 		return static(preview.RenderSlideHTML(x.office.slides[slide], dark))
 	case "svg":
 		return static(preview.TrustedShellHTMLThemed(kind, title, x.buffer.String(), dark), nil)
+	case "mermaid":
+		g, ok := safeParseMermaidGraph(x.buffer.String())
+		if !ok {
+			return static(preview.TrustedShellHTMLThemed("text", title, x.buffer.String(), dark), nil)
+		}
+		return static(preview.TrustedShellHTMLThemed("svg", title, buildMermaidSVG(g, dark), dark), nil)
 	default:
 		if ok {
 			return explicit.GrantInteractiveHTML(x.buffer.String(), ttl)
@@ -146,7 +152,7 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 		return false
 	}
 	d, x := h.doc, h.doc.current()
-	if (d.kind == "svg" || d.kind == "html") && x.buffer == nil {
+	if (d.kind == "svg" || d.kind == "mermaid" || d.kind == "html") && x.buffer == nil {
 		return false
 	}
 	var version uint64
@@ -354,7 +360,7 @@ func (s *Shell) artifactWebToolbar(h *artifactHost, tier int) {
 		artifactIconTool("web-zoom-plus", "+", "", s.tr("放大", "Zoom in"), lucide.Plus(), false, false).OnClick(func() { change(10) })
 	}
 	isOfficeOrPDF := d.kind == "pdf" || d.kind == "docx" || d.kind == "pptx"
-	isLiveWeb := (d.kind == "html" || d.kind == "svg") && s.panel != nil && h.win != nil
+	isLiveWeb := (d.kind == "html" || d.kind == "svg" || d.kind == "mermaid") && s.panel != nil && h.win != nil
 	if !isOfficeOrPDF && !isLiveWeb {
 		if tier == 2 {
 			s.artifactActionOverflow("av-web-more", []artifactAction{

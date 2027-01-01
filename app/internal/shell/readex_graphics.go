@@ -45,10 +45,20 @@ func (s *Shell) renderReadexPlot2D(
 		ui.Effect(func() {
 			_ = revSig.Get()
 			if ev := inst.Evaluate(); ev != nil {
+				matched := false
 				for _, cand := range ev.Plots {
-					if cand.Title == plotTitle || len(ev.Plots) == 1 {
+					if cand.Offset == initial.Offset {
 						curPlot = cand
+						matched = true
 						break
+					}
+				}
+				if !matched {
+					for _, cand := range ev.Plots {
+						if cand.Title == plotTitle || len(ev.Plots) == 1 {
+							curPlot = cand
+							break
+						}
 					}
 				}
 			}
@@ -63,7 +73,28 @@ func drawReadexPlot2DPainter(s *Shell, p *ui.Painter, r ui.Rect, pl uilab.EvalPl
 	if p == nil || r.W < 40 || r.H < 40 {
 		return
 	}
-	padL, padR, padT, padB := float32(44), float32(14), float32(12), float32(24)
+	hasLegend := false
+	for _, cv := range pl.Curves {
+		if strings.TrimSpace(cv.Label) != "" {
+			hasLegend = true
+			break
+		}
+	}
+	if !hasLegend {
+		for _, bs := range pl.Bars {
+			if strings.TrimSpace(bs.Label) != "" {
+				hasLegend = true
+				break
+			}
+		}
+	}
+	padL, padR, padT, padB := float32(50), float32(14), float32(12), float32(24)
+	if hasLegend || pl.YLabel != "" {
+		padT = 24
+	}
+	if pl.XLabel != "" {
+		padB = 34
+	}
 	area := ui.Rect{X: r.X + padL, Y: r.Y + padT, W: r.W - padL - padR, H: r.H - padT - padB}
 	if area.W <= 10 || area.H <= 10 {
 		return
@@ -71,22 +102,67 @@ func drawReadexPlot2DPainter(s *Shell, p *ui.Painter, r ui.Rect, pl uilab.EvalPl
 
 	gridCol := theme.Line
 	axisLblSt := style.Of(style.Font(mono), style.FontSize(10))
+	isLog := strings.EqualFold(pl.Scale, "log") && pl.YMin > 0 && pl.YMax > pl.YMin
+	ySpan := math.Abs(pl.YMax - pl.YMin)
+	xSpan := math.Abs(pl.XMax - pl.XMin)
 
 	// Gridlines & Y/X tick labels (4 steps)
 	for i := 0; i <= 4; i++ {
 		frac := float32(i) / 4.0
 		gy := area.Y + area.H*(1-frac)
 		p.Line(area.X, gy, area.X+area.W, gy, 1, gridCol)
-		yv := pl.YMin + (pl.YMax-pl.YMin)*float64(frac)
-		if lay := p.ShapeText(compactAxisNum(yv), axisLblSt, padL-6); lay != nil {
+		var yv float64
+		if isLog {
+			lMin, lMax := math.Log10(pl.YMin), math.Log10(pl.YMax)
+			yv = math.Pow(10, lMin+(lMax-lMin)*float64(frac))
+		} else {
+			yv = pl.YMin + (pl.YMax-pl.YMin)*float64(frac)
+			if ySpan > 0 && math.Abs(yv) <= 1e-4*ySpan {
+				yv = 0
+			}
+		}
+		if lay := p.ShapeText(compactAxisNum(yv), axisLblSt, 0); lay != nil {
 			p.Text(lay, r.X+max(0, padL-6-lay.Width), gy-6, theme.Ink3)
 		}
 
 		gx := area.X + area.W*frac
 		xv := pl.XMin + (pl.XMax-pl.XMin)*float64(frac)
+		if xSpan > 0 && math.Abs(xv) <= 1e-4*xSpan {
+			xv = 0
+		}
 		if i == 0 || i == 2 || i == 4 {
-			if lay := p.ShapeText(compactAxisNum(xv), axisLblSt, 56); lay != nil {
+			if lay := p.ShapeText(compactAxisNum(xv), axisLblSt, 0); lay != nil {
 				p.Text(lay, gx-lay.Width*0.5, area.Y+area.H+5, theme.Ink3)
+			}
+		}
+	}
+	if pl.YLabel != "" {
+		if lay := p.ShapeText(pl.YLabel, axisLblSt, 0); lay != nil {
+			p.Text(lay, area.X, r.Y+2, theme.Ink3)
+		}
+	}
+	if pl.XLabel != "" {
+		if lay := p.ShapeText(pl.XLabel, axisLblSt, 0); lay != nil {
+			p.Text(lay, area.X+(area.W-lay.Width)*0.5, area.Y+area.H+18, theme.Ink3)
+		}
+	}
+	if hasLegend {
+		lx := area.X + area.W
+		for ci := len(pl.Curves) - 1; ci >= 0; ci-- {
+			lbl := strings.TrimSpace(pl.Curves[ci].Label)
+			if lbl == "" {
+				continue
+			}
+			col := readexSeriesColor(s, pl.Curves[ci].Tone, ci)
+			if lay := p.ShapeText(lbl, axisLblSt, 0); lay != nil {
+				lx -= lay.Width
+				if lx < area.X+40 {
+					break
+				}
+				p.Text(lay, lx, r.Y+2, col)
+				lx -= 14
+				p.Line(lx, r.Y+8, lx+10, r.Y+8, 2.1, col)
+				lx -= 10
 			}
 		}
 	}
@@ -210,10 +286,20 @@ func (s *Shell) renderReadexDiagram2D(
 		ui.Effect(func() {
 			_ = revSig.Get()
 			if ev := inst.Evaluate(); ev != nil {
+				matched := false
 				for _, cand := range ev.Diagrams {
-					if cand.Title == diagTitle || len(ev.Diagrams) == 1 {
+					if cand.Offset == initial.Offset {
 						curDiag = cand
+						matched = true
 						break
+					}
+				}
+				if !matched {
+					for _, cand := range ev.Diagrams {
+						if cand.Title == diagTitle || len(ev.Diagrams) == 1 {
+							curDiag = cand
+							break
+						}
 					}
 				}
 			}
@@ -453,10 +539,20 @@ func (s *Shell) renderReadexScene3D(
 		ui.Effect(func() {
 			_ = revSig.Get()
 			if ev := inst.Evaluate(); ev != nil {
+				matched := false
 				for _, cand := range ev.Scenes3D {
-					if cand.Title == sceneTitle || len(ev.Scenes3D) == 1 {
+					if cand.Offset == initial.Offset {
 						curScene = cand
+						matched = true
 						break
+					}
+				}
+				if !matched {
+					for _, cand := range ev.Scenes3D {
+						if cand.Title == sceneTitle || len(ev.Scenes3D) == 1 {
+							curScene = cand
+							break
+						}
 					}
 				}
 			}
@@ -525,10 +621,10 @@ func drawReadexScene3DPainter(s *Shell, p *ui.Painter, r ui.Rect, sc uilab.EvalS
 		rx := -x*sinAz + y*cosAz
 		ry := x*cosAz + y*sinAz
 		rz := z
-		// Tilt by elevation
+		// Tilt by elevation (vz = pos · (Right × Up) is positive toward camera)
 		vy := rz*cosEl - ry*sinEl
 		vz := rz*sinEl + ry*cosEl
-		persp := 1.0 / (1.0 + 0.14*(vz/maxR))
+		persp := 1.0 / math.Max(0.25, 1.0-0.14*(vz/maxR))
 		sx = cx + float32(rx*persp)*scale
 		sy = cy - float32(vy*persp)*scale
 		return sx, sy, vz
@@ -598,7 +694,8 @@ func drawReadexScene3DPainter(s *Shell, p *ui.Painter, r ui.Rect, sc uilab.EvalS
 				}
 			}
 		}
-		sort.Slice(quads, func(i, j int) bool { return quads[i].depth > quads[j].depth })
+		// Back-to-front Painter's algorithm: smaller vz (farther from camera) draws first.
+		sort.Slice(quads, func(i, j int) bool { return quads[i].depth < quads[j].depth })
 		for _, q := range quads {
 			var path ui.Path
 			path.MoveTo(q.pts[0][0], q.pts[0][1])

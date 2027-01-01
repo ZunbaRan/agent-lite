@@ -53,6 +53,10 @@ func sanitizePromotedModuleID(raw, fallback string) string {
 // complete with `module.json`, `SKILL.md`, `web/index.html`, `web/bundle.js`,
 // embedded `/_runtime/*.mjs` offline vendor files, `collections`, and optional native `controls`.
 func ExportBundleToModuleDir(bundle SourceBundle, distDir, outDir, archivePath string) (ExportModuleResult, error) {
+	return ExportBundleToModuleDirVersioned(bundle, distDir, outDir, archivePath, "1.0.0")
+}
+
+func ExportBundleToModuleDirVersioned(bundle SourceBundle, distDir, outDir, archivePath, version string) (ExportModuleResult, error) {
 	norm, err := bundle.Normalized("", "", "")
 	if err != nil {
 		return ExportModuleResult{}, err
@@ -63,7 +67,10 @@ func ExportBundleToModuleDir(bundle SourceBundle, distDir, outDir, archivePath s
 	}
 
 	modID := sanitizePromotedModuleID(norm.AppID, "builder-app")
-	ver := "1.0.0"
+	ver := strings.TrimSpace(version)
+	if ver == "" {
+		ver = "1.0.0"
+	}
 
 	if err := os.MkdirAll(filepath.Join(outDir, "web", "runtime"), 0o755); err != nil {
 		return ExportModuleResult{}, err
@@ -149,11 +156,21 @@ func ExportBundleToModuleDir(bundle SourceBundle, distDir, outDir, archivePath s
 	for _, c := range norm.Collections {
 		fields := make([]map[string]any, 0, len(c.Fields))
 		for _, f := range c.Fields {
-			fields = append(fields, map[string]any{
+			fm := map[string]any{
 				"name":     f.Name,
 				"type":     string(f.Type),
 				"required": f.Required,
-			})
+			}
+			if strings.TrimSpace(f.Label) != "" {
+				fm["label"] = f.Label
+			}
+			if len(f.Options) > 0 {
+				fm["options"] = f.Options
+			}
+			if f.Default != nil {
+				fm["default"] = f.Default
+			}
+			fields = append(fields, fm)
 		}
 		cols = append(cols, map[string]any{
 			"name":   c.Name,

@@ -982,12 +982,26 @@ func (s *Shell) renderSuggestionPointerArrow(key string, recIdx int, pillSizes [
 		if !hasReader {
 			return
 		}
-		ui.Effect(func() {
+		szSigCount := 0
+		for _, szR := range pillSizes {
+			if szR != nil {
+				szSigCount++
+			}
+		}
+		if szSigCount == 0 {
+			return
+		}
+		ui.Watch(func() [8]ui.Size {
+			var out [8]ui.Size
+			k := 0
 			for _, szR := range pillSizes {
-				if szR != nil {
-					_ = szR.Get()
+				if szR != nil && k < len(out) {
+					out[k] = szR.Get()
+					k++
 				}
 			}
+			return out
+		}, func(_, _ [8]ui.Size) {
 			if el.Valid() {
 				el.Repaint()
 			}

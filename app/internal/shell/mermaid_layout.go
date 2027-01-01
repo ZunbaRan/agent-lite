@@ -9,20 +9,21 @@ import (
 // Text metrics shared by the canvas and the SVG export, so that both draw
 // the same lines in the same boxes.
 const (
-	mermaidNodeFont   = float32(12)
-	mermaidNodeLine   = float32(17)
-	mermaidLabelFont  = float32(10.5)
-	mermaidLabelLine  = float32(14.5)
-	mermaidRectWrap   = float32(188)
-	mermaidStateWrap  = float32(128) // text in a diamond, which needs twice its size
-	mermaidLabelWrap  = float32(140)
-	mermaidMargin     = float32(24)
-	mermaidColGap     = float32(34)
-	mermaidRowGap     = float32(44)
-	mermaidLabelPadX  = float32(7)
-	mermaidLabelPadY  = float32(3)
-	mermaidLabelGap   = float32(8)
-	mermaidVirtualGap = float32(16) // room for an edge passing a rank
+	mermaidNodeFont     = float32(12)
+	mermaidNodeLine     = float32(17)
+	mermaidLabelFont    = float32(10.5)
+	mermaidLabelLine    = float32(14.5)
+	mermaidRectWrap     = float32(188)
+	mermaidStateWrap    = float32(116) // text in a diamond; tighter wrap avoids flat wide rhombuses
+	mermaidLabelWrap    = float32(140)
+	mermaidMargin       = float32(32)
+	mermaidColGap       = float32(36)
+	mermaidRowGap       = float32(46)
+	mermaidLabelPadX    = float32(8)
+	mermaidLabelPadY    = float32(3.5)
+	mermaidLabelGap     = float32(10)
+	mermaidVirtualWidth = float32(18) // channel width reserved by a multi-rank edge
+	mermaidVirtualGap   = float32(24) // clearance around an edge passing a rank
 )
 
 // mermaidMeasureFn wraps text to maxW and returns its lines and their size.
@@ -162,14 +163,17 @@ func (n *mermaidNode) measure() {
 	var w, h float32
 	if n.shape == mermaidDiamond {
 		n.lines, w, h = node(n.label, mermaidStateWrap)
-		// A box of half its size is the largest that fits a rhombus.
-		n.w, n.h = max(84, 2*w+12), max(56, 2*h+10)
+		// Keep a balanced ~2:1 rhombus aspect ratio while guaranteeing the
+		// inscribed text box (iw x ih) satisfies iw/W + ih/H <= 1.
+		iw, ih := w+18, h+12
+		n.h = max(68, ih*1.85, ih+iw*0.48)
+		n.w = max(108, iw/(1-ih/n.h))
 		return
 	}
 	n.lines, w, h = node(n.label, mermaidRectWrap)
-	n.w, n.h = max(72, w+28), max(36, h+18)
+	n.w, n.h = max(76, w+30), max(38, h+20)
 	if n.shape == mermaidStadium {
-		n.w = max(n.w, w+max(28, n.h*0.8))
+		n.w = max(n.w, w+max(30, n.h*0.82))
 	}
 	if n.id == "[*]" || n.id == "[*]end" {
 		n.w = n.h
@@ -316,7 +320,15 @@ func layoutMermaidFlow(g *mermaidGraph) {
 	for ei, e := range g.edges {
 		u, v := g.nodeIdx[e.from], g.nodeIdx[e.to]
 		if u == v {
-			slots[u].cw += 2 * mermaidVirtualGap // room for the loop beside the node
+			extra := 2 * mermaidVirtualGap
+			if len(e.lines) > 0 {
+				lc := e.lw
+				if lr {
+					lc = e.lh
+				}
+				extra += 2 * (lc + 10)
+			}
+			slots[u].cw += extra // symmetric room for the side loop and its label pill
 			continue
 		}
 		if reversed[ei] {
@@ -324,7 +336,18 @@ func layoutMermaidFlow(g *mermaidGraph) {
 		}
 		path := []int{u}
 		for r := rank[u] + 1; r < rank[v]; r++ {
-			slots = append(slots, mermaidSlot{node: -1, cw: 2})
+			vw := mermaidVirtualWidth
+			// Reserve horizontal clearance on the entry virtual slot of a labelled
+			// skipping edge so its label pill sits cleanly on the branch without
+			// colliding with sibling labels or adjacent rank cards.
+			if len(e.lines) > 0 && ((!reversed[ei] && r == rank[u]+1) || (reversed[ei] && r == rank[v]-1)) {
+				lc := e.lw
+				if lr {
+					lc = e.lh
+				}
+				vw = max(vw, lc*0.85+8)
+			}
+			slots = append(slots, mermaidSlot{node: -1, cw: vw})
 			layers[r] = append(layers[r], len(slots)-1)
 			path = append(path, len(slots)-1)
 		}
@@ -395,6 +418,228 @@ func layoutMermaidFlow(g *mermaidGraph) {
 				g.nodes[j].row, g.nodes[j].col = r, k
 			}
 		}
+	}
+
+	// Weighted 1D monotonic block projection (exact PAVA least-squares solver):
+	// enforces non-overlapping slot spacing in O(|layer|) without left/right drift,
+	// giving real nodes higher inertia so bypass edges route cleanly around cards.
+	projectLayer := func(l []int, desired []float32, virtualWeight float32) {
+		m := len(l)
+		if m == 0 {
+			return
+		}
+		prefix := make([]float32, m)
+		for k := 1; k < m; k++ {
+			a, b := slots[l[k-1]], slots[l[k]]
+			prefix[k] = prefix[k-1] + a.cw/2 + mermaidSlotGap(a, b) + b.cw/2
+		}
+		type pavaBlock struct {
+			start, end  int
+			sumWZ, sumW float32
+		}
+		blocks := make([]pavaBlock, 0, m)
+		for k, idx := range l {
+			w := float32(16)
+			if slots[idx].node < 0 {
+				w = virtualWeight
+			}
+			tz := desired[idx] - prefix[k]
+			blocks = append(blocks, pavaBlock{start: k, end: k, sumWZ: w * tz, sumW: w})
+			for len(blocks) >= 2 {
+				n := len(blocks)
+				prev, cur := blocks[n-2], blocks[n-1]
+				if prev.sumWZ/prev.sumW <= cur.sumWZ/cur.sumW {
+					break
+				}
+				blocks[n-2] = pavaBlock{
+					start: prev.start,
+					end:   cur.end,
+					sumWZ: prev.sumWZ + cur.sumWZ,
+					sumW:  prev.sumW + cur.sumW,
+				}
+				blocks = blocks[:n-1]
+			}
+		}
+		for _, b := range blocks {
+			z := b.sumWZ / b.sumW
+			for k := b.start; k <= b.end; k++ {
+				slots[l[k]].c = z + prefix[k]
+			}
+		}
+	}
+
+	// Align connected nodes along vertical/horizontal spines and straighten
+	// multi-rank virtual bend chains into clean vertical bypass rails.
+	railAnchor := func(p []int) float32 {
+		u, w := p[0], p[len(p)-1]
+		uOut, wIn := len(down[u]), len(up[w])
+		switch {
+		case uOut <= 1 && wIn > 1:
+			return slots[u].c
+		case uOut > 1 && wIn <= 1:
+			return slots[w].c
+		default:
+			return 0.5 * (slots[u].c + slots[w].c)
+		}
+	}
+	straightenRail := func(p []int, anchor float32) float32 {
+		var sum, lo, hi float32
+		lo, hi = 1e9, -1e9
+		cnt := 0
+		for _, idx := range p[1 : len(p)-1] {
+			c := slots[idx].c
+			sum += c
+			lo, hi = min(lo, c), max(hi, c)
+			cnt++
+		}
+		if cnt == 0 {
+			return anchor
+		}
+		mean := sum / float32(cnt)
+		if mean > anchor+3 {
+			return hi
+		}
+		if mean < anchor-3 {
+			return lo
+		}
+		return anchor
+	}
+
+	desired := make([]float32, len(slots))
+	for iter := range 12 {
+		for i := range slots {
+			desired[i] = slots[i].c
+			if slots[i].node < 0 {
+				continue
+			}
+			var wSum, cSum float32
+			for _, j := range up[i] {
+				w := float32(3)
+				if slots[j].node < 0 {
+					w = 0.8
+				}
+				cSum += w * slots[j].c
+				wSum += w
+			}
+			for _, j := range down[i] {
+				w := float32(3)
+				if slots[j].node < 0 {
+					w = 0.8
+				}
+				cSum += w * slots[j].c
+				wSum += w
+			}
+			if wSum > 0 {
+				desired[i] = 0.35*slots[i].c + 0.65*(cSum/wSum)
+			}
+		}
+		for _, p := range paths {
+			if len(p) <= 2 {
+				continue
+			}
+			anchor := railAnchor(p)
+			target := anchor
+			if iter > 0 {
+				target = straightenRail(p, anchor)
+			}
+			for _, idx := range p[1 : len(p)-1] {
+				desired[idx] = target
+			}
+		}
+		for _, l := range layers {
+			projectLayer(l, desired, 1.5)
+		}
+	}
+	// Final rail-locking passes:
+	// Pass A projects every virtual chain directly toward its natural anchor
+	// while holding real nodes fixed, measuring true obstacle pushes without
+	// stale iteration lag. Pass B snaps all virtual slots of each chain onto
+	// the single obstacle-clearing straight column (hi, lo, or anchor).
+	lockRealWeight := float32(256)
+	projectLocked := func() {
+		for _, l := range layers {
+			m := len(l)
+			if m == 0 {
+				continue
+			}
+			prefix := make([]float32, m)
+			for k := 1; k < m; k++ {
+				a, b := slots[l[k-1]], slots[l[k]]
+				prefix[k] = prefix[k-1] + a.cw/2 + mermaidSlotGap(a, b) + b.cw/2
+			}
+			type pavaBlock struct {
+				start, end  int
+				sumWZ, sumW float32
+			}
+			blocks := make([]pavaBlock, 0, m)
+			for k, idx := range l {
+				w := lockRealWeight
+				if slots[idx].node < 0 {
+					w = 1
+				}
+				tz := desired[idx] - prefix[k]
+				blocks = append(blocks, pavaBlock{start: k, end: k, sumWZ: w * tz, sumW: w})
+				for len(blocks) >= 2 {
+					n := len(blocks)
+					prev, cur := blocks[n-2], blocks[n-1]
+					if prev.sumWZ/prev.sumW <= cur.sumWZ/cur.sumW {
+						break
+					}
+					blocks[n-2] = pavaBlock{
+						start: prev.start,
+						end:   cur.end,
+						sumWZ: prev.sumWZ + cur.sumWZ,
+						sumW:  prev.sumW + cur.sumW,
+					}
+					blocks = blocks[:n-1]
+				}
+			}
+			for _, b := range blocks {
+				z := b.sumWZ / b.sumW
+				for k := b.start; k <= b.end; k++ {
+					slots[l[k]].c = z + prefix[k]
+				}
+			}
+		}
+	}
+	for i := range slots {
+		desired[i] = slots[i].c
+	}
+	for _, p := range paths {
+		if len(p) <= 2 {
+			continue
+		}
+		anchor := railAnchor(p)
+		for _, idx := range p[1 : len(p)-1] {
+			desired[idx] = anchor
+		}
+	}
+	projectLocked()
+	for range 2 {
+		for i := range slots {
+			desired[i] = slots[i].c
+		}
+		for _, p := range paths {
+			if len(p) <= 2 {
+				continue
+			}
+			anchor := railAnchor(p)
+			lo, hi := float32(1e9), float32(-1e9)
+			for _, idx := range p[1 : len(p)-1] {
+				lo, hi = min(lo, slots[idx].c), max(hi, slots[idx].c)
+			}
+			target := anchor
+			switch {
+			case hi > anchor+0.5 && anchor-lo <= hi-anchor:
+				target = hi
+			case lo < anchor-0.5:
+				target = lo
+			}
+			for _, idx := range p[1 : len(p)-1] {
+				desired[idx] = target
+			}
+		}
+		projectLocked()
 	}
 
 	g.placeFlow(slots, layers, paths, reversed, lr)
@@ -480,7 +725,11 @@ func (g *mermaidGraph) placeFlow(slots []mermaidSlot, layers [][]int, paths [][]
 	spread := func(ends map[int][]end, off []float32) {
 		for node, list := range ends {
 			sort.SliceStable(list, func(i, j int) bool { return slots[list[i].other].c < slots[list[j].other].c })
-			step := min(22, slots[node].cw*0.55/float32(len(list)))
+			maxStep := float32(26)
+			if j := slots[node].node; j >= 0 && g.nodes[j].shape == mermaidDiamond {
+				maxStep = 28
+			}
+			step := min(maxStep, slots[node].cw*0.56/float32(len(list)))
 			for k, e := range list {
 				off[e.edge] = (float32(k) - float32(len(list)-1)/2) * step
 			}
@@ -513,17 +762,12 @@ func (g *mermaidGraph) placeFlow(slots []mermaidSlot, layers [][]int, paths [][]
 		}
 	}
 	for ei, e := range g.edges {
-		if len(e.lines) == 0 {
+		if len(e.lines) == 0 || len(paths[ei]) == 0 {
 			continue
 		}
-		r := 0
-		switch p := paths[ei]; {
-		case len(p) == 0:
-			r = rankOf[g.nodeIdx[e.from]]
-		case reversed[ei]:
-			r = rankOf[p[len(p)-1]] - 1
-		default:
-			r = rankOf[p[0]]
+		r := rankOf[paths[ei][0]]
+		if reversed[ei] {
+			r = rankOf[paths[ei][len(paths[ei])-1]] - 1
 		}
 		labels[r] = append(labels[r], ei)
 	}
@@ -598,7 +842,7 @@ func (g *mermaidGraph) placeFlow(slots []mermaidSlot, layers [][]int, paths [][]
 				placed := false
 				for k := range rows {
 					at := mermaidRowGap*0.45 + (float32(k)+0.5)*row
-					c := c1 + (c2-c1)*at/gap
+					c := mermaidCubicMidC(c1, c2, at/gap)
 					b := box{k, c - lc/2 - mermaidLabelGap/2, c + lc/2 + mermaidLabelGap/2}
 					clash := false
 					for _, o := range put {
@@ -636,7 +880,7 @@ func (g *mermaidGraph) placeFlow(slots []mermaidSlot, layers [][]int, paths [][]
 	for ei := range g.edges {
 		e := &g.edges[ei]
 		p := paths[ei]
-		if len(p) == 0 { // to itself: a loop at the far side
+		if len(p) == 0 { // to itself: a loop at the far side, with its label right beside it
 			i := g.nodeIdx[e.from]
 			cw, mh := g.nodes[i].w, g.nodes[i].h
 			if lr {
@@ -652,36 +896,72 @@ func (g *mermaidGraph) placeFlow(slots []mermaidSlot, layers [][]int, paths [][]
 				pt(at, slots[i].m-off), pt(side+mermaidVirtualGap, slots[i].m-off),
 				pt(side+mermaidVirtualGap, slots[i].m+off), pt(at, slots[i].m+off),
 			}
-		} else {
-			var pts []mermaidPoint
-			for k, i := range p {
-				r := rankOf[i]
-				switch {
-				case k == 0:
-					c := slots[i].c + startOff[ei]
-					pts = append(pts, pt(c, slots[i].m+slots[i].mh/2-inset(i, startOff[ei])), pt(c, bottom[r]))
-				case k == len(p)-1:
-					c := slots[i].c + endOff[ei]
-					pts = append(pts, pt(c, top[r]), pt(c, slots[i].m-slots[i].mh/2+inset(i, endOff[ei])))
-				default:
-					pts = append(pts, pt(slots[i].c, top[r]), pt(slots[i].c, bottom[r]))
+			if len(e.lines) > 0 {
+				lc := e.lw
+				if lr {
+					lc = e.lh
 				}
+				c := pt(side+mermaidVirtualGap+6+lc/2, slots[i].m)
+				e.lx, e.ly = c.x-e.lw/2, c.y-e.lh/2
 			}
-			if reversed[ei] {
-				for a, b := 0, len(pts)-1; a < b; a, b = a+1, b-1 {
-					pts[a], pts[b] = pts[b], pts[a]
+			continue
+		}
+		var pts []mermaidPoint
+		for k, i := range p {
+			r := rankOf[i]
+			switch {
+			case k == 0:
+				c := slots[i].c + startOff[ei]
+				portM := slots[i].m + slots[i].mh/2 - inset(i, startOff[ei])
+				pts = append(pts, pt(c, portM))
+				if bottom[r]-portM > 16 {
+					pts = append(pts, pt(c, bottom[r]))
 				}
-			}
-			for _, q := range pts { // drop points that repeat the last one
-				if l := len(e.pts); l > 0 && q == e.pts[l-1] {
-					continue
+			case k == len(p)-1:
+				c := slots[i].c + endOff[ei]
+				portM := slots[i].m - slots[i].mh/2 + inset(i, endOff[ei])
+				if portM-top[r] > 16 {
+					pts = append(pts, pt(c, top[r]))
 				}
-				e.pts = append(e.pts, q)
+				pts = append(pts, pt(c, portM))
+			default:
+				pts = append(pts, pt(slots[i].c, top[r]), pt(slots[i].c, bottom[r]))
 			}
+		}
+		if reversed[ei] {
+			for a, b := 0, len(pts)-1; a < b; a, b = a+1, b-1 {
+				pts[a], pts[b] = pts[b], pts[a]
+			}
+		}
+		for _, q := range pts { // drop points that repeat the last one
+			if l := len(e.pts); l > 0 && q == e.pts[l-1] {
+				continue
+			}
+			e.pts = append(e.pts, q)
 		}
 		if len(e.lines) > 0 {
 			c := pt(labelC[ei], labelM[ei])
 			e.lx, e.ly = c.x-e.lw/2, c.y-e.lh/2
 		}
 	}
+}
+
+// mermaidCubicMidC returns the cross-axis coordinate of our vertical-tangent
+// (or horizontal-tangent) cubic Bezier S-curve at main-axis fraction u in [0,1].
+func mermaidCubicMidC(c1, c2, u float32) float32 {
+	u = min(1, max(0, u))
+	lo, hi := float32(0), float32(1)
+	for range 8 {
+		t := 0.5 * (lo + hi)
+		// y(t)/gap for control points at 0, 0.5, 0.5, 1: 1.5*t*(1-t) + t^3
+		yt := 1.5*t*(1-t) + t*t*t
+		if yt < u {
+			lo = t
+		} else {
+			hi = t
+		}
+	}
+	t := 0.5 * (lo + hi)
+	s := t * t * (3 - 2*t)
+	return c1 + (c2-c1)*s
 }

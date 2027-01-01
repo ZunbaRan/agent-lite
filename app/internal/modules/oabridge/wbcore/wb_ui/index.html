@@ -395,7 +395,7 @@ if (t === 'container' || t === 'frame' || t === 'group' || t === 'section') retu
 if (t === 'text' || t === 'label') return 'text';
 if (t === 'arrow' || t === 'line' || t === 'edge' || t === 'connector') return 'arrow';
 if (t === 'image' || t === 'img') return 'image';
-if (t === 'stroke' || t === 'freedraw' || t === 'path') return 'stroke';
+if (t === 'stroke' || t === 'freedraw' || t === 'freehand' || t === 'path' || t === 'draw' || t === 'ink' || t === 'pen' || t === 'scribble' || t === 'polyline') return 'stroke';
 return 'shape';
 }
 function normalizeElem(raw) {

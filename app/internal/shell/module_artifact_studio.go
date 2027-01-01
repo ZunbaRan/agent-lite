@@ -1312,7 +1312,7 @@ func (s *Shell) renderCompactStudioPage(sc spatialScope, items []studioGalleryIt
 				}
 			})
 		}
-		types := []string{"all", oabridge.TypeDocs, oabridge.TypeDesign, oabridge.TypeSheets, oabridge.TypeSlides, oabridge.TypeCanvas, oabridge.TypeWhiteboard}
+		types := []string{"all", oabridge.TypeDocs, oabridge.TypeDesign, oabridge.TypeDesignSystem, oabridge.TypeSheets, oabridge.TypeSlides, oabridge.TypeCanvas, oabridge.TypeWhiteboard, oabridge.TypeVerify}
 		active := 0
 		for i, t := range types {
 			if t == typeFilter {
@@ -1320,7 +1320,7 @@ func (s *Shell) renderCompactStudioPage(sc spatialScope, items []studioGalleryIt
 			}
 		}
 		s.consoleFilterChips("studio-compact-filter", []string{
-			s.tr("全部", "All"), "Docs", "Design", "Sheets", "Slides", "Canvas", "Whiteboard",
+			s.tr("全部", "All"), "Docs", "Design", "Design System", "Sheets", "Slides", "Canvas", "Whiteboard", "Verify",
 		}, active, func(i int) {
 			st.mu.Lock()
 			st.galleryTypeFilter = types[i]
@@ -1443,10 +1443,12 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 				{ID: "all", Label: s.tr("全部", "All")},
 				{ID: oabridge.TypeDocs, Label: "Docs"},
 				{ID: oabridge.TypeDesign, Label: "Design"},
+				{ID: oabridge.TypeDesignSystem, Label: "Design System"},
 				{ID: oabridge.TypeSheets, Label: "Sheets"},
 				{ID: oabridge.TypeSlides, Label: "Slides"},
 				{ID: oabridge.TypeCanvas, Label: "Canvas"},
 				{ID: oabridge.TypeWhiteboard, Label: "Whiteboard"},
+				{ID: oabridge.TypeVerify, Label: "Verify"},
 			}, typeFilter, false, func(next string) {
 				st.mu.Lock()
 				st.galleryTypeFilter = next
@@ -1620,7 +1622,7 @@ func (s *Shell) studioBaseWorkDirForDoc(sid string, d *artifactDocState) string 
 }
 
 func studioCellValue(c formats.Cell, fromCSV bool) any {
-	if f := strings.TrimSpace(c.Formula); f != "" {
+	if f := strings.TrimSpace(c.Formula); f != "" && f != "[shared formula]" {
 		return "=" + strings.TrimPrefix(f, "=")
 	}
 	disp := c.Display
@@ -1961,11 +1963,13 @@ func (s *Shell) promoteSingleArtifactToStudio(d *artifactDocState) error {
 				}
 			}
 			if len(edits) > 0 {
-				_, _ = srv.AgentSheetUpdate(openRes.Root, map[string]any{
+				if _, uerr := srv.AgentSheetUpdate(openRes.Root, map[string]any{
 					"kind":  "applyEdits",
 					"base":  baseRev,
 					"edits": edits,
-				})
+				}); uerr != nil {
+					return fmt.Errorf("studio sheet import failed: %w", uerr)
+				}
 			}
 		}
 		s.OnStudioArtifactOpened(s.activeSessID(), openRes)

@@ -154,8 +154,15 @@ func (s *Shell) renderArtifactEditor(h *artifactHost) {
 		s.openSelectionComment(editorComment(h, h.editorAnchor(), ui.Rect{X: e.Window.X, Y: e.Window.Y, W: 1, H: 1}))
 	})
 	if h.jumpLine > 0 {
-		st.GoTo(editor.Pos{Line: h.jumpLine - 1})
+		targetLine := h.jumpLine - 1
 		h.jumpLine = 0
+		st.GoTo(editor.Pos{Line: targetLine})
+		st.ScrollTo(targetLine)
+		if c := safeCurrentUIContext(); c != nil {
+			c.After(0, func() {
+				st.ScrollTo(targetLine)
+			})
+		}
 	}
 }
 

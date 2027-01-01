@@ -293,12 +293,14 @@ type EvalValue struct {
 	Tone       string
 	NumberText string
 	Formatted  string
+	Offset     int
 }
 
 // EvalText is an evaluated <Text> block with {expr} segments resolved and $TeX$ preserved.
 type EvalText struct {
 	Text    string
 	Pending bool
+	Offset  int
 }
 
 // EvalCallout is a <Callout> whose when condition currently holds. RenderCallout draws it.
@@ -369,6 +371,7 @@ type EvalPlot struct {
 	Curves   []EvalCurve
 	Points   []EvalPlotPoint
 	Bars     []EvalBars
+	Offset   int
 }
 
 // EvalDiagramPrimitive is a pre-evaluated 2D geometric shape or label inside <Diagram>.
@@ -407,6 +410,7 @@ type EvalDiagram struct {
 	Height     float64
 	Pending    bool
 	Primitives []EvalDiagramPrimitive
+	Offset     int
 }
 
 // Point3DSample is a resolved 3D vertex/point with NaN/Inf validity flag.
@@ -478,6 +482,7 @@ type EvalScene3D struct {
 	Curves    []EvalCurve3D
 	Points    []EvalPoint3D
 	Arrows    []EvalArrow3D
+	Offset    int
 }
 
 // Compile parses raw <Lab> source and pre-compiles all expressions into fast Go closures.
@@ -1308,7 +1313,7 @@ func (ev *labEvaluator) evalNodes(nodes []compiledNode, root *EvaluatedLab) []Ev
 			if isPending {
 				root.Pending = true
 			}
-			et := EvalText{Text: txt, Pending: isPending}
+			et := EvalText{Text: txt, Pending: isPending, Offset: n.text.spec.Offset}
 			root.Texts = append(root.Texts, et)
 			tCopy := et
 			out = append(out, EvalNode{Kind: NodeText, Text: &tCopy})
@@ -1385,6 +1390,7 @@ func (ev *labEvaluator) evalValueNode(cv *compiledValue) EvalValue {
 			Tone:       cv.spec.Tone,
 			NumberText: "—",
 			Formatted:  "—",
+			Offset:     cv.spec.Offset,
 		}
 	}
 	raw := cv.expr.Eval(ev.env)
@@ -1400,6 +1406,7 @@ func (ev *labEvaluator) evalValueNode(cv *compiledValue) EvalValue {
 			Tone:       cv.spec.Tone,
 			NumberText: "—",
 			Formatted:  "—",
+			Offset:     cv.spec.Offset,
 		}
 	}
 	numTxt := FormatDigits(raw, digits)
@@ -1413,6 +1420,7 @@ func (ev *labEvaluator) evalValueNode(cv *compiledValue) EvalValue {
 		Tone:       cv.spec.Tone,
 		NumberText: numTxt,
 		Formatted:  numTxt + cv.spec.Unit,
+		Offset:     cv.spec.Offset,
 	}
 }
 
@@ -1426,6 +1434,7 @@ func (ev *labEvaluator) evalPlotNode(cp *compiledPlot) EvalPlot {
 		AutoYMin: cp.yminExpr == nil,
 		AutoYMax: cp.ymaxExpr == nil,
 		Pending:  cp.pending,
+		Offset:   cp.spec.Offset,
 	}
 	xMin := 0.0
 	xMax := 10.0
@@ -1702,6 +1711,7 @@ func (ev *labEvaluator) evalDiagramNode(cd *compiledDiagram) EvalDiagram {
 		Title:   cd.spec.Title,
 		Height:  cd.spec.Height,
 		Pending: cd.pending,
+		Offset:  cd.spec.Offset,
 	}
 	x0, x1 := -1.0, 1.0
 	if ev.checkExprReady(cd.xLo, false, "diagram", "xrange", cd.spec.Offset) {
@@ -1863,6 +1873,7 @@ func (ev *labEvaluator) evalScene3DNode(cs *compiledScene3D) EvalScene3D {
 		Elevation: cs.spec.Elevation,
 		Height:    cs.spec.Height,
 		Pending:   cs.pending,
+		Offset:    cs.spec.Offset,
 	}
 
 	// 1. Meshes

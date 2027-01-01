@@ -2112,7 +2112,48 @@ type HistoryStore struct {
 }
 
 func NewHistoryStore(proj *ProjectStore) *HistoryStore {
-	return &HistoryStore{proj: proj}
+	hs := &HistoryStore{proj: proj}
+	hs.seedBaseIfEmpty()
+	return hs
+}
+
+// seedBaseIfEmpty snapshots existing project/* files on disk before the first
+// tracked mutation so restoring v1 never deletes untouched pre-existing slides/boards.
+func (h *HistoryStore) seedBaseIfEmpty() {
+	if h == nil || h.proj == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	idx := h.loadUnlocked()
+	if len(idx.Versions) > 0 || len(idx.Base) > 0 {
+		return
+	}
+	existing, err := h.proj.List()
+	if err != nil || len(existing) == 0 {
+		return
+	}
+	seeded := false
+	for rel := range existing {
+		if !strings.HasPrefix(rel, "project/") {
+			continue
+		}
+		abs, rerr := h.proj.ResolveJailed(rel)
+		if rerr != nil {
+			continue
+		}
+		raw, ferr := os.ReadFile(abs)
+		if ferr != nil {
+			continue
+		}
+		if sha, oerr := h.putObjectUnlocked(raw); oerr == nil {
+			idx.Base[rel] = sha
+			seeded = true
+		}
+	}
+	if seeded {
+		_ = h.saveUnlocked(idx)
+	}
 }
 
 func (h *HistoryStore) loadUnlocked() historyDiskIndex {
@@ -2334,6 +2375,7 @@ func (h *HistoryStore) SetNote(n int, note string) error {
 func (h *HistoryStore) Restore(n int, filterPaths []string, author HistoryAuthor) (int, map[string]*string, error) {
 	h.mu.Lock()
 	idx := h.loadUnlocked()
+	hasSeededBase := len(idx.Base) > 0
 	targetState := h.stateAtUnlocked(idx, n)
 	currentState := h.stateAtUnlocked(idx, idx.Next)
 	h.mu.Unlock()
@@ -2366,6 +2408,10 @@ func (h *HistoryStore) Restore(n int, filterPaths []string, author HistoryAuthor
 			continue
 		}
 		if !existsInTarget {
+			// Never delete untracked sibling files in legacy unseeded histories.
+			if !hasSeededBase {
+				continue
+			}
 			_ = os.Remove(abs)
 			changes[rel] = nil
 			touched = append(touched, rel)

@@ -1785,9 +1785,11 @@ $('note-nav-list').innerHTML=state.notes.map((n)=>
 }
 const dsList=Array.isArray(state.canvasDoc?.designSystems)?state.canvasDoc.designSystems:[];
 if(dsList.length){
-$('ds-status-box').innerHTML=dsList.map((ds)=>
-'<div class="asset-item" style="cursor:default;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">规范：<strong>'+esc(ds.title||ds.namespace)+'</strong></span><span class="badge pass">./ds/'+esc(ds.namespace||'ds')+'/tokens.css</span></div>'
-).join('');
+$('ds-status-box').innerHTML=dsList.map((ds)=>{
+const ns=typeof ds==='string'?(ds.trim()||'ds'):(ds?.namespace||'ds');
+const title=typeof ds==='string'?(ds.trim()||ns):(ds?.title||ns);
+return '<div class="asset-item" style="cursor:default;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">规范：<strong>'+esc(title)+'</strong></span><span class="badge pass">./ds/'+esc(ns)+'/tokens.css</span></div>';
+}).join('');
 }
 refreshCodeTargetOptions();
 }

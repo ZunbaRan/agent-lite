@@ -95,6 +95,11 @@ func RenderAppFrameHTMLWithMeta(title, token, apiBase, compiledJS, compiledCSS s
       if (window.parent && window.parent !== window) {
         window.parent.postMessage({ type: "builder:runtime_error", error: info }, "*");
       }
+      fetch((window.__BUILDER_BOOTSTRAP__.apiBase || "") + "/trace/error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Builder-Token": window.__BUILDER_BOOTSTRAP__.token || "" },
+        body: JSON.stringify(info)
+      }).catch(function(){});
     });
   </script>
 </head>
@@ -298,7 +303,8 @@ const viewerShellHTMLTemplate = `<!doctype html>
     table.grid th, table.grid td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-variant-numeric: tabular-nums; }
     table.grid th { background: var(--surface-2); font-weight: 600; color: var(--ink-2); }
     .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
-    .statusbar { display: flex; align-items: center; gap: 12px; padding: 4px 12px; background: var(--surface); border-top: 1px solid var(--line); font-size: 11px; color: var(--ink-2); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    .statusbar { display: flex; align-items: center; gap: 12px; padding: 4px 12px; background: var(--surface); border-top: 1px solid var(--line); font-size: 11px; color: var(--ink-2); flex-shrink: 0; font-variant-numeric: tabular-nums; white-space: nowrap; overflow-x: auto; }
+    .statusbar > * { white-space: nowrap; flex-shrink: 0; }
     input.inp, textarea.inp, select.inp { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font-size: 12px; font-family: inherit; }
   </style>
 </head>
@@ -1563,7 +1569,13 @@ const viewerShellHTMLTemplate = `<!doctype html>
           if (Array.isArray(payload.threads)) applyThreadsToRail(payload.threads);
         } catch (_) {}
       });
-      es.addEventListener("reload", () => {
+      es.addEventListener("reload", (ev) => {
+        try {
+          const data = JSON.parse((ev && ev.data) || "{}");
+          const changedId = data && (data.artifact_id || data.artifactId);
+          const selfId = (appMeta && appMeta.artifact_id) || BOOT.artifactId || "";
+          if (changedId && selfId && changedId !== selfId) return;
+        } catch (_) {}
         refreshMeta().catch(() => {});
         try { frame.contentWindow.location.reload(); } catch (_) {}
       });
@@ -1775,6 +1787,30 @@ const viewerShellHTMLTemplate = `<!doctype html>
       showToast("固化失败: " + e.message);
     }
   });
+
+  window.__AGENTLITE_SET_SKIN__ = function(skinOrMode) {
+    const s = String(skinOrMode || "").toLowerCase();
+    const isDark = s === "dark" || s === "softdark" || s === "night";
+    const mode = isDark ? "dark" : "light";
+    const root = document.documentElement;
+    root.classList.remove("light", "dark");
+    root.classList.add(mode);
+    root.setAttribute("data-mode", mode);
+    root.setAttribute("data-theme", mode);
+    try {
+      if (frame && frame.contentWindow) {
+        const finRoot = frame.contentDocument && frame.contentDocument.documentElement;
+        if (finRoot) {
+          finRoot.classList.remove("light", "dark");
+          finRoot.classList.add(mode);
+          finRoot.setAttribute("data-mode", mode);
+          finRoot.setAttribute("data-theme", mode);
+          finRoot.style.colorScheme = mode;
+        }
+        frame.contentWindow.postMessage({ type: "builder:theme", theme: { mode, skin: s || mode } }, "*");
+      }
+    } catch (_) {}
+  };
 
   initIdentityPill();
   mountStudioCommentRail();

@@ -652,6 +652,11 @@ export const embed = {
     el.innerHTML = "";
     el.appendChild(frame);
 
+    let issuedEmbedToken = "";
+    const releaseEmbedTicket = (tok) => {
+      if (!tok) return;
+      apiFetch("/embed/release", { method: "POST", json: { embed_token: tok } }).catch(() => {});
+    };
     const readyPromise = apiFetch("/embed", {
       method: "POST",
       json: {
@@ -661,7 +666,11 @@ export const embed = {
         root_session: rootSessionId,
       },
     }).then((ticket) => {
-      if (destroyed) return { ok: false, status: "destroyed" };
+      if (destroyed) {
+        releaseEmbedTicket(ticket && ticket.embed_token);
+        return { ok: false, status: "destroyed" };
+      }
+      issuedEmbedToken = (ticket && ticket.embed_token) || "";
       const sep = ticket.frame_url.includes("?") ? "&" : "?";
       frame.src = ticket.frame_url + sep + "nonce=" + encodeURIComponent(embedNonce);
       return { ok: true, status: "live", depth: ticket.depth, role: ticket.role };
@@ -692,7 +701,11 @@ export const embed = {
         return () => listeners.get(eventName)?.delete(handler);
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        const tok = issuedEmbedToken;
+        issuedEmbedToken = "";
+        releaseEmbedTicket(tok);
         window.removeEventListener("message", onMsg);
         frame.remove();
       },

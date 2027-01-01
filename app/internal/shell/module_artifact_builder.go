@@ -157,15 +157,39 @@ func (s *Shell) ArtifactBuilderServer() *appbuilder.Server {
 	return srv
 }
 
-func (s *Shell) promoteBuilderAppToInstalledModule(_ context.Context, _ string, bundle appbuilder.SourceBundle) (appbuilder.ExportModuleResult, error) {
+func (s *Shell) promoteBuilderAppToInstalledModule(_ context.Context, artifactID string, bundle appbuilder.SourceBundle) (appbuilder.ExportModuleResult, error) {
 	dataRoot := filepath.Join(s.modulesDataRoot(), artifactBuilderModuleID)
 	if strings.TrimSpace(s.modulesDataRoot()) == "" {
 		dataRoot = filepath.Join(os.TempDir(), "agent-lite-artifacts-builder")
 	}
+	ver := "1.0.0"
+	if s.artifactSvc != nil && strings.TrimSpace(artifactID) != "" {
+		if revs, err := s.artifactSvc.Versions(strings.TrimSpace(artifactID)); err == nil && len(revs) > 1 {
+			ver = fmt.Sprintf("1.0.%d", len(revs)-1)
+		}
+	}
+	// If already installed at or above ver, bump patch beyond the installed version so re-promotion always upgrades cleanly.
+	if rt := s.moduleRuntime(); rt != nil && rt.state != nil {
+		if installed, err := rt.state.ListInstalled(); err == nil {
+			for modID, inst := range installed {
+				if strings.EqualFold(modID, bundle.AppID) || strings.EqualFold(modID, "app-"+bundle.AppID) {
+					var maj, minV, pat int
+					if n, _ := fmt.Sscanf(inst.Version, "%d.%d.%d", &maj, &minV, &pat); n == 3 {
+						cand := fmt.Sprintf("%d.%d.%d", maj, minV, pat+1)
+						if cand >= ver {
+							ver = cand
+						}
+					} else {
+						ver = fmt.Sprintf("1.0.%d", time.Now().Unix()%100000)
+					}
+				}
+			}
+		}
+	}
 	dist := appbuilder.ResolveBuilderDist()
 	outDir := filepath.Join(dataRoot, "exported_modules", bundle.AppID)
-	arcPath := filepath.Join(dataRoot, "exported_modules", bundle.AppID+"-1.0.0.almod")
-	res, err := appbuilder.ExportBundleToModuleDir(bundle, dist, outDir, arcPath)
+	arcPath := filepath.Join(dataRoot, "exported_modules", fmt.Sprintf("%s-%s.almod", bundle.AppID, ver))
+	res, err := appbuilder.ExportBundleToModuleDirVersioned(bundle, dist, outDir, arcPath, ver)
 	if err != nil {
 		return appbuilder.ExportModuleResult{}, err
 	}
@@ -573,6 +597,16 @@ func (s *Shell) openBuilderApp(sc spatialScope, artifactID string) {
 // renderBuilderLiveView mounts the running app in win, without a toolbar.
 func (s *Shell) renderBuilderLiveView(win *mygo.Window, slot string, res appbuilder.OpenAppResult, lanInfo appbuilder.LANShareStatus) {
 	if wv, err := s.builderWebViewFor(win, slot, res); err == nil && wv != nil {
+		ui.Watch(s.themeSig().Get, func(_, _ *ui.Theme) {
+			if wv != nil && !wv.IsDestroyed() {
+				mode := "light"
+				if theme.IsDark() {
+					mode = "dark"
+				}
+				wv.SetBackgroundColor(oabridge.StudioBackgroundForSkin(theme.Skin()))
+				_, _ = mygo.EvalAs[any](wv.Page(), fmt.Sprintf(`window.__AGENTLITE_SET_SKIN__ && window.__AGENTLITE_SET_SKIN__(%q)`, mode))
+			}
+		})
 		ui.WebView(wv).Key("ab-wv-"+slot+"-"+res.ArtifactID).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 		)

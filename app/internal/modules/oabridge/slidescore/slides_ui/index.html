@@ -519,10 +519,11 @@ html, body { margin: 0; height: 100%; background: var(--m3-surface); color: var(
     bodyHtml = bodyHtml.replace(/<script[\s\S]*?<\/script>/gi, '');
     const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(bodyHtml);
     if (bodyMatch) bodyHtml = bodyMatch[1];
+    const baseHideNotes = '<style>.slide-scope-root aside{display:none!important;}</style>';
     const scopedInline = styles.length
      ? '<style>' + scopeSlideCSS(styles.join('\n'), '.slide-scope-root') + '</style>'
      : '';
-    return scopedInline + bodyHtml.trim();
+    return baseHideNotes + scopedInline + bodyHtml.trim();
    }
    function extractSlideTitleFromHTML(htmlText, fallbackId) {
     const m = /<(?:h1|h2)[^>]*>([\s\S]*?)<\/(?:h1|h2)>/i.exec(htmlText || '');

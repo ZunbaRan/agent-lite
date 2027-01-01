@@ -55,7 +55,7 @@ type mermaidEdge struct {
 	lw, lh float32
 }
 
-const mermaidMaxNodes = 36
+const mermaidMaxNodes = 64
 
 var (
 	mermaidBreakRE    = regexp.MustCompile(`(?i)(?:<|&lt;)\s*br\s*/?\s*(?:>|&gt;)`)
@@ -188,7 +188,7 @@ func mermaidIndexFoldASCII(s, needleLower string) int {
 
 func parseMermaidGraph(raw string) (*mermaidGraph, bool) {
 	g := &mermaidGraph{kind: "flow", direction: "TD", nodeIdx: map[string]int{}}
-	headerSeen, state, inNote := false, false, false
+	headerSeen, state, classMode, erMode, inNote, inClassBody := false, false, false, false, false, ""
 	groups := map[string]string{} // subgraph id -> title
 	for _, l := range mermaidStatements(raw) {
 		if !headerSeen {
@@ -215,6 +215,10 @@ func parseMermaidGraph(raw string) (*mermaidGraph, bool) {
 				g.kind, g.direction = "sequence", "LR"
 			case strings.HasPrefix(word, "statediagram"):
 				state = true
+			case strings.HasPrefix(word, "classdiagram"):
+				classMode = true
+			case strings.HasPrefix(word, "erdiagram"):
+				erMode = true
 			default:
 				return nil, false
 			}
@@ -222,6 +226,14 @@ func parseMermaidGraph(raw string) (*mermaidGraph, bool) {
 		}
 		if g.kind == "sequence" {
 			g.parseSequenceStatement(l)
+			continue
+		}
+		if classMode {
+			g.parseClassStatement(l, &inClassBody)
+			continue
+		}
+		if erMode {
+			g.parseERStatement(l, &inClassBody)
 			continue
 		}
 		if state {
@@ -709,5 +721,140 @@ func (g *mermaidGraph) parseSequenceStatement(l string) {
 	a, b := g.ensureNode(l[:at], "", ""), g.ensureNode(to, "", "")
 	if a != "" && b != "" {
 		g.edges = append(g.edges, mermaidEdge{from: a, to: b, label: msg, dashed: strings.HasPrefix(arrow, "--")})
+	}
+}
+
+func (g *mermaidGraph) appendMemberLine(id, member string) {
+	i, ok := g.nodeIdx[id]
+	if !ok {
+		return
+	}
+	m := strings.TrimSpace(member)
+	if m == "" || strings.HasPrefix(m, "<<") {
+		return
+	}
+	lines := strings.Split(g.nodes[i].label, "\n")
+	if len(lines) >= 6 {
+		return
+	}
+	g.nodes[i].label += "\n" + m
+}
+
+func (g *mermaidGraph) parseClassStatement(l string, inBody *string) {
+	if *inBody != "" {
+		if strings.HasPrefix(l, "}") {
+			*inBody = ""
+			return
+		}
+		g.appendMemberLine(*inBody, l)
+		return
+	}
+	if mermaidHasPrefixFoldASCII(l, "direction ") {
+		dir := strings.ToUpper(strings.TrimSpace(l[len("direction "):]))
+		if dir == "LR" || dir == "RL" {
+			g.direction = "LR"
+		}
+		return
+	}
+	if mermaidHasPrefixFoldASCII(l, "note ") || mermaidHasPrefixFoldASCII(l, "namespace ") || l == "}" {
+		return
+	}
+	if rest, ok := mermaidCutPrefixFoldASCII(l, "class "); ok {
+		openBrace := strings.HasSuffix(rest, "{")
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, "{"))
+		id, _ := g.parseFlowNode(rest, 0)
+		if id != "" && openBrace {
+			*inBody = id
+		}
+		return
+	}
+	if idx := strings.IndexByte(l, ':'); idx > 0 && !strings.ContainsAny(l[:idx], " -.<>*o|") {
+		id := g.ensureNode(strings.TrimSpace(l[:idx]), "", mermaidRect)
+		g.appendMemberLine(id, l[idx+1:])
+		return
+	}
+	for _, rel := range []string{"<|--", "*--", "o--", "<--", "-->", "..|>", "<|..", "..>", "<..", "--*", "--o", "--|>", "--", ".."} {
+		if pos := strings.Index(l, rel); pos > 0 {
+			left := strings.TrimSpace(l[:pos])
+			rightAndLbl := strings.TrimSpace(l[pos+len(rel):])
+			lbl := ""
+			if c := strings.IndexByte(rightAndLbl, ':'); c > 0 {
+				lbl = mermaidLabel(rightAndLbl[c+1:])
+				rightAndLbl = strings.TrimSpace(rightAndLbl[:c])
+			}
+			// Strip optional multiplicity quotes like `"1" B` or `A "1"`
+			left = strings.TrimSpace(strings.TrimRight(left, `"0123456789.*n `))
+			if strings.HasPrefix(rightAndLbl, `"`) {
+				if q := strings.IndexByte(rightAndLbl[1:], '"'); q >= 0 {
+					rightAndLbl = strings.TrimSpace(rightAndLbl[q+2:])
+				}
+			}
+			a, b := g.ensureNode(left, "", mermaidRect), g.ensureNode(rightAndLbl, "", mermaidRect)
+			if a != "" && b != "" {
+				from, to := a, b
+				if strings.HasPrefix(rel, "<") {
+					from, to = b, a
+				}
+				g.edges = append(g.edges, mermaidEdge{
+					from:   from,
+					to:     to,
+					label:  lbl,
+					dashed: strings.Contains(rel, ".."),
+					noHead: rel == "--" || rel == "..",
+				})
+			}
+			return
+		}
+	}
+}
+
+func (g *mermaidGraph) parseERStatement(l string, inBody *string) {
+	if *inBody != "" {
+		if strings.HasPrefix(l, "}") {
+			*inBody = ""
+			return
+		}
+		g.appendMemberLine(*inBody, l)
+		return
+	}
+	if strings.HasSuffix(l, "{") && !strings.Contains(l, "--") && !strings.Contains(l, "..") {
+		name := strings.TrimSpace(strings.TrimSuffix(l, "{"))
+		name = strings.Trim(name, `"`)
+		if name != "" {
+			id := g.ensureNode(name, name, mermaidRect)
+			*inBody = id
+		}
+		return
+	}
+	// ER cardinality connectors such as ||--o{, }|..|{, ||--||
+	for i := 1; i < len(l)-3; i++ {
+		if (l[i] == '-' && l[i+1] == '-') || (l[i] == '.' && l[i+1] == '.') {
+			lEnd := i
+			for lEnd > 0 && strings.ContainsRune("|o}{", rune(l[lEnd-1])) {
+				lEnd--
+			}
+			rStart := i + 2
+			for rStart < len(l) && strings.ContainsRune("|o}{", rune(l[rStart])) {
+				rStart++
+			}
+			left := strings.Trim(strings.TrimSpace(l[:lEnd]), `"`)
+			rest := strings.TrimSpace(l[rStart:])
+			lbl := ""
+			if c := strings.IndexByte(rest, ':'); c > 0 {
+				lbl = mermaidLabel(rest[c+1:])
+				rest = strings.TrimSpace(rest[:c])
+			}
+			right := strings.Trim(rest, `"`)
+			if left != "" && right != "" {
+				a, b := g.ensureNode(left, left, mermaidRect), g.ensureNode(right, right, mermaidRect)
+				g.edges = append(g.edges, mermaidEdge{
+					from:   a,
+					to:     b,
+					label:  lbl,
+					dashed: l[i] == '.',
+				})
+				return
+			}
+		}
 	}
 }

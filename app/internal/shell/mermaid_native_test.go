@@ -4,6 +4,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -173,6 +175,72 @@ func TestMermaidExactUserReportedDiagram(t *testing.T) {
 	}
 	if els["polygon"] != 3 {
 		t.Errorf("expected 3 diamond polygons (C, D, I), got %d", els["polygon"])
+	}
+}
+
+func TestMermaidConcurrencyLockFlowchartLayoutAndSVG(t *testing.T) {
+	const concurrencyLockDiagram = `flowchart TD
+    A["🚀 识别共享资源<br/>与并发访问模式"] --> B{"读写比例?"}
+    B -->|"读 ≥ 80% 📖"| C["RWLock 读写锁<br/>读并行 / 写互斥"]
+    B -->|"读写混合 ⚖️"| D{"临界区耗时?"}
+    B -->|"任务分发 📦"| E["WorkClaim 租约认领<br/>TTL 租约 + 过期接管 ⏱️"]
+    D -->|"短临界区<br/>冲突概率低"| F["Optimistic CAS 乐观锁<br/>版本号 + 失败重试 🔄"]
+    D -->|"长临界区<br/>写占比高"| H["Mutex 互斥锁<br/>简单可靠阻塞等待 🔒"]
+    F --> G{"冲突率 > 10%?"}
+    G -->|"否 ✅"| I["上线观测指标"]
+    G -->|"是 ⚠️"| H
+    C --> I
+    H --> I
+    E --> I`
+
+	g := mustMermaid(t, concurrencyLockDiagram)
+	checkMermaidLayout(t, g)
+
+	// 1. Balanced diamond aspect ratios (no 3.4:1 flat pancake rhombuses).
+	for _, id := range []string{"B", "D", "G"} {
+		nd := g.nodes[g.nodeIdx[id]]
+		ratio := nd.w / nd.h
+		if ratio > 2.45 || ratio < 1.3 {
+			t.Errorf("diamond %s (%q) has aspect ratio %.2f (%.1fx%.1f), want 1.3..2.45", id, nd.label, ratio, nd.w, nd.h)
+		}
+	}
+
+	// 2. Multi-rank bypass rails must drop straight vertically across intermediate ranks
+	// instead of zig-zagging inward/outward at each rank.
+	for _, pair := range [][2]string{{"C", "I"}, {"E", "I"}, {"D", "H"}} {
+		var edge *mermaidEdge
+		for i := range g.edges {
+			if g.edges[i].from == pair[0] && g.edges[i].to == pair[1] {
+				edge = &g.edges[i]
+				break
+			}
+		}
+		if edge == nil {
+			t.Fatalf("missing edge %s -> %s", pair[0], pair[1])
+		}
+		// Intermediate pointspts[1..len-2] lie along the vertical bypass rail.
+		if len(edge.pts) >= 4 {
+			railX := edge.pts[1].x
+			for k := 2; k <= len(edge.pts)-2; k++ {
+				if diff := math.Abs(float64(edge.pts[k].x - railX)); diff > 1.0 {
+					t.Errorf("bypass edge %s->%s zig-zags horizontally: pt[1].x=%.1f vs pt[%d].x=%.1f (pts=%v)",
+						pair[0], pair[1], railX, k, edge.pts[k].x, edge.pts)
+				}
+			}
+		}
+	}
+
+	// 3. SVG uses smooth <path> Bezier splines (zero sharp <polyline> dog-legs).
+	svg := buildMermaidSVG(g, true)
+	_, els := svgTexts(t, svg)
+	if els["polyline"] != 0 || els["path"] < len(g.edges) {
+		t.Errorf("expected smooth <path> edges and 0 <polyline>, got path=%d polyline=%d", els["path"], els["polyline"])
+	}
+	if outPath := os.Getenv("AGENT_LITE_DUMP_MERMAID_SVG"); outPath != "" {
+		if err := os.WriteFile(outPath, []byte(svg), 0644); err != nil {
+			t.Fatalf("write svg dump: %v", err)
+		}
+		_ = os.WriteFile(outPath+".light.svg", []byte(buildMermaidSVG(g, false)), 0644)
 	}
 }
 

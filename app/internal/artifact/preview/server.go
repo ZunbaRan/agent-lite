@@ -9,9 +9,11 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -333,6 +335,10 @@ blockquote p:last-child,td p:last-child,th p:last-child,li p{margin-bottom:0}
 ul,ol{margin:0 0 .75rem;padding-left:1.35rem}li{margin:.2rem 0}
 pre{white-space:pre-wrap;background:var(--surface);border:1px solid var(--rule);border-radius:8px;padding:10px 12px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
 img{max-width:100%;height:auto}
+main.svg-main{max-width:none;padding:20px 24px;display:flex;justify-content:center;align-items:flex-start}
+.svg-stage{display:flex;justify-content:center;width:100%;overflow:auto}
+.svg-stage svg{display:block;margin:0 auto;max-width:none;height:auto;user-select:text;-webkit-user-select:text}
+.svg-stage svg text{cursor:text;user-select:text;-webkit-user-select:text}
 .table-wrap{display:block;width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;margin:.8rem 0;border:1px solid var(--rule);border-radius:8px;scrollbar-width:thin}
 .table-wrap::-webkit-scrollbar{height:7px}
 .table-wrap::-webkit-scrollbar-track{background:transparent}
@@ -354,6 +360,7 @@ func TrustedShellHTML(kind, title, content string) string {
 // the host OS dark-mode setting override the app skin inside WKWebView.
 func TrustedShellHTMLThemed(kind, title, content string, dark bool) string {
 	var body strings.Builder
+	mainClass := ""
 	switch strings.ToLower(kind) {
 	case "docx":
 		// Rebuild only fixed tags without attributes. Decode entities exactly once.
@@ -377,7 +384,12 @@ func TrustedShellHTMLThemed(kind, title, content string, dark bool) string {
 			content = rest
 		}
 	case "svg", "image/svg+xml":
-		body.WriteString(`<img alt="" src="data:image/svg+xml;base64,` + base64.StdEncoding.EncodeToString([]byte(content)) + `">`)
+		mainClass = ` class="svg-main"`
+		if safeSVG, ok := sanitizeInlineSVG(content); ok {
+			body.WriteString(`<div class="svg-stage">` + safeSVG + `</div>`)
+		} else {
+			body.WriteString(`<div class="svg-stage"><img alt="" src="data:image/svg+xml;base64,` + base64.StdEncoding.EncodeToString([]byte(content)) + `"></div>`)
+		}
 	case "md", "markdown", "text/markdown":
 		for line := range strings.SplitSeq(content, "\n") {
 			tag := "p"
@@ -392,7 +404,193 @@ func TrustedShellHTMLThemed(kind, title, content string, dark bool) string {
 	default:
 		body.WriteString("<pre>" + html.EscapeString(content) + "</pre>")
 	}
-	return trustedShellHead(dark) + "<title>" + html.EscapeString(title) + "</title></head><body><main>" + body.String() + "</main></body></html>"
+	return trustedShellHead(dark) + "<title>" + html.EscapeString(title) + "</title></head><body><main" + mainClass + ">" + body.String() + "</main></body></html>"
+}
+
+// sanitizeInlineSVG parses raw XML and re-serializes only pure vector/text SVG
+// elements and safe presentation attributes, stripping scripts, event handlers,
+// foreignObject, external URLs, and styles so inline SVG diagrams support crisp
+// vector scaling and native DOM text selection ("批注选区") under staticDocCSP.
+func sanitizeInlineSVG(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > MaxResourceBytes {
+		return "", false
+	}
+	dec := xml.NewDecoder(strings.NewReader(trimmed))
+	var out strings.Builder
+	var stack []string
+	skipDepth := 0
+	seenRoot := false
+
+	allowedTag := func(name string) (string, bool) {
+		switch strings.ToLower(name) {
+		case "svg":
+			return "svg", true
+		case "defs":
+			return "defs", true
+		case "marker":
+			return "marker", true
+		case "g":
+			return "g", true
+		case "path":
+			return "path", true
+		case "rect":
+			return "rect", true
+		case "circle":
+			return "circle", true
+		case "ellipse":
+			return "ellipse", true
+		case "line":
+			return "line", true
+		case "polyline":
+			return "polyline", true
+		case "polygon":
+			return "polygon", true
+		case "text":
+			return "text", true
+		case "tspan":
+			return "tspan", true
+		case "lineargradient":
+			return "linearGradient", true
+		case "radialgradient":
+			return "radialGradient", true
+		case "stop":
+			return "stop", true
+		case "clippath":
+			return "clipPath", true
+		case "title":
+			return "title", true
+		case "desc":
+			return "desc", true
+		default:
+			return "", false
+		}
+	}
+	allowedAttr := func(name string) (string, bool) {
+		switch strings.ToLower(name) {
+		case "viewbox":
+			return "viewBox", true
+		case "refx":
+			return "refX", true
+		case "refy":
+			return "refY", true
+		case "markerwidth":
+			return "markerWidth", true
+		case "markerheight":
+			return "markerHeight", true
+		case "markerunits":
+			return "markerUnits", true
+		case "gradientunits":
+			return "gradientUnits", true
+		case "gradienttransform":
+			return "gradientTransform", true
+		case "clippathunits":
+			return "clipPathUnits", true
+		case "preserveaspectratio":
+			return "preserveAspectRatio", true
+		case "width", "height", "x", "y", "x1", "y1", "x2", "y2",
+			"cx", "cy", "r", "rx", "ry", "d", "points", "id", "orient",
+			"fill", "fill-opacity", "fill-rule",
+			"stroke", "stroke-width", "stroke-opacity", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+			"marker-start", "marker-mid", "marker-end", "clip-path",
+			"font-family", "font-size", "font-weight", "font-style", "text-anchor", "dominant-baseline", "letter-spacing",
+			"opacity", "transform", "offset", "stop-color", "stop-opacity":
+			return strings.ToLower(name), true
+		default:
+			return "", false
+		}
+	}
+	safeAttrVal := func(val string) bool {
+		if strings.ContainsAny(val, "<>") {
+			return false
+		}
+		low := strings.ToLower(val)
+		if strings.Contains(low, "javascript:") || strings.Contains(low, "data:") || strings.Contains(low, "http:") || strings.Contains(low, "https:") || strings.Contains(low, "//") || strings.Contains(low, "expression(") {
+			return false
+		}
+		if idx := strings.Index(low, "url("); idx >= 0 {
+			rest := strings.TrimSpace(low[idx+4:])
+			rest = strings.TrimLeft(rest, `"' `)
+			if !strings.HasPrefix(rest, "#") {
+				return false
+			}
+		}
+		return true
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if skipDepth > 0 {
+				skipDepth++
+				continue
+			}
+			canon, ok := allowedTag(t.Name.Local)
+			if !seenRoot {
+				if canon != "svg" {
+					return "", false
+				}
+				seenRoot = true
+			}
+			if !ok {
+				skipDepth = 1
+				continue
+			}
+			stack = append(stack, canon)
+			out.WriteByte('<')
+			out.WriteString(canon)
+			if len(stack) == 1 && canon == "svg" {
+				out.WriteString(` xmlns="http://www.w3.org/2000/svg"`)
+			}
+			for _, a := range t.Attr {
+				if a.Name.Space != "" && !strings.EqualFold(a.Name.Space, "http://www.w3.org/2000/svg") {
+					continue
+				}
+				aname, ok := allowedAttr(a.Name.Local)
+				if !ok || !safeAttrVal(a.Value) {
+					continue
+				}
+				out.WriteByte(' ')
+				out.WriteString(aname)
+				out.WriteString(`="`)
+				out.WriteString(html.EscapeString(a.Value))
+				out.WriteByte('"')
+			}
+			out.WriteByte('>')
+		case xml.EndElement:
+			if skipDepth > 0 {
+				skipDepth--
+				continue
+			}
+			if len(stack) == 0 {
+				return "", false
+			}
+			canon := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			out.WriteString("</")
+			out.WriteString(canon)
+			out.WriteByte('>')
+		case xml.CharData:
+			if skipDepth > 0 || len(stack) == 0 {
+				continue
+			}
+			top := stack[len(stack)-1]
+			if top == "text" || top == "tspan" || top == "title" || top == "desc" {
+				out.WriteString(html.EscapeString(string(t)))
+			}
+		}
+	}
+	if !seenRoot || len(stack) != 0 {
+		return "", false
+	}
+	return out.String(), true
 }
 
 const framePrefix = shellHead + `</head><body><iframe sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="`
@@ -429,9 +627,24 @@ func injectWidgetBootstrapHTML(source, promptToken string) string {
 		`}` +
 		`})();</script>`
 	trimmed := strings.TrimLeft(source, " \t\r\n")
-	if len(trimmed) >= 9 && strings.EqualFold(trimmed[:9], "<!doctype") {
-		if end := strings.IndexByte(trimmed, '>'); end >= 0 {
-			return trimmed[:end+1] + script + trimmed[end+1:]
+	insertAt := 0
+	scan := trimmed
+	for strings.HasPrefix(scan, "<!--") {
+		endC := strings.Index(scan[4:], "-->")
+		if endC < 0 {
+			break
+		}
+		adv := 4 + endC + 3
+		insertAt += adv
+		scan = scan[adv:]
+		ws := len(scan) - len(strings.TrimLeft(scan, " \t\r\n"))
+		insertAt += ws
+		scan = scan[ws:]
+	}
+	if len(scan) >= 9 && strings.EqualFold(scan[:9], "<!doctype") {
+		if end := strings.IndexByte(scan, '>'); end >= 0 {
+			cut := insertAt + end + 1
+			return trimmed[:cut] + script + trimmed[cut:]
 		}
 	}
 	return "<!doctype html>" + script + source
@@ -862,7 +1075,7 @@ func RenderSlideHTML(slide formats.Slide, dark bool) (string, error) {
 	w.text(slide.Title)
 	w.put(`</title><style>
  body{display:grid;place-items:center;height:100vh;background:var(--surface)}
- .slide{position:relative;container-type:inline-size;overflow:hidden;background:var(--paper);box-shadow:0 1px 8px #0002}
+ .slide{position:relative;container-type:inline-size;overflow:hidden;background:#FFFFFF;color:#1A1C21;box-shadow:0 2px 14px #0004}
  .shape{position:absolute;overflow:hidden;box-sizing:border-box;line-height:1.23;font-size:1.9cqw}
  .flow{position:relative;margin:1.5% 5%}
  .title{font-size:3.5cqw;font-weight:650}

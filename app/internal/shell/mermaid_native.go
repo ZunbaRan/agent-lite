@@ -20,13 +20,17 @@ import (
 // annotation (`webAnnotations`) + CapturePage() out of the box!
 func buildMermaidSVG(g *mermaidGraph, dark bool) string {
 	w, h := g.bounds()
-	bg, cardBg, border, fg, muted, accent := "#F8F9FC", "#FFFFFF", "#CBD2E1", "#1A1C21", "#6B6E77", "#435B8C"
+	lr := g.kind != "sequence" && g.direction == "LR"
+	bg, cardBg, diamondBg, border, diamondBorder, labelBg, fg, muted, accent :=
+		"#FFFFFF", "#F8FAFF", "#F2F6FF", "#CBD5E1", "#93A8CE", "#F8FAFC", "#1A1C21", "#4E5565", "#4361EE"
 	if dark {
-		bg, cardBg, border, fg, muted, accent = "#222226", "#2A2A2F", "#454854", "#E2E2E7", "#96969F", "#96B5EE"
+		bg, cardBg, diamondBg, border, diamondBorder, labelBg, fg, muted, accent =
+			"#15161B", "#1F222B", "#232838", "#3A4050", "#556893", "#1A1D25", "#ECEEF4", "#A8B0C2", "#8FB2F7"
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" width="%.0f" height="%.0f" style="background:%s;font-family:-apple-system,BlinkMacSystemFont,'Inter','PingFang SC',sans-serif;">`, w, h, w, h, bg)
-	fmt.Fprintf(&sb, `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="%s"/></marker></defs>`, accent)
+	fmt.Fprintf(&sb, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.0f %.0f" width="%.0f" height="%.0f" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text','Inter','PingFang SC',sans-serif">`, w, h, w, h)
+	fmt.Fprintf(&sb, `<defs><marker id="arr" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="6.2" markerHeight="6.2" orient="auto-start-reverse"><path d="M 0.5 1.6 L 9.5 5 L 0.5 8.4 z" fill="%s"/></marker></defs>`, accent)
+	fmt.Fprintf(&sb, `<rect x="0" y="0" width="%.0f" height="%.0f" fill="%s"/>`, w, h, bg)
 
 	// One tspan per line, each with a baseline of its own.
 	text := func(lines []string, cx, cy, size, line float32, weight int, fill string) {
@@ -47,10 +51,7 @@ func buildMermaidSVG(g *mermaidGraph, dark bool) string {
 		if len(e.pts) < 2 {
 			continue
 		}
-		var pts []string
-		for _, p := range e.pts {
-			pts = append(pts, fmt.Sprintf("%.1f,%.1f", p.x, p.y))
-		}
+		d := mermaidEdgeSVGPath(e.pts, lr)
 		extra := ""
 		if e.dashed {
 			extra = ` stroke-dasharray="5 4"`
@@ -58,15 +59,15 @@ func buildMermaidSVG(g *mermaidGraph, dark bool) string {
 		if !e.noHead {
 			extra += ` marker-end="url(#arr)"`
 		}
-		fmt.Fprintf(&sb, `<polyline points="%s" fill="none" stroke="%s" stroke-width="1.5" stroke-linejoin="round"%s/>`, strings.Join(pts, " "), accent, extra)
+		fmt.Fprintf(&sb, `<path d="%s" fill="none" stroke="%s" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"%s/>`, d, accent, extra)
 	}
 	for _, n := range g.nodes {
 		if n.shape == mermaidDiamond {
 			cx, cy := n.x+n.w/2, n.y+n.h/2
-			fmt.Fprintf(&sb, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s" stroke="%s" stroke-width="1.3" stroke-linejoin="round"/>`,
-				cx, n.y, n.x+n.w, cy, cx, n.y+n.h, n.x, cy, cardBg, border)
+			fmt.Fprintf(&sb, `<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f" fill="%s" stroke="%s" stroke-width="1.4" stroke-linejoin="round"/>`,
+				cx, n.y, n.x+n.w, cy, cx, n.y+n.h, n.x, cy, diamondBg, diamondBorder)
 		} else {
-			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.3"/>`, n.x, n.y, n.w, n.h, n.radius(), cardBg, border)
+			fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1.35"/>`, n.x, n.y, n.w, n.h, n.radius(), cardBg, border)
 		}
 		text(n.lines, n.x+n.w/2, n.y+n.h/2, mermaidNodeFont, mermaidNodeLine, 500, fg)
 	}
@@ -75,10 +76,34 @@ func buildMermaidSVG(g *mermaidGraph, dark bool) string {
 		if len(e.lines) == 0 {
 			continue
 		}
-		fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="0.8"/>`, e.lx, e.ly, e.lw, e.lh, min(9, e.lh/2), bg, border)
-		text(e.lines, e.lx+e.lw/2, e.ly+e.lh/2, mermaidLabelFont, mermaidLabelLine, 400, muted)
+		fmt.Fprintf(&sb, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="%s" stroke="%s" stroke-width="1"/>`, e.lx, e.ly, e.lw, e.lh, min(10, e.lh/2), labelBg, border)
+		text(e.lines, e.lx+e.lw/2, e.ly+e.lh/2, mermaidLabelFont, mermaidLabelLine, 450, muted)
 	}
 	sb.WriteString(`</svg>`)
+	return sb.String()
+}
+
+// mermaidEdgeSVGPath builds a smooth SVG path through pts: axis-aligned rails
+// stay straight lines while inter-rank diagonal transitions become smooth
+// cubic Bezier S-curves with perpendicular port tangents.
+func mermaidEdgeSVGPath(pts []mermaidPoint, lr bool) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "M %.1f %.1f", pts[0].x, pts[0].y)
+	for i := 1; i < len(pts); i++ {
+		a, b := pts[i-1], pts[i]
+		dx, dy := b.x-a.x, b.y-a.y
+		if math.Abs(float64(dx)) < 0.5 || math.Abs(float64(dy)) < 0.5 {
+			fmt.Fprintf(&sb, " L %.1f %.1f", b.x, b.y)
+			continue
+		}
+		if lr {
+			cx1, cx2 := a.x+0.5*dx, b.x-0.5*dx
+			fmt.Fprintf(&sb, " C %.1f %.1f, %.1f %.1f, %.1f %.1f", cx1, a.y, cx2, b.y, b.x, b.y)
+		} else {
+			cy1, cy2 := a.y+0.5*dy, b.y-0.5*dy
+			fmt.Fprintf(&sb, " C %.1f %.1f, %.1f %.1f, %.1f %.1f", a.x, cy1, b.x, cy2, b.x, b.y)
+		}
+	}
 	return sb.String()
 }
 
@@ -192,8 +217,9 @@ func (g *mermaidGraph) draw(p *ui.Painter, ox, oy, h float32, line style.Color) 
 			p.StrokePath(&life, 1.2, theme.Outline)
 		}
 	}
+	lr := g.kind != "sequence" && g.direction == "LR"
 	for i := range g.edges {
-		drawMermaidEdge(p, &g.edges[i], ox, oy, line)
+		drawMermaidEdge(p, &g.edges[i], ox, oy, lr, line)
 	}
 	for i := range g.nodes {
 		n := &g.nodes[i]
@@ -222,27 +248,41 @@ func (g *mermaidGraph) draw(p *ui.Painter, ox, oy, h float32, line style.Color) 
 	}
 }
 
-func drawMermaidEdge(p *ui.Painter, e *mermaidEdge, ox, oy float32, col style.Color) {
+func drawMermaidEdge(p *ui.Painter, e *mermaidEdge, ox, oy float32, lr bool, col style.Color) {
 	if len(e.pts) < 2 {
 		return
 	}
 	var path ui.Path
-	for i, q := range e.pts {
-		if i == 0 {
-			path.MoveTo(ox+q.x, oy+q.y)
+	path.MoveTo(ox+e.pts[0].x, oy+e.pts[0].y)
+	lastFrom := e.pts[0]
+	for i := 1; i < len(e.pts); i++ {
+		a, b := e.pts[i-1], e.pts[i]
+		dx, dy := b.x-a.x, b.y-a.y
+		if math.Abs(float64(dx)) < 0.5 || math.Abs(float64(dy)) < 0.5 {
+			path.LineTo(ox+b.x, oy+b.y)
+			lastFrom = a
+			continue
+		}
+		if lr {
+			cx1, cx2 := a.x+0.5*dx, b.x-0.5*dx
+			path.CubeTo(ox+cx1, oy+a.y, ox+cx2, oy+b.y, ox+b.x, oy+b.y)
+			lastFrom = mermaidPoint{cx2, b.y}
 		} else {
-			path.LineTo(ox+q.x, oy+q.y)
+			cy1, cy2 := a.y+0.5*dy, b.y-0.5*dy
+			path.CubeTo(ox+a.x, oy+cy1, ox+b.x, oy+cy2, ox+b.x, oy+b.y)
+			lastFrom = mermaidPoint{b.x, cy2}
 		}
 	}
+	path.Cap(ui.RoundCap).Join(ui.RoundJoin)
 	if e.dashed {
 		path.Dash(0, 5, 4).Cap(ui.ButtCap)
 	}
-	p.StrokePath(&path, 1.5, col)
+	p.StrokePath(&path, 1.6, col)
 	if e.noHead {
 		return
 	}
-	a, b := e.pts[len(e.pts)-2], e.pts[len(e.pts)-1]
-	ang := math.Atan2(float64(b.y-a.y), float64(b.x-a.x)) + math.Pi
+	b := e.pts[len(e.pts)-1]
+	ang := math.Atan2(float64(b.y-lastFrom.y), float64(b.x-lastFrom.x)) + math.Pi
 	const head = 7.5
 	tip := func(d float64) (x, y float32) {
 		return ox + b.x + float32(head*math.Cos(ang+d)), oy + b.y + float32(head*math.Sin(ang+d))

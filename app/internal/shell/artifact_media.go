@@ -192,9 +192,9 @@ func (s *Shell) requestThumbnail(key thumbRequestKey, initial thumbResult, load 
 	}
 	req := c.requests[key]
 	if req == nil {
-		req = &thumbRequest{Signal: ui.NewSignal(initial)}
+		req = &thumbRequest{}
 		c.requests[key] = req
-		fail := func() {
+		recordFail := func() {
 			req.loading = false
 			if key.pending == "" {
 				if len(c.failed) >= 256 {
@@ -202,20 +202,17 @@ func (s *Shell) requestThumbnail(key thumbRequestKey, initial thumbResult, load 
 				}
 				c.failed[key] = true
 			}
+		}
+		fail := func() {
+			recordFail()
 			failed := initial
 			failed.failed = true
 			req.Set(failed)
 		}
-		req.retry = func() {
-			if req.loading {
-				return
-			}
+		startWorker := func() bool {
 			req.loading = true
 			delete(c.failed, key)
-			if req.Peek().failed {
-				req.Set(initial)
-			}
-			if !c.submit(func() {
+			return c.submit(func() {
 				out := load()
 				s.onMainNoInv(func() {
 					req.loading = false
@@ -229,17 +226,29 @@ func (s *Shell) requestThumbnail(key thumbRequestKey, initial thumbResult, load 
 					}
 					req.Set(out)
 				})
-			}) {
+			})
+		}
+		req.retry = func() {
+			if req.loading {
+				return
+			}
+			if req.Peek().failed {
+				req.Set(initial)
+			}
+			if !startWorker() {
 				fail()
 			}
 		}
+		initState := initial
 		if initial.bitmap == nil {
 			if c.failed[key] {
-				fail()
-			} else {
-				req.retry()
+				initState.failed = true
+			} else if !startWorker() {
+				recordFail()
+				initState.failed = true
 			}
 		}
+		req.Signal = ui.NewSignal(initState)
 	}
 	req.users++
 	ui.OnCleanup(func() {
@@ -951,7 +960,7 @@ func (s *Shell) classifyMessagePartVisual(p agent.MessagePart) partVisualMeta {
 	}
 
 	// 2. Artifacts Builder micro-app
-	if mime == "application/x-agentlite-app" {
+	if mime == "application/x-agentlite-app" || mime == "application/vnd.agentlite.app+json" || mime == "application/vnd.agentlite.app-bundle+json" {
 		return makePartPalette(0x7C3AED, 0xA78BFA, lucide.Blocks(), s.tr("微应用 · Artifacts Builder", "Micro-App · Artifacts Builder"), true, false)
 	}
 

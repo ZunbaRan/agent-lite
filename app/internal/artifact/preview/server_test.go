@@ -252,3 +252,34 @@ func TestRenderDOCXHTMLDarkContrast(t *testing.T) {
 		t.Fatalf("dark mode remapped callout should pair with light ink #F2F3F7, got: %s", dark)
 	}
 }
+
+func TestTrustedShellHTMLInlineSelectableSVGAndXSSStrip(t *testing.T) {
+	cleanSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="320" height="180">` +
+		`<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#8FB2F7"/></marker></defs>` +
+		`<rect x="0" y="0" width="320" height="180" fill="#15161B"/>` +
+		`<path d="M 160 40 C 160 80, 160 80, 160 120" fill="none" stroke="#8FB2F7" stroke-width="1.6" marker-end="url(#arr)"/>` +
+		`<text fill="#ECEEF4" font-size="12" text-anchor="middle"><tspan x="160" y="30">Selectable Mermaid Node</tspan></text></svg>`
+	htmlDoc := TrustedShellHTMLThemed("svg", "Diagram", cleanSVG, true)
+	if strings.Contains(htmlDoc, "data:image/svg+xml;base64,") {
+		t.Fatalf("clean vector SVG should render inline for crisp scaling & text selection, got base64 img: %s", htmlDoc)
+	}
+	if !strings.Contains(htmlDoc, `<div class="svg-stage"><svg `) || !strings.Contains(htmlDoc, "Selectable Mermaid Node") || !strings.Contains(htmlDoc, `marker-end="url(#arr)"`) {
+		t.Fatalf("inline SVG missing expected vector/text elements: %s", htmlDoc)
+	}
+
+	hostileSVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" onload="alert(1)">` +
+		`<script>parent.alert(1)</script>` +
+		`<foreignObject><iframe></iframe><script>evil()</script></foreignObject>` +
+		`<image href="https://evil.invalid/beacon.png" xlink:href="https://evil.invalid/2.png"/>` +
+		`<rect width="100" height="100" fill="url(https://evil.invalid/p)" onclick="evil()"/>` +
+		`<text x="50" y="50" onmouseover="evil()">Safe Label</text></svg>`
+	sanitizedDoc := TrustedShellHTMLThemed("svg", "Hostile", hostileSVG, true)
+	for _, forbidden := range []string{"<script", "onload", "onclick", "onmouseover", "foreignObject", "<iframe", "<image", "evil.invalid", "javascript:"} {
+		if strings.Contains(strings.ToLower(sanitizedDoc), strings.ToLower(forbidden)) {
+			t.Fatalf("hostile SVG leaked %q into output HTML: %s", forbidden, sanitizedDoc)
+		}
+	}
+	if !strings.Contains(sanitizedDoc, "Safe Label") {
+		t.Fatalf("expected safe text inside hostile SVG to be preserved: %s", sanitizedDoc)
+	}
+}

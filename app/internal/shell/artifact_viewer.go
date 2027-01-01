@@ -49,7 +49,7 @@ func (s *Shell) renderArtifactViewer(h *artifactHost) {
 	if !slices.Contains(modes, h.mode) && !(h.mode == "diff" && h.old != nil && h.next != nil) {
 		h.mode = modes[0]
 	}
-	if x.buffer != nil && (h.mode == "edit" || h.mode == "code" || h.mode == "preview" && (d.kind == "html" || d.kind == "svg")) {
+	if x.buffer != nil && (h.mode == "edit" || h.mode == "code" || h.mode == "preview" && (d.kind == "html" || d.kind == "svg" || d.kind == "mermaid")) {
 		h.prepareEditor()
 	}
 	if h.scroll == nil {
@@ -183,7 +183,7 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 	d := h.doc
 	x := d.current()
 	switch d.kind {
-	case "docx", "html", "svg", "pdf":
+	case "docx", "html", "svg", "mermaid", "pdf":
 		if len(x.raw) > preview.MaxResourceBytes || x.buffer != nil && x.buffer.Len() > preview.MaxResourceBytes {
 			s.artifactWebTooLarge(h)
 			return
@@ -216,6 +216,28 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 			}
 		})
 		return
+	case "mermaid":
+		if s.panel != nil && h.win != nil {
+			s.artifactPage(h, func() {
+				if x.buffer != nil {
+					s.renderArtifactEditor(h)
+				}
+			})
+			return
+		}
+		if x.buffer != nil {
+			if g, ok := safeParseMermaidGraph(x.buffer.String()); ok {
+				w, mh := g.bounds()
+				accent := s.consoleAccent()
+				ui.Box().Style(artifactFill(), style.Overflow(style.ScrollBoth), style.Padding(12)).Children(func() {
+					ui.Box().Style(style.Width(w), style.Height(mh), style.NoShrink(true)).DrawOver(func(p *ui.Painter, r ui.Rect) {
+						defer func() { _ = recover() }()
+						g.draw(p, r.X, r.Y, mh, accent.Primary)
+					})
+				})
+				return
+			}
+		}
 	case "html", "svg":
 		if s.panel != nil && h.win != nil {
 			s.artifactPage(h, func() {
@@ -243,7 +265,9 @@ func (s *Shell) artifactPreview(h *artifactHost) {
 			opts := s.wbMarkdownOpts()
 			opts.ShareSelection = true
 			ui.ScrollView().TrackScroll(h.scroll).Style(artifactFill(), style.Padding(14)).Children(func() {
-				el := ui.Column().Selectable().Style(style.Width(style.Fill)).Children(func() { markdown.View(x.buffer.String(), opts) })
+				el := ui.Column().Selectable().Style(style.Width(style.Fill)).Children(func() {
+					markdown.View(normalizeDigitLeadingInlineMath(x.buffer.String()), opts)
+				})
 				s.watchArtifactMarkdown(h, x, el)
 			})
 			return
@@ -688,7 +712,7 @@ func (s *Shell) artifactUtilityStrip(h *artifactHost, modes []string, review *ui
 				}
 				if h.mode == "preview" {
 					switch d.kind {
-					case "pdf", "pptx", "docx", "html", "svg":
+					case "pdf", "pptx", "docx", "html", "svg", "mermaid":
 						s.artifactWebToolbar(h, t)
 					}
 				}

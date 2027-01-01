@@ -940,6 +940,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if p == "/favicon.ico" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if p == "/api/v1/agent/status" && r.Method == http.MethodGet {
 		writeJSON(w, http.StatusOK, map[string]any{"agent_name": "Agent"})
 		return
@@ -1213,6 +1217,9 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 
 	case actionPath == "/embed" && r.Method == http.MethodPost:
 		s.handleMintEmbedTicket(w, r, urlTok, m, role)
+
+	case actionPath == "/embed/release" && r.Method == http.MethodPost:
+		s.handleReleaseEmbedTicket(w, r)
 
 	case actionPath == "/restore" && r.Method == http.MethodPost:
 		if !isOwner {
@@ -1802,6 +1809,10 @@ func (s *Server) handleAppAPI(w http.ResponseWriter, r *http.Request, urlTok, ac
 		_, _ = w.Write(raw)
 
 	case actionPath == "/agent/request" && r.Method == http.MethodPost:
+		if isGuest && role == "viewer" {
+			writeJSONErr(w, http.StatusForbidden, "READ_ONLY", "viewer role cannot submit agent requests")
+			return
+		}
 		var req struct {
 			Prompt  string `json:"prompt"`
 			Deliver string `json:"deliver"`
@@ -2215,4 +2226,33 @@ func (s *Server) handleMintEmbedTicket(w http.ResponseWriter, r *http.Request, p
 		"ancestors":   childAncestors,
 		"role":        childRole,
 	})
+}
+
+func (s *Server) handleReleaseEmbedTicket(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EmbedToken string `json:"embed_token"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSONErr(w, http.StatusBadRequest, "BAD_JSON", err.Error())
+		return
+	}
+	tok := strings.TrimSpace(req.EmbedToken)
+	if tok == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"released": false})
+		return
+	}
+	s.mu.Lock()
+	grant, ok := s.embedsByToken[tok]
+	if ok {
+		delete(s.embedsByToken, tok)
+		if grant != nil && grant.rootSession != "" {
+			if cnt := s.rootSessionCounts[grant.rootSession]; cnt <= 1 {
+				delete(s.rootSessionCounts, grant.rootSession)
+			} else {
+				s.rootSessionCounts[grant.rootSession] = cnt - 1
+			}
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"released": ok})
 }

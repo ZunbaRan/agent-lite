@@ -189,14 +189,23 @@ func (s *Shell) renderReadexLabSurface(spec readexLabMountSpec) {
 				}
 
 				// Non-fatal diagnostics (only shown after fence closes so streaming never flashes partial warnings)
-				if !streaming && len(evSnap.Diagnostics) > 0 && len(evSnap.Children) == 0 {
-					ui.Column().Style(
-						style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(4),
-						style.Background(theme.ErrBg),
-					).Children(func() {
-						ui.Text(s.tr("交互块解析提示：", "Lab diagnostic: ")+evSnap.Diagnostics[0].Message).
-							Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
-					})
+				if !streaming && len(evSnap.Diagnostics) > 0 {
+					var errMsg string
+					for _, dg := range evSnap.Diagnostics {
+						if dg.Severity == uilab.SeverityError || strings.Contains(dg.Message, "truncated") || len(evSnap.Children) == 0 {
+							errMsg = dg.Message
+							break
+						}
+					}
+					if errMsg != "" {
+						ui.Column().Style(
+							style.Width(style.Fill), style.Padding(8, 12), style.Radius(10), style.Gap(4),
+							style.Background(theme.ErrBg),
+						).Children(func() {
+							ui.Text(s.tr("交互块解析提示：", "Lab diagnostic: ")+errMsg).
+								Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
+						})
+					}
 				}
 
 				// 3. Action Footer Bar ("💬 追问当前参数" | "📖 在 Readex 精读展开" | "🧩 固化为微应用")
@@ -596,15 +605,29 @@ func (s *Shell) renderReadexControl(
 
 func formatControlReadout(val, step float64, unit string) string {
 	digits := 2
-	switch {
-	case step >= 1 || (step == 0 && math.Abs(val-math.Round(val)) < 1e-6):
+	if step > 0 {
+		// Derive exact decimal places required by step (e.g. 1 -> 0, 2.5 -> 1, 0.25 -> 2, 0.005 -> 3).
+		s := strconv.FormatFloat(step, 'f', 6, 64)
+		s = strings.TrimRight(s, "0")
+		if dot := strings.IndexByte(s, '.'); dot >= 0 {
+			digits = min(4, len(s)-dot-1)
+		} else {
+			digits = 0
+		}
+	} else if math.Abs(val-math.Round(val)) < 1e-6 {
 		digits = 0
-	case step >= 0.1:
-		digits = 1
-	case step > 0 && step < 0.01:
-		digits = 3
 	}
-	return strconv.FormatFloat(val, 'f', digits, 64) + unit
+	numStr := strconv.FormatFloat(val, 'f', digits, 64)
+	u := strings.TrimSpace(unit)
+	if u == "" {
+		return numStr
+	}
+	// Separate alphabetic/CJK units (e.g. "3.5 rad/s", "100 Hz") while keeping "%", "°", "″" flush.
+	first := u[0]
+	if (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first >= 0x80 && !strings.HasPrefix(u, "°") && !strings.HasPrefix(u, "‰") {
+		return numStr + " " + u
+	}
+	return numStr + u
 }
 
 func (s *Shell) renderReadexPresetStrip(
@@ -657,10 +680,20 @@ func (s *Shell) renderReadexValueCard(
 		_ = revSig.Get()
 		cur := initial
 		if ev := inst.Evaluate(); ev != nil {
+			matched := false
 			for _, ro := range ev.Readouts {
-				if ro.Label == initial.Label {
+				if ro.Offset == initial.Offset {
 					cur = ro
+					matched = true
 					break
+				}
+			}
+			if !matched {
+				for _, ro := range ev.Readouts {
+					if ro.Label == initial.Label {
+						cur = ro
+						break
+					}
 				}
 			}
 		}
@@ -695,15 +728,10 @@ func (s *Shell) renderReadexTextBlock(
 		_ = revSig.Get()
 		txt := initial.Text
 		if ev := inst.Evaluate(); ev != nil {
-			// Match by text node index if single or changed
-			if len(ev.Texts) == 1 {
-				txt = ev.Texts[0].Text
-			} else {
-				for _, cand := range ev.Texts {
-					if cand.Text != "" {
-						txt = cand.Text
-						break
-					}
+			for _, cand := range ev.Texts {
+				if cand.Offset == initial.Offset {
+					txt = cand.Text
+					break
 				}
 			}
 		}
@@ -711,7 +739,7 @@ func (s *Shell) renderReadexTextBlock(
 			return
 		}
 		ui.Column().Key(idxLabel).Style(style.Width(style.Fill)).Children(func() {
-			markdown.View(txt, s.imMarkdownOpts())
+			markdown.View(normalizeDigitLeadingInlineMath(txt), s.imMarkdownOpts())
 		})
 	})
 }

@@ -1224,16 +1224,18 @@ func (p *labParser) parseCurveSpec(attrs attrBag, selfClosing bool, offset int) 
 	dashed, _ := attrs.getBool(false, "dashed")
 	muted, _ := attrs.getBool(false, "muted")
 	toneRaw, _ := attrs.get("tone", "color")
-	fallbackTone := "primary"
-	if muted && strings.TrimSpace(toneRaw) == "" {
-		fallbackTone = "muted"
+	tone := ""
+	if strings.TrimSpace(toneRaw) != "" {
+		tone = NormalizeTone(toneRaw, "primary")
+	} else if muted {
+		tone = "muted"
 	}
 	plot.Curves = append(plot.Curves, CurveSpec{
 		XExpr:  strings.TrimSpace(xExpr),
 		YExpr:  strings.TrimSpace(yExpr),
 		Label:  strings.TrimSpace(label),
 		Dashed: dashed,
-		Tone:   NormalizeTone(toneRaw, fallbackTone),
+		Tone:   tone,
 		Offset: offset,
 	})
 }

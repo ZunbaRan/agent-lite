@@ -249,9 +249,9 @@ func runSandboxedProgram(prog *goja.Program, inputs []ScriptInput) (ScriptOutput
 		timedOut.Store(true)
 		vm.Interrupt("timeout")
 	})
-	val, runErr := vm.RunProgram(prog)
-	watchdog.Stop()
+	defer watchdog.Stop()
 
+	val, runErr := vm.RunProgram(prog)
 	if timedOut.Load() {
 		return ScriptOutput{}, ErrScriptTimeout
 	}
@@ -267,11 +267,29 @@ func runSandboxedProgram(prog *goja.Program, inputs []ScriptInput) (ScriptOutput
 		Scalars: make(map[string]float64),
 		Arrays:  make(map[string][]float64),
 	}
-	harvestJSObject(vm, outputsObj, &out)
-	if val != nil && !goja.IsUndefined(val) && !goja.IsNull(val) {
-		if retObj, ok := val.(*goja.Object); ok {
-			harvestJSObject(vm, retObj, &out)
+	var harvestErr error
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if timedOut.Load() {
+					harvestErr = ErrScriptTimeout
+				} else {
+					harvestErr = fmt.Errorf("script harvest error: %v", rec)
+				}
+			}
+		}()
+		harvestJSObject(vm, outputsObj, &out)
+		if val != nil && !goja.IsUndefined(val) && !goja.IsNull(val) {
+			if retObj, ok := val.(*goja.Object); ok {
+				harvestJSObject(vm, retObj, &out)
+			}
 		}
+	}()
+	if timedOut.Load() || errors.Is(harvestErr, ErrScriptTimeout) {
+		return ScriptOutput{}, ErrScriptTimeout
+	}
+	if harvestErr != nil {
+		return ScriptOutput{}, harvestErr
 	}
 	return out, nil
 }

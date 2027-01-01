@@ -82,13 +82,10 @@ func (s *Shell) reduceMotion() bool {
 		c = s.uiCtxs[n-1]
 	}
 	s.queueMu.Unlock()
-	if c != nil {
-		return c.Preferences().ReduceMotion
+	if c == nil {
+		c = safeCurrentUIContext()
 	}
-	if cur := safeCurrentUIContext(); cur != nil {
-		return cur.Preferences().ReduceMotion
-	}
-	return false
+	return c != nil && c.Preferences().ReduceMotion
 }
 
 // radixPopoverMotion returns Agent Lite's asymmetric presence.radix popover choreography:
@@ -166,20 +163,20 @@ var (
 
 // Entrances from the prototype's keyframes.
 var (
-	poseFadeUp = style.Transform{Y: 10}                         // fadeUp
-	poseDealIn = style.Transform{Y: 16, Rotate: -3, Scale: 0.9} // dealIn
-	poseSendUp = style.Transform{Y: 40, Scale: 0.7}             // sendUp
-	posePopIn  = style.Transform{Scale: 0.2}                    // popIn
-	posePop    = style.Transform{Y: 40, Scale: 0.7}             // popCard
-	poseLiteIn = style.Transform{X: 80, Y: 6, Scale: 0.14}      // liteIn
-	poseRise   = style.Transform{Y: 16, Rotate: -3, Scale: 0.9} // the dock deals in
-	poseSweep  = style.Transform{X: -60}                        // pills onto the shelf
-	poseSugIn  = style.Transform{Y: 22, Scale: 0.92}            // sugIn
-	posePetal  = style.Transform{Y: 50, Scale: 0.3}             // petal
-	poseEvIn   = style.Transform{X: -24, Scale: 0.9}            // evIn: a trace step
+	poseFadeUp = style.Transform{Y: 10}                           // fadeUp
+	poseDealIn = style.Transform{Y: 16, Rotate: -3, Scale: 0.9}   // dealIn
+	poseSendUp = style.Transform{Y: 40, Scale: 0.7}               // sendUp
+	posePopIn  = style.Transform{Scale: 0.2}                      // popIn
+	posePop    = style.Transform{Y: 40, Scale: 0.7}               // popCard
+	poseLiteIn = style.Transform{X: 80, Y: 6, Scale: 0.14}        // liteIn
+	poseRise   = style.Transform{Y: 16, Rotate: -3, Scale: 0.9}   // the dock deals in
+	poseSweep  = style.Transform{X: -60}                          // pills onto the shelf
+	poseSugIn  = style.Transform{Y: 22, Scale: 0.92}              // sugIn
+	posePetal  = style.Transform{Y: 50, Scale: 0.3}               // petal
+	poseEvIn   = style.Transform{X: -24, Scale: 0.9}              // evIn: a trace step
 	poseDeal   = style.Transform{Y: -70, Rotate: -14, Scale: 0.5} // deal: chips fall in
-	poseMgrIn  = style.Transform{Scale: 1.04}                   // mgrIn
-	poseSwing  = style.Transform{Y: -80, Rotate: 6}             // swingIn
+	poseMgrIn  = style.Transform{Scale: 1.04}                     // mgrIn
+	poseSwing  = style.Transform{Y: -80, Rotate: 6}               // swingIn
 )
 
 // dealPose is a small chip dealt like a card, tilted one way or the other.

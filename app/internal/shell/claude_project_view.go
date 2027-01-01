@@ -569,6 +569,15 @@ func (s *Shell) consoleClaudeProjectCockpit(p memory.ProjectMeta, dm consoleDoma
 				st.rightTab = cardActive
 				s.renderClaudeProjectRightBody(p, dm, rc, cfg, threadsList, collab, isTeam)
 			}
+		} else if v := lanCollab(s).sessionPanel; activeRight == "room" && v != nil && v.pid == p.ID && !v.withAssistant {
+			// Focus the handoff by default. The private assistant is still
+			// available on demand without unmounting the session or draft.
+			ui.Dynamic(func() {
+				if v.redraw != nil {
+					_ = v.redraw.Get()
+				}
+				s.renderTaskWorkspace(v, cfg, true)
+			})
 		} else {
 			ui.Row().Key("cp-split").Style(
 				style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
@@ -1689,6 +1698,19 @@ func (s *Shell) renderClaudeProjectThreadDrillDown(p memory.ProjectMeta, cfg Cla
 		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 
+		if th.RoomTaskRunID != "" && project.TeamProjectID(p.ID) {
+			toRoom := s.projectTabSetter(p.ID)
+			ui.Row().Key("cp-sub-collab").Style(style.Padding(6, 12), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
+				s.consoleQuietBtn("cp-sub-session", s.tr("返回协作会话", "Shared session"), func() {
+					st.cardTabs[p.ID] = "room"
+					st.visitedTabs[p.ID] = "room"
+					st.rightTab = "room"
+					toRoom("room")
+					s.openTaskSession(p.ID, th.RoomTaskRunID)
+				})
+				ui.Text(s.tr("会话成员可查看执行步骤，回复预览需主动开启", "Members see execution steps. Reply previews are opt-in.")).Style(style.FontSize(11), style.TextColor(theme.Ink2))
+			})
+		}
 		if th.Status == ProjThreadWaiting {
 			ui.Row().Key("cp-sub-wait-bar").Style(
 				style.Padding(8, 12), style.Gap(8), style.Align(style.Center),

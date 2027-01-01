@@ -461,6 +461,9 @@ func (b *ControlBridge) ChatSend(ctx context.Context, req control.ChatSendReques
 			}
 		}
 		sessID = b.s.activeSessID()
+		if retErr = b.s.taskControlError(sessID); retErr != nil {
+			return
+		}
 		if rec := b.s.sessionByID(sessID); rec != nil && rec.Kind == "bot_group" && rec.GroupID != "" {
 			groupID = rec.GroupID
 			if b.s.botSvc != nil {

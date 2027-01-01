@@ -28,6 +28,26 @@ import (
 // (e.g. a Side Chat with its own <workspace>/sessions/<id>/ and bg_artifacts/).
 type BackendFactory func(sessionID, sessionDir, bgArtifactDir string) (agent.Backend, error)
 
+// isSessionIdleForTaskRelayLocked reports whether sid can take a remote
+// command now: no turn is marked running, and any backend already attached
+// to it has stopped working. A stopped turn clears the running flag at once
+// while its backend is still winding down, and a prompt sent then would join
+// the aborted run. It never spawns a backend. Call it on the UI thread.
+func (s *Shell) isSessionIdleForTaskRelayLocked(sid string) bool {
+	if s.isSessionRunningLocked(sid) {
+		return false
+	}
+	var b agent.Backend
+	if sid == "" || sid == mainSessionID || s.backendFactory == nil {
+		b = s.backend
+	} else {
+		s.sessRT.mu.Lock()
+		b = s.sessRT.backends[sid]
+		s.sessRT.mu.Unlock()
+	}
+	return b == nil || b.Status() != agent.Busy
+}
+
 // backendForSession returns the dedicated agent.Backend for sessionID.
 // Main Chat uses s.backend; Side Chats lazily spawn isolated runtimes when
 // s.backendFactory is configured so switching sessions NEVER aborts running turns
@@ -375,6 +395,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	}
 	// Per-turn error state is keyed by the session that produced the event,
 	// even if the user switches sessions before its TurnDone (PM-188).
+	s.observeTaskEvent(sessionID, e)
 	s.noteTurnEvent(sessionID, e)
 	if sessionID == s.sess.activeID || (s.sess.activeID == "" && sessionID == mainSessionID) {
 		s.applyEvent(e)

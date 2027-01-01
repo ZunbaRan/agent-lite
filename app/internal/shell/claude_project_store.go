@@ -66,6 +66,7 @@ type ClaudeProjectEnv struct {
 // ClaudeThreadState tracks one independent task sub-thread managed by a
 // Project's Main Chat (Coordinator).
 type ClaudeThreadState struct {
+	RoomTaskRunID   string     `json:"room_task_run_id,omitempty"` // device-only backlink, never published
 	SessionID       string     `json:"session_id"`
 	Title           string     `json:"title"`
 	Status          string     `json:"status"` // "working" | "waiting" | "idle" | "resolved"

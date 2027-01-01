@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -62,8 +63,8 @@ func TestIMCrossOwnerForeignTurnPrivacyGate(t *testing.T) {
 		t.Fatalf("expected consult_owner to own owner to be allowed, blocked: %s", reason)
 	}
 	if block, reason := e.s.CheckA2AToolPrivacyForSession(botSess, "mcp__lite__project_space", map[string]any{
-		"action":     "get",
-		"project_id": "t-shared1",
+		"action": "read_notes",
+		"id":     "t-shared1",
 	}); block {
 		t.Fatalf("expected read-only lookup on backing shared project to be allowed, blocked: %s", reason)
 	}
@@ -80,7 +81,7 @@ func TestIMCrossOwnerForeignTurnPrivacyGate(t *testing.T) {
 		{"read", map[string]any{"path": "/Users/lu/.ssh/id_ed25519"}},
 		{"bash", map[string]any{"command": "cat ~/.zshrc"}},
 		{"mcp__lite__read_own_chat", map[string]any{"query": "salary"}},
-		{"mcp__lite__project_space", map[string]any{"action": "get", "project_id": "p-private"}},
+		{"mcp__lite__project_space", map[string]any{"action": "read_notes", "id": "p-private"}},
 	} {
 		allowNext = false
 		block, _ := e.s.CheckA2AToolPrivacyForSession(botSess, tc.tool, tc.input)
@@ -280,11 +281,20 @@ func TestUnifiedIMServerlessLANDirectWhisperLiaisonCollabAndUI(t *testing.T) {
 	}
 	_ = hostEnv.s.IMService().SyncAll(t.Context())
 
-	// In headless mode (no live LLM backendFactory), @xiaolin's Liaison immediately queues an owner consult card!
-	consults, err := hostBridge.IMLiaisonConsults(t.Context())
-	if err != nil || len(consults) == 0 {
-		t.Fatalf("expected LiaisonConsultPrompt for @xiaolin, got list=%+v err=%v", consults, err)
-	}
+	// A background sync may have received the message first. Delivery runs
+	// outside the host sync lock, so wait for this exchange's own card.
+	waitFor(t, 2*time.Second, "owner consult for "+exMsg.ExchangeID, func() bool {
+		consults, err := hostBridge.IMLiaisonConsults(t.Context())
+		if err != nil {
+			t.Fatalf("IMLiaisonConsults: %v", err)
+		}
+		for _, consult := range consults {
+			if consult.ExchangeID == exMsg.ExchangeID {
+				return true
+			}
+		}
+		return false
+	})
 	if _, err := hostBridge.IMAnswerLiaisonConsult(t.Context(), exMsg.ExchangeID, "周五下午三点没问题，接口文档在共享项目 OVERVIEW.md 里"); err != nil {
 		t.Fatalf("IMAnswerLiaisonConsult: %v", err)
 	}

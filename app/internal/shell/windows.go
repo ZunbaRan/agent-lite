@@ -40,6 +40,7 @@ func (s *Shell) Run() {
 	// Quitting closes every window: let it. Otherwise closing hides.
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		s.quitting = true
+		s.releaseTaskGrants()
 		s.closeAllSessionRuntimes()
 	})
 	// Clicking the macOS Dock icon (applicationShouldHandleReopen:) or opening

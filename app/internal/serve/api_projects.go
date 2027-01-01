@@ -36,7 +36,7 @@ type ConflictDetail struct {
 }
 
 func actorOf(id identity) project.Actor {
-	return project.Actor{UID: id.UID, Handle: id.Handle, DisplayName: id.DisplayName}
+	return project.Actor{DeviceID: id.DeviceID, UID: id.UID, Handle: id.Handle, DisplayName: id.DisplayName}
 }
 
 // writeProjectError maps the errors of package project to the wire.
@@ -562,8 +562,9 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 	case "chat":
 		// The project's co-creation room.
+		restricted := len(tail) == 1 && tail[0] == "restricted" && r.Method == http.MethodPost
 		switch {
-		case len(tail) != 0:
+		case len(tail) != 0 && !restricted:
 			writeError(w, control.ErrNotFound("no such route: "+r.URL.Path))
 		case r.Method == http.MethodGet:
 			after, limit, err := roomPage(q)
@@ -582,6 +583,10 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 				writeError(w, err)
 				return
 			}
+			if in.RestrictSession != restricted {
+				writeProjectError(w, project.ErrInvalid)
+				return
+			}
 			reply(s.shared.PostRoomMessage(a, pid, in))
 		default:
 			bad()
@@ -589,6 +594,27 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 	case "task-runs":
 		switch {
+		case len(tail) == 3 && tail[1] == "session" && tail[2] == "control-v2" && r.Method == http.MethodPost:
+			var in project.SessionAction
+			if err := decodeBody(r, &in, false); err != nil {
+				writeError(w, err)
+				return
+			}
+			reply(s.shared.ActOnTaskSession(a, pid, tail[0], in))
+		case len(tail) == 2 && tail[1] == "session":
+			switch r.Method {
+			case http.MethodGet:
+				reply(s.shared.TaskSession(a, pid, tail[0]))
+			case http.MethodPost:
+				var in project.TaskSessionInput
+				if err := decodeBody(r, &in, false); err != nil {
+					writeError(w, err)
+					return
+				}
+				reply(s.shared.PostTaskSessionMessage(a, pid, tail[0], in))
+			default:
+				bad()
+			}
 		case len(tail) == 0 && r.Method == http.MethodGet:
 			list, err := s.shared.TaskRuns(a, pid)
 			if list == nil {

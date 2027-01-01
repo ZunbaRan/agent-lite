@@ -685,6 +685,10 @@ func (s *Shell) dispatchAttachments(text, origin string, steer bool, imgs []agen
 }
 
 func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, imgs []agent.ImageAttachment, files []string, consumeDraft bool, wbPrefix string) {
+	if err := s.taskControlError(s.activeSessID()); err != nil {
+		s.consoleToast(err.Error())
+		return
+	}
 	text = strings.TrimSpace(text)
 	imgs = slices.Clone(imgs)
 	files = slices.Clone(files)
@@ -1909,6 +1913,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 			s.invalidate()
 		}
 		s.activitySyncConfirm()
+		s.noteTaskApproval(targetID)
 
 		body := strings.Join(req.Items, " · ")
 		if body == "" {

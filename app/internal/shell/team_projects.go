@@ -339,13 +339,32 @@ func (s *Shell) teamProjectHooks() project.TeamHooks {
 		},
 		Removed: func(projectID string) {
 			s.onMain(func() {
+				rt := lanCollab(s)
+				s.dropTaskRelays(projectID)
+				if v := rt.sessionPanel; v != nil && v.pid == projectID {
+					rt.sessionPanel = nil
+				}
+				rt.mu.Lock()
+				delete(rt.roomCaches, projectID)
+				rt.mu.Unlock()
 				s.UnmountProjectFromAllSessions(projectID)
 				if s.console.activeProjectID == projectID {
 					s.console.activeProjectID = ""
 				}
 			})
 		},
+		SessionChanged: func(id string) {
+			s.onMainNoInv(func() {
+				if v := lanCollab(s).sessionPanel; v != nil && v.pid == id && !s.quitting {
+					v.dirty = true
+					if !v.fetching && !v.busy {
+						v.refreshView()
+					}
+				}
+			})
+		},
 		Changed: func(id string) {
+			s.markProjectRoomStale(id)
 			s.collabStale(id)
 			s.workStale(id)
 			s.KickLoopProposalSync(id)
@@ -355,6 +374,13 @@ func (s *Shell) teamProjectHooks() project.TeamHooks {
 			st.mu.Unlock()
 			// No full rebuild while a turn streams; the turn's end redraws.
 			s.onMainNoInv(func() {
+				v := lanCollab(s).sessionPanel
+				if v != nil && v.pid == id {
+					v.dirty = true
+					if s.chat.running {
+						v.refreshView()
+					}
+				}
 				if !s.chat.running {
 					s.invalidate()
 				}

@@ -735,6 +735,9 @@ func (s *Shared) dropImported(pid string) error {
 			`DELETE FROM project_memory_compactions WHERE project_id = ?`,
 			`DELETE FROM project_room_messages WHERE project_id = ?`,
 			`DELETE FROM project_task_runs WHERE project_id = ?`,
+			`DELETE FROM project_task_sessions WHERE project_id = ?`,
+			`DELETE FROM project_session_posts WHERE project_id = ?`,
+			`DELETE FROM project_session_turns WHERE project_id = ?`,
 			`DELETE FROM project_moves WHERE project_id = ?`,
 			`DELETE FROM projects WHERE id = ?`,
 		} {

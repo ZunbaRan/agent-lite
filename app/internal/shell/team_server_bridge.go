@@ -102,8 +102,9 @@ func (s *Shell) InitTeamClient() {
 	}
 }
 
-// Close closes the TeamDevice link when the app quits.
+// Close closes the TeamDevice link and background schedulers when the app quits.
 func (s *Shell) Close() {
+	s.closeLoops()
 	s.closeIMRuntime()
 	s.stopEmbeddedLANProjectHost()
 	t := &s.team

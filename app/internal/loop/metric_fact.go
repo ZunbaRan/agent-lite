@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,105 +18,211 @@ import (
 	"agentlite/internal/modules"
 )
 
-const factExtractorVersion = 1
+const factExtractorVersion = 2
 
 var (
-	contractDocHintRE  = regexp.MustCompile(`(?i)(合同|协议|条款|采购|服务协议|保密|contract|agreement|msa|nda)`)
-	liabilityCapRE     = regexp.MustCompile(`(?i)(责任上限|赔偿上限|最高赔偿|累计赔偿|责任限制|不超过合同总额|liability\s+cap|limitation\s+of\s+liability|aggregate\s+liability)`)
-	renewalClauseRE    = regexp.MustCompile(`(?i)(自动续约|自动续期|自动顺延|书面通知终止|到期前\s*[0-9]+\s*(?:天|日)|auto[- ]?renew)`)
-	isoDateRE          = regexp.MustCompile(`(20[2-3][0-9])[-/年](0?[1-9]|1[0-2])[-/月](0?[1-9]|[12][0-9]|3[01])日?`)
-	noticeDaysRE       = regexp.MustCompile(`(?:提前|到期前)\s*([0-9]{1,3})\s*(?:天|日|个自然日|个工作日)`)
-	commitmentLineRE   = regexp.MustCompile(`(?i)(承诺|待办|跟进|需在|约定|action\s*item|follow[- ]?up|todo)[:： ]+(.+)`)
-	debtMarkerLineRE   = regexp.MustCompile(`(?i)\b(TODO|FIXME|HACK|XXX)\b[:： ]*(.*)`)
+	contractFilenameRE = regexp.MustCompile(`(?i)(合同|协议|服务条款|采购协议|保密协议|补充协议|(?:^|[^A-Za-z])(?:contracts?|agreements?|msa|nda)(?:$|[^A-Za-z]))`)
+	contractClauseMarkers = []*regexp.Regexp{
+		regexp.MustCompile(`甲方.*乙方|乙方.*甲方|party\s+a.*party\s+b`),
+		regexp.MustCompile(`(?i)(违约责任|赔偿责任|责任限制|breach\s+of\s+contract|indemnif)`),
+		regexp.MustCompile(`(?i)(争议解决|仲裁委员会|管辖法院|governing\s+law|arbitration)`),
+		regexp.MustCompile(`(?i)(合同期限|协议期限|有效期自|term\s+of\s+agreement)`),
+		regexp.MustCompile(`(?i)(签章|盖章|授权代表签字|in\s+witness\s+whereof)`),
+	}
+	liabilityCapRE   = regexp.MustCompile(`(?i)(责任上限|赔偿上限|最高赔偿|累计赔偿|责任限制|不超过合同总额|赔偿责任总额不超过|liability\s+cap|limitation\s+of\s+liability|aggregate\s+liability)`)
+	renewalClauseRE  = regexp.MustCompile(`(?i)(自动续约|自动续期|自动顺延|书面通知终止|到期前\s*[0-9]+\s*(?:天|日)|auto[- ]?renew)`)
+	expiryLineHintRE = regexp.MustCompile(`(?i)(到期|有效期至|届满|截止|终止|续期|续约|至\s*20[2-3][0-9]|expire|expiry|valid\s+until|valid\s+through|renewal)`)
+	// Put 30-31 and 10-29 BEFORE 0?[1-9] so two-digit days like 15 are never truncated to 1!
+	isoDateRE        = regexp.MustCompile(`(20[2-3][0-9])[-/年](1[0-2]|0?[1-9])[-/月](3[01]|[12][0-9]|0?[1-9])日?`)
+	noticeDaysRE     = regexp.MustCompile(`(?:提前|到期前)\s*([0-9]{1,3})\s*(?:天|日|个自然日|个工作日)`)
+	meetingDocHintRE = regexp.MustCompile(`(?i)(纪要|会议|沟通|拜访|跟进|客户|访谈|周会|复盘|meeting|minutes|notes|sync|call|customer)`)
+	commitmentLineRE = regexp.MustCompile(`(?i)(承诺客户|答应客户|承诺|客户待办|纪要待办|需向客户|约定交付|action\s*item|follow[- ]?up)[:： ]+(.+)`)
+	debtMarkerLineRE = regexp.MustCompile(`(?i)\b(TODO|FIXME|HACK|XXX)\b[:： ]*(.*)`)
 )
 
+func isContractDocument(f ScannedFile) bool {
+	if isMetaBoilerplateFile(f.RelPath) {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(f.RelPath))
+	if base == "readme.md" || base == "changelog.md" {
+		return false
+	}
+	if f.StudioKind == "sheets" {
+		return false
+	}
+	switch f.Ext {
+	case ".csv", ".tsv", ".json", ".yaml", ".yml", ".go", ".ts", ".tsx", ".js":
+		return false
+	}
+	if contractFilenameRE.MatchString(f.RelPath) {
+		return true
+	}
+	if !f.Readable {
+		return false
+	}
+	// For prose files without an explicit contract filename, require >= 2 legal structural markers.
+	sample := firstChars(f.Content, 2400)
+	hits := 0
+	for _, re := range contractClauseMarkers {
+		if re.MatchString(sample) {
+			hits++
+			if hits >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isCommitmentDocument(f ScannedFile) bool {
+	if isMetaBoilerplateFile(f.RelPath) {
+		return false
+	}
+	if f.Ext != ".md" && f.Ext != ".txt" && f.StudioKind != "docs" {
+		return false
+	}
+	if meetingDocHintRE.MatchString(f.RelPath) {
+		return true
+	}
+	return f.Readable && meetingDocHintRE.MatchString(firstChars(f.Content, 300))
+}
+
+func extractISODateString(raw string) (string, bool) {
+	loc := isoDateRE.FindStringSubmatchIndex(raw)
+	if len(loc) < 8 {
+		return "", false
+	}
+	// Guard against trailing digits right after the day group (e.g. "2026-12-159").
+	dayEnd := loc[7]
+	if dayEnd < len(raw) && raw[dayEnd] >= '0' && raw[dayEnd] <= '9' {
+		return "", false
+	}
+	yr := raw[loc[2]:loc[3]]
+	mo := pad2(raw[loc[4]:loc[5]])
+	dy := pad2(raw[loc[6]:loc[7]])
+	norm := yr + "-" + mo + "-" + dy
+	if _, err := time.Parse("2006-01-02", norm); err != nil {
+		return "", false
+	}
+	return norm, true
+}
+
 // RefreshFactRegister runs Phase 0.5 incremental schema-bound fact extraction
-// over new or changed files in snap, preserving human confirmations when span
-// hashes match and enforcing 3-state absence proof (present | absent | unknown).
+// over files in snap, retiring stale automatic facts when files are edited or
+// deleted while preserving human confirmations/rejections and enforcing 3-state
+// absence proof (present | absent | unknown).
 func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceSnapshot, llm LLMFunc) (tokens int, err error) {
-	_ = ctx
+	if ctx != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return 0, cerr
+		}
+	}
 	_ = llm
 	now := snap.ScannedAt
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 
-	needLiability := l.Domain == "legal" || containsMetricFact(s, l.ID, "liability_cap_clause")
-	needRenewal := l.Domain == "legal" || containsMetricFact(s, l.ID, "renewal_notice_clause")
+	needLiability := l.Domain == "legal" || l.Domain == "custom" || containsMetricFact(s, l.ID, "liability_cap_clause")
+	needRenewal := l.Domain == "legal" || l.Domain == "sales" || containsMetricFact(s, l.ID, "renewal_notice_clause")
 	needCommitment := l.Domain == "sales" || containsMetricFact(s, l.ID, "client_commitment")
 	needDebt := l.Domain == "code" || containsMetricFact(s, l.ID, "debt_marker")
 
-	if !needLiability && !needRenewal && !needCommitment && !needDebt {
+	var activeExtractors []string
+	if needLiability {
+		activeExtractors = append(activeExtractors, "contract_liability_cap")
+	}
+	if needRenewal {
+		activeExtractors = append(activeExtractors, "contract_renewal_window")
+	}
+	if needCommitment {
+		activeExtractors = append(activeExtractors, "meeting_commitments")
+	}
+	if needDebt {
+		activeExtractors = append(activeExtractors, "code_debt_scanner")
+	}
+	if len(activeExtractors) == 0 {
 		return 0, nil
 	}
 
 	var extracted []Fact
 	for _, f := range snap.Files {
-		isContract := contractDocHintRE.MatchString(f.RelPath) || (f.Readable && contractDocHintRE.MatchString(firstChars(f.Content, 400)))
-
-		if (needLiability || needRenewal) && isContract {
+		if (needLiability || needRenewal) && isContractDocument(f) {
 			if !f.Readable {
 				if needLiability {
 					extracted = append(extracted, Fact{
 						ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
 						ExtractorID: "contract_liability_cap", ExtractorVersion: factExtractorVersion,
 						FactType: "liability_cap_clause", Presence: FactUnknown,
+						SpanHash:     HashString("unknown:" + f.ProjectID + ":" + f.RelPath),
 						Verification: VerifyAuto, UpdatedAt: now,
 					})
 				}
-				continue
-			}
-			if needLiability {
-				capLine := findMatchingLine(f.Lines, liabilityCapRE)
-				if capLine != "" {
-					extracted = append(extracted, Fact{
-						ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
-						ExtractorID: "contract_liability_cap", ExtractorVersion: factExtractorVersion,
-						FactType: "liability_cap_clause", Presence: FactPresent,
-						Fields: map[string]string{"clause_quote": capLine},
-						EvidenceExcerpt: capLine, SpanHash: HashString(capLine),
-						Verification: VerifyAuto, UpdatedAt: now,
-					})
-				} else {
-					// Entire readable contract was scanned and contains no liability cap clause -> provably absent.
-					anchor := firstNonEmptyLine(f.Lines)
-					extracted = append(extracted, Fact{
-						ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
-						ExtractorID: "contract_liability_cap", ExtractorVersion: factExtractorVersion,
-						FactType: "liability_cap_clause", Presence: FactAbsent,
-						Fields: map[string]string{"scanned_lines": itoa(len(f.Lines))},
-						EvidenceExcerpt: anchor, SpanHash: HashString("absent:" + f.RelPath),
-						Verification: VerifyAuto, UpdatedAt: now,
-					})
+			} else {
+				if needLiability {
+					capLine := findMatchingLine(f.Lines, liabilityCapRE)
+					if capLine != "" {
+						extracted = append(extracted, Fact{
+							ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
+							ExtractorID: "contract_liability_cap", ExtractorVersion: factExtractorVersion,
+							FactType: "liability_cap_clause", Presence: FactPresent,
+							Fields:          map[string]string{"clause_quote": capLine},
+							EvidenceExcerpt: capLine, SpanHash: HashString(capLine),
+							Verification: VerifyAuto, UpdatedAt: now,
+						})
+					} else {
+						anchor := firstNonEmptyLine(f.Lines)
+						extracted = append(extracted, Fact{
+							ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
+							ExtractorID: "contract_liability_cap", ExtractorVersion: factExtractorVersion,
+							FactType: "liability_cap_clause", Presence: FactAbsent,
+							Fields:          map[string]string{"scanned_lines": itoa(len(f.Lines))},
+							EvidenceExcerpt: anchor, SpanHash: HashString("absent:" + f.RelPath),
+							Verification: VerifyAuto, UpdatedAt: now,
+						})
+					}
 				}
-			}
-			if needRenewal {
-				renLine := findMatchingLine(f.Lines, renewalClauseRE)
-				if renLine != "" {
-					fields := map[string]string{"clause_quote": renLine}
-					if dm := isoDateRE.FindStringSubmatch(renLine); len(dm) == 4 {
-						fields["expiry_date"] = fmt.Sprintf("%s-%02s-%02s", dm[1], pad2(dm[2]), pad2(dm[3]))
-					} else if dm := isoDateRE.FindStringSubmatch(f.Content); len(dm) == 4 {
-						fields["expiry_date"] = fmt.Sprintf("%s-%02s-%02s", dm[1], pad2(dm[2]), pad2(dm[3]))
+				if needRenewal {
+					renLine := findMatchingLine(f.Lines, renewalClauseRE)
+					if renLine != "" {
+						fields := map[string]string{"clause_quote": renLine}
+						if dtStr, ok := extractISODateString(renLine); ok {
+							fields["expiry_date"] = dtStr
+						} else {
+							// Search ONLY lines explicitly mentioning expiry/termination, never the signing date!
+							for _, ln := range f.Lines {
+								if expiryLineHintRE.MatchString(ln) {
+									if dtStr, ok := extractISODateString(ln); ok {
+										fields["expiry_date"] = dtStr
+										break
+									}
+								}
+							}
+						}
+						if nm := noticeDaysRE.FindStringSubmatch(renLine); len(nm) == 2 {
+							fields["notice_days"] = nm[1]
+						}
+						presence := FactPresent
+						if fields["expiry_date"] == "" {
+							presence = FactUnknown
+						}
+						extracted = append(extracted, Fact{
+							ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
+							ExtractorID: "contract_renewal_window", ExtractorVersion: factExtractorVersion,
+							FactType: "renewal_notice_clause", Presence: presence,
+							Fields: fields, EvidenceExcerpt: renLine, SpanHash: HashString(renLine),
+							Verification: VerifyAuto, UpdatedAt: now,
+						})
 					}
-					if nm := noticeDaysRE.FindStringSubmatch(renLine); len(nm) == 2 {
-						fields["notice_days"] = nm[1]
-					}
-					extracted = append(extracted, Fact{
-						ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
-						ExtractorID: "contract_renewal_window", ExtractorVersion: factExtractorVersion,
-						FactType: "renewal_notice_clause", Presence: FactPresent,
-						Fields: fields, EvidenceExcerpt: renLine, SpanHash: HashString(renLine),
-						Verification: VerifyAuto, UpdatedAt: now,
-					})
 				}
 			}
 		}
 
-		if needCommitment && f.Readable && (f.Ext == ".md" || f.Ext == ".txt") {
+		if needCommitment && f.Readable && isCommitmentDocument(f) {
 			for _, line := range f.Lines {
 				clean := strings.TrimSpace(line)
-				if strings.HasPrefix(clean, "- [x]") || strings.HasPrefix(clean, "* [x]") {
+				if strings.HasPrefix(clean, "- [x]") || strings.HasPrefix(clean, "* [x]") || strings.HasPrefix(clean, "- [X]") {
 					continue
 				}
 				var itemText string
@@ -124,19 +231,19 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 				} else if m := commitmentLineRE.FindStringSubmatch(clean); len(m) == 3 {
 					itemText = strings.TrimSpace(m[2])
 				}
-				if itemText == "" {
+				if itemText == "" || debtMarkerLineRE.MatchString(clean) {
 					continue
 				}
 				status := "open"
-				if containsAny(strings.ToLower(clean), "已完成", "已兑现", "已发送", "done", "completed") {
+				if containsAny(strings.ToLower(clean), "已完成", "已兑现", "已发送", "已闭环", "done", "completed") {
 					status = "done"
 				}
 				fields := map[string]string{
 					"commitment": itemText,
 					"status":     status,
 				}
-				if dm := isoDateRE.FindStringSubmatch(clean); len(dm) == 4 {
-					fields["due_date"] = fmt.Sprintf("%s-%02s-%02s", dm[1], pad2(dm[2]), pad2(dm[3]))
+				if dtStr, ok := extractISODateString(clean); ok {
+					fields["due_date"] = dtStr
 				}
 				extracted = append(extracted, Fact{
 					ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
@@ -148,7 +255,7 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 			}
 		}
 
-		if needDebt && f.Readable && (f.Ext == ".go" || f.Ext == ".ts" || f.Ext == ".tsx" || f.Ext == ".js" || f.Ext == ".md") {
+		if needDebt && f.Readable && (f.Ext == ".go" || f.Ext == ".ts" || f.Ext == ".tsx" || f.Ext == ".js" || (f.Ext == ".md" && !isMetaBoilerplateFile(f.RelPath))) {
 			for idx, line := range f.Lines {
 				if m := debtMarkerLineRE.FindStringSubmatch(line); len(m) >= 2 {
 					clean := strings.TrimSpace(line)
@@ -156,7 +263,7 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 						ProjectID: f.ProjectID, DocPath: f.RelPath, ContentHash: f.ContentHash,
 						ExtractorID: "code_debt_scanner", ExtractorVersion: factExtractorVersion,
 						FactType: "debt_marker", Presence: FactPresent,
-						Fields: map[string]string{"kind": strings.ToUpper(m[1]), "line": itoa(idx + 1)},
+						Fields:          map[string]string{"kind": strings.ToUpper(m[1]), "line": itoa(idx + 1)},
 						EvidenceExcerpt: clean, SpanHash: HashString(fmt.Sprintf("%s:%d:%s", f.RelPath, idx+1, clean)),
 						Verification: VerifyAuto, UpdatedAt: now,
 					})
@@ -165,13 +272,29 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 		}
 	}
 
+	liveDocsByProj := map[string]map[string]string{}
+	for _, p := range snap.Projects {
+		if !snap.OfflineProjectIDs[p.ID] {
+			liveDocsByProj[p.ID] = map[string]string{}
+		}
+	}
+	for _, f := range snap.Files {
+		if m, ok := liveDocsByProj[f.ProjectID]; ok {
+			m[f.RelPath] = f.ContentHash
+		}
+	}
+	emittedKeys := map[string]bool{}
+	for _, fc := range extracted {
+		emittedKeys[fc.ProjectID+"::"+fc.DocPath+"::"+fc.ExtractorID+"::"+fc.FactType+"::"+fc.SpanHash] = true
+	}
+
 	err = s.write(func(tx *sql.Tx) error {
+		// 1. Upsert all freshly extracted facts (preserving human decisions when span_hash matches).
 		for _, fc := range extracted {
 			if fc.ID == "" {
 				fc.ID = "fact_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
 			}
 			fieldsRaw, _ := json.Marshal(fc.Fields)
-			// Preserve prior human confirmation/rejection when the quoted span hash is unchanged!
 			var prevVerify string
 			_ = tx.QueryRow(`SELECT verification FROM facts WHERE project_id=? AND doc_path=? AND extractor_id=? AND fact_type=? AND span_hash=?`,
 				fc.ProjectID, fc.DocPath, fc.ExtractorID, fc.FactType, fc.SpanHash).Scan(&prevVerify)
@@ -184,6 +307,7 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project_id,doc_path,extractor_id,fact_type,span_hash) DO UPDATE SET
 				content_hash=excluded.content_hash,
+				extractor_version=excluded.extractor_version,
 				presence=excluded.presence,
 				fields_json=CASE WHEN facts.verification='corrected' THEN facts.fields_json ELSE excluded.fields_json END,
 				evidence_excerpt=excluded.evidence_excerpt,
@@ -193,6 +317,38 @@ func (s *Store) RefreshFactRegister(ctx context.Context, l Loop, snap WorkspaceS
 			)
 			if e != nil {
 				return e
+			}
+		}
+
+		// 2. Retire stale facts for every online scanned project and active extractor!
+		for pid, liveDocs := range liveDocsByProj {
+			rows, qerr := tx.Query(`SELECT id, doc_path, extractor_id, fact_type, span_hash FROM facts WHERE project_id=?`, pid)
+			if qerr != nil {
+				return qerr
+			}
+			var staleIDs []string
+			for rows.Next() {
+				var fid, docPath, extID, fType, spHash string
+				if rows.Scan(&fid, &docPath, &extID, &fType, &spHash) != nil {
+					continue
+				}
+				if !slices.Contains(activeExtractors, extID) {
+					continue
+				}
+				if _, existsOnDisk := liveDocs[docPath]; !existsOnDisk {
+					staleIDs = append(staleIDs, fid)
+					continue
+				}
+				key := pid + "::" + docPath + "::" + extID + "::" + fType + "::" + spHash
+				if !emittedKeys[key] {
+					staleIDs = append(staleIDs, fid)
+				}
+			}
+			_ = rows.Close()
+			for _, fid := range staleIDs {
+				if _, derr := tx.Exec("DELETE FROM facts WHERE id=?", fid); derr != nil {
+					return derr
+				}
 			}
 		}
 		return nil
@@ -219,7 +375,7 @@ func (s *Store) EvaluateMetrics(l Loop, specs []MetricSpec, snap WorkspaceSnapsh
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	allFacts, _ := s.listScopedFacts(l)
+	allFacts, _ := s.listScopedFactsForSnapshot(l, snap)
 
 	var results []MetricResult
 	for _, sp := range specs {
@@ -236,14 +392,21 @@ func (s *Store) EvaluateMetrics(l Loop, specs []MetricSpec, snap WorkspaceSnapsh
 	return results, nil
 }
 
-func (s *Store) listScopedFacts(l Loop) ([]Fact, error) {
+func (s *Store) listScopedFactsForSnapshot(l Loop, snap WorkspaceSnapshot) ([]Fact, error) {
 	all, err := s.ListFacts("", "")
 	if err != nil {
 		return nil, err
 	}
+	liveHashes := make(map[string]string, len(snap.Files))
+	for _, f := range snap.Files {
+		liveHashes[f.ProjectID+"::"+f.RelPath] = f.ContentHash
+	}
 	var out []Fact
 	for _, f := range all {
-		if l.CoversProject(f.ProjectID) {
+		if !l.CoversProject(f.ProjectID) {
+			continue
+		}
+		if curHash, ok := liveHashes[f.ProjectID+"::"+f.DocPath]; ok && curHash == f.ContentHash {
 			out = append(out, f)
 		}
 	}
@@ -265,6 +428,10 @@ func evaluateSingleMetric(sp MetricSpec, snap WorkspaceSnapshot, facts []Fact, r
 
 	switch def.Op {
 	case "conflict_pairs":
+		if len(snap.Files) == 0 {
+			res.State = "insufficient_data"
+			break
+		}
 		res.Value = float64(len(snap.Conflicts))
 		for _, cp := range snap.Conflicts {
 			if len(res.SampleHits) < 4 {
@@ -281,10 +448,12 @@ func evaluateSingleMetric(sp MetricSpec, snap WorkspaceSnapshot, facts []Fact, r
 			}
 		}
 		hits := 0
+		mdDocs := 0
 		for _, f := range snap.Files {
-			if !f.Readable || f.Ext != ".md" {
+			if !f.Readable || f.Ext != ".md" || isMetaBoilerplateFile(f.RelPath) {
 				continue
 			}
+			mdDocs++
 			ageDays := now.Sub(f.ModTime).Hours() / 24.0
 			if ageDays > thresholdDays {
 				hits++
@@ -293,10 +462,12 @@ func evaluateSingleMetric(sp MetricSpec, snap WorkspaceSnapshot, facts []Fact, r
 				}
 			}
 		}
+		if mdDocs == 0 && len(snap.Files) == 0 {
+			res.State = "insufficient_data"
+		}
 		res.Value = float64(hits)
 
 	case "missing_fact":
-		// Counts documents with FactAbsent (excluding rejected), tracking auto vs confirmed & unknown coverage.
 		seenDocs := map[string]bool{}
 		for _, fc := range facts {
 			if fc.FactType != def.FactType || fc.Verification == VerifyRejected {
@@ -326,24 +497,33 @@ func evaluateSingleMetric(sp MetricSpec, snap WorkspaceSnapshot, facts []Fact, r
 	case "count", "ratio", "sum", "avg":
 		switch def.SourceKind {
 		case "table_rows":
+			if len(snap.Rows) == 0 {
+				res.State = "insufficient_data"
+				break
+			}
 			numHits := 0
 			denomHits := 0
+			validNumHits := 0
 			sumVal := 0.0
 			for _, row := range snap.Rows {
-				if len(def.Denom) == 0 || matchFilters(row.Fields, def.Denom, def.NullPolicy, now) {
+				inDenom := len(def.Denom) == 0 || matchFilters(row.Fields, def.Denom, def.NullPolicy, now)
+				if inDenom {
 					denomHits++
 				}
-				if matchFilters(row.Fields, def.Filters, def.NullPolicy, now) {
-					numHits++
-					if def.Field != "" {
-						if v, err := parseAmount(row.Fields[canonicalCol(def.Field)]); err == nil {
-							sumVal += v
-						}
+				// For ratio, numerator is strictly intersected with denominator so ratio stays in [0, 100%].
+				if (!inDenom && def.Op == "ratio") || !matchFilters(row.Fields, def.Filters, def.NullPolicy, now) {
+					continue
+				}
+				numHits++
+				if def.Field != "" {
+					if v, err := parseAmount(row.Fields[canonicalCol(def.Field)]); err == nil {
+						sumVal += v
+						validNumHits++
 					}
-					if len(res.SampleHits) < 4 {
-						label := firstNonEmpty(row.Fields["client"], row.Fields["title"], row.Fields["issue"], row.RowKey)
-						res.SampleHits = append(res.SampleHits, fmt.Sprintf("%s (%s)", label, row.RelPath))
-					}
+				}
+				if len(res.SampleHits) < 4 {
+					label := firstNonEmpty(row.Fields["client"], row.Fields["title"], row.Fields["issue"], row.RowKey)
+					res.SampleHits = append(res.SampleHits, fmt.Sprintf("%s (%s)", label, row.RelPath))
 				}
 			}
 			switch def.Op {
@@ -352,8 +532,10 @@ func evaluateSingleMetric(sp MetricSpec, snap WorkspaceSnapshot, facts []Fact, r
 			case "sum":
 				res.Value = sumVal
 			case "avg":
-				if numHits > 0 {
-					res.Value = sumVal / float64(numHits)
+				if validNumHits == 0 {
+					res.State = "insufficient_data"
+				} else {
+					res.Value = sumVal / float64(validNumHits)
 				}
 			case "ratio":
 				if denomHits == 0 {
@@ -406,7 +588,6 @@ func matchFilters(fields map[string]string, filters []modules.LoopMetricFilter, 
 		if val == "" {
 			val = strings.TrimSpace(fields[canonicalCol(flt.Field)])
 		}
-		// Fallback for date fields across last_contact / updated_at / expiry_date / due_date
 		if val == "" && (flt.Field == "last_contact" || flt.Field == "updated_at") {
 			val = firstNonEmpty(fields["last_contact"], fields["updated_at"])
 		}
@@ -483,17 +664,19 @@ func matchFilters(fields map[string]string, filters []modules.LoopMetricFilter, 
 			if flt.Op == "lt" && !(num < flt.Num) {
 				return false
 			}
+		default:
+			// Unknown filter operator must fail closed rather than matching everything!
+			return false
 		}
 	}
 	return true
 }
 
 func parseFlexibleDate(raw string) (time.Time, bool) {
-	m := isoDateRE.FindStringSubmatch(strings.TrimSpace(raw))
-	if len(m) != 4 {
+	norm, ok := extractISODateString(strings.TrimSpace(raw))
+	if !ok {
 		return time.Time{}, false
 	}
-	norm := fmt.Sprintf("%s-%s-%s", m[1], pad2(m[2]), pad2(m[3]))
 	t, err := time.Parse("2006-01-02", norm)
 	if err != nil {
 		return time.Time{}, false
@@ -502,8 +685,26 @@ func parseFlexibleDate(raw string) (time.Time, bool) {
 }
 
 func parseAmount(raw string) (float64, error) {
-	clean := strings.NewReplacer(",", "", "¥", "", "￥", "", "$", "", "元", "", "%", "", " ", "").Replace(raw)
-	return strconv.ParseFloat(clean, 64)
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, ErrInvalid
+	}
+	mult := 1.0
+	if strings.Contains(s, "亿") {
+		mult = 1e8
+	} else if strings.Contains(s, "万") {
+		mult = 1e4
+	}
+	clean := strings.NewReplacer(
+		",", "", "¥", "", "￥", "", "$", "",
+		"亿元", "", "亿", "", "万元", "", "万", "",
+		"元/年", "", "元/月", "", "元/席", "", "元", "", "美元", "", "%", "", " ", "",
+	).Replace(s)
+	v, err := strconv.ParseFloat(clean, 64)
+	if err != nil {
+		return 0, err
+	}
+	return v * mult, nil
 }
 
 func formatMetricValue(v float64, op, unit, state string) string {
@@ -557,7 +758,7 @@ func firstNonEmptyLine(lines []string) string {
 			return firstChars(t, 120)
 		}
 	}
-	return "(空文档)"
+	return ""
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -602,5 +803,3 @@ func persistMetricResultsTx(tx *sql.Tx, results []MetricResult) error {
 	}
 	return nil
 }
-
-var _ = slices.Contains[[]string, string]

@@ -370,8 +370,11 @@ func surfaceDefaultSize(normID string) (int, int) {
 	case strings.HasPrefix(normID, "app:"):
 		return cardSize(strings.TrimPrefix(normID, "app:"))
 	case strings.HasPrefix(normID, "module:"):
-		if normID == "module:"+readexModuleID+"/"+readexPageID || normID == "module:"+loopsModuleID+"/"+loopsPageID {
+		if normID == "module:"+readexModuleID+"/"+readexPageID {
 			return 1180, 780
+		}
+		if normID == "module:"+loopsModuleID+"/"+loopsPageID {
+			return 400, 640
 		}
 		return 540, 520
 	case strings.HasPrefix(normID, "settings:"):
@@ -594,11 +597,15 @@ func (s *Shell) SurfaceCatalog() []SurfaceSpec {
 		if mp.Page.SurfaceHeight > 0 {
 			h = mp.Page.SurfaceHeight
 		}
+		sub := mp.Module.Name
+		if strings.EqualFold(strings.TrimSpace(sub), strings.TrimSpace(mp.Page.Title)) {
+			sub = ""
+		}
 		out = append(out, SurfaceSpec{
 			ID:          sid,
 			Kind:        SurfaceKindModule,
 			Title:       mp.Page.Title,
-			Subtitle:    mp.Module.Name,
+			Subtitle:    sub,
 			BoardView:   cViewModulePage,
 			TargetParam: target,
 			DefaultW:    w,

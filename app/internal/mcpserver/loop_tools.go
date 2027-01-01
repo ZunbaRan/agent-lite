@@ -38,7 +38,8 @@ func (s *Server) addLoopTools() {
 		SpecMD          string   `json:"spec_md,omitempty" jsonschema:"Updated Markdown specification for revise_solution."`
 		DraftContent    string   `json:"draft_content,omitempty" jsonschema:"Updated target file draft content for revise_solution."`
 		RubricMD        string   `json:"rubric_md,omitempty" jsonschema:"Updated RUBRIC.md content or rule line to append for update_rubric."`
-		ProjectIDs      []string `json:"project_ids,omitempty" jsonschema:"Project IDs monitored by create_loop (omit or empty for all accessible projects)."`
+		RubricMode      string   `json:"rubric_mode,omitempty" jsonschema:"Rubric update mode: 'append' (default) appends a rule line; 'replace' replaces full RUBRIC.md."`
+		ProjectIDs      []string `json:"project_ids,omitempty" jsonschema:"Project IDs monitored by create_loop (omit or empty for all non-vault accessible projects)."`
 	}
 
 	addStudio(s, "loop_manage",
@@ -74,6 +75,7 @@ func (s *Server) addLoopTools() {
 				"spec_md":       in.SpecMD,
 				"draft_content": in.DraftContent,
 				"rubric_md":     in.RubricMD,
+				"rubric_mode":   strings.ToLower(strings.TrimSpace(in.RubricMode)),
 				"project_ids":   in.ProjectIDs,
 			}
 			out, err := s.loopCtrl.ManageLoopTool(ctx, op, args, bg)

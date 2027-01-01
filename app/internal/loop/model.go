@@ -37,6 +37,7 @@ const (
 	InsightResolved  = "resolved"
 	InsightDismissed = "dismissed"
 	InsightSnoozed   = "snoozed"
+	InsightQueued    = "queued"
 
 	CategoryBigIdea  = "big_idea"
 	CategoryPapercut = "papercut"
@@ -96,47 +97,64 @@ type ProjectRef struct {
 	ID            string   `json:"id"`
 	Title         string   `json:"title"`
 	Kind          string   `json:"kind,omitempty"`
-	Scope         string   `json:"scope,omitempty"` // "personal" | "lan" | "cloud"
+	Scope         string   `json:"scope,omitempty"` // "personal" | "shared" | "isolated" | "lan" | "cloud"
 	Dir           string   `json:"dir"`
 	ExternalDirs  []string `json:"external_dirs,omitempty"`
+	Isolated      bool     `json:"isolated,omitempty"` // Vault project: excluded from "all projects" unless explicitly selected
 	ReadOnly      bool     `json:"read_only,omitempty"`
 	ProposeOnSave bool     `json:"propose_on_save,omitempty"`
 }
 
 // Loop represents one standing business inspection objective running on this Mac/PC.
 type Loop struct {
-	ID             string     `json:"id"`
-	PackID         string     `json:"pack_id,omitempty"`
-	TemplateID     string     `json:"template_id,omitempty"`
-	PackVersion    string     `json:"pack_version,omitempty"`
-	Title          string     `json:"title"`
-	Icon           string     `json:"icon,omitempty"`
-	Domain         string     `json:"domain,omitempty"` // "kb" | "sales" | "legal" | "ops" | "code" | "custom"
-	Objective      string     `json:"objective"`
-	ProjectIDs     []string   `json:"project_ids,omitempty"` // empty => all accessible projects
-	SchedulePreset string     `json:"schedule_preset"`       // "workday_morning" | "daily_morning" | "every_4h" | "manual"
-	IntervalSec    int        `json:"interval_sec,omitempty"`
-	Health         string     `json:"health"`
-	HealthReason   string     `json:"health_reason"`
-	RubricMD       string     `json:"rubric_md,omitempty"`
-	MustReport     []string   `json:"must_report,omitempty"`
-	Status         string     `json:"status"`
-	Starred        bool       `json:"starred,omitempty"`
-	FilteredCount  int        `json:"filtered_count,omitempty"`
-	RunCount       int        `json:"run_count"`
-	LastRunAt      *time.Time `json:"last_run_at,omitempty"`
-	NextRunAt      *time.Time `json:"next_run_at,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	ID              string     `json:"id"`
+	PackID          string     `json:"pack_id,omitempty"`
+	TemplateID      string     `json:"template_id,omitempty"`
+	PackVersion     string     `json:"pack_version,omitempty"`
+	Title           string     `json:"title"`
+	Icon            string     `json:"icon,omitempty"`
+	Domain          string     `json:"domain,omitempty"` // "kb" | "sales" | "legal" | "ops" | "code" | "custom"
+	Objective       string     `json:"objective"`
+	ProjectIDs      []string   `json:"project_ids,omitempty"` // empty => all non-vault accessible projects
+	SchedulePreset  string     `json:"schedule_preset"`       // "workday_morning" | "daily_morning" | "every_4h" | "manual"
+	IntervalSec     int        `json:"interval_sec,omitempty"`
+	Health          string     `json:"health"`
+	HealthReason    string     `json:"health_reason"`
+	RubricMD        string     `json:"rubric_md,omitempty"`
+	MustReport      []string   `json:"must_report,omitempty"`
+	Status          string     `json:"status"`
+	Starred         bool       `json:"starred,omitempty"`
+	FilteredCount   int        `json:"filtered_count,omitempty"`
+	QueuedCount     int        `json:"queued_count,omitempty"`
+	RunCount        int        `json:"run_count"`
+	LastRunAt       *time.Time `json:"last_run_at,omitempty"`
+	LastEvaluatedAt *time.Time `json:"last_evaluated_at,omitempty"`
+	NextRunAt       *time.Time `json:"next_run_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
-// CoversProject reports whether Loop monitors pid (empty ProjectIDs means all accessible projects).
+// CoversProject reports whether Loop monitors pid (empty ProjectIDs means all non-vault accessible projects).
 func (l Loop) CoversProject(pid string) bool {
 	if len(l.ProjectIDs) == 0 {
 		return true
 	}
 	for _, id := range l.ProjectIDs {
 		if id == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// CoversProjectRef enforces Vault (isolated) privacy: an isolated project is NEVER
+// scanned by wildcard ("all projects") Loops and requires explicit selection in ProjectIDs.
+func (l Loop) CoversProjectRef(p ProjectRef) bool {
+	if len(l.ProjectIDs) == 0 {
+		return !p.Isolated
+	}
+	for _, id := range l.ProjectIDs {
+		if id == p.ID {
 			return true
 		}
 	}
@@ -278,6 +296,8 @@ type Solution struct {
 	DeliverableKind string       `json:"deliverable_kind"` // "proposal_diff" | "studio_patch" | "copy_pack" | "thread_handoff"
 	TargetProjectID string       `json:"target_project_id,omitempty"`
 	TargetPath      string       `json:"target_path,omitempty"`
+	BaseHash        string       `json:"base_hash,omitempty"`
+	BaseContent     string       `json:"base_content,omitempty"`
 	DraftContent    string       `json:"draft_content,omitempty"`
 	CopyPackMD      string       `json:"copy_pack_md,omitempty"`
 	Rev             int          `json:"rev"`
@@ -368,6 +388,9 @@ type LoopOverview struct {
 	SuggestionsCount  int               `json:"suggestions_count"`
 	InReviewCount     int               `json:"in_review_count"`
 	ResolvedCount     int               `json:"resolved_count"`
+	DismissedCount    int               `json:"dismissed_count,omitempty"`
+	SnoozedCount      int               `json:"snoozed_count,omitempty"`
+	QueuedCount       int               `json:"queued_count,omitempty"`
 	TopInsights       []Insight         `json:"top_insights,omitempty"`
 	PendingRubricCard *RubricSuggestion `json:"pending_rubric_card,omitempty"`
 }
@@ -385,6 +408,38 @@ func HashBytes(b []byte) string {
 // HashString returns the lowercase hex SHA-256 of s.
 func HashString(s string) string {
 	return HashBytes([]byte(s))
+}
+
+func shortHash(s string, n int) string {
+	if n <= 0 || len(s) == 0 {
+		return "none"
+	}
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// RuleDisplayName maps internal rule IDs to business-friendly Chinese labels.
+func RuleDisplayName(ruleID string) string {
+	switch ruleID {
+	case "cross-doc-number-conflict":
+		return "跨文档数值口径冲突"
+	case "sales-stalled-deal":
+		return "重点商机超期停滞"
+	case "sales-commitment-overdue":
+		return "纪要客户承诺未闭环"
+	case "legal-missing-liability-cap":
+		return "合同违约赔偿责任上限缺失"
+	case "contract-renewal-cutoff":
+		return "合同自动续期/截止窗口预警"
+	case "ops-overdue-receivable":
+		return "应收账款超期未结清"
+	case "code-debt-marker":
+		return "工程风险标记遗留"
+	default:
+		return ruleID
+	}
 }
 
 func itoa(n int) string {

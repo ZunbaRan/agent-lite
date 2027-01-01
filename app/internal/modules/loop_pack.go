@@ -129,12 +129,16 @@ func validateLoopPack(m ManifestV2) ([]string, error) {
 	}
 
 	validFieldKinds := []string{"string", "date", "amount", "number", "enum", "clause_quote"}
+	supportedFactTypes := []string{"liability_cap_clause", "renewal_notice_clause", "client_commitment", "debt_marker"}
 	for _, ex := range lp.Extractors {
 		if !loopPackIDPattern.MatchString(ex.ID) {
 			return nil, fmt.Errorf("invalid loop extractor id %q", ex.ID)
 		}
 		if strings.TrimSpace(ex.FactType) == "" {
 			return nil, fmt.Errorf("loop extractor %q missing fact_type", ex.ID)
+		}
+		if !slices.Contains(supportedFactTypes, ex.FactType) {
+			return nil, fmt.Errorf("unsupported loop extractor fact_type %q in %q", ex.FactType, ex.ID)
 		}
 		for _, f := range ex.Fields {
 			if strings.TrimSpace(f.Name) == "" || !slices.Contains(validFieldKinds, f.Kind) {
@@ -145,6 +149,7 @@ func validateLoopPack(m ManifestV2) ([]string, error) {
 
 	validMetricOps := []string{"count", "ratio", "sum", "avg", "stale_files", "conflict_pairs", "missing_fact"}
 	validMetricSources := []string{"project_files", "table_rows", "facts"}
+	validFilterOps := []string{"eq", "neq", "in", "contains", "empty", "not_empty", "older_than_days", "within_days", "gt", "lt"}
 	for _, ms := range lp.Metrics {
 		if !loopPackIDPattern.MatchString(ms.ID) {
 			return nil, fmt.Errorf("invalid loop metric id %q", ms.ID)
@@ -154,6 +159,14 @@ func validateLoopPack(m ManifestV2) ([]string, error) {
 		}
 		if !slices.Contains(validMetricSources, ms.SourceKind) {
 			return nil, fmt.Errorf("invalid metric source_kind %q for %q", ms.SourceKind, ms.ID)
+		}
+		if ms.SourceKind == "facts" && !slices.Contains(supportedFactTypes, ms.FactType) {
+			return nil, fmt.Errorf("unsupported metric fact_type %q for %q", ms.FactType, ms.ID)
+		}
+		for _, flt := range append(slices.Clone(ms.Filters), ms.Denom...) {
+			if !slices.Contains(validFilterOps, flt.Op) {
+				return nil, fmt.Errorf("invalid metric filter op %q in %q", flt.Op, ms.ID)
+			}
 		}
 	}
 	return paths, nil

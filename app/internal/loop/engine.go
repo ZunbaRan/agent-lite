@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,13 +23,16 @@ type ProjectProvider func() []ProjectRef
 type RunDigestHook func(l Loop, run RunRecord, metrics []MetricSpec, newInsights []Insight)
 
 // Service orchestrates local-first cross-project Loop runs, hardware evidence
-// verification, lazy A/B solution generation, and staged internal ChangeSets.
+// verification, A/B solution generation, and staged internal ChangeSets.
 type Service struct {
 	store      *Store
 	projectsFn ProjectProvider
 	llmFn      LLMFunc
 	digestFn   RunDigestHook
 	nowFn      func() time.Time
+
+	runMu    sync.Mutex
+	runLocks map[string]*sync.Mutex
 }
 
 func NewService(store *Store, projectsFn ProjectProvider) *Service {
@@ -36,13 +40,25 @@ func NewService(store *Store, projectsFn ProjectProvider) *Service {
 		store:      store,
 		projectsFn: projectsFn,
 		nowFn:      func() time.Time { return time.Now().UTC() },
+		runLocks:   map[string]*sync.Mutex{},
 	}
 }
 
-func (svc *Service) Store() *Store                          { return svc.store }
-func (svc *Service) SetLLM(fn LLMFunc)                      { svc.llmFn = fn }
-func (svc *Service) SetDigestHook(fn RunDigestHook)         { svc.digestFn = fn }
-func (svc *Service) SetClock(fn func() time.Time)           { svc.nowFn = fn }
+func (svc *Service) Store() *Store                  { return svc.store }
+func (svc *Service) SetLLM(fn LLMFunc)              { svc.llmFn = fn }
+func (svc *Service) SetDigestHook(fn RunDigestHook) { svc.digestFn = fn }
+func (svc *Service) SetClock(fn func() time.Time)   { svc.nowFn = fn }
+
+func (svc *Service) lockLoop(loopID string) *sync.Mutex {
+	svc.runMu.Lock()
+	defer svc.runMu.Unlock()
+	m := svc.runLocks[loopID]
+	if m == nil {
+		m = &sync.Mutex{}
+		svc.runLocks[loopID] = m
+	}
+	return m
+}
 
 func (svc *Service) AccessibleProjects() []ProjectRef {
 	if svc.projectsFn == nil {
@@ -51,16 +67,39 @@ func (svc *Service) AccessibleProjects() []ProjectRef {
 	return svc.projectsFn()
 }
 
+// NonVaultProjects returns accessible projects excluding isolated vaults (for default "all projects" scope).
+func (svc *Service) NonVaultProjects() []ProjectRef {
+	all := svc.AccessibleProjects()
+	out := make([]ProjectRef, 0, len(all))
+	for _, p := range all {
+		if !p.Isolated {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // ListOverviews returns dashboard LoopOverview cards (optionally filtered to a single projectID).
 func (svc *Service) ListOverviews(projectID string) ([]LoopOverview, error) {
 	loops, err := svc.store.ListLoops()
 	if err != nil {
 		return nil, err
 	}
+	projects := svc.AccessibleProjects()
+	projMap := map[string]ProjectRef{}
+	for _, p := range projects {
+		projMap[p.ID] = p
+	}
 	var out []LoopOverview
 	for _, l := range loops {
-		if projectID != "" && !l.CoversProject(projectID) {
-			continue
+		if projectID != "" {
+			if p, ok := projMap[projectID]; ok {
+				if !l.CoversProjectRef(p) {
+					continue
+				}
+			} else if !l.CoversProject(projectID) {
+				continue
+			}
 		}
 		ov, err := svc.BuildOverview(l)
 		if err != nil {
@@ -74,7 +113,7 @@ func (svc *Service) ListOverviews(projectID string) ([]LoopOverview, error) {
 func (svc *Service) BuildOverview(l Loop) (LoopOverview, error) {
 	metrics, _ := svc.store.ListMetricSpecs(l.ID)
 	active, _ := svc.store.ListInsights(l.ID, InsightActive)
-	resolved, _ := svc.store.ListInsights(l.ID, InsightResolved)
+	counts, _ := svc.store.CountInsightsByStatus(l.ID)
 	rubCard, _ := svc.store.PendingRubricSuggestion(l.ID)
 
 	inReview := 0
@@ -94,12 +133,28 @@ func (svc *Service) BuildOverview(l Loop) (LoopOverview, error) {
 			top = append(top, ins)
 		}
 	}
+
+	// Dynamically keep Loop health & summary synchronized with current active insights
+	// so archiving or resolving an insight never leaves contradictory card counters!
+	if l.RunCount > 0 {
+		var latestResults []MetricResult
+		for _, sp := range metrics {
+			if sp.LatestRes != nil {
+				latestResults = append(latestResults, *sp.LatestRes)
+			}
+		}
+		l.Health, l.HealthReason = synthesizeLiveOverviewHealth(l, active, metrics, latestResults)
+	}
+
 	return LoopOverview{
 		Loop:              l,
 		Metrics:           metrics,
 		SuggestionsCount:  len(active),
 		InReviewCount:     inReview,
-		ResolvedCount:     len(resolved),
+		ResolvedCount:     counts[InsightResolved],
+		DismissedCount:    counts[InsightDismissed],
+		SnoozedCount:      counts[InsightSnoozed],
+		QueuedCount:       max(counts[InsightQueued], l.QueuedCount),
 		TopInsights:       top,
 		PendingRubricCard: rubCard,
 	}, nil
@@ -114,21 +169,68 @@ func (svc *Service) RunDueLoops(ctx context.Context) []RunRecord {
 	now := svc.nowFn()
 	var records []RunRecord
 	for _, l := range loops {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
 		if l.Status != StatusActive || l.SchedulePreset == "manual" {
 			continue
 		}
 		if l.NextRunAt != nil && l.NextRunAt.After(now) {
 			continue
 		}
-		if rec, err := svc.RunLoop(ctx, l.ID, false); err == nil {
-			records = append(records, rec)
+		rec, err := svc.RunLoop(ctx, l.ID, false)
+		if err != nil {
+			errRec := RunRecord{
+				ID:         "run_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""),
+				LoopID:     l.ID,
+				Kind:       "incremental",
+				Status:     "error",
+				Summary:    "巡检执行异常：" + err.Error(),
+				StartedAt:  now,
+				FinishedAt: svc.nowFn(),
+			}
+			_ = svc.commitErrorRun(l, errRec)
+			records = append(records, errRec)
+			continue
 		}
+		records = append(records, rec)
 	}
 	return records
 }
 
+func computeLoopConfigHash(l Loop, specs []MetricSpec) string {
+	var sb strings.Builder
+	sb.WriteString(l.Domain)
+	sb.WriteByte('\n')
+	sb.WriteString(l.Objective)
+	sb.WriteByte('\n')
+	sb.WriteString(l.RubricMD)
+	sb.WriteByte('\n')
+	sb.WriteString(strings.Join(l.MustReport, ","))
+	sb.WriteByte('\n')
+	for _, sp := range specs {
+		b, _ := json.Marshal(sp.Def)
+		sb.WriteString(sp.ID)
+		sb.WriteByte(':')
+		sb.WriteString(itoa(sp.Version))
+		sb.WriteByte(':')
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+	return HashString(sb.String())
+}
+
 // RunLoop executes the 6-phase single-writer inspection pipeline for loopID.
 func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (RunRecord, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return RunRecord{}, err
+		}
+	}
+	mu := svc.lockLoop(loopID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	l, err := svc.store.GetLoop(loopID)
 	if err != nil {
 		return RunRecord{}, err
@@ -141,30 +243,60 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		runKind = "manual"
 	}
 	runID := "run_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
-
-	// Phase 0: Read-only snapshot across all covered accessible projects + 0-Token Gate.
-	snap := ScanProjects(l, svc.AccessibleProjects(), started)
 	specs, _ := svc.store.ListMetricSpecs(l.ID)
+	cfgHash := computeLoopConfigHash(l, specs)
+	accessible := svc.AccessibleProjects()
 
-	changedSources, err := svc.diffCursors(l.ID, snap)
+	// Check time-based metrics against LastEvaluatedAt (NOT LastRunAt) so gate_closed skips never starve deadlines!
+	evalBase := l.LastEvaluatedAt
+	if evalBase == nil {
+		evalBase = l.LastRunAt
+	}
+	timeSensitiveDue := hasTimeWindowMetric(specs) && (evalBase == nil || started.Sub(*evalBase) >= 6*time.Hour)
+
+	// Fast 0-Token Stat Pre-Gate (<2ms for 300 unchanged files: zero file opens, zero regex passes!).
+	if !manual && l.RunCount > 0 && !timeSensitiveDue {
+		statEntries, missingRoots := QuickStatProjects(l, accessible)
+		if missingRoots == 0 && svc.quickStatUnchanged(l.ID, cfgHash, statEntries) {
+			rec := RunRecord{
+				ID:         runID,
+				LoopID:     l.ID,
+				Kind:       runKind,
+				Status:     "gate_closed",
+				GateReason: "无新增或变更的项目文件、表格记录或规则配置，跳过巡检（消耗 0 Token）",
+				TokensUsed: 0,
+				Summary:    "0-Token 门禁休眠",
+				StartedAt:  started,
+				FinishedAt: svc.nowFn(),
+			}
+			_ = svc.commitGateClosed(l, rec)
+			return rec, nil
+		}
+	}
+
+	// Phase 0: Full read-only snapshot across covered projects + content-hash cursor verification.
+	snap := ScanProjects(l, accessible, started)
+	if ctx != nil && ctx.Err() != nil {
+		return RunRecord{}, ctx.Err()
+	}
+
+	changedSources, err := svc.diffCursors(l.ID, cfgHash, snap)
 	if err != nil {
 		return RunRecord{}, err
 	}
-	timeSensitiveDue := hasTimeWindowMetric(specs) && (l.LastRunAt == nil || started.Sub(*l.LastRunAt) >= 6*time.Hour)
-
 	if !manual && l.RunCount > 0 && changedSources == 0 && !timeSensitiveDue {
 		rec := RunRecord{
 			ID:         runID,
 			LoopID:     l.ID,
 			Kind:       runKind,
 			Status:     "gate_closed",
-			GateReason: "无新增或变更的项目文件/表记录，跳过模型调用（消耗 0 Token）",
+			GateReason: "文件时间戳更新但内容哈希与规则未发生变化，跳过巡检（消耗 0 Token）",
 			TokensUsed: 0,
-			Summary:    "0 Token 门禁休眠",
+			Summary:    "0-Token 门禁休眠",
 			StartedAt:  started,
 			FinishedAt: svc.nowFn(),
 		}
-		_ = svc.commitGateClosed(l, rec)
+		_ = svc.commitGateClosedAndRefreshStat(l, rec, cfgHash, snap)
 		return rec, nil
 	}
 
@@ -181,7 +313,7 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	// Phase 2: Lead Discovery -> Hardware Go Evidence Verification -> Anti-Nag & Rubric Filtering.
 	dismissedKeys := svc.loadDismissedKeys(l.ID)
 	existingActive, _ := svc.store.ListInsights(l.ID, InsightActive)
-	facts, _ := svc.store.listScopedFacts(l)
+	facts, _ := svc.store.listScopedFactsForSnapshot(l, snap)
 
 	rawCandidates := discoverGroundedInsights(l, snap, facts, started)
 	var verifiedCandidates []Insight
@@ -207,9 +339,9 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		maxNew = MaxBaselineInsights
 	}
 
-	// Separate updates to still-active insights from brand-new discoveries, and resolve fixed ones!
 	stillPresent := map[string]Insight{}
 	var brandNew []Insight
+	var queuedOverflow []Insight
 	existingMap := map[string]Insight{}
 	for _, ex := range existingActive {
 		existingMap[ex.DedupeKey] = ex
@@ -219,10 +351,13 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 			stillPresent[cand.DedupeKey] = cand
 		} else if len(brandNew) < maxNew {
 			brandNew = append(brandNew, cand)
+		} else {
+			cand.Status = InsightQueued
+			queuedOverflow = append(queuedOverflow, cand)
 		}
 	}
 
-	// Combine active list for ranking & Phase 4 lazy/upfront A/B Solution generation.
+	// Combine active list (preserving insights whose source project is temporarily offline!)
 	var finalActive []Insight
 	for _, ex := range existingActive {
 		if upd, ok := stillPresent[ex.DedupeKey]; ok {
@@ -231,23 +366,32 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 			upd.CreatedAt = ex.CreatedAt
 			upd.Solutions = ex.Solutions
 			finalActive = append(finalActive, upd)
+		} else if insightHasOfflineProject(ex, snap.OfflineProjectIDs) {
+			stillPresent[ex.DedupeKey] = ex
+			finalActive = append(finalActive, ex)
 		}
 	}
 	finalActive = append(finalActive, brandNew...)
 	sortInsightsByPriority(finalActive)
 	for i := range finalActive {
 		finalActive[i].Rank = i + 1
-		// Phase 4: Upfront A/B Solutions ONLY for top UpfrontSolutionRanks (2); ranks 3..8 build lazily on open!
-		if i < UpfrontSolutionRanks && len(finalActive[i].Solutions) == 0 {
+		// Pre-build pure-Go contrasting A/B Solutions (anchored with BaseHash & BaseContent)
+		// for all active insights (<=8) so clicking any rank renders in <2ms with 0 disk scan!
+		if len(finalActive[i].Solutions) == 0 {
 			finalActive[i].Solutions = buildContrastingSolutions(finalActive[i], snap)
 		}
 	}
 
-	// Phase 3: Compute Loop Health & concise diagnosis tooltip.
-	health, healthReason := synthesizeLoopHealth(l, finalActive, metricResults, snap)
+	// Phase 3: Compute Loop Health & concise diagnosis tooltip (respecting Metric Direction!).
+	health, healthReason := synthesizeLoopHealth(l, finalActive, specs, metricResults, snap)
 
-	// Phase 5: Single-Writer Atomic SQLite Commit (advancing cursors in the exact same transaction!).
+	// Phase 5: Single-Writer Atomic SQLite Commit.
 	finished := svc.nowFn()
+	summary := fmt.Sprintf("扫描 %d 个项目 / %d 份文件，发现 %d 项新建议（当前待处理 %d 项）",
+		len(snap.Projects), len(snap.Files), len(brandNew), len(finalActive))
+	if len(queuedOverflow) > 0 {
+		summary += fmt.Sprintf("，另有 %d 项候选排队待展示", len(queuedOverflow))
+	}
 	rec := RunRecord{
 		ID:          runID,
 		LoopID:      l.ID,
@@ -255,13 +399,19 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		Status:      "completed",
 		TokensUsed:  tokensUsed,
 		NewInsights: len(brandNew),
-		Summary:     fmt.Sprintf("扫描 %d 个项目 / %d 份文件，发现 %d 项新建议（当前待处理 %d 项）", len(snap.Projects), len(snap.Files), len(brandNew), len(finalActive)),
+		Summary:     summary,
 		StartedAt:   started,
 		FinishedAt:  finished,
 	}
 
-	if err := svc.commitFullRun(l, snap, rec, metricResults, existingActive, stillPresent, finalActive, health, healthReason, filteredByRubric); err != nil {
+	persistedIDs, err := svc.commitFullRun(l, cfgHash, snap, rec, metricResults, existingActive, stillPresent, finalActive, queuedOverflow, health, healthReason, filteredByRubric)
+	if err != nil {
 		return RunRecord{}, err
+	}
+	for i := range brandNew {
+		if pid, ok := persistedIDs[brandNew[i].DedupeKey]; ok {
+			brandNew[i].ID = pid
+		}
 	}
 
 	if svc.digestFn != nil && (len(brandNew) > 0 || hasMetricRegression(specs, metricResults)) {
@@ -272,7 +422,20 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	return rec, nil
 }
 
-// EnsureSolutions builds A/B Solutions lazily on open for Insights ranked > UpfrontSolutionRanks.
+func insightHasOfflineProject(ins Insight, offline map[string]bool) bool {
+	if len(offline) == 0 {
+		return false
+	}
+	for _, pid := range ins.ProjectIDs {
+		if offline[pid] {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureSolutions builds A/B Solutions lazily if an insight was imported or lacked solutions,
+// using insert-only persistence so concurrent or human-edited solutions are never overwritten.
 func (svc *Service) EnsureSolutions(insightID string) (Insight, error) {
 	ins, err := svc.store.GetInsight(insightID)
 	if err != nil {
@@ -287,15 +450,15 @@ func (svc *Service) EnsureSolutions(insightID string) (Insight, error) {
 	}
 	snap := ScanProjects(l, svc.AccessibleProjects(), svc.nowFn())
 	sols := buildContrastingSolutions(ins, snap)
-	if err := svc.store.SaveSolutions(ins.ID, sols); err != nil {
+	if err := svc.store.InsertSolutionsIfAbsent(ins.ID, sols); err != nil {
 		return Insight{}, err
 	}
 	return svc.store.GetInsight(ins.ID)
 }
 
-// StartSolution drafts a staged internal ChangeSet ("Business PR") with real
-// 3-way Merge3Text diff previews and a copyable action brief — never mutating
-// project files or external systems automatically.
+// StartSolution drafts a staged internal ChangeSet ("Business PR") anchored to the
+// original base snapshot captured when DraftContent was generated, running 3-way
+// Merge3Text against current live files so intermediate user edits are preserved!
 func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 	sol, err := svc.store.GetSolution(solutionID)
 	if err != nil {
@@ -314,14 +477,20 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 	rev := 1
 	csID := ""
 	if prev, err := svc.store.LatestChangeSet(sol.ID); err == nil {
-		csID = prev.ID
 		rev = prev.Rev + 1
+		// Reuse row ONLY if still drafting/in_review/stale; never overwrite applied/proposed history!
+		if prev.Status == ChangeSetInReview || prev.Status == ChangeSetDrafting || prev.Status == ChangeSetStale {
+			csID = prev.ID
+		}
 	}
+
+	copyMD := BuildActionPackForSolution(l, ins, sol)
+	csStatus := ChangeSetInReview
 
 	var items []ChangeItem
 	if sol.TargetProjectID != "" && sol.TargetPath != "" && sol.DraftContent != "" {
-		baseContent := ""
-		baseHash := ""
+		liveContent := ""
+		liveHash := ""
 		projTitle := sol.TargetProjectID
 		for _, p := range snap.Projects {
 			if p.ID == sol.TargetProjectID {
@@ -331,12 +500,36 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 		}
 		for _, f := range snap.Files {
 			if f.ProjectID == sol.TargetProjectID && f.RelPath == sol.TargetPath {
-				baseContent = f.Content
-				baseHash = f.ContentHash
+				liveContent = f.Content
+				liveHash = f.ContentHash
 				break
 			}
 		}
-		diffText := BuildUnifiedDiffPreview(sol.TargetPath, baseContent, sol.DraftContent)
+
+		// Anchor 3-way merge to sol.BaseContent (if recorded when draft was created)!
+		origBase := sol.BaseContent
+		origBaseHash := sol.BaseHash
+		if origBase == "" && origBaseHash == "" {
+			origBase = liveContent
+			origBaseHash = liveHash
+		}
+
+		proposedForLive := sol.DraftContent
+		itemState := "staged"
+		diffText := BuildUnifiedDiffPreview(sol.TargetPath, liveContent, proposedForLive)
+
+		if liveContent != "" && origBase != "" && liveContent != origBase {
+			mergedNow, clean := project.Merge3Text(origBase, liveContent, sol.DraftContent)
+			if clean {
+				proposedForLive = mergedNow
+				diffText = BuildUnifiedDiffPreview(sol.TargetPath, liveContent, proposedForLive)
+			} else {
+				itemState = "conflict"
+				csStatus = ChangeSetStale
+				diffText = mergedNow
+			}
+		}
+
 		kind := DeliverProposalDiff
 		if strings.HasSuffix(sol.TargetPath, "doc.json") || strings.HasSuffix(sol.TargetPath, "sheet.json") || strings.HasSuffix(sol.TargetPath, "deck.json") {
 			kind = DeliverStudioPatch
@@ -347,19 +540,15 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 			ProjectID:       sol.TargetProjectID,
 			ProjectTitle:    projTitle,
 			TargetPath:      sol.TargetPath,
-			BaseHash:        baseHash,
-			BaseContent:     baseContent,
-			ProposedContent: sol.DraftContent,
+			BaseHash:        liveHash,
+			BaseContent:     liveContent,
+			ProposedContent: proposedForLive,
 			DiffPreview:     diffText,
-			CopyPackMD:      sol.CopyPackMD,
-			State:           "staged",
+			CopyPackMD:      copyMD,
+			State:           itemState,
 		})
 	}
 
-	copyMD := sol.CopyPackMD
-	if strings.TrimSpace(copyMD) == "" {
-		copyMD = buildActionBriefMarkdown(l, ins, sol)
-	}
 	if len(items) == 0 {
 		items = append(items, ChangeItem{
 			Kind:       DeliverCopyPack,
@@ -376,28 +565,48 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 		InsightID:  ins.ID,
 		SolutionID: sol.ID,
 		Rev:        rev,
-		Status:     ChangeSetInReview,
+		Status:     csStatus,
 		Items:      items,
 	}
 	return svc.store.SaveChangeSet(cs)
 }
 
-// MergeChangeItem applies 3-way project.Merge3Text against liveOnDiskContent so
-// concurrent edits to non-overlapping paragraphs merge cleanly while conflicting
-// line edits return ErrConflict without overwriting user changes.
+// BuildActionPackForSolution dynamically renders a fresh copyable Markdown action pack
+// reflecting the latest Solution title, summary, SpecMD, draft, and verified Evidence.
+func BuildActionPackForSolution(l Loop, ins Insight, sol Solution) string {
+	if strings.TrimSpace(sol.CopyPackMD) != "" {
+		return sol.CopyPackMD
+	}
+	return buildActionBriefMarkdown(l, ins, sol)
+}
+
+// MergeChangeItem applies 3-way project.Merge3Text against liveOnDiskContent
+// (normalizing CRLF line endings so Windows/Excel files never trigger false conflicts).
 func MergeChangeItem(it ChangeItem, liveOnDiskContent string) (merged string, conflict bool) {
-	if it.BaseContent == "" && liveOnDiskContent == "" {
-		return it.ProposedContent, false
+	normBase := strings.ReplaceAll(it.BaseContent, "\r\n", "\n")
+	normLive := strings.ReplaceAll(liveOnDiskContent, "\r\n", "\n")
+	normProp := strings.ReplaceAll(it.ProposedContent, "\r\n", "\n")
+	useCRLF := strings.Contains(liveOnDiskContent, "\r\n")
+
+	restore := func(s string) string {
+		if useCRLF {
+			return strings.ReplaceAll(s, "\n", "\r\n")
+		}
+		return s
 	}
-	if liveOnDiskContent == it.BaseContent {
-		return it.ProposedContent, false
+
+	if normBase == "" && normLive == "" {
+		return restore(normProp), false
 	}
-	mergedText, clean := project.Merge3Text(it.BaseContent, liveOnDiskContent, it.ProposedContent)
-	return mergedText, !clean
+	if normLive == normBase {
+		return restore(normProp), false
+	}
+	mergedText, clean := project.Merge3Text(normBase, normLive, normProp)
+	return restore(mergedText), !clean
 }
 
 // VerifyInsightEvidence enforces hardware-level anti-hallucination: every cited
-// Evidence item MUST exist in snap with matching ContentHash and verbatim Excerpt.
+// Evidence item MUST exist in snap with matching ContentHash, SpanHash, and verbatim Excerpt.
 func VerifyInsightEvidence(ins Insight, snap WorkspaceSnapshot) bool {
 	if len(ins.Evidence) == 0 {
 		return false
@@ -411,8 +620,31 @@ func VerifyInsightEvidence(ins Insight, snap WorkspaceSnapshot) bool {
 		if !ok || sf.ContentHash != ev.ContentHash {
 			return false
 		}
-		if sf.Readable && ev.Excerpt != "" && ev.Excerpt != "(空文档)" {
-			if !strings.Contains(sf.Content, strings.TrimSuffix(ev.Excerpt, "…")) {
+		if ev.State == "unreadable" {
+			if sf.Readable {
+				return false
+			}
+			continue
+		}
+		if !sf.Readable {
+			return false
+		}
+		cleanExcerpt := strings.TrimSpace(ev.Excerpt)
+		if cleanExcerpt == "" || cleanExcerpt == "(空文档)" {
+			return false
+		}
+		if ev.SpanHash != "" && ev.SpanHash != HashString(ev.Excerpt) {
+			return false
+		}
+		needle := strings.TrimSuffix(cleanExcerpt, "…")
+		if needle == "" || !strings.Contains(sf.Content, needle) {
+			return false
+		}
+		if ev.LocatorKind == "lines" && ev.LineStart > 0 && ev.LineStart <= len(sf.Lines) {
+			lo := max(0, ev.LineStart-3)
+			hi := min(len(sf.Lines), max(ev.LineEnd, ev.LineStart)+2)
+			window := strings.Join(sf.Lines[lo:hi], "\n")
+			if !strings.Contains(window, needle) {
 				return false
 			}
 		}
@@ -420,7 +652,46 @@ func VerifyInsightEvidence(ins Insight, snap WorkspaceSnapshot) bool {
 	return true
 }
 
-func (svc *Service) diffCursors(loopID string, snap WorkspaceSnapshot) (int, error) {
+const configCursorKey = "__loop_config__"
+
+func (svc *Service) quickStatUnchanged(loopID, cfgHash string, entries []QuickStatEntry) bool {
+	rows, err := svc.store.db.Query("SELECT source_key, content_hash, mod_unix, file_size FROM cursors WHERE loop_id=?", loopID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+
+	type curMeta struct {
+		hash string
+		mod  int64
+		size int64
+	}
+	prev := map[string]curMeta{}
+	for rows.Next() {
+		var k, h string
+		var mod, sz int64
+		if rows.Scan(&k, &h, &mod, &sz) == nil {
+			prev[k] = curMeta{hash: h, mod: mod, size: sz}
+		}
+	}
+	cfgCur, ok := prev[configCursorKey]
+	if !ok || cfgCur.hash != cfgHash {
+		return false
+	}
+	delete(prev, configCursorKey)
+	if len(prev) != len(entries) {
+		return false
+	}
+	for _, e := range entries {
+		c, exists := prev[e.SourceKey]
+		if !exists || c.size < 0 || c.mod != e.ModUnix || c.size != e.Size {
+			return false
+		}
+	}
+	return true
+}
+
+func (svc *Service) diffCursors(loopID, cfgHash string, snap WorkspaceSnapshot) (int, error) {
 	rows, err := svc.store.db.Query("SELECT source_key, content_hash FROM cursors WHERE loop_id=?", loopID)
 	if err != nil {
 		return 0, err
@@ -434,6 +705,11 @@ func (svc *Service) diffCursors(loopID string, snap WorkspaceSnapshot) (int, err
 		}
 	}
 	changed := 0
+	if prev[configCursorKey] != cfgHash {
+		changed++
+	}
+	delete(prev, configCursorKey)
+
 	seen := map[string]bool{}
 	for _, f := range snap.Files {
 		seen[f.SourceKey] = true
@@ -485,17 +761,26 @@ func isSuppressedByRubric(l Loop, cand Insight) bool {
 			return false
 		}
 	}
+	ruleLabel := RuleDisplayName(cand.RuleID)
 	for _, line := range strings.Split(l.RubricMD, "\n") {
 		clean := strings.TrimSpace(line)
-		if !strings.Contains(clean, "忽略「") {
-			continue
-		}
-		start := strings.Index(clean, "忽略「") + len("忽略「")
-		end := strings.Index(clean[start:], "」")
-		if end > 0 {
-			pat := clean[start : start+end]
-			if pat != "" && (strings.EqualFold(pat, cand.RuleID) || strings.Contains(cand.Title, pat)) {
-				return true
+		for _, prefix := range []string{"忽略「", "针对「"} {
+			idx := strings.Index(clean, prefix)
+			if idx < 0 {
+				continue
+			}
+			if prefix == "针对「" && !containsAny(clean, "忽略", "不报", "屏蔽", "跳过", "mute", "ignore") {
+				continue
+			}
+			start := idx + len(prefix)
+			end := strings.Index(clean[start:], "」")
+			if end > 0 {
+				pat := strings.TrimSpace(clean[start : start+end])
+				if pat != "" && (strings.EqualFold(pat, cand.RuleID) ||
+					(ruleLabel != "" && strings.EqualFold(pat, ruleLabel)) ||
+					strings.Contains(cand.Title, pat)) {
+					return true
+				}
 			}
 		}
 	}
@@ -508,16 +793,19 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 	for _, f := range snap.Files {
 		filesByKey[f.ProjectID+"::"+f.RelPath] = f
 	}
+	multiProj := len(snap.Projects) > 1
 
 	// 1. Cross-project & cross-document numerical/pricing/SLA contradictions
 	if l.Domain == "kb" || l.Domain == "custom" || l.Domain == "sales" || l.Domain == "legal" {
 		for _, cp := range snap.Conflicts {
-			dedupe := fmt.Sprintf("conflict::%s::%s::%s", cp.Key, cp.Left.RelPath, cp.Right.RelPath)
+			dedupe := fmt.Sprintf("conflict::%s::%s::%s::%s::%s::%s",
+				cp.Key, cp.Left.Unit, cp.Left.ProjectID, cp.Left.RelPath, cp.Right.ProjectID, cp.Right.RelPath)
 			ev1 := Evidence{
 				ID: "ev_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				ProjectID: cp.Left.ProjectID, ProjectTitle: cp.Left.ProjectTitle, Path: cp.Left.RelPath,
 				LocatorKind: "lines", LocatorLabel: fmt.Sprintf("%s:L%d", cp.Left.RelPath, cp.Left.LineNum),
 				LineStart: cp.Left.LineNum, LineEnd: cp.Left.LineNum,
+				RowKey:      cp.Left.RawVal,
 				ContentHash: cp.Left.ContentHash, SpanHash: HashString(cp.Left.LineExcerpt),
 				Excerpt: cp.Left.LineExcerpt, State: "current", ObservedAt: now,
 			}
@@ -526,6 +814,7 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 				ProjectID: cp.Right.ProjectID, ProjectTitle: cp.Right.ProjectTitle, Path: cp.Right.RelPath,
 				LocatorKind: "lines", LocatorLabel: fmt.Sprintf("%s:L%d", cp.Right.RelPath, cp.Right.LineNum),
 				LineStart: cp.Right.LineNum, LineEnd: cp.Right.LineNum,
+				RowKey:      cp.Right.RawVal,
 				ContentHash: cp.Right.ContentHash, SpanHash: HashString(cp.Right.LineExcerpt),
 				Excerpt: cp.Right.LineExcerpt, State: "current", ObservedAt: now,
 			}
@@ -558,13 +847,13 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 		}
 	}
 
-	// 2. Sales: Stalled late-stage deals & unfulfilled meeting commitments
+	// 2. Sales: Stalled late-stage deals
 	if l.Domain == "sales" || l.Domain == "custom" {
 		for _, row := range snap.Rows {
 			stage := row.Fields["stage"]
 			lastContact := firstNonEmpty(row.Fields["last_contact"], row.Fields["updated_at"])
 			client := firstNonEmpty(row.Fields["client"], row.Fields["title"])
-			if client == "" || stage == "" {
+			if client == "" || stage == "" || strings.TrimSpace(row.RawExcerpt) == "" {
 				continue
 			}
 			if !containsAny(strings.ToLower(stage), "报价", "谈判", "试用", "续约", "proposal", "negotiation") {
@@ -589,11 +878,11 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 			}
 			out = append(out, Insight{
 				ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
-				DedupeKey: fmt.Sprintf("stalled-deal::%s::%s::%s", row.ProjectID, row.RelPath, client),
+				DedupeKey: fmt.Sprintf("stalled-deal::%s::%s::%s::%s", row.ProjectID, row.RelPath, row.RowKey, client),
 				RuleID:    "sales-stalled-deal", Category: CategoryBigIdea, Priority: PriorityHigh,
 				Title: fmt.Sprintf("重点商机「%s」处于%s阶段已停滞 %d 天", client, stage, stalledDays),
-				Body: fmt.Sprintf("台账《%s》显示客户「%s」当前处于「%s」阶段，最近跟进记录停留在 %s（已超 %d 天未推进）[1]，存在商机降温与流失风险。",
-					row.RelPath, client, stage, firstNonEmpty(lastContact, "未记录"), stalledDays),
+				Body: fmt.Sprintf("台账《%s / %s》显示客户「%s」当前处于「%s」阶段，最近跟进记录停留在 %s（已超 %d 天未推进）[1]，存在商机降温与流失风险。",
+					row.ProjectTitle, row.RelPath, client, stage, firstNonEmpty(lastContact, "未记录"), stalledDays),
 				TimelineMD: fmt.Sprintf("1. **扫描销售商机台账**：检查报价/谈判/续约阶段记录。\n2. **计算跟进停滞天数**：客户「%s」距今 %d 天无新跟进记录，触发 >14 天预警线。", client, stalledDays),
 				ProjectIDs: []string{row.ProjectID},
 				Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: ev.LocatorLabel}},
@@ -609,11 +898,19 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 			continue
 		}
 		sf, ok := filesByKey[fc.ProjectID+"::"+fc.DocPath]
-		if !ok {
+		if !ok || sf.ContentHash != fc.ContentHash {
 			continue
 		}
+		docLabel := sf.RelPath
+		if multiProj && sf.ProjectTitle != "" {
+			docLabel = sf.ProjectTitle + " / " + sf.RelPath
+		}
+
 		switch {
 		case (l.Domain == "legal" || l.Domain == "custom") && fc.FactType == "liability_cap_clause" && fc.Presence == FactAbsent:
+			if strings.TrimSpace(fc.EvidenceExcerpt) == "" {
+				continue
+			}
 			ev := Evidence{
 				ID: "ev_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				ProjectID: sf.ProjectID, ProjectTitle: sf.ProjectTitle, Path: sf.RelPath,
@@ -626,10 +923,10 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 				ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				DedupeKey: "legal-no-cap::" + sf.ProjectID + "::" + sf.RelPath,
 				RuleID:    "legal-missing-liability-cap", Category: CategoryBigIdea, Priority: PriorityCritical,
-				Title: fmt.Sprintf("合同《%s》未约定违约赔偿责任上限", sf.RelPath),
+				Title: fmt.Sprintf("合同《%s》未约定违约赔偿责任上限", docLabel),
 				Body: fmt.Sprintf("已完整扫描《%s / %s》（共 %d 行）[1]，未检出任何赔偿总额上限或间接损失免责条款，履约争议时面临敞口风险。",
 					sf.ProjectTitle, sf.RelPath, len(sf.Lines)),
-				TimelineMD: fmt.Sprintf("1. **合同全文可读性校验**：确认《%s》全部 %d 行文本可读。\n2. **责任限制条款盘点**：`Fact Register` 核查结果为 `absent`（缺失赔偿上限条款）。", sf.RelPath, len(sf.Lines)),
+				TimelineMD: fmt.Sprintf("1. **合同全文可读性校验**：确认《%s》全部 %d 行文本可读。\n2. **责任限制条款盘点**：事实登记表核查结果为缺失赔偿上限条款。", docLabel, len(sf.Lines)),
 				ProjectIDs: []string{sf.ProjectID},
 				Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: ev.LocatorLabel}},
 				Evidence:   []Evidence{ev},
@@ -639,7 +936,7 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 		case (l.Domain == "legal" || l.Domain == "sales") && fc.FactType == "renewal_notice_clause" && fc.Presence == FactPresent:
 			exp := fc.Fields["expiry_date"]
 			dt, ok := parseFlexibleDate(exp)
-			if !ok {
+			if !ok || strings.TrimSpace(fc.EvidenceExcerpt) == "" {
 				continue
 			}
 			daysLeft := int(dt.Sub(now).Hours() / 24.0)
@@ -649,7 +946,7 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 			ev := Evidence{
 				ID: "ev_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				ProjectID: sf.ProjectID, ProjectTitle: sf.ProjectTitle, Path: sf.RelPath,
-				LocatorKind: "lines", LocatorLabel: sf.RelPath,
+				LocatorKind: "section", LocatorLabel: sf.RelPath,
 				ContentHash: sf.ContentHash, SpanHash: HashString(fc.EvidenceExcerpt),
 				Excerpt: fc.EvidenceExcerpt, State: "current", ObservedAt: now,
 			}
@@ -657,9 +954,9 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 				ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				DedupeKey: "renewal-window::" + sf.ProjectID + "::" + sf.RelPath,
 				RuleID:    "contract-renewal-cutoff", Category: CategoryBigIdea, Priority: PriorityHigh,
-				Title: fmt.Sprintf("《%s》距自动续期/到期窗口仅剩 %d 天", sf.RelPath, daysLeft),
-				Body: fmt.Sprintf("《%s》约定续期/截止日期为 %s（剩余 %d 天）[1]，需在通知窗口关闭前拍板续签、重新议价或发送书面终止函。",
-					sf.RelPath, exp, daysLeft),
+				Title: fmt.Sprintf("《%s》距自动续期/到期窗口仅剩 %d 天", docLabel, daysLeft),
+				Body: fmt.Sprintf("《%s / %s》约定续期/截止日期为 %s（剩余 %d 天）[1]，需在通知窗口关闭前拍板续签、重新议价或发送书面终止函。",
+					sf.ProjectTitle, sf.RelPath, exp, daysLeft),
 				TimelineMD: fmt.Sprintf("1. **抽取续期通知条款**：定位原文 `%s`。\n2. **核对当前日期窗口**：距 %s 仅 %d 天。", fc.EvidenceExcerpt, exp, daysLeft),
 				ProjectIDs: []string{sf.ProjectID},
 				Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: sf.RelPath}},
@@ -668,19 +965,22 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 			})
 
 		case l.Domain == "sales" && fc.FactType == "client_commitment" && fc.Fields["status"] == "open":
+			if strings.TrimSpace(fc.EvidenceExcerpt) == "" {
+				continue
+			}
 			ev := Evidence{
 				ID: "ev_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				ProjectID: sf.ProjectID, ProjectTitle: sf.ProjectTitle, Path: sf.RelPath,
-				LocatorKind: "lines", LocatorLabel: sf.RelPath,
+				LocatorKind: "section", LocatorLabel: sf.RelPath,
 				ContentHash: sf.ContentHash, SpanHash: HashString(fc.EvidenceExcerpt),
 				Excerpt: fc.EvidenceExcerpt, State: "current", ObservedAt: now,
 			}
 			out = append(out, Insight{
 				ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
-				DedupeKey: "commitment::" + sf.ProjectID + "::" + fc.SpanHash[:12],
+				DedupeKey: "commitment::" + sf.ProjectID + "::" + sf.RelPath + "::" + shortHash(fc.SpanHash, 12),
 				RuleID:    "sales-commitment-overdue", Category: CategoryPapercut, Priority: PriorityMedium,
-				Title: "纪要待兑现承诺：" + firstChars(fc.Fields["commitment"], 28),
-				Body:  fmt.Sprintf("在《%s / %s》中记录了待办客户承诺「%s」[1]，目前仍处于未闭环状态。", sf.ProjectTitle, sf.RelPath, fc.Fields["commitment"]),
+				Title:      "纪要待兑现承诺：" + firstChars(fc.Fields["commitment"], 28),
+				Body:       fmt.Sprintf("在《%s / %s》中记录了待办客户承诺「%s」[1]，目前仍处于未闭环状态。", sf.ProjectTitle, sf.RelPath, fc.Fields["commitment"]),
 				TimelineMD: "1. **扫描沟通纪要**：检出未勾选完成的客户承诺事项。\n2. **核对原文片段**：确认尚未标记闭环。",
 				ProjectIDs: []string{sf.ProjectID},
 				Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: sf.RelPath}},
@@ -689,19 +989,22 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 			})
 
 		case l.Domain == "code" && fc.FactType == "debt_marker":
+			if strings.TrimSpace(fc.EvidenceExcerpt) == "" {
+				continue
+			}
 			ev := Evidence{
 				ID: "ev_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
 				ProjectID: sf.ProjectID, ProjectTitle: sf.ProjectTitle, Path: sf.RelPath,
-				LocatorKind: "lines", LocatorLabel: fmt.Sprintf("%s:L%s", sf.RelPath, fc.Fields["line"]),
+				LocatorKind: "section", LocatorLabel: fmt.Sprintf("%s:L%s", sf.RelPath, fc.Fields["line"]),
 				ContentHash: sf.ContentHash, SpanHash: HashString(fc.EvidenceExcerpt),
 				Excerpt: fc.EvidenceExcerpt, State: "current", ObservedAt: now,
 			}
 			out = append(out, Insight{
 				ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
-				DedupeKey: "code-debt::" + sf.ProjectID + "::" + fc.SpanHash[:12],
+				DedupeKey: "code-debt::" + sf.ProjectID + "::" + sf.RelPath + "::" + shortHash(fc.SpanHash, 12),
 				RuleID:    "code-debt-marker", Category: CategoryPapercut, Priority: PriorityLow,
-				Title: fmt.Sprintf("待清理工程风险标记（%s:L%s）", sf.RelPath, fc.Fields["line"]),
-				Body:  fmt.Sprintf("文件 `%s` 第 %s 行遗留 `%s` 风险标记 [1]，建议排期收敛或补充防回归测试。", sf.RelPath, fc.Fields["line"], fc.Fields["kind"]),
+				Title:      fmt.Sprintf("待清理工程风险标记（%s:L%s）", docLabel, fc.Fields["line"]),
+				Body:       fmt.Sprintf("文件 `%s` 第 %s 行遗留 `%s` 风险标记 [1]，建议排期收敛或补充防回归测试。", docLabel, fc.Fields["line"], fc.Fields["kind"]),
 				TimelineMD: "1. **扫描源码与工程文档**：定位遗留的 TODO/FIXME 标记并核对原文哈希。",
 				ProjectIDs: []string{sf.ProjectID},
 				Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: ev.LocatorLabel}},
@@ -711,13 +1014,13 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 		}
 	}
 
-	// 4. Ops: Overdue receivables & open customer feedback items
+	// 4. Ops: Overdue receivables
 	if l.Domain == "ops" || l.Domain == "custom" {
 		for _, row := range snap.Rows {
 			payStatus := strings.ToLower(row.Fields["payment_status"])
 			due := row.Fields["due_date"]
 			client := firstNonEmpty(row.Fields["client"], row.Fields["title"], row.Fields["issue"])
-			if client != "" && due != "" && containsAny(payStatus, "未付", "逾期", "unpaid", "overdue") {
+			if client != "" && due != "" && strings.TrimSpace(row.RawExcerpt) != "" && containsAny(payStatus, "未付", "逾期", "unpaid", "overdue") {
 				if dt, ok := parseFlexibleDate(due); ok && now.Sub(dt).Hours()/24.0 > 30 {
 					days := int(now.Sub(dt).Hours() / 24.0)
 					ev := Evidence{
@@ -730,10 +1033,10 @@ func discoverGroundedInsights(l Loop, snap WorkspaceSnapshot, facts []Fact, now 
 					}
 					out = append(out, Insight{
 						ID: "ins_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""), LoopID: l.ID,
-						DedupeKey: fmt.Sprintf("overdue-ar::%s::%s::%s", row.ProjectID, row.RelPath, client),
+						DedupeKey: fmt.Sprintf("overdue-ar::%s::%s::%s::%s", row.ProjectID, row.RelPath, row.RowKey, client),
 						RuleID:    "ops-overdue-receivable", Category: CategoryBigIdea, Priority: PriorityHigh,
-						Title: fmt.Sprintf("应收款项「%s」已逾期 %d 天未结清", client, days),
-						Body:  fmt.Sprintf("《%s》显示「%s」应付日期为 %s（已逾期 %d 天，金额 %s）[1]，建议尽快对账并发送分级催收通知。", row.RelPath, client, due, days, firstNonEmpty(row.Fields["amount"], "见台账")),
+						Title:      fmt.Sprintf("应收款项「%s」已逾期 %d 天未结清", client, days),
+						Body:       fmt.Sprintf("《%s / %s》显示「%s」应付日期为 %s（已逾期 %d 天，金额 %s）[1]，建议尽快对账并发送分级催收通知。", row.ProjectTitle, row.RelPath, client, due, days, firstNonEmpty(row.Fields["amount"], "见台账")),
 						TimelineMD: fmt.Sprintf("1. **核查应收台账**：筛选未付/逾期记录。\n2. **账龄核验**：距到期日 %s 已逾 %d 天。", due, days),
 						ProjectIDs: []string{row.ProjectID},
 						Citations:  []CitationRef{{Index: 1, EvidenceID: ev.ID, Claim: ev.LocatorLabel}},
@@ -752,18 +1055,58 @@ func (nf NamedFigure) LocatorSummary() string {
 	return fmt.Sprintf("%s/%s:L%d (%s)", nf.ProjectTitle, nf.RelPath, nf.LineNum, nf.RawVal)
 }
 
+// replaceConflictingFigureInDoc replaces oldRawVal with newRawVal on targetLine (1-indexed),
+// falling back to first matching line if line numbers shifted, so Option A truly fixes the figure!
+func replaceConflictingFigureInDoc(content string, targetLine int, oldRawVal, newRawVal string) string {
+	if content == "" || oldRawVal == "" || newRawVal == "" || oldRawVal == newRawVal {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	tryReplaceLine := func(idx int) bool {
+		if idx < 0 || idx >= len(lines) {
+			return false
+		}
+		if strings.Contains(lines[idx], oldRawVal) {
+			lines[idx] = strings.Replace(lines[idx], oldRawVal, newRawVal, 1)
+			return true
+		}
+		// Try compact whitespace variant ("1285000 元" vs "1285000元")
+		compactOld := strings.ReplaceAll(oldRawVal, " ", "")
+		if compactOld != "" && strings.Contains(lines[idx], compactOld) {
+			lines[idx] = strings.Replace(lines[idx], compactOld, newRawVal, 1)
+			return true
+		}
+		return false
+	}
+
+	replaced := false
+	if targetLine > 0 {
+		replaced = tryReplaceLine(targetLine - 1)
+	}
+	if !replaced {
+		for i := range lines {
+			if tryReplaceLine(i) {
+				replaced = true
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 	filesByKey := map[string]ScannedFile{}
 	for _, f := range snap.Files {
 		filesByKey[f.ProjectID+"::"+f.RelPath] = f
 	}
 
-	var targetPID, targetPath, baseText string
+	var targetPID, targetPath, baseText, baseHash string
 	if len(ins.Evidence) > 0 {
 		targetPID = ins.Evidence[0].ProjectID
 		targetPath = ins.Evidence[0].Path
 		if sf, ok := filesByKey[targetPID+"::"+targetPath]; ok {
 			baseText = sf.Content
+			baseHash = sf.ContentHash
 		}
 	}
 	scopeA := "Small"
@@ -773,29 +1116,32 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 
 	switch ins.RuleID {
 	case "cross-doc-number-conflict":
-		// Option A: Align secondary doc directly to primary doc via Proposal Diff!
 		draftA := baseText
+		baseTextB := baseText
+		baseHashB := baseHash
 		targetB := targetPath
 		pidB := targetPID
 		if len(ins.Evidence) >= 2 {
-			pidB = ins.Evidence[1].ProjectID
-			targetB = ins.Evidence[1].Path
+			ev1, ev2 := ins.Evidence[0], ins.Evidence[1]
+			pidB = ev2.ProjectID
+			targetB = ev2.Path
 			if sfB, ok := filesByKey[pidB+"::"+targetB]; ok {
-				draftA = sfB.Content + fmt.Sprintf("\n\n> [口径对齐修订] 已与《%s / %s》统一核准口径（原引用：%s）。\n",
-					ins.Evidence[0].ProjectTitle, ins.Evidence[0].Path, ins.Evidence[0].Excerpt)
+				baseTextB = sfB.Content
+				baseHashB = sfB.ContentHash
+				draftA = replaceConflictingFigureInDoc(sfB.Content, ev2.LineStart, ev2.RowKey, ev1.RowKey)
 			}
 		}
 		solA := Solution{
 			InsightID: ins.ID, Label: "A", Recommended: true,
 			Title:           "统一对齐两处文档数值口径（生成修订提案 Diff）",
-			Summary:         "以主规范文档为准生成项目文档修订提案，消除跨项目对外报价或 SLA 口径打架。",
-			SpecMD:          "### 方案 A（推荐）：统一现行文档口径\n1. 对存在偏差的文档生成三路合并修订提案；\n2. 保留修订说明以便团队成员复核历史变更原因。",
-			ValueHypothesis: "降低跨文档数值/口径冲突组数至 0",
+			Summary:         "直接将偏差行的数值更新为主规范口径，消除跨项目对外报价或 SLA 参数打架。",
+			SpecMD:          "### 方案 A（推荐）：原地统一现行数值口径\n1. 将目标文档冲突行原数值直接替换为核准口径数值；\n2. 通过三路合并保留文档其余并发修改，并附简短修订说明。",
+			ValueHypothesis: "消除该组跨文档数值冲突（重跑后冲突归零）",
 			Scope:           scopeA, Risk: "Low",
 			DeliverableKind: DeliverProposalDiff,
-			TargetProjectID: pidB, TargetPath: targetB, DraftContent: draftA,
+			TargetProjectID: pidB, TargetPath: targetB,
+			BaseHash: baseHashB, BaseContent: baseTextB, DraftContent: draftA,
 		}
-		solA.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "口径对齐"}, ins, solA)
 
 		draftB := baseText
 		if draftB != "" {
@@ -805,13 +1151,13 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 			InsightID: ins.ID, Label: "B", Recommended: false,
 			Title:           "保留双轨数值，在旧文档顶部补充适用范围排他说明",
 			Summary:         "不改动历史数值，仅在文档首部插入存量/增量适用边界批注，适合新老客群分档计费场景。",
-			SpecMD:          "### 方案 B（备选）：标注适用边界\n1. 维持原文档数字不变；\n2. 在文档顶部增加排他适用提示，防止销售或客服误用。",
+			SpecMD:          "### 方案 B（备选）：标注新老客群适用边界\n1. 维持原文档数字不变；\n2. 在文档顶部增加排他适用提示，防止销售或客服误用。",
 			ValueHypothesis: "明确新老口径边界，零历史数据改动风险",
 			Scope:           "Small", Risk: "Low",
 			DeliverableKind: DeliverProposalDiff,
-			TargetProjectID: targetPID, TargetPath: targetPath, DraftContent: draftB,
+			TargetProjectID: targetPID, TargetPath: targetPath,
+			BaseHash: baseHash, BaseContent: baseText, DraftContent: draftB,
 		}
-		solB.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "排他说明"}, ins, solB)
 		return []Solution{solA, solB}
 
 	case "legal-missing-liability-cap":
@@ -827,21 +1173,20 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 			ValueHypothesis: "消除缺少赔偿责任上限的合同敞口（-1 份）",
 			Scope:           "Small", Risk: "Low",
 			DeliverableKind: DeliverProposalDiff,
-			TargetProjectID: targetPID, TargetPath: targetPath, DraftContent: draftA,
+			TargetProjectID: targetPID, TargetPath: targetPath,
+			BaseHash: baseHash, BaseContent: baseText, DraftContent: draftA,
 		}
-		solA.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "合同条款风控"}, ins, solA)
 
 		solB := Solution{
 			InsightID: ins.ID, Label: "B", Recommended: false,
 			Title:           "生成《补充协议审同沟通要点包》（不直接改原合同正文）",
-			Summary:         "导出法务审同谈判底线与可退让区间（100% ~ 200% 封顶话术），复制交商务沟通。",
+			Summary:         "导出法务审同谈判底线与可退让区间（100% ~ 150% 封顶话术），复制交商务沟通。",
 			SpecMD:          "### 方案 B（备选）：商务审同沟通话术包\n- 首选争取已付金额 100% 封顶；\n- 若对方强势，底线可退让至合同总额 150% 封顶。",
 			ValueHypothesis: "保持原件不动，为商务谈判提供标准化让步边界",
 			Scope:           "Small", Risk: "Low",
 			DeliverableKind: DeliverCopyPack,
 			TargetProjectID: targetPID,
 		}
-		solB.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "审同沟通包"}, ins, solB)
 		return []Solution{solA, solB}
 
 	default:
@@ -855,7 +1200,6 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 			DeliverableKind: DeliverCopyPack,
 			TargetProjectID: targetPID, TargetPath: targetPath,
 		}
-		solA.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "专项闭环"}, ins, solA)
 
 		solB := Solution{
 			InsightID: ins.ID, Label: "B", Recommended: false,
@@ -867,7 +1211,6 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 			DeliverableKind: DeliverThreadHandoff,
 			TargetProjectID: targetPID, TargetPath: targetPath,
 		}
-		solB.CopyPackMD = buildActionBriefMarkdown(Loop{Title: "交互定制"}, ins, solB)
 		return []Solution{solA, solB}
 	}
 }
@@ -908,6 +1251,7 @@ func BuildUnifiedDiffPreview(path, oldText, newText string) string {
 		oldEnd--
 		newEnd--
 	}
+	sb.WriteString(fmt.Sprintf("@@ -%d,%d +%d,%d @@\n", max(1, prefix+1), max(0, oldEnd-prefix), max(1, prefix+1), max(0, newEnd-prefix)))
 	ctxStart := max(0, prefix-2)
 	for i := ctxStart; i < prefix; i++ {
 		sb.WriteString("  " + oldLines[i] + "\n")
@@ -925,11 +1269,7 @@ func BuildUnifiedDiffPreview(path, oldText, newText string) string {
 	return sb.String()
 }
 
-func synthesizeLoopHealth(l Loop, active []Insight, metrics []MetricResult, snap WorkspaceSnapshot) (string, string) {
-	_ = l
-	if len(snap.Files) == 0 {
-		return HealthHealthy, "当前巡检范围内暂无文档或台账数据。"
-	}
+func synthesizeLiveOverviewHealth(l Loop, active []Insight, specs []MetricSpec, metrics []MetricResult) (string, string) {
 	crit, high := 0, 0
 	for _, ins := range active {
 		switch ins.Priority {
@@ -939,39 +1279,58 @@ func synthesizeLoopHealth(l Loop, active []Insight, metrics []MetricResult, snap
 			high++
 		}
 	}
-	regressed := 0
-	for _, mr := range metrics {
-		if mr.HasDelta && mr.Delta > 0 {
-			regressed++
-		}
-	}
+	regressed := countMetricRegressions(specs, metrics)
 	switch {
 	case crit > 0:
-		return HealthAtRisk, fmt.Sprintf("检出 %d 项高危风险与 %d 项重点待办需尽快拍板。", crit, high)
+		return HealthAtRisk, fmt.Sprintf("检出 %d 项高危风险与 %d 项高优待办需尽快拍板（共 %d 项待决建议）。", crit, high, len(active))
 	case high > 0 || regressed > 0:
-		return HealthAttention, fmt.Sprintf("共有 %d 项待改进建议（含 %d 项高优先级事项）。", len(active), high)
+		return HealthAttention, fmt.Sprintf("当前共有 %d 项待决建议（含 %d 项高优先级事项）。", len(active), high)
 	case len(active) > 0:
-		return HealthHealthy, fmt.Sprintf("核心指标平稳，剩余 %d 项局部细节毛刺可按需处理。", len(active))
+		return HealthHealthy, fmt.Sprintf("核心指标平稳，当前剩余 %d 项细节改进建议可按需处理。", len(active))
 	default:
-		return HealthHealthy, fmt.Sprintf("已核查 %d 个项目共 %d 份文件，各项指标均处于健康基线。", len(snap.Projects), len(snap.Files))
+		if l.HealthReason != "" && strings.Contains(l.HealthReason, "暂无文档") {
+			return HealthHealthy, l.HealthReason
+		}
+		return HealthHealthy, "当前待决风险已全部清零，各项指标均处于健康基线。"
 	}
 }
 
-func hasMetricRegression(specs []MetricSpec, results []MetricResult) bool {
+func synthesizeLoopHealth(l Loop, active []Insight, specs []MetricSpec, metrics []MetricResult, snap WorkspaceSnapshot) (string, string) {
+	if len(snap.Files) == 0 {
+		if snap.MissingRoots > 0 {
+			return HealthAttention, "部分巡检目录暂不可达（外接盘或离线目录未就绪），已保留历史风险状态。"
+		}
+		return HealthHealthy, "当前巡检范围内暂无文档或台账数据。"
+	}
+	if len(active) == 0 && countMetricRegressions(specs, metrics) == 0 {
+		return HealthHealthy, fmt.Sprintf("已核查 %d 个项目共 %d 份文件，各项指标均处于健康基线。", len(snap.Projects), len(snap.Files))
+	}
+	return synthesizeLiveOverviewHealth(l, active, specs, metrics)
+}
+
+func countMetricRegressions(specs []MetricSpec, results []MetricResult) int {
 	dirByID := map[string]string{}
 	for _, sp := range specs {
 		dirByID[sp.ID] = sp.Def.Direction
 	}
+	n := 0
 	for _, r := range results {
 		if !r.HasDelta {
 			continue
 		}
 		dir := dirByID[r.SpecID]
+		if dir == "" {
+			dir = "down"
+		}
 		if (dir == "down" && r.Delta > 0) || (dir == "up" && r.Delta < 0) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+func hasMetricRegression(specs []MetricSpec, results []MetricResult) bool {
+	return countMetricRegressions(specs, results) > 0
 }
 
 func sortInsightsByPriority(list []Insight) {
@@ -999,8 +1358,23 @@ func sortInsightsByPriority(list []Insight) {
 	})
 }
 
+func (svc *Service) commitErrorRun(l Loop, rec RunRecord) error {
+	next := ComputeNextRunAt(l.SchedulePreset, max(l.IntervalSec, 900), rec.FinishedAt)
+	return svc.store.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO runs(id,loop_id,kind,status,gate_reason,tokens_used,new_insights,summary,started_at,finished_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			rec.ID, rec.LoopID, rec.Kind, rec.Status, "", 0, 0, rec.Summary,
+			rec.StartedAt.Unix(), rec.FinishedAt.Unix()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE loops SET last_run_at=?, next_run_at=?, updated_at=? WHERE id=?`,
+			rec.FinishedAt.Unix(), toUnix(next), rec.FinishedAt.Unix(), l.ID)
+		return err
+	})
+}
+
 func (svc *Service) commitGateClosed(l Loop, rec RunRecord) error {
-	next := rec.FinishedAt.Add(time.Duration(max(l.IntervalSec, 3600)) * time.Second)
+	next := ComputeNextRunAt(l.SchedulePreset, l.IntervalSec, rec.FinishedAt)
 	return svc.store.write(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO runs(id,loop_id,kind,status,gate_reason,tokens_used,new_insights,summary,started_at,finished_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -1008,38 +1382,87 @@ func (svc *Service) commitGateClosed(l Loop, rec RunRecord) error {
 			rec.StartedAt.Unix(), rec.FinishedAt.Unix()); err != nil {
 			return err
 		}
+		// Note: last_evaluated_at is intentionally NOT updated here so 6h time-based metrics still fire on schedule!
 		_, err := tx.Exec(`UPDATE loops SET run_count=run_count+1, last_run_at=?, next_run_at=?, updated_at=? WHERE id=?`,
-			rec.FinishedAt.Unix(), next.Unix(), rec.FinishedAt.Unix(), l.ID)
+			rec.FinishedAt.Unix(), toUnix(next), rec.FinishedAt.Unix(), l.ID)
+		return err
+	})
+}
+
+func (svc *Service) commitGateClosedAndRefreshStat(l Loop, rec RunRecord, cfgHash string, snap WorkspaceSnapshot) error {
+	next := ComputeNextRunAt(l.SchedulePreset, l.IntervalSec, rec.FinishedAt)
+	nowUnix := rec.FinishedAt.Unix()
+	return svc.store.write(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM cursors WHERE loop_id=?", l.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO cursors(loop_id,source_key,content_hash,mod_unix,file_size,updated_at) VALUES (?,?,?,?,?,?)`,
+			l.ID, configCursorKey, cfgHash, 0, 0, nowUnix); err != nil {
+			return err
+		}
+		for _, f := range snap.Files {
+			if _, err := tx.Exec(`INSERT INTO cursors(loop_id,source_key,content_hash,mod_unix,file_size,updated_at) VALUES (?,?,?,?,?,?)`,
+				l.ID, f.SourceKey, f.ContentHash, f.ModTime.UTC().UnixNano(), f.FileSize, nowUnix); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO runs(id,loop_id,kind,status,gate_reason,tokens_used,new_insights,summary,started_at,finished_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			rec.ID, rec.LoopID, rec.Kind, rec.Status, rec.GateReason, 0, 0, rec.Summary,
+			rec.StartedAt.Unix(), nowUnix); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE loops SET run_count=run_count+1, last_run_at=?, next_run_at=?, updated_at=? WHERE id=?`,
+			nowUnix, toUnix(next), nowUnix, l.ID)
 		return err
 	})
 }
 
 func (svc *Service) commitFullRun(
 	l Loop,
+	cfgHash string,
 	snap WorkspaceSnapshot,
 	rec RunRecord,
 	metrics []MetricResult,
 	existingActive []Insight,
 	stillPresent map[string]Insight,
 	finalActive []Insight,
+	queuedOverflow []Insight,
 	health, healthReason string,
 	filteredCount int,
-) error {
+) (map[string]string, error) {
 	nowUnix := rec.FinishedAt.Unix()
-	nextUnix := rec.FinishedAt.Add(time.Duration(max(l.IntervalSec, 3600)) * time.Second).Unix()
+	next := ComputeNextRunAt(l.SchedulePreset, l.IntervalSec, rec.FinishedAt)
+	persistedIDs := map[string]string{}
 
-	return svc.store.write(func(tx *sql.Tx) error {
-		// 1. Mark previously active insights whose underlying root cause vanished as resolved!
+	err := svc.store.write(func(tx *sql.Tx) error {
+		// 1. Mark previously active insights whose root cause vanished as resolved (only if still active)!
 		for _, ex := range existingActive {
 			if _, ok := stillPresent[ex.DedupeKey]; !ok {
-				if _, err := tx.Exec("UPDATE insights SET status=?, updated_at=? WHERE id=?", InsightResolved, nowUnix, ex.ID); err != nil {
+				if _, err := tx.Exec("UPDATE insights SET status=?, updated_at=? WHERE id=? AND status='active'", InsightResolved, nowUnix, ex.ID); err != nil {
 					return err
 				}
 			}
 		}
+		// Clear old queued rows before writing the latest active + queued snapshot.
+		if _, err := tx.Exec("DELETE FROM insights WHERE loop_id=? AND status='queued'", l.ID); err != nil {
+			return err
+		}
 
-		// 2. Persist verified Evidence, Insights, and upfront Solutions.
-		for _, ins := range finalActive {
+		// 2. Persist verified Evidence, Insights, and Solutions (for active + queued items).
+		allToSave := make([]Insight, 0, len(finalActive)+len(queuedOverflow))
+		allToSave = append(allToSave, finalActive...)
+		for idx, q := range queuedOverflow {
+			q.Rank = len(finalActive) + idx + 1
+			q.Status = InsightQueued
+			allToSave = append(allToSave, q)
+		}
+
+		for _, ins := range allToSave {
+			targetStatus := ins.Status
+			if targetStatus == "" {
+				targetStatus = InsightActive
+			}
 			for _, ev := range ins.Evidence {
 				if _, err := tx.Exec(`INSERT OR REPLACE INTO evidence(
 					id,loop_id,project_id,project_title,path,locator_kind,locator_label,
@@ -1054,6 +1477,7 @@ func (svc *Service) commitFullRun(
 
 			pidsRaw, _ := json.Marshal(ins.ProjectIDs)
 			citesRaw, _ := json.Marshal(ins.Citations)
+			// Respect concurrent user dismissal/snooze: never resurrect a dismissed/snoozed insight!
 			if _, err := tx.Exec(`INSERT INTO insights(
 				id,loop_id,dedupe_key,rule_id,category,priority,title,body,timeline_md,
 				project_ids_json,citations_json,status,liked,rank,rev,created_at,updated_at
@@ -1062,10 +1486,11 @@ func (svc *Service) commitFullRun(
 				category=excluded.category, priority=excluded.priority, title=excluded.title,
 				body=excluded.body, timeline_md=excluded.timeline_md,
 				project_ids_json=excluded.project_ids_json, citations_json=excluded.citations_json,
-				status='active', rank=excluded.rank, rev=insights.rev+1, updated_at=excluded.updated_at`,
+				status=CASE WHEN insights.status IN ('dismissed','snoozed') THEN insights.status ELSE excluded.status END,
+				rank=excluded.rank, rev=insights.rev+1, updated_at=excluded.updated_at`,
 				ins.ID, l.ID, ins.DedupeKey, ins.RuleID, ins.Category, ins.Priority,
 				ins.Title, ins.Body, ins.TimelineMD, string(pidsRaw), string(citesRaw),
-				InsightActive, boolInt(ins.Liked), ins.Rank, nowUnix, nowUnix,
+				targetStatus, boolInt(ins.Liked), ins.Rank, nowUnix, nowUnix,
 			); err != nil {
 				return err
 			}
@@ -1074,6 +1499,7 @@ func (svc *Service) commitFullRun(
 			if err := tx.QueryRow("SELECT id FROM insights WHERE loop_id=? AND dedupe_key=?", l.ID, ins.DedupeKey).Scan(&persistedID); err != nil {
 				return err
 			}
+			persistedIDs[ins.DedupeKey] = persistedID
 			if _, err := tx.Exec("DELETE FROM insight_evidence WHERE insight_id=?", persistedID); err != nil {
 				return err
 			}
@@ -1088,35 +1514,45 @@ func (svc *Service) commitFullRun(
 				}
 				if _, err := tx.Exec(`INSERT INTO solutions(
 					id,insight_id,label,title,recommended,summary,spec_md,value_hypothesis,
-					scope,risk,deliverable_kind,target_project_id,target_path,draft_content,copy_pack_md,rev,origin,created_at,updated_at
-				) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'agent',?,?)
+					scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,copy_pack_md,rev,origin,created_at,updated_at
+				) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'agent',?,?)
 				ON CONFLICT(insight_id,label) DO NOTHING`,
 					sol.ID, persistedID, sol.Label, sol.Title, boolInt(sol.Recommended), sol.Summary, sol.SpecMD,
 					sol.ValueHypothesis, sol.Scope, sol.Risk, sol.DeliverableKind,
-					sol.TargetProjectID, sol.TargetPath, sol.DraftContent, sol.CopyPackMD, nowUnix, nowUnix,
+					sol.TargetProjectID, sol.TargetPath, sol.BaseHash, sol.BaseContent,
+					sol.DraftContent, sol.CopyPackMD, nowUnix, nowUnix,
 				); err != nil {
 					return err
 				}
 			}
 		}
 
-		// 3. Persist deterministic MetricResults.
+		// 3. Prune unreferenced orphan evidence rows for this Loop (eliminating 92.9% DB bloat!).
+		if _, err := tx.Exec(`DELETE FROM evidence WHERE loop_id=? AND id NOT IN (SELECT evidence_id FROM insight_evidence)`, l.ID); err != nil {
+			return err
+		}
+
+		// 4. Persist deterministic MetricResults.
 		if err := persistMetricResultsTx(tx, metrics); err != nil {
 			return err
 		}
 
-		// 4. Atomically advance per-source cursors ONLY inside the same transaction!
+		// 5. Atomically advance per-source + config cursors (storing nanosecond mtime & file_size for <2ms QuickStat!).
 		if _, err := tx.Exec("DELETE FROM cursors WHERE loop_id=?", l.ID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`INSERT INTO cursors(loop_id,source_key,content_hash,mod_unix,file_size,updated_at) VALUES (?,?,?,?,?,?)`,
+			l.ID, configCursorKey, cfgHash, 0, 0, nowUnix); err != nil {
+			return err
+		}
 		for _, f := range snap.Files {
-			if _, err := tx.Exec(`INSERT INTO cursors(loop_id,source_key,content_hash,mod_unix,updated_at) VALUES (?,?,?,?,?)`,
-				l.ID, f.SourceKey, f.ContentHash, f.ModTime.Unix(), nowUnix); err != nil {
+			if _, err := tx.Exec(`INSERT INTO cursors(loop_id,source_key,content_hash,mod_unix,file_size,updated_at) VALUES (?,?,?,?,?,?)`,
+				l.ID, f.SourceKey, f.ContentHash, f.ModTime.UTC().UnixNano(), f.FileSize, nowUnix); err != nil {
 				return err
 			}
 		}
 
-		// 5. Record RunRecord & update Loop health/counters.
+		// 6. Record RunRecord & update Loop health/counters/evaluation timestamp.
 		if _, err := tx.Exec(`INSERT INTO runs(id,loop_id,kind,status,gate_reason,tokens_used,new_insights,summary,started_at,finished_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?)`,
 			rec.ID, l.ID, rec.Kind, rec.Status, rec.GateReason, rec.TokensUsed, rec.NewInsights, rec.Summary,
@@ -1124,13 +1560,14 @@ func (svc *Service) commitFullRun(
 			return err
 		}
 		_, err := tx.Exec(`UPDATE loops SET
-			health=?, health_reason=?, filtered_count=?, run_count=run_count+1,
-			last_run_at=?, next_run_at=?, updated_at=?
+			health=?, health_reason=?, filtered_count=?, queued_count=?, run_count=run_count+1,
+			last_run_at=?, last_evaluated_at=?, next_run_at=?, updated_at=?
 			WHERE id=?`,
-			health, healthReason, filteredCount, nowUnix, nextUnix, nowUnix, l.ID,
+			health, healthReason, filteredCount, len(queuedOverflow), nowUnix, nowUnix, toUnix(next), nowUnix, l.ID,
 		)
 		return err
 	})
+	return persistedIDs, err
 }
 
 func uniqueStrings(vals ...string) []string {

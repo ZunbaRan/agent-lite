@@ -355,15 +355,22 @@ func (s *Shell) resolveSpatialTarget(id string) (spatialTarget, bool) {
 		return t, found
 
 	case spatialLoopInsight:
+		if !s.isLoopsEnabled() {
+			return t, false
+		}
+		if ins, ok := s.cachedLoopInsight(ref); ok {
+			t.owner, t.title, t.w, t.h = ins.ID, ins.Title, 440, 620
+			return t, true
+		}
 		svc := s.LoopsService()
-		if svc == nil || !s.isLoopsEnabled() {
+		if svc == nil {
 			return t, false
 		}
 		ins, err := svc.Store().GetInsight(ref)
 		if err != nil {
 			return t, false
 		}
-		t.owner, t.title, t.w, t.h = ins.ID, ins.Title, 400, 640
+		t.owner, t.title, t.w, t.h = ins.ID, ins.Title, 440, 620
 		return t, true
 
 	case spatialArtboard:

@@ -307,6 +307,7 @@ var (
 		"plugin_uninstall": true,
 		"app_control":      true,
 		"module_control":   true,
+		"loop_manage":      true,
 		"list_bots":        true,
 		"message_bot":      true,
 		"note_bot":         true,
@@ -362,6 +363,7 @@ var (
 		"ideas_manage":     true,
 		"calendar_manage":  true,
 		"module_control":   true,
+		"loop_manage":      true,
 	}
 	// nonMainBotExcludedStudioTools omits Workbench-only and Chief-only tools from
 	// regular Muse side chats (while "main" Chief retains full access).

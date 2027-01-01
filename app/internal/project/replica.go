@@ -38,6 +38,10 @@ type Team struct {
 	hosts     map[string]*hostSlot // every connected server by ServerID, the primary included
 	bypass    map[string]int       // slug → depth of local-only sections
 	syncLocks map[string]*sync.Mutex
+	// On Windows even a short-lived reader can prevent replacement of
+	// replica.json. Keep route reads and publication mutually exclusive.
+	// Do not hold this lock while taking mu or doing network I/O.
+	originMu sync.RWMutex
 }
 
 // ChangeKindSession carries no contents or identifiers of private threads.
@@ -306,6 +310,8 @@ func (t *Team) isReplica(slug string) bool {
 	if !TeamProjectID(slug) {
 		return false
 	}
+	t.originMu.RLock()
+	defer t.originMu.RUnlock()
 	_, err := os.Stat(t.metaPath(slug, replicaOriginFile))
 	return err == nil
 }
@@ -356,12 +362,27 @@ func (t *Team) ForeignReplica(id string) bool {
 }
 
 func (t *Team) origin(slug string) memory.ProjectOrigin {
-	var o memory.ProjectOrigin
-	readJSON(t.metaPath(slug, replicaOriginFile), &o)
+	o, _ := t.readOrigin(slug)
 	return o
 }
 
+func (t *Team) readOrigin(slug string) (memory.ProjectOrigin, error) {
+	t.originMu.RLock()
+	defer t.originMu.RUnlock()
+	var o memory.ProjectOrigin
+	data, err := os.ReadFile(t.metaPath(slug, replicaOriginFile))
+	if err != nil {
+		return o, err
+	}
+	if err = json.Unmarshal(data, &o); err != nil {
+		return memory.ProjectOrigin{}, err
+	}
+	return o, nil
+}
+
 func (t *Team) saveOrigin(slug string, o memory.ProjectOrigin) error {
+	t.originMu.Lock()
+	defer t.originMu.Unlock()
 	o.ProjectID = slug
 	return writeJSON(t.metaPath(slug, replicaOriginFile), o)
 }

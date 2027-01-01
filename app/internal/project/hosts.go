@@ -96,7 +96,13 @@ func (t *Team) hostOfLocked(serverID string) *hostSlot {
 // hostFor returns the connected server the replica slug belongs to, or nil
 // when that server is not connected.
 func (t *Team) hostFor(slug string) *hostSlot {
-	sid := t.origin(slug).ServerID
+	// An unreadable origin must not send a peer's requests to the primary.
+	// Unjoined projects and valid pre-server-ID records still use the primary.
+	origin, err := t.readOrigin(slug)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	sid := origin.ServerID
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.hostOfLocked(sid)

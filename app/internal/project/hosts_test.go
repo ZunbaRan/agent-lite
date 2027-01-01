@@ -76,7 +76,9 @@ func TestPeerReplicasSyncWithTheirOwnHost(t *testing.T) {
 	team := NewTeam(mem, notes.hooks())
 	mainConn := ServerConn{URL: mainSrv.URL, Token: "tok", ServerID: "srv-main", ServerName: "Main", UID: "u-mia", Handle: "mia", DisplayName: "Mia"}
 	lanConn := ServerConn{URL: lanSrv.URL, Token: "tok", ServerID: "srv-lan", ServerName: "Leo's laptop", UID: "u-guest", Handle: "mia2", DisplayName: "Mia"}
-	at := func(pid, rel string) string { return filepath.Join(mem.Root(), "projects", pid, filepath.FromSlash(rel)) }
+	at := func(pid, rel string) string {
+		return filepath.Join(mem.Root(), "projects", pid, filepath.FromSlash(rel))
+	}
 
 	if team.AnyConnected() || team.Connected() {
 		t.Fatalf("a new team is connected to nothing")
@@ -447,4 +449,64 @@ func readFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(b)
+}
+
+// A progress update can sync the replica just as the device reports a
+// terminal receipt. Neither a missing route nor a primary fallback is safe.
+func TestSessionRouteDuringReplicaSync(t *testing.T) {
+	team := NewTeam(memory.Open(t.TempDir()), TeamHooks{})
+	const slug = "t-cccccccc44"
+	team.Connect(ServerConn{ServerID: "primary", URL: "https://primary.invalid"})
+	team.ConnectPeers([]ServerConn{{ServerID: "peer", URL: "https://peer.invalid"}})
+	origin := memory.ProjectOrigin{ServerID: "peer", Role: "editor"}
+	if err := team.saveOrigin(slug, origin); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(done)
+	for range 3 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				host, ok := team.HostConnFor(slug)
+				if !ok || host.ServerID != "peer" {
+					t.Errorf("wrong project host during replica update: %q", host.ServerID)
+					return
+				}
+			}
+		})
+	}
+	for range 100 {
+		origin.Seq++
+		if err := team.saveOrigin(slug, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSessionRouteWithDamagedOrigin(t *testing.T) {
+	team := NewTeam(memory.Open(t.TempDir()), TeamHooks{})
+	const slug = "t-cccccccc44"
+	team.Connect(ServerConn{ServerID: "primary", URL: "https://primary.invalid"})
+	if err := team.saveOrigin(slug, memory.ProjectOrigin{Role: "editor"}); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := team.HostConnFor(slug); !ok || h.ServerID != "primary" {
+		t.Fatal("legacy origin did not resolve to primary")
+	}
+	if err := os.WriteFile(team.metaPath(slug, replicaOriginFile), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := team.HostConnFor(slug); ok {
+		t.Fatal("damaged origin fell back to primary")
+	}
+	if _, _, err := team.roomClient(slug); !errors.Is(err, ErrOffline) {
+		t.Fatalf("unexpected session route: %v", err)
+	}
 }

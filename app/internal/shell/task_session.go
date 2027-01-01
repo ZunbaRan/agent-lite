@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -32,6 +33,7 @@ type taskSessionPanel struct {
 	revision                                  uint64
 	expiry                                    *time.Timer
 	problem                                   string
+	accessDenied                              bool
 	draft                                     *ui.Signal[string]
 	redraw                                    *ui.Signal[int]
 }
@@ -120,6 +122,7 @@ func (s *Shell) syncTaskSession(v *taskSessionPanel, post bool, note *taskNoteDr
 	if t == nil || !t.AnyConnected() {
 		v.resetAccess()
 		v.data = project.TaskSession{}
+		v.accessDenied = false
 		v.problem = s.tr("团队项目未连接", "Project offline")
 		return
 	}
@@ -167,6 +170,12 @@ func (s *Shell) syncTaskSession(v *taskSessionPanel, post bool, note *taskNoteDr
 				return
 			}
 			if err != nil {
+				v.accessDenied = errors.Is(err, project.ErrForbidden) && (!post || sent)
+				if v.accessDenied {
+					v.note = nil
+					v.settings = false
+					v.showInspector = false
+				}
 				v.problem = s.teamErrText(err)
 				if sent {
 					v.problem = s.tr("已发送，刷新失败 · ", "Sent, refresh failed · ") + v.problem
@@ -176,6 +185,7 @@ func (s *Shell) syncTaskSession(v *taskSessionPanel, post bool, note *taskNoteDr
 				return
 			}
 			v.problem = ""
+			v.accessDenied = false
 			if v.note != nil && (v.note.owner != data.Me || !data.Role.CanEdit() || data.Controller == data.Me && data.Epoch != v.data.Epoch) {
 				v.note = nil
 			}
@@ -396,6 +406,14 @@ func (s *Shell) renderTaskWorkspace(v *taskSessionPanel, cfg ClaudeProjectConfig
 				s.consoleQuietBtn("cp-session-refresh", s.tr("刷新", "Refresh"), func() { v.dirty = true; s.invalidate() })
 			}
 		})
+		if v.accessDenied {
+			taskRule()
+			ui.Column().Style(style.Padding(24), style.Gap(10), style.Width(style.Fill)).Children(func() {
+				ui.Text(s.tr("你没有这条协作会话的查看权限", "You don't have access to this session")).Style(style.FontSize(17), style.FontWeight(600), style.TextColor(theme.Ink))
+				help(s.tr("你仍可返回项目讨论。需要接手任务时，请发起人或执行者将你加入会话，再点刷新。", "Return to the project discussion, or ask the creator or runner to add you and then refresh."))
+			})
+			return
+		}
 		if v.problem != "" {
 			ui.Text(v.problem).Style(style.Padding(12), style.FontSize(12), style.TextColor(theme.ErrFg))
 			return

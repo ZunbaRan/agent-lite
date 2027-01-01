@@ -371,6 +371,16 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 	}
 
 	unlockSess := botUIExt(s).lockCoordSession(physSessID)
+	var callerSessID string
+	if callerBotID != "" {
+		if callerBotID == botroster.MainBotID {
+			callerSessID = mainSessionID
+		} else {
+			callerSessID = botSessionID(callerBotID)
+		}
+	}
+	endInheritedForeign := s.InheritIMForeignTurn(callerSessID, physSessID)
+	defer endInheritedForeign()
 	b := s.roomBackendForGroupMember(physSessID)
 	reply := ""
 	status := "done"
@@ -424,6 +434,9 @@ func (s *Shell) executeCoordReadyItem(item botcoord.ReadyItem) {
 // and `bot_transcripts/` cold JSONL so `read_own_chat` works across live & rolled-over Parts.
 func (s *Shell) recordBotOwnChatTurn(sessionID string, isUser bool, text string) {
 	if s == nil || s.botSvc == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	if s.IsSessionCrossOwnerForeign(sessionID) {
 		return
 	}
 	sid := strings.TrimSpace(sessionID)
@@ -1903,6 +1916,48 @@ func (s *Shell) consoleRightDrawerBotConfig() {
 				})
 			}
 		})
+	})
+
+	// 2b. Unified IM Contact Exposure Card (Safe public card vs Private-only)
+	ui.Column().Key("c-botcfg-im-exposure").Style(
+		style.Padding(12), style.Radius(14), style.Gap(8),
+		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+	).Children(func() {
+		ui.Text(s.tr("通讯录公开可见性（IM 专职名片）", "Contacts Directory Exposure (IM Card)")).
+			Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+		if bp.Private {
+			ui.Text(s.tr("当前为隐私隔离 Bot，固定仅自己可见，不可向联系人公开。", "Private Bot is locked to owner-only and cannot be exposed to contacts.")).
+				Style(style.FontSize(11.5), style.TextColor(theme.Ink3), style.LineHeight(1.4))
+		} else {
+			curExp := bp.EffectiveExposure()
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				expChip := func(val, lbl string) {
+					on := curExp == val
+					bg, fg := theme.SurfaceLow, theme.Ink2
+					if on {
+						bg, fg = accent.Container, accent.OnContainer
+					}
+					ui.Box().Key("c-botcfg-exp-"+val).Style(
+						style.Padding(4, 10), style.Radius(999), style.Background(bg), style.Cursor(style.CursorPointer),
+					).Role(ui.RoleButton).Label(lbl).Children(func() {
+						ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg))
+					}).OnClick(func() {
+						v := val
+						if _, err := s.UpdateBotProfileAndSession(bp.ID, botroster.UpdateBotPatch{Exposure: &v}); err != nil {
+							s.consoleToast(err.Error())
+							return
+						}
+						s.SyncIMRuntimeHosts()
+						s.invalidate()
+					})
+				}
+				expChip(botroster.ExposureNone, s.tr("仅自己（默认）", "Owner Only"))
+				expChip(botroster.ExposureContacts, s.tr("对联系人公开", "Visible to Contacts"))
+			})
+			ui.Text(s.tr("公开后仅展示名称、@handle 与职责简介；绝不暴露提示词、工作目录或密钥，跨用户调用默认启用本机隐私授权门。",
+				"Exposes only name, @handle, and role summary; prompts, workdirs, and keys remain private behind the cross-owner privacy gate.")).
+				Style(style.FontSize(11), style.TextColor(theme.Ink3), style.LineHeight(1.4))
+		}
 	})
 
 	// 3. Clean Portal Card -> Jump to full Settings -> Bots tab (no crammed toggle wall in right drawer!)

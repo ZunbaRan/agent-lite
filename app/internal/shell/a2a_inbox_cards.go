@@ -319,6 +319,9 @@ func (s *Shell) CheckA2AToolPrivacy(toolName string, input map[string]any) (bloc
 // strictly scoped to the session owning the active A2A wakeup turn so an A2A
 // turn on main never blocks tool calls in concurrent Workbenches or Side Chats.
 func (s *Shell) CheckA2AToolPrivacyForSession(sessionID, toolName string, input map[string]any) (block bool, reason string) {
+	if block, reason := s.CheckIMForeignToolPrivacyForSession(sessionID, toolName, input); block {
+		return true, reason
+	}
 	s.a2aMu.Lock()
 	turn := s.a2aTurn
 	s.a2aMu.Unlock()

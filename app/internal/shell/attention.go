@@ -265,6 +265,27 @@ func (s *Shell) myAttentionItems() []attentionItem {
 		})
 	}
 
+	// 5. Pending IM Diplomatic Liaison owner-consult prompts (only when IM service is already open).
+	if rt := imRT(s); rt != nil {
+		rt.mu.Lock()
+		svc := rt.svc
+		rt.mu.Unlock()
+		if svc != nil {
+			if consults, err := svc.ListLiaisonConsults(); err == nil {
+				for _, cp := range consults {
+					push(attentionItem{
+						ID:        "im_consult:" + cp.ExchangeID,
+						Kind:      "a2a_inbox",
+						Title:     fmt.Sprintf(s.tr("助理待你拍板（%s）", "Assistant consult (%s)"), cp.FromName),
+						Subtitle:  oneLine(cp.Question, 100),
+						Severity:  "urgent",
+						CreatedAt: cp.CreatedAt,
+					})
+				}
+			}
+		}
+	}
+
 	// Order by urgency & category priority, then newest first.
 	sort.SliceStable(out, func(i, j int) bool {
 		ri, rj := attentionRank(out[i]), attentionRank(out[j])

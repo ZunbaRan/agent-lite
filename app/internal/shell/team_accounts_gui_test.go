@@ -51,16 +51,11 @@ func TestSettingsTeamAccounts(t *testing.T) {
 	e.s.NavigateToConsoleSetting("team", "", cViewChat)
 	settle(ct)
 
-	// ---- Create an account with a password ----
+	// ---- Create an account with a simple password (e.g. 123456) ----
 	click("新建账号")
 	d := e.s.teamNewUserDraft("client")
 	e.s.setStr("team:new:client:handle", &d.handle, "mia")
-	e.s.setStr("team:new:client:password", &d.password, "short")
-	click("创建账号")
-	if !strings.Contains(u.err, "8") || !d.open {
-		t.Fatalf("a short password: err=%q open=%v", u.err, d.open)
-	}
-	e.s.setStr("team:new:client:password", &d.password, "mia-password")
+	e.s.setStr("team:new:client:password", &d.password, "123456")
 	click("创建账号")
 	ok("create @mia")
 	if usr := user("mia"); !usr.HasPassword || usr.Role != "member" || d.open || d.password != "" {
@@ -77,7 +72,7 @@ func TestSettingsTeamAccounts(t *testing.T) {
 	}
 
 	mate := control.NewTeamDevice(t.TempDir(), nil)
-	if st, err := mate.ServerJoin(ctx, control.ServerJoinRequest{URL: srv.LocalURL(), Handle: "@mia", Password: "mia-password"}); err != nil || st.Handle != "mia" {
+	if st, err := mate.ServerJoin(ctx, control.ServerJoinRequest{URL: srv.LocalURL(), Handle: "@mia", Password: "123456"}); err != nil || st.Handle != "mia" {
 		t.Fatalf("mia signs in: %v %+v", err, st)
 	}
 

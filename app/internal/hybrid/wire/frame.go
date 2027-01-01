@@ -64,6 +64,8 @@ const (
 	KindSnapshots = "snapshots" // shared snapshots of a Team Project
 	KindProposals = "proposals" // proposals waiting for review, or decided
 	KindArtifacts = "artifacts" // shared deliverables and their comments
+	KindIM        = "im"        // IM conversations, messages, exchanges or directory
+	KindIMKnocks  = "im_knocks" // inbound LAN contact knock requests
 
 	// Sent only to the user's own connections.
 	KindThreads = "threads" // one of the user's synced threads was added, changed or deleted

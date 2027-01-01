@@ -243,6 +243,8 @@ func (a *cliApp) dispatch(cmd string, args []string) error {
 		return a.cmdServer(args)
 	case "device":
 		return a.cmdDevice(args)
+	case "im":
+		return a.cmdIM(args)
 	default:
 		return control.ErrInvalidArg("unknown command: " + cmd + " (run `agent-lite --help`)")
 	}
@@ -325,6 +327,7 @@ Commands:
   bot       [list|create <name> [--handle h] [--role r] [--private]|update <id>|stop <id>|delete <id>]
   group     [list|create <name> [--mode admin|everyone] [--members ...]|invite <gid> <bid>|remove <gid> <bid>|post <gid> <msg>]
   coord     [status|waits [<bot_id>]|resume <work_id>|stop <work_id>|--bot <bot_id>]
+  im        [contacts|discover|knock <url>|knocks|approve <id>|chats|dm <user>|group <title>|send <cid> <msg>|messages <cid>|secretary|triage|liaison <user> <q>]
   quick     <expr>
 
 Team server:

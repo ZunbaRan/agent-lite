@@ -707,6 +707,7 @@ func start() error {
 	mcp.SetArtifactCardOpener(sh.ReopenArtifactCard)
 	mcp.SetA2A(sh.A2ANode(), sh.SetA2AEnabled)
 	mcp.SetA2APrivacyApproved(sh.ApproveA2ATurnPrivacy)
+	mcp.SetIMController(sh)
 	mcp.SetChatSessionController(sh)
 	mcp.SetProjectThreadController(sh)
 	mcp.SetModuleController(sh)

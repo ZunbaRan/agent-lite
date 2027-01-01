@@ -79,7 +79,7 @@ sequenceDiagram
 - 会话读写使用 `/v2/projects/{project}/task-runs/{run}/session`。返回最近 120 条消息、120 条指令记录和 40 条动态。讨论页筛选基于项目最近 500 条任务。协作会话、轮次和留言不进入项目文件副本、网页分享或跨服务器迁移包。跨服务器迁移后无法在新服务器直接读取原会话历史。
 - 只读成员同步项目时不会再将整个本地副本暂时改成可写。新版本在写入临时文件时设置目标权限，Windows 替换旧文件时只处理当前文件。
 - [授权与进度](../../app/internal/project/session_access.go) · [指令状态机](../../app/internal/project/session_turns.go) · [本机执行](../../app/internal/shell/task_live.go) · [回执补报](../../app/internal/shell/task_receipts.go) · [会话界面](../../app/internal/shell/task_session.go) · [任务概览与动态](../../app/internal/shell/task_session_overview.go) · [交接说明](../../app/internal/shell/task_session_note.go) · [版本查看](../../app/internal/shell/task_session_versions.go)
-- 自动化覆盖 31 个协作会话测试函数，其中桌面交接使用两套局域网测试客户端和模拟 AI 验证默认仅分享步骤、主动分享预览、交接草稿、动态筛选、宽窄切换、版本对比、执行中收回及远程停止。发布前仍需在两台真实设备上联调实际模型、工具审批、长任务及断网恢复，核对本机与云端的运行环境选择。
+- 自动化覆盖 31 个协作会话测试函数，其中桌面交接使用两套局域网测试客户端和模拟 AI 验证默认仅分享步骤、主动分享预览、交接草稿、动态筛选、宽窄切换、版本对比、执行中收回及远程停止。三机联调另用独立的测试构建，在两台 Mac 和一台 Windows 设备上运行，见[三机联调说明](task-session-lan-lab.md)。真实工具审批、长任务期间的物理断网和正式客户端的桌面操作仍需单独验收。
 
 在仓库的 `app/` 目录运行下列命令。最后一条用项目自带的桌面测试渲染器生成转交、执行与版本对比截图。
 

@@ -71,6 +71,7 @@ func (s *Shell) renderArtifactViewer(h *artifactHost) {
 		}
 		s.artifactUtilityStrip(h, modes, review)
 		s.renderArtifactViewerCandidateBanners(h)
+		s.renderArtifactVersionTimeline(h)
 		if !docked {
 			s.artifactPreviewIssues(h, false)
 		}
@@ -116,6 +117,9 @@ func (s *Shell) renderArtifactViewer(h *artifactHost) {
 			})
 		}
 		ui.Column().Key("av-body-"+h.mode).Style(artifactFill(), style.Background(theme.SurfaceLowest), style.Radius(12), style.Overflow(style.Clip)).Children(func() {
+			if s.renderArtifactWave4Body(h) {
+				return
+			}
 			switch h.mode {
 			case "comments":
 				s.renderArtifactReview(h)
@@ -786,6 +790,7 @@ func (s *Shell) artifactUtilityStrip(h *artifactHost, modes []string, review *ui
 			})
 		}
 		if d.meta.ID != "" && !h.versions {
+			s.renderArtifactBestTakeToggle(h, tier)
 			s.artifactReviewButton(h, review)
 		}
 	})

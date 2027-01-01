@@ -3080,6 +3080,7 @@ func (s *Shell) consoleSkillsView() {
 				cntLbl := fmt.Sprintf(s.tr("已启用 %d / %d", "%d / %d enabled"), enabledCount, len(allSkills))
 				ui.Spacer()
 				ui.Text(cntLbl).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+				mgBtn("csk-rec-btn", s.tr("录制技能", "Record Skill"), mgOutline, true, func() { s.openSkillRecorderModal() })
 				mgBtn("csk-new-btn", s.tr("+ 新建 Skill", "+ New Skill"), mgPrimary, true, func() {
 					ia.skillAddOpen = true
 					ia.skillAddErr = ""
@@ -3092,6 +3093,7 @@ func (s *Shell) consoleSkillsView() {
 			})
 		}
 
+		s.renderSkillRecorderModal()
 		if ia.skillAddOpen {
 			closeAdd := func() {
 				ia.skillAddOpen = false

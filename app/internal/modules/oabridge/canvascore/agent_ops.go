@@ -187,6 +187,13 @@ func Summarize(absRoot string) (map[string]any, error) {
 			if g := strVal(el, "groupId"); g != "" {
 				entry["groupId"] = g
 			}
+			if sl := strVal(el, "lockedDensity"); sl != "" {
+				entry["semanticLock"] = sl
+				entry["lockedDensity"] = sl
+			} else if sl := strVal(el, "semanticLock"); sl != "" {
+				entry["semanticLock"] = sl
+				entry["lockedDensity"] = sl
+			}
 			nodes = append(nodes, entry)
 		}
 	}

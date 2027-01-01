@@ -224,6 +224,20 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 .modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px;}
 .toast{position:fixed;bottom:48px;left:50%;transform:translateX(-50%) translateY(10px);max-width:min(440px,calc(100vw - 32px));background:var(--m3-ink);color:var(--m3-lowest);padding:8px 16px;border-radius:12px;font-size:12px;font-weight:500;line-height:1.45;word-break:break-word;text-align:center;box-shadow:var(--m3-elev-3);opacity:0;pointer-events:none;transition:opacity 0.16s var(--al-out,ease),transform 0.18s var(--al-spring,ease);z-index:95;}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+.ai-meta-bar{display:none;align-items:center;gap:6px;flex:none;max-width:46%;padding:2px 8px;border-radius:999px;background:var(--m3-container);font-size:11.5px;color:var(--m3-ink-2);}
+.ai-meta-bar.show{display:inline-flex;}
+.ai-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;}
+.ai-badge.found{background:rgba(20,108,56,.12);color:#146c38;}
+.ai-badge.not_found{background:var(--m3-high);color:var(--m3-ink-2);}
+.ai-badge.failed{background:rgba(186,26,26,.12);color:#ba1a1a;}
+.ai-badge.locked{background:rgba(145,107,35,.14);color:#7a5815;}
+.ai-src{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px;font-size:11px;color:var(--m3-ink-2);}
+.ai-retry-btn{border:0;border-radius:999px;background:var(--m3-sec-container);color:var(--m3-on-sec-container);padding:2px 8px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;}
+.ai-retry-btn:hover{filter:brightness(.96);}
+.ai-preview-wrap{max-height:190px;overflow:auto;border:1px solid var(--m3-line);border-radius:12px;background:var(--m3-lowest);}
+.ai-preview-tbl{width:100%;border-collapse:collapse;font-size:12px;}
+.ai-preview-tbl th,.ai-preview-tbl td{padding:6px 8px;border-bottom:1px solid var(--m3-line);text-align:left;vertical-align:top;}
+.ai-preview-tbl th{font-size:11px;color:var(--m3-ink-2);background:var(--m3-surface);position:sticky;top:0;}
 @media (prefers-reduced-motion:reduce){.dropdown-menu.open,.fn-suggest.open,.modal-backdrop.open .modal-card,.al-text-shimmer{animation:none !important;}.al-text-shimmer{-webkit-text-fill-color:currentColor;}}
 </style>
 </head>
@@ -328,6 +342,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 <button id="autofit-btn" class="tb-btn" type="button" title="根据选中列内容自适应调整列宽">自适应列宽</button>
 </div>
 <button id="insert-chart-btn" class="tb-btn tonal-pill" type="button">+ 插入图表</button>
+<button id="ai-col-btn" class="tb-btn tonal-pill" type="button" title="创建 Websets AI 调研列：先试跑前 3 行，再并行填满整列">✦ AI 调研列</button>
 <button id="pin-comment-btn" class="tb-btn quiet-pill" type="button">+ 单元格评论</button>
 </div>
 <div class="formulabar">
@@ -336,6 +351,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 <span class="fx-badge">fx</span>
 <input id="fx-input" class="fx-input" type="text" placeholder="输入数值、文本或 Excel 公式（例如 =SUM(B2:B10)、=VLOOKUP(...)）" aria-label="公式栏" />
 </div>
+<div id="ai-cell-meta-bar" class="ai-meta-bar" title=""></div>
 </div>
 <div class="workspace">
 <div id="main-panel" class="main-panel">
@@ -398,6 +414,24 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--m3-su
 </div>
 </div>
 </div>
+<div id="ai-col-modal" class="modal-backdrop">
+<div class="modal-card" style="width:min(540px,100%);">
+<h3 class="modal-title">✦ AI 调研列（Websets）</h3>
+<div style="display:flex;gap:8px;">
+<div class="form-field" style="flex:1;"><label for="ai-col-header">列名标题</label><input id="ai-col-header" class="form-input" type="text" placeholder="例如：核心竞品定位 / 2026 营收规模" /></div>
+<div class="form-field" style="width:88px;"><label for="ai-col-letter">目标列</label><input id="ai-col-letter" class="form-input" type="text" placeholder="自动" maxlength="3" /></div>
+</div>
+<div class="form-field"><label for="ai-col-prompt">调研提示词（基于每行已有信息并行提取核实）</label><textarea id="ai-col-prompt" class="form-input" rows="3" placeholder="例如：根据 A 列公司名称，归纳主营业务与公开定价区间；查无依据时返回查无此项"></textarea></div>
+<div id="ai-col-preview-box" class="ai-preview-wrap" style="display:none;"></div>
+<div class="modal-foot" style="justify-content:space-between;flex-wrap:wrap;">
+<button id="ai-col-preview-btn" class="btn" type="button">① 试跑前 3 行预览</button>
+<div style="display:flex;gap:8px;">
+<button id="ai-col-cancel-btn" class="btn" type="button">取消</button>
+<button id="ai-col-fill-btn" class="btn primary" type="button">② 并行填满整列</button>
+</div>
+</div>
+</div>
+</div>
 <div id="toast" class="toast"></div>
 <script>
 (function () { 'use strict'; const TOTAL_ROWS = 50000;const TOTAL_COLS = 104; // A .. CZ
@@ -449,7 +483,8 @@ colPrefix: new Float64Array(TOTAL_COLS + 1), rowCustomMap: [],
 fnMatches: [], fnActiveIdx: 0,
 dragMode: null, // 'select' | 'fill' | 'col-resize' | 'chart-move' | 'chart-resize' | 'vscroll' | 'hscroll'
 dragMeta: null, fillPreview: null,
-knownChartIds: new Set(), chartsHydrated: false
+knownChartIds: new Set(), chartsHydrated: false,
+websets: { columns: [], cells: {} }
 }; let sheetsMotionSeq = 0;
 function setSheetsBusy(el, busy) { if (!el) return; el.classList.toggle('al-text-shimmer', !!busy);
 if (busy) el.setAttribute('data-al-busy', 'true'); else el.removeAttribute('data-al-busy'); }
@@ -592,6 +627,13 @@ const rh = rowHeight(r); if (sy + rh < clipY) continue;if (sy > clipY + clipH) b
 for (let c = cStart; c <= cEnd; c++) { const sx = Math.floor(offX + colLeft(c)); const cw = colWidth(c);
 if (sx + cw < clipX) continue; if (sx > clipX + clipW) break;const ref = cellRef(r, c); if (cmtSet.has(ref)) { ctx.fillStyle = pal.accent;
 ctx.beginPath(); ctx.moveTo(sx + cw - 7, sy + 1);ctx.lineTo(sx + cw - 1, sy + 1); ctx.lineTo(sx + cw - 1, sy + 7);ctx.closePath(); ctx.fill();
+} const aiMeta = state.websets?.cells?.[sh.name + '!' + ref];
+if (aiMeta && aiMeta.status && aiMeta.status !== 'idle') {
+ctx.save(); ctx.beginPath();
+const dx = sx + cw - 6, dy = sy + rh - 6;
+ctx.arc(dx, dy, 3.2, 0, Math.PI * 2);
+ctx.fillStyle = aiMeta.manualLocked ? '#916b23' : (aiMeta.status === 'found' ? '#146c38' : (aiMeta.status === 'failed' ? '#ba1a1a' : '#8b919d'));
+ctx.fill(); ctx.restore();
 } const cell = cells[ref];if (!cell) continue; const txt = formatDisplayCell(cell);if (!txt) continue; const st = cell.s || {};
 const isErr = cell.t === 'e' || (typeof cell.v === 'string' && cell.v.startsWith('#') && (cell.v.endsWith('!') || cell.v.endsWith('?')));
 if (isErr) { ctx.fillStyle = pal.rejectBg; ctx.fillRect(sx + 1, sy + 1, cw - 2, rh - 2);
@@ -686,7 +728,7 @@ const curFmt = st.numFmt || 'general';
 b.classList.toggle('active', curFmt === b.dataset.numfmt);
 });
 document.querySelectorAll('[data-align]').forEach((b) => { b.classList.toggle('active', st.align === b.dataset.align);
-}); state.rail?.refreshAnchor();updateAggregateStatusBar(); }
+}); state.rail?.refreshAnchor();updateAggregateStatusBar();renderSelectedAICellMeta(); }
 function updateAggregateStatusBar() { const el = $('status-agg'); const sh = activeSheet();
 const cells = sh.cells || {}; const sr1 = Math.min(state.sel.r1, state.sel.r2);
 const sr2 = Math.max(state.sel.r1, state.sel.r2); const sc1 = Math.min(state.sel.c1, state.sel.c2);
@@ -917,6 +959,7 @@ state.sheets = snap.sheets.map((s) => ({ name: s.name || 'Sheet1',
 frozenRows: Number(s.frozenRows) || 0, frozenCols: Number(s.frozenCols) || 0,
 colWidths: s.colWidths || {}, rowHeights: s.rowHeights || {},
 cells: s.cells || {} }));state.charts = Array.isArray(snap.charts) ? snap.charts : [];
+state.websets = (snap.websets && typeof snap.websets === 'object') ? { columns: Array.isArray(snap.websets.columns) ? snap.websets.columns : [], cells: snap.websets.cells || {} } : { columns: [], cells: {} };
 if (!state.chartsHydrated) { state.charts.forEach((c) => { if (c?.id) state.knownChartIds.add(String(c.id)); }); }
 if (prevSheetName) { const idx = state.sheets.findIndex((s) => s.name === prevSheetName);
 state.activeSheetIdx = idx >= 0 ? idx : Math.min(state.activeSheetIdx, state.sheets.length - 1);} else { state.activeSheetIdx = 0; }
@@ -1343,7 +1386,8 @@ jumpToThread({ anchor: clean }); }; async function loadComments() { try {
 const res = await apiJson('_api/comments'); state.comments = Array.isArray(res.threads) ? res.threads : [];} catch (_) { state.comments = []; }
 syncComments(); } function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
 $('fx-input').readOnly = !editable; $('import-btn').disabled = !editable;
-$('insert-chart-btn').disabled = !editable; if (!editable) { const rb = $('role-badge');
+$('insert-chart-btn').disabled = !editable;
+if ($('ai-col-btn')) $('ai-col-btn').disabled = !editable; if (!editable) { const rb = $('role-badge');
 rb.style.display = 'inline-block'; rb.textContent = role === 'commenter' ? '可评论' : '只读';} state.rail?.refresh(); updateUndoButtons();
 } function connectSSE() { const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
 es.addEventListener('sheet', async (ev) => { if (state.saving) return;try { const payload = JSON.parse(ev.data || '{}');
@@ -1355,6 +1399,81 @@ try { await Promise.all([loadWorkbookState(), loadComments()]);} catch (err) { s
 const initCellParam = new URLSearchParams(location.search).get('al_cell') || new URLSearchParams(location.search).get('cell') || decodeURIComponent(location.hash.replace(/^#(?:al_cell=|cell=)?/, ''));
 if (initCellParam) { window.__AGENTLITE_JUMP_CELL__(initCellParam); }
 window.addEventListener('hashchange', () => { const hc = decodeURIComponent(location.hash.replace(/^#(?:al_cell=|cell=)?/, '')); if (hc) window.__AGENTLITE_JUMP_CELL__(hc); });
+function aiStatusBadgeHTML(status, locked) {
+if (locked) return '<span class="ai-badge locked">🔒 已锁</span>';
+if (status === 'found') return '<span class="ai-badge found">✓ 已核实</span>';
+if (status === 'not_found') return '<span class="ai-badge not_found">○ 查无此项</span>';
+if (status === 'failed') return '<span class="ai-badge failed">✕ 失败</span>';
+return '<span class="ai-badge not_found">待调研</span>';
+}
+function nextEmptyColLetter() {
+const sh = activeSheet(); let maxC = -1;
+for (const k of Object.keys(sh.cells || {})) { const p = parseCellAddr(k); if (p && p.c > maxC) maxC = p.c; }
+return colToName(Math.min(TOTAL_COLS - 1, maxC + 1));
+}
+function renderSelectedAICellMeta() {
+const bar = $('ai-cell-meta-bar'); if (!bar) return;
+const sh = activeSheet(); const ref = cellRef(state.sel.ar, state.sel.ac);
+const meta = state.websets?.cells?.[sh.name + '!' + ref];
+if (!meta) { bar.classList.remove('show'); bar.innerHTML = ''; return; }
+const tip = [meta.source ? ('来源: ' + meta.source) : '', meta.note ? ('备注: ' + meta.note) : '', meta.updatedAt ? ('更新: ' + meta.updatedAt) : ''].filter(Boolean).join(' · ');
+bar.title = tip || 'AI 调研单元格';
+bar.innerHTML = aiStatusBadgeHTML(meta.status, meta.manualLocked) +
+(meta.source ? `<span class="ai-src" title="${escapeHtml(tip)}">${escapeHtml(meta.source)}</span>` : '') +
+(canEdit() && !meta.manualLocked ? `<button id="ai-retry-cell-btn" class="ai-retry-btn" type="button" title="仅重查此格，不影响其余行">↻ 重查此格</button>` : '');
+bar.classList.add('show');
+$('ai-retry-cell-btn')?.addEventListener('click', async () => {
+const btn = $('ai-retry-cell-btn'); setSheetsBusy(btn, true);
+try {
+const res = await apiJson('_api/sheet/ai-column/retry', { method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ sheet: sh.name, cellRef: ref, rowIdx: state.sel.ar }) });
+if (res.state) applyServerState(res.state); else await loadWorkbookState();
+showToast('已重查 ' + ref + '：' + (res.row?.status === 'found' ? '已核实' : (res.row?.status || '完成')));
+} catch (err) { showToast('重查失败：' + err.message); } finally { setSheetsBusy(btn, false); }
+});
+}
+function openAIColModal() {
+if (!canEdit()) { showToast('只读模式下无法创建 AI 调研列'); return; }
+$('ai-col-letter').value = nextEmptyColLetter();
+$('ai-col-preview-box').style.display = 'none'; $('ai-col-preview-box').innerHTML = '';
+$('ai-col-modal').classList.add('open'); setTimeout(() => $('ai-col-header')?.focus(), 20);
+}
+function closeAIColModal() { $('ai-col-modal').classList.remove('open'); }
+$('ai-col-btn')?.addEventListener('click', openAIColModal);
+$('ai-col-cancel-btn')?.addEventListener('click', closeAIColModal);
+$('ai-col-modal')?.addEventListener('click', (e) => { if (e.target === $('ai-col-modal')) closeAIColModal(); });
+$('ai-col-preview-btn')?.addEventListener('click', async () => {
+const prompt = ($('ai-col-prompt').value || '').trim();
+if (!prompt) { showToast('请先输入调研提示词'); return; }
+const btn = $('ai-col-preview-btn'); setSheetsBusy(btn, true);
+try {
+const res = await apiJson('_api/sheet/ai-column/preview', { method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ sheet: activeSheet().name, colLetter: ($('ai-col-letter').value || '').trim(), header: ($('ai-col-header').value || '').trim(), prompt }) });
+if (res.colLetter) $('ai-col-letter').value = res.colLetter;
+const rows = Array.isArray(res.rows) ? res.rows : [];
+const box = $('ai-col-preview-box');
+if (!rows.length) { box.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--m3-ink-2);">当前工作表暂无可调研的数据行（请先在第 2 行起填入实体数据）。</div>'; }
+else {
+box.innerHTML = '<table class="ai-preview-tbl"><thead><tr><th>单元格</th><th>主体</th><th>预览结果</th><th>状态</th></tr></thead><tbody>' +
+rows.map((r) => `<tr><td>${escapeHtml(r.cellRef)}</td><td>${escapeHtml(r.entity || '')}</td><td title="${escapeHtml(r.source || r.note || '')}">${escapeHtml(r.value || '—')}</td><td>${aiStatusBadgeHTML(r.status, r.manualLocked)}</td></tr>`).join('') +
+'</tbody></table>';
+}
+box.style.display = 'block';
+showToast(`已试跑前 ${rows.length} 行（共 ${res.totalRows || rows.length} 行，未改动表格）`);
+} catch (err) { showToast('试跑预览失败：' + err.message); } finally { setSheetsBusy(btn, false); }
+});
+$('ai-col-fill-btn')?.addEventListener('click', async () => {
+const prompt = ($('ai-col-prompt').value || '').trim();
+if (!prompt) { showToast('请先输入调研提示词'); return; }
+const btn = $('ai-col-fill-btn'); setSheetsBusy(btn, true);
+try {
+const res = await apiJson('_api/sheet/ai-column/fill', { method: 'POST', headers: { 'content-type': 'application/json' },
+body: JSON.stringify({ sheet: activeSheet().name, colLetter: ($('ai-col-letter').value || '').trim(), header: ($('ai-col-header').value || '').trim(), prompt }) });
+if (res.state) applyServerState(res.state); else await loadWorkbookState();
+closeAIColModal();
+showToast(`已填充 ${res.colLetter} 列：核实 ${res.filledCount || 0} 行` + (res.skippedLocked ? `，跳过手改锁定 ${res.skippedLocked} 行` : ''));
+} catch (err) { showToast('并行填充失败：' + err.message); } finally { setSheetsBusy(btn, false); }
+});
 connectSSE();
 if (!state.editing) $('grid-stage').focus(); })();})();
 </script>

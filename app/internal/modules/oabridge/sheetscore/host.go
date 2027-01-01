@@ -250,6 +250,8 @@ type Host struct {
 	recentOpIDs map[string]int
 	peopleNames map[string]string
 	versionName map[int]string
+	websets     WebsetsState
+	aiEval      AICellEvaluator
 }
 
 // NewHost opens or migrates a Studio Sheets folder rooted at absRoot.
@@ -270,10 +272,12 @@ func NewHost(absRoot string, onMutate ...func()) (*Host, error) {
 		recentOpIDs: make(map[string]int),
 		peopleNames: map[string]string{"owner": "Owner"},
 		versionName: make(map[int]string),
+		websets:     emptyWebsetsState(),
 	}
 	if err := h.loadOrMigrateUnlocked(); err != nil {
 		return nil, err
 	}
+	h.loadWebsetsUnlocked()
 	return h, nil
 }
 
@@ -577,6 +581,7 @@ func (h *Host) stateSnapshotUnlocked() map[string]any {
 		"updatedAt":           h.wb.UpdatedAt,
 		"sheets":              sheetsOut,
 		"charts":              nonNilCharts(h.wb.Charts),
+		"websets":             cloneWebsetsState(h.websets),
 	}
 }
 
@@ -1001,6 +1006,7 @@ func (h *Host) applyUpdateUnlocked(payload map[string]any, opID, actor string, s
 	if err := h.persistUnlocked(); err != nil {
 		return nil, err
 	}
+	h.markManualLocksForEditsUnlocked(edits, actor)
 	h.appendJournalUnlocked(base, edits, opID, actor)
 	if opID != "" {
 		h.recentOpIDs[opID] = h.wb.Revision
@@ -1822,13 +1828,29 @@ func (h *Host) ExportBytes(format, sheetName string) (fileName, contentType stri
 }
 
 func (h *Host) exportBytesUnlocked(format, sheetName string) (string, string, []byte, error) {
+	return h.exportBytesWithOptionsUnlocked(format, sheetName, len(h.websets.Cells) > 0)
+}
+
+// ExportBytesWithSources serializes the workbook as `.xlsx` (optionally including a `Sources` provenance sheet)
+// or a single sheet as `.csv`.
+func (h *Host) ExportBytesWithSources(format, sheetName string, includeSources bool) (fileName, contentType string, data []byte, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.exportBytesWithOptionsUnlocked(format, sheetName, includeSources)
+}
+
+func (h *Host) exportBytesWithOptionsUnlocked(format, sheetName string, includeSources bool) (string, string, []byte, error) {
 	fmtNorm := strings.ToLower(strings.TrimSpace(format))
 	if fmtNorm == "" {
 		fmtNorm = "xlsx"
 	}
 	switch fmtNorm {
 	case "xlsx":
-		raw, err := WriteXLSXBytes(h.wb)
+		wbToExport := h.wb
+		if includeSources && len(h.websets.Cells) > 0 {
+			wbToExport = h.buildWorkbookWithSourcesSheetUnlocked()
+		}
+		raw, err := WriteXLSXBytes(wbToExport)
 		if err != nil {
 			return "", "", nil, err
 		}
@@ -2214,7 +2236,15 @@ func (h *Host) ServeAPI(route string, w http.ResponseWriter, r *http.Request, v 
 		q := r.URL.Query()
 		format := q.Get("format")
 		sheetName := q.Get("sheet")
-		fn, ct, data, eerr := h.ExportBytes(format, sheetName)
+		var fn, ct string
+		var data []byte
+		var eerr error
+		if srcParam := strings.TrimSpace(q.Get("sources")); srcParam != "" {
+			inc := srcParam == "1" || strings.EqualFold(srcParam, "true")
+			fn, ct, data, eerr = h.ExportBytesWithSources(format, sheetName, inc)
+		} else {
+			fn, ct, data, eerr = h.ExportBytes(format, sheetName)
+		}
 		if eerr != nil {
 			writeJSON(http.StatusBadRequest, map[string]any{"code": "invalid", "message": eerr.Error()})
 			return true, "", nil
@@ -2273,6 +2303,10 @@ func (h *Host) ServeAPI(route string, w http.ResponseWriter, r *http.Request, v 
 		}
 		writeJSON(http.StatusOK, h.PageWidget(req, v))
 		return true, "", nil
+	}
+
+	if handled, summary, err := h.serveAIColumnAPI(route, w, r, v); handled {
+		return true, summary, err
 	}
 
 	return false, "", nil

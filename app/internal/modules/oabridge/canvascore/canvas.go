@@ -1511,6 +1511,7 @@ window.__AL_CANVAS_BRIDGE = function (next) {
   }
   const now = { shapes: app.shapes, selected: app.selected, tool: app.tool, canEdit: app.canEdit };
   if (Object.keys(now).some((k) => now[k] !== seen[k])) { seen = now; board.refresh(); }
+  if (window.__AL_SEM_SYNC) window.__AL_SEM_SYNC(app);
 };
 alc.apply();
 `

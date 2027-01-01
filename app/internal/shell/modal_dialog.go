@@ -420,9 +420,9 @@ func (s *Shell) creationModalFlags() []*bool {
 		&ve.taskAddOpen, &ve.addRuleOpen, &ve.calAddOpen,
 		// Settings: connectors, MCP servers, provider accounts
 		&ia.customConnOpen, &ia.mcpAddOpen, &providerUI(s).acpAddingProfile,
-		// Hooks, Automations, Feed, Meetings
+		// Hooks, Automations, Feed, Meetings, Skill Recorder
 		&hooksViewExt(s).addOpen, &autoViewExt(s).addOpen, &feedUI(s).addOpen,
-		&calWorkspaceUI(s).audioPathOpen,
+		&calWorkspaceUI(s).audioPathOpen, &recordReplayExt(s).modalOpen,
 		// Business panels and the Legal hub
 		&biz.prAddOpen, &biz.msAddOpen, &biz.delivAddOpen, &biz.contentAddOpen,
 		&legal.newCaseOpen,

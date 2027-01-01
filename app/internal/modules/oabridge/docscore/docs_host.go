@@ -117,13 +117,14 @@ type DocStats struct {
 
 // TabState contains a tab's metadata, live Markdown content read from disk, outline, and stats.
 type TabState struct {
-	ID        string        `json:"id"`
-	Title     string        `json:"title"`
-	File      string        `json:"file"`
-	Markdown  string        `json:"markdown"`
-	Outline   []OutlineItem `json:"outline"`
-	Stats     DocStats      `json:"stats"`
-	UpdatedAt string        `json:"updatedAt,omitempty"`
+	ID           string          `json:"id"`
+	Title        string          `json:"title"`
+	File         string          `json:"file"`
+	Markdown     string          `json:"markdown"`
+	Outline      []OutlineItem   `json:"outline"`
+	Stats        DocStats        `json:"stats"`
+	LockedBlocks map[string]bool `json:"lockedBlocks,omitempty"`
+	UpdatedAt    string          `json:"updatedAt,omitempty"`
 }
 
 // DocState is the full live snapshot of a Studio Docs project.
@@ -516,13 +517,14 @@ func (h *Host) readStateUnlocked() (DocState, error) {
 		allOutline = append(allOutline, outline...)
 
 		tabs = append(tabs, TabState{
-			ID:        cleanID,
-			Title:     tabTitle,
-			File:      relFile,
-			Markdown:  md,
-			Outline:   outline,
-			Stats:     stats,
-			UpdatedAt: modAt,
+			ID:           cleanID,
+			Title:        tabTitle,
+			File:         relFile,
+			Markdown:     md,
+			Outline:      outline,
+			Stats:        stats,
+			LockedBlocks: h.mergedLockedBlocksUnlocked(cleanID, md),
+			UpdatedAt:    modAt,
 		})
 	}
 
@@ -820,6 +822,14 @@ func (h *Host) DecideSuggestion(id string, accept bool, actor string) (DocState,
 		curMD := normalizeNewlines(string(rawMD))
 		orig := normalizeNewlines(sug.Original)
 		repl := normalizeNewlines(sug.Replacement)
+
+		if orig != "" {
+			tabLocks := h.mergedLockedBlocksUnlocked(tab.ID, curMD)
+			if isLocked, title := SnippetOverlapLocked(curMD, orig, tabLocks); isLocked {
+				h.mu.Unlock()
+				return DocState{}, fmt.Errorf("段落「%s」已开启定稿锁，请先解锁后再应用修订建议", title)
+			}
+		}
 
 		var nextMD string
 		if orig == "" {
@@ -1278,6 +1288,67 @@ func (h *Host) ServeAPI(route string, w http.ResponseWriter, r *http.Request, vi
 			"state": state,
 		})
 		return true, fmt.Sprintf("导入了文档「%s」", firstNonEmpty(name, newTabID)), nil
+
+	case "_api/doc/lock":
+		if r.Method != http.MethodPost {
+			writeDocError(w, http.StatusMethodNotAllowed, "invalid", "POST only.")
+			return true, "", nil
+		}
+		if !canEdit {
+			writeDocForbidden(w)
+			return true, "", nil
+		}
+		var body struct {
+			TabID      string `json:"tabId"`
+			BlockIndex int    `json:"blockIndex"`
+			BlockKey   string `json:"blockKey"`
+			Locked     *bool  `json:"locked"`
+		}
+		if derr := decodeJSONBody(r, 64<<10, &body); derr != nil {
+			writeDocError(w, http.StatusBadRequest, "invalid", derr.Error())
+			return true, "", nil
+		}
+		state, nowLocked, lerr := h.SetBlockLock(body.TabID, body.BlockIndex, body.BlockKey, body.Locked)
+		if lerr != nil {
+			writeDocError(w, http.StatusBadRequest, "invalid", lerr.Error())
+			return true, "", nil
+		}
+		writeDocJSON(w, http.StatusOK, map[string]any{"ok": true, "locked": nowLocked, "state": state})
+		if nowLocked {
+			return true, "开启了段落定稿锁", nil
+		}
+		return true, "解除了段落定稿锁", nil
+
+	case "_api/doc/rewrite-safe":
+		if r.Method != http.MethodPost {
+			writeDocError(w, http.StatusMethodNotAllowed, "invalid", "POST only.")
+			return true, "", nil
+		}
+		if !canEdit {
+			writeDocForbidden(w)
+			return true, "", nil
+		}
+		var body struct {
+			TabID     string `json:"tabId"`
+			Rewritten string `json:"rewritten"`
+		}
+		if derr := decodeJSONBody(r, maxJSONBytes, &body); derr != nil {
+			writeDocError(w, http.StatusBadRequest, "invalid", derr.Error())
+			return true, "", nil
+		}
+		state, skipped, titles, rerr := h.ApplySafeRewrite(body.TabID, body.Rewritten, actor)
+		if rerr != nil {
+			writeDocError(w, http.StatusBadRequest, "invalid", rerr.Error())
+			return true, "", nil
+		}
+		writeDocJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"skippedCount":  skipped,
+			"skippedTitles": titles,
+			"notice":        FormatSkippedLocksNotice(skipped, titles),
+			"state":         state,
+		})
+		return true, "执行了保留定稿锁的安全改写", nil
 
 	default:
 		writeDocError(w, http.StatusNotFound, "not_found", fmt.Sprintf("Unknown doc route %q.", cleanRoute))

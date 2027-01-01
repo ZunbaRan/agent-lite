@@ -200,10 +200,12 @@ func (f *fragment) skillsManagerView() {
 	// never replacing the list card in-place.
 	ui.Row().Key("top").Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 		fine(fmt.Sprintf(s.tr("%d 项技能 · 按需渐进加载", "%d skills · progressive via skill_read"), len(skills))).Style(style.Grow(1))
+		mini("record-skill", s.tr("录制技能", "Record Skill")).OnClick(func() { s.openSkillRecorderModal() })
 		mini("new", s.tr("+ 新建", "+ New")).OnClick(func() {
 			s.openSidecar(f, "skill", "new")
 		})
 	})
+	s.renderSkillRecorderModal()
 	if f.err != "" {
 		ui.Text(f.err).Key("err").Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
 	}

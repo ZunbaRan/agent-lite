@@ -1370,6 +1370,8 @@ func roleAllowsWrite(role, route string) bool {
 		return role == RoleCommenter || role == RoleEditor
 	case "_api/publish", "_api/assets", "_api/upload", "_api/db/write", "_api/db/focus",
 		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
+		"_api/sheet/ai-column/preview", "_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
+		"api/ai-column/preview", "api/ai-column/fill", "api/ai-column/retry",
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
 		"_api/design/system-copy", "_api/ds/generate":
 		return role == RoleEditor
@@ -1901,6 +1903,8 @@ func isMutatingPageRoute(route string) bool {
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
 		"_api/publish", "_api/upload", "_api/db/write", "_api/db/focus",
 		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
+		"_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
+		"api/ai-column/fill", "api/ai-column/retry",
 		"_api/doc/suggest", "_api/collab/agent-act", "_api/room/emit",
 		"_api/viewer/rename", "_api/design/system-copy", "_api/ds/generate":
 		return true
@@ -2957,7 +2961,7 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 		return sendJSON(w, http.StatusOK, map[string]any{"servers": []any{}})
 	}
 
-	if strings.HasPrefix(route, "_api/sheet/") {
+	if strings.HasPrefix(route, "_api/sheet/") || strings.HasPrefix(route, "api/ai-column/") {
 		if art.Sheet == nil {
 			return newHTTPError(404, "not_found", "This artifact is not a Sheet.", nil)
 		}

@@ -1090,6 +1090,39 @@
       opacity: 1;
       transform: translateY(0);
     }
+    .doc-block.doc-locked {
+      position: relative;
+      border-left: 3px solid var(--m3-primary, #335cbd);
+      background: rgba(51, 92, 189, 0.05);
+      padding: 6px 10px 6px 12px;
+      border-radius: 8px;
+    }
+    .doc-block.doc-locked::after {
+      content: "🔒 定稿锁";
+      position: absolute;
+      top: 4px;
+      right: 8px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--m3-primary, #335cbd);
+      background: var(--m3-sec-container, #dae2ff);
+      padding: 1px 7px;
+      border-radius: 999px;
+      pointer-events: none;
+    }
+    .fmt-lock-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 9px;
+      width: auto !important;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .fmt-lock-btn.active {
+      background: var(--m3-sec-container, #dae2ff);
+      color: var(--m3-on-sec-container, #1d2d57);
+    }
     @media (prefers-reduced-motion: reduce) {
       .dropdown-menu.open, .selection-bar.open, .modal-backdrop.open .modal-card, .al-text-shimmer {
         animation: none !important;
@@ -1198,6 +1231,8 @@
       <button type="button" class="fmt-btn" data-cmd="table" title="插入表格"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><line x1="3.5" y1="15" x2="20.5" y2="15"/><line x1="9.5" y1="4.5" x2="9.5" y2="19.5"/><line x1="15" y1="4.5" x2="15" y2="19.5"/></svg></button>
       <button type="button" class="fmt-btn" data-cmd="callout" title="提示块"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M15.09 14c.18-.98.65-1.74 1.41-2.5A4.65 4.65 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .23 2.23 1.5 3.5A4.61 4.61 0 0 1 8.91 14"/></svg></button>
       <button type="button" class="fmt-btn" data-cmd="hr" title="分割线"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="12" x2="20" y2="12"/></svg></button>
+      <span class="fmt-sep"></span>
+      <button type="button" class="fmt-btn fmt-lock-btn" id="toggle-block-lock-btn" title="为当前段落开启/关闭定稿锁（<!-- al:lock -->）">🔒 定稿锁</button>
     </div>
 
     <div class="workspace">
@@ -1490,13 +1525,26 @@
         let blockIdx = 0;
         let paraBuf = [];
         let paraLine = 1;
+        let pendingLock = false;
 
         const nextAnchor = () => ' data-collab-anchor="block:' + (blockIdx++) + '"';
+        const consumeLockAttrs = (inlineLocked) => {
+          const locked = pendingLock || !!inlineLocked;
+          pendingLock = false;
+          return locked ? ' data-locked="true"' : '';
+        };
+        const lockedClass = (attrs) => attrs ? ' doc-locked' : '';
+        const stripInlineLock = (s) => {
+          const m = s.match(/\s*<!--\s*al:lock\s*-->\s*$/i);
+          if (!m) return { text: s, locked: false };
+          return { text: s.slice(0, m.index), locked: true };
+        };
 
         const flushPara = () => {
           if (!paraBuf.length) return;
+          const la = consumeLockAttrs(false);
           const body = paraBuf.map((l) => parseInlineMDToHTML(l)).join('<br />');
-          htmlBlocks.push('<p class="doc-block" data-line="' + paraLine + '"' + nextAnchor() + '>' + body + '</p>');
+          htmlBlocks.push('<p class="doc-block' + lockedClass(la) + '" data-line="' + paraLine + '"' + la + nextAnchor() + '>' + body + '</p>');
           paraBuf = [];
         };
 
@@ -1506,6 +1554,12 @@
 
           if (!trimmed) {
             flushPara();
+            continue;
+          }
+
+          if (/^<!--\s*al:lock\s*-->$/i.test(trimmed)) {
+            flushPara();
+            pendingLock = true;
             continue;
           }
 
@@ -1521,8 +1575,9 @@
               if (lines[i].trim().startsWith(fence)) break;
               codeLines.push(lines[i]);
             }
+            const la = consumeLockAttrs(false);
             htmlBlocks.push(
-              '<pre class="doc-block doc-code" data-md-type="code" data-lang="' + escapeHtml(lang) + '"' + nextAnchor() + '><code>' +
+              '<pre class="doc-block doc-code' + lockedClass(la) + '" data-md-type="code" data-lang="' + escapeHtml(lang) + '"' + la + nextAnchor() + '><code>' +
               escapeHtml(codeLines.join('\n')) +
               '</code></pre>'
             );
@@ -1530,13 +1585,15 @@
           }
 
           // Heading H1-H4
-          const hm = raw.replace(/^[ \t]+/, '').match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
+          const hStripped = stripInlineLock(raw);
+          const hm = hStripped.text.replace(/^[ \t]+/, '').match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
           if (hm) {
             flushPara();
             const lvl = Math.min(4, hm[1].length);
             const lineNo = i + 1;
+            const la = consumeLockAttrs(hStripped.locked);
             htmlBlocks.push(
-              '<h' + lvl + ' class="doc-block" id="doc-h-' + lineNo + '" data-line="' + lineNo + '"' + nextAnchor() + '>' +
+              '<h' + lvl + ' class="doc-block' + lockedClass(la) + '" id="doc-h-' + lineNo + '" data-line="' + lineNo + '"' + la + nextAnchor() + '>' +
               parseInlineMDToHTML(hm[2]) +
               '</h' + lvl + '>'
             );
@@ -1688,7 +1745,9 @@
           }
 
           if (!paraBuf.length) paraLine = i + 1;
-          paraBuf.push(trimmed);
+          const pStripped = stripInlineLock(trimmed);
+          if (pStripped.locked) pendingLock = true;
+          paraBuf.push(pStripped.text);
         }
         flushPara();
         return htmlBlocks.join('\n');
@@ -1837,7 +1896,10 @@
         const blocks = [];
         for (const child of Array.from(editorEl.childNodes)) {
           const md = blockNodeToMarkdown(child);
-          if (md !== '') blocks.push(md);
+          if (md !== '') {
+            const locked = child.nodeType === Node.ELEMENT_NODE && (child.dataset?.locked === 'true' || child.classList?.contains('doc-locked'));
+            blocks.push(locked ? ('<!-- al:lock -->\n' + md) : md);
+          }
         }
         return blocks.join('\n\n') + (blocks.length ? '\n' : '');
       }
@@ -2403,6 +2465,10 @@
       });
 
       $('fmt-bar').addEventListener('click', (e) => {
+        if (e.target.closest('#toggle-block-lock-btn')) {
+          toggleFocusedBlockLock();
+          return;
+        }
         const btn = e.target.closest('button[data-cmd]');
         if (!btn) return;
         if (btn.dataset.paraLabel && $('para-style-label')) {
@@ -2411,6 +2477,48 @@
         }
         applyToolbarCommand(btn.dataset.cmd);
       });
+
+      function toggleFocusedBlockLock() {
+        if (!canEditDoc()) return;
+        if (state.editMode === 'source') {
+          const ta = $('md-editor');
+          const val = ta.value || '';
+          const pos = ta.selectionStart || 0;
+          const lineStart = val.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+          const prevLineStart = lineStart > 1 ? val.lastIndexOf('\n', lineStart - 2) + 1 : 0;
+          const prevLine = val.slice(prevLineStart, Math.max(prevLineStart, lineStart - 1)).trim();
+          let next;
+          if (/^<!--\s*al:lock\s*-->$/i.test(prevLine)) {
+            next = val.slice(0, prevLineStart) + val.slice(lineStart);
+            showToast('已解除该段落定稿锁');
+          } else {
+            next = val.slice(0, lineStart) + '<!-- al:lock -->\n' + val.slice(lineStart);
+            showToast('已为当前段落开启 🔒 定稿锁');
+          }
+          ta.value = next;
+          scheduleAutoSave(next, 'source');
+          return;
+        }
+        const rich = $('rich-editor');
+        const sel = window.getSelection();
+        let node = sel?.anchorNode;
+        while (node && node !== rich && !(node.nodeType === 1 && node.parentElement === rich)) {
+          node = node.parentNode;
+        }
+        if (!node || node === rich) node = rich.firstElementChild;
+        if (!node) return;
+        const nextLocked = node.dataset.locked !== 'true';
+        if (nextLocked) {
+          node.dataset.locked = 'true';
+          node.classList.add('doc-locked');
+          showToast('已为当前段落开启 🔒 定稿锁');
+        } else {
+          delete node.dataset.locked;
+          node.classList.remove('doc-locked');
+          showToast('已解除该段落定稿锁');
+        }
+        scheduleAutoSave(richDOMToMarkdown(rich), 'rich');
+      }
 
       function setDocsRailCollapsed(collapsed) {
         const ws = document.querySelector('.workspace');

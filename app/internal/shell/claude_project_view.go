@@ -269,6 +269,16 @@ func (s *Shell) buildProjectRightTabs(
 			Label: s.tr("看板", "Board"),
 		})
 	}
+	hasExplicitLoops, loopActiveCnt := s.projectHasExplicitLoops(p.ID)
+	showLoops := cfg.LoopsEnabled || hasExplicitLoops || rawRequested == "loops"
+	if showLoops {
+		tabs = append(tabs, projectRightTabSpec{
+			ID:    "loops",
+			Label: "Loops",
+			Badge: loopActiveCnt,
+			Alert: loopActiveCnt > 0,
+		})
+	}
 
 	hasTab := func(id string) bool {
 		for _, tb := range tabs {
@@ -301,6 +311,10 @@ func (s *Shell) buildProjectRightTabs(
 		}
 	case "tasks", "threads", "scheduled":
 		mapped = "tasks"
+	case "loops":
+		if showLoops {
+			mapped = "loops"
+		}
 	}
 
 	switch {
@@ -666,6 +680,24 @@ func (s *Shell) renderProjectMorePopover(
 				}
 			})
 		}
+		loopsLbl := s.tr("添加 Loops", "Add Loops")
+		if cfg.LoopsEnabled {
+			loopsLbl = s.tr("隐藏 Loops", "Hide Loops")
+		}
+		menuRow("cp-m-loops", loopsLbl, theme.Ink, func() {
+			next := !cfg.LoopsEnabled
+			_, _ = s.UpdateClaudeProjectConfig(p.ID, func(c *ClaudeProjectConfig) {
+				c.LoopsEnabled = next
+			})
+			st.moreMenuOpen = false
+			if next {
+				selectRightTab("loops")
+			} else if st.rightTab == "loops" {
+				selectRightTab("tasks")
+			} else {
+				s.invalidate()
+			}
+		})
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Margin(4, 4), style.Background(theme.Line))
 		menuRow("cp-m-archive", s.tr("归档项目", "Archive Project"), theme.Ink2, archiveNow)
 	})
@@ -1217,6 +1249,8 @@ func (s *Shell) renderClaudeProjectRightBody(
 		s.renderClaudeProjectFilesTab(p, cfg)
 	case "room":
 		s.renderClaudeProjectRoomTab(p, cfg)
+	case "loops":
+		s.renderClaudeProjectLoopsTab(p)
 	case "module", "board":
 		sv := ui.ScrollView().Key("cp-biz-sv-"+p.ID+"-"+st.rightTab).TrackScroll(s.consoleScrollState("cp-biz:"+p.ID)).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),

@@ -190,11 +190,12 @@ func (s *Shell) compactGalleryRow(key string, icon *ui.SVG, title, meta, peelID 
 // ==================== TIER-2 DYNAMIC SURFACES ====================
 
 const (
-	spatialMicroApp = "microapp"
-	spatialStudio   = "studio"
-	spatialArtboard = "studio-artboard"
-	spatialLab      = "readex-lab"
-	spatialQA       = "readex-qa"
+	spatialMicroApp    = "microapp"
+	spatialStudio      = "studio"
+	spatialArtboard    = "studio-artboard"
+	spatialLab         = "readex-lab"
+	spatialQA          = "readex-qa"
+	spatialLoopInsight = "loop-insight"
 )
 
 // spatialTarget is what a dynamic surface ID points at.
@@ -269,7 +270,7 @@ func splitSpatialID(id string) (kind, ref string, ok bool) {
 		return "", "", false
 	}
 	switch kind {
-	case spatialMicroApp, spatialStudio, spatialArtboard, spatialLab, spatialQA:
+	case spatialMicroApp, spatialStudio, spatialArtboard, spatialLab, spatialQA, spatialLoopInsight:
 		return kind, ref, true
 	}
 	return "", "", false
@@ -305,6 +306,10 @@ func (s *Shell) lookupSpatialDynamicSurface(normID, rawID string) (SurfaceSpec, 
 		modID = readexModuleID
 		spec.TargetParam = readexModuleID + "/" + readexPageID
 		spec.Subtitle = "Intelligent UI"
+	case spatialLoopInsight:
+		modID = loopsModuleID
+		spec.TargetParam = loopsModuleID + "/" + loopsPageID
+		spec.Subtitle = "Loops"
 	}
 	spec.Seed = theme.SeedIris
 	if mod, found := s.moduleRegistry().Lookup(modID); found {
@@ -348,6 +353,18 @@ func (s *Shell) resolveSpatialTarget(id string) (spatialTarget, bool) {
 		root, _, title, found := s.resolveStudioRef(ref)
 		t.owner, t.title, t.w, t.h = root, title, 400, 640
 		return t, found
+
+	case spatialLoopInsight:
+		svc := s.LoopsService()
+		if svc == nil || !s.isLoopsEnabled() {
+			return t, false
+		}
+		ins, err := svc.Store().GetInsight(ref)
+		if err != nil {
+			return t, false
+		}
+		t.owner, t.title, t.w, t.h = ins.ID, ins.Title, 400, 640
+		return t, true
 
 	case spatialArtboard:
 		// A folder may contain "#"; the artboard file is after the last one.
@@ -563,6 +580,9 @@ func (s *Shell) renderSpatialDynamicSurface(spec SurfaceSpec, host SurfaceHost, 
 		if kind == spatialLab || kind == spatialQA {
 			_ = s.readexState().wsRevSig.Get()
 		}
+		if kind == spatialLoopInsight {
+			_ = s.loopsState().revSig.Get()
+		}
 		compact := compactMemo.Get()
 		s.renderWithSurfaceFragment(host, spec.Seed, f, func() {
 			ui.Column().Key("spatial-"+spec.ID).Style(
@@ -586,6 +606,8 @@ func (s *Shell) renderSpatialDynamicSurface(spec SurfaceSpec, host SurfaceHost, 
 					s.renderSpatialReadexLab(t)
 				case spatialQA:
 					s.renderSpatialReadexQA(t, f)
+				case spatialLoopInsight:
+					s.renderSpatialLoopInsightCard(t.owner)
 				}
 			})
 		})

@@ -370,7 +370,7 @@ func surfaceDefaultSize(normID string) (int, int) {
 	case strings.HasPrefix(normID, "app:"):
 		return cardSize(strings.TrimPrefix(normID, "app:"))
 	case strings.HasPrefix(normID, "module:"):
-		if normID == "module:"+readexModuleID+"/"+readexPageID {
+		if normID == "module:"+readexModuleID+"/"+readexPageID || normID == "module:"+loopsModuleID+"/"+loopsPageID {
 			return 1180, 780
 		}
 		return 540, 520
@@ -390,6 +390,8 @@ func surfaceDefaultSize(normID string) (int, int) {
 		return 480, 560
 	case strings.HasPrefix(normID, "readex-qa:"):
 		return 400, 520
+	case strings.HasPrefix(normID, "loop-insight:"):
+		return 400, 640
 	case strings.HasPrefix(normID, "project:"),
 		normID == "overview", normID == "calendar":
 		return 640, 600

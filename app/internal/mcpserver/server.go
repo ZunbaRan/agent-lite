@@ -181,6 +181,7 @@ type Server struct {
 	projThreadCtrl     ProjectThreadController
 	imCtrl             IMController
 	moduleCtrl         ModuleController
+	loopCtrl           LoopController
 	scriptStateMu      sync.Mutex
 	scriptState        *scriptcheck.StateStore
 	ownsScriptState    bool
@@ -242,6 +243,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addChatSessionTools()
 	s.addProjectThreadTools()
 	s.addModuleTools()
+	s.addLoopTools()
 	s.addArtifactStudioTools()
 	s.addStrictOfficeTools()
 	s.addArtifactBuilderTools()

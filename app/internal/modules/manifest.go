@@ -32,6 +32,7 @@ type ManifestV2 struct {
 	Skill          SkillSpec               `json:"skill,omitzero"`
 	Backend        BackendSpec             `json:"backend,omitzero"`
 	ArtifactTypes  []ArtifactTypeSpec      `json:"artifact_types,omitempty"`
+	LoopPack       *LoopPackSpec           `json:"loop_pack,omitempty"`
 	Permissions    PermissionsSpec         `json:"permissions,omitzero"`
 
 	// Legacy inline content cannot be represented by a file path.
@@ -380,6 +381,11 @@ func ValidateManifest(m ManifestV2, builtinIDs map[string]bool) error {
 	}
 	for _, v := range m.Backend.Executables {
 		paths = append(paths, v)
+	}
+	if lpPaths, err := validateLoopPack(m); err != nil {
+		return err
+	} else {
+		paths = append(paths, lpPaths...)
 	}
 	for _, p := range paths {
 		if p != "" && !safePath(p) {

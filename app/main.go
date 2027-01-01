@@ -711,6 +711,7 @@ func start() error {
 	mcp.SetChatSessionController(sh)
 	mcp.SetProjectThreadController(sh)
 	mcp.SetModuleController(sh)
+	mcp.SetLoopController(sh)
 	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
 	mcp.SetStrictOfficeProvider(sh.StrictOfficeServer, sh.OnStrictOfficeOpened)
 	mcp.SetArtifactBuilderProvider(sh.ArtifactBuilderServer, sh.OnBuilderAppOpened)
@@ -770,6 +771,7 @@ func start() error {
 	// Initialize the Team Server client workspace link (if this Mac is
 	// connected to a Team Server) and close it cleanly on quit.
 	sh.InitTeamClient()
+	sh.StartLoopsScheduler()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { sh.Close() })
 	if managed != nil && (hasKey || !legacyPi) && piOK {
 		backendStartMu.Lock()

@@ -1,0 +1,410 @@
+// Package loop implements Agent Lite's pan-business continuous inspection and
+// governance engine ("Loops"). It runs locally on the user's computer across
+// all accessible projects (local, LAN shared replicas, and joined cloud
+// replicas), combining deterministic metrics, schema-bound fact extraction,
+// hash-verified evidence citations, and purely internal staged deliverables.
+package loop
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"time"
+
+	"agentlite/internal/modules"
+)
+
+var (
+	ErrInvalid  = errors.New("loop: invalid input")
+	ErrNotFound = errors.New("loop: not found")
+	ErrConflict = errors.New("loop: base file changed since draft was created")
+)
+
+// Loop statuses and health states.
+const (
+	StatusActive = "active"
+	StatusPaused = "paused"
+
+	HealthHealthy   = "healthy"
+	HealthAttention = "attention"
+	HealthAtRisk    = "at_risk"
+)
+
+// Insight statuses, categories, and priorities.
+const (
+	InsightActive    = "active"
+	InsightResolved  = "resolved"
+	InsightDismissed = "dismissed"
+	InsightSnoozed   = "snoozed"
+
+	CategoryBigIdea  = "big_idea"
+	CategoryPapercut = "papercut"
+
+	PriorityCritical = "critical"
+	PriorityHigh     = "high"
+	PriorityMedium   = "medium"
+	PriorityLow      = "low"
+)
+
+// Fact presence states (3-state absence proof).
+const (
+	FactPresent = "present"
+	FactAbsent  = "absent"
+	FactUnknown = "unknown"
+
+	VerifyAuto      = "auto"
+	VerifyConfirmed = "confirmed"
+	VerifyRejected  = "rejected"
+	VerifyCorrected = "corrected"
+)
+
+// Internal deliverable kinds (100% inside Agent Lite, zero external SaaS writes).
+const (
+	DeliverProposalDiff  = "proposal_diff"
+	DeliverStudioPatch   = "studio_patch"
+	DeliverCopyPack      = "copy_pack"
+	DeliverThreadHandoff = "thread_handoff"
+
+	ChangeSetDrafting  = "drafting"
+	ChangeSetInReview  = "in_review"
+	ChangeSetApplied   = "applied"
+	ChangeSetProposed  = "proposed"
+	ChangeSetHandedOff = "handed_off"
+	ChangeSetStale     = "stale"
+)
+
+// Taste signal classification reasons.
+const (
+	SignalNotImportant = "not_important"
+	SignalWrongStyle   = "wrong_style"
+	SignalFactWrong    = "fact_wrong"
+	SignalAlreadyKnown = "already_known"
+	SignalNotNow       = "not_now"
+)
+
+// Run caps establishing onboarding X-ray richness vs daily anti-nag discipline.
+const (
+	MaxBaselineInsights    = 8
+	MaxIncrementalInsights = 3
+	UpfrontSolutionRanks   = 2
+	TasteDistillThreshold  = 3
+)
+
+// ProjectRef summarizes one accessible project visible on this computer.
+type ProjectRef struct {
+	ID            string   `json:"id"`
+	Title         string   `json:"title"`
+	Kind          string   `json:"kind,omitempty"`
+	Scope         string   `json:"scope,omitempty"` // "personal" | "lan" | "cloud"
+	Dir           string   `json:"dir"`
+	ExternalDirs  []string `json:"external_dirs,omitempty"`
+	ReadOnly      bool     `json:"read_only,omitempty"`
+	ProposeOnSave bool     `json:"propose_on_save,omitempty"`
+}
+
+// Loop represents one standing business inspection objective running on this Mac/PC.
+type Loop struct {
+	ID             string     `json:"id"`
+	PackID         string     `json:"pack_id,omitempty"`
+	TemplateID     string     `json:"template_id,omitempty"`
+	PackVersion    string     `json:"pack_version,omitempty"`
+	Title          string     `json:"title"`
+	Icon           string     `json:"icon,omitempty"`
+	Domain         string     `json:"domain,omitempty"` // "kb" | "sales" | "legal" | "ops" | "code" | "custom"
+	Objective      string     `json:"objective"`
+	ProjectIDs     []string   `json:"project_ids,omitempty"` // empty => all accessible projects
+	SchedulePreset string     `json:"schedule_preset"`       // "workday_morning" | "daily_morning" | "every_4h" | "manual"
+	IntervalSec    int        `json:"interval_sec,omitempty"`
+	Health         string     `json:"health"`
+	HealthReason   string     `json:"health_reason"`
+	RubricMD       string     `json:"rubric_md,omitempty"`
+	MustReport     []string   `json:"must_report,omitempty"`
+	Status         string     `json:"status"`
+	Starred        bool       `json:"starred,omitempty"`
+	FilteredCount  int        `json:"filtered_count,omitempty"`
+	RunCount       int        `json:"run_count"`
+	LastRunAt      *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt      *time.Time `json:"next_run_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+}
+
+// CoversProject reports whether Loop monitors pid (empty ProjectIDs means all accessible projects).
+func (l Loop) CoversProject(pid string) bool {
+	if len(l.ProjectIDs) == 0 {
+		return true
+	}
+	for _, id := range l.ProjectIDs {
+		if id == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// MetricSpec is a frozen, versioned, deterministic metric definition attached to a Loop.
+type MetricSpec struct {
+	ID        string                    `json:"id"`
+	LoopID    string                    `json:"loop_id"`
+	Version   int                       `json:"version"`
+	Def       modules.LoopMetricDefSpec `json:"def"`
+	FrozenAt  time.Time                 `json:"frozen_at"`
+	LatestRes *MetricResult             `json:"latest,omitempty"`
+}
+
+// MetricResult records one deterministic evaluation of a MetricSpec.
+type MetricResult struct {
+	ID             string    `json:"id"`
+	SpecID         string    `json:"spec_id"`
+	LoopID         string    `json:"loop_id"`
+	RunID          string    `json:"run_id"`
+	SpecVersion    int       `json:"spec_version"`
+	Value          float64   `json:"value"`
+	FormattedValue string    `json:"formatted_value"`
+	Delta          float64   `json:"delta"`
+	HasDelta       bool      `json:"has_delta"`
+	FormattedDelta string    `json:"formatted_delta,omitempty"`
+	State          string    `json:"state"` // "ok" | "insufficient_data" | "source_stale"
+	AutoCount      int       `json:"auto_count,omitempty"`
+	ConfirmedCount int       `json:"confirmed_count,omitempty"`
+	UnknownCount   int       `json:"unknown_count,omitempty"`
+	ReadableTotal  int       `json:"readable_total,omitempty"`
+	SampleHits     []string  `json:"sample_hits,omitempty"`
+	SnapshotHash   string    `json:"snapshot_hash"`
+	AsOf           time.Time `json:"as_of"`
+}
+
+// ProvenanceLabel formats transparent Fact Register provenance when applicable.
+func (r MetricResult) ProvenanceLabel() string {
+	if r.AutoCount == 0 && r.ConfirmedCount == 0 && r.UnknownCount == 0 {
+		return ""
+	}
+	out := ""
+	if r.AutoCount > 0 || r.ConfirmedCount > 0 {
+		out = itoa(r.AutoCount) + " 自动识别 · " + itoa(r.ConfirmedCount) + " 人工确认"
+	}
+	if r.ReadableTotal > 0 {
+		if out != "" {
+			out += " · "
+		}
+		readable := r.ReadableTotal - r.UnknownCount
+		if readable < 0 {
+			readable = 0
+		}
+		out += itoa(readable) + "/" + itoa(r.ReadableTotal) + " 份可读"
+	}
+	return out
+}
+
+// Evidence is an immutable, hash-verified excerpt anchored to a specific project source.
+type Evidence struct {
+	ID           string    `json:"id"`
+	LoopID       string    `json:"loop_id"`
+	ProjectID    string    `json:"project_id"`
+	ProjectTitle string    `json:"project_title,omitempty"`
+	Path         string    `json:"path"`
+	LocatorKind  string    `json:"locator_kind"`  // "lines" | "table_row" | "section" | "studio_artifact"
+	LocatorLabel string    `json:"locator_label"` // e.g. "pricing.md:L14-L18" or "sales.csv#row-4"
+	LineStart    int       `json:"line_start,omitempty"`
+	LineEnd      int       `json:"line_end,omitempty"`
+	RowKey       string    `json:"row_key,omitempty"`
+	ContentHash  string    `json:"content_hash"` // SHA-256 of full source file at observation time
+	SpanHash     string    `json:"span_hash"`    // SHA-256 of Excerpt
+	Excerpt      string    `json:"excerpt"`
+	State        string    `json:"state"` // "current" | "changed" | "deleted"
+	ObservedAt   time.Time `json:"observed_at"`
+}
+
+// Fact is an objective structured observation extracted from an unstructured document.
+type Fact struct {
+	ID               string            `json:"id"`
+	ProjectID        string            `json:"project_id"`
+	DocPath          string            `json:"doc_path"`
+	ContentHash      string            `json:"content_hash"`
+	ExtractorID      string            `json:"extractor_id"`
+	ExtractorVersion int               `json:"extractor_version"`
+	FactType         string            `json:"fact_type"`
+	Presence         string            `json:"presence"` // "present" | "absent" | "unknown"
+	Fields           map[string]string `json:"fields,omitempty"`
+	EvidenceExcerpt  string            `json:"evidence_excerpt,omitempty"`
+	SpanHash         string            `json:"span_hash,omitempty"`
+	Verification     string            `json:"verification"` // "auto" | "confirmed" | "rejected" | "corrected"
+	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+// CitationRef links a numbered inline citation badge ("Citation 1") in an Insight to Evidence.
+type CitationRef struct {
+	Index      int    `json:"index"`
+	EvidenceID string `json:"evidence_id"`
+	Claim      string `json:"claim"`
+}
+
+// Insight is a strictly verified business or engineering problem statement.
+type Insight struct {
+	ID         string        `json:"id"`
+	LoopID     string        `json:"loop_id"`
+	DedupeKey  string        `json:"dedupe_key"`
+	RuleID     string        `json:"rule_id,omitempty"`
+	Category   string        `json:"category"` // "big_idea" | "papercut"
+	Priority   string        `json:"priority"` // "critical" | "high" | "medium" | "low"
+	Title      string        `json:"title"`
+	Body       string        `json:"body"`
+	TimelineMD string        `json:"timeline_md"`
+	ProjectIDs []string      `json:"project_ids,omitempty"`
+	Citations  []CitationRef `json:"citations,omitempty"`
+	Evidence   []Evidence    `json:"evidence,omitempty"`
+	Solutions  []Solution    `json:"solutions,omitempty"`
+	Status     string        `json:"status"` // "active" | "resolved" | "dismissed" | "snoozed"
+	Liked      bool          `json:"liked,omitempty"`
+	Rank       int           `json:"rank"`
+	Rev        int           `json:"rev"`
+	CreatedAt  time.Time     `json:"created_at"`
+	UpdatedAt  time.Time     `json:"updated_at"`
+}
+
+// Solution is one actionable Option (A or B) addressing an Insight.
+type Solution struct {
+	ID              string       `json:"id"`
+	InsightID       string       `json:"insight_id"`
+	Label           string       `json:"label"` // "A" | "B"
+	Title           string       `json:"title"`
+	Recommended     bool         `json:"recommended"`
+	Summary         string       `json:"summary"`
+	SpecMD          string       `json:"spec_md"`
+	ValueHypothesis string       `json:"value_hypothesis,omitempty"`
+	Scope           string       `json:"scope"`            // "Small" | "Medium" | "Large" (computed by Go)
+	Risk            string       `json:"risk"`             // "Low" | "Medium" (computed by Go)
+	DeliverableKind string       `json:"deliverable_kind"` // "proposal_diff" | "studio_patch" | "copy_pack" | "thread_handoff"
+	TargetProjectID string       `json:"target_project_id,omitempty"`
+	TargetPath      string       `json:"target_path,omitempty"`
+	DraftContent    string       `json:"draft_content,omitempty"`
+	CopyPackMD      string       `json:"copy_pack_md,omitempty"`
+	Rev             int          `json:"rev"`
+	Origin          string       `json:"origin,omitempty"` // "agent" | "human"
+	LatestChangeSet *ChangeSet   `json:"latest_changeset,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+}
+
+// ChangeSet ("Business PR") represents staged internal deliverables drafted when
+// the user clicks Start on a chosen Solution Option.
+type ChangeSet struct {
+	ID         string       `json:"id"`
+	LoopID     string       `json:"loop_id"`
+	InsightID  string       `json:"insight_id"`
+	SolutionID string       `json:"solution_id"`
+	Rev        int          `json:"rev"`
+	Status     string       `json:"status"` // "drafting" | "in_review" | "applied" | "proposed" | "handed_off" | "stale"
+	WorkItemID string       `json:"work_item_id,omitempty"`
+	ThreadID   string       `json:"thread_id,omitempty"`
+	Items      []ChangeItem `json:"items,omitempty"`
+	CreatedAt  time.Time    `json:"created_at"`
+	UpdatedAt  time.Time    `json:"updated_at"`
+}
+
+// ChangeItem is one concrete staged deliverable inside a ChangeSet.
+type ChangeItem struct {
+	ID                  string `json:"id"`
+	ChangeSetID         string `json:"changeset_id"`
+	Rev                 int    `json:"rev"`
+	Kind                string `json:"kind"` // "proposal_diff" | "studio_patch" | "copy_pack" | "thread_handoff"
+	Title               string `json:"title"`
+	ProjectID           string `json:"project_id,omitempty"`
+	ProjectTitle        string `json:"project_title,omitempty"`
+	TargetPath          string `json:"target_path,omitempty"`
+	BaseHash            string `json:"base_hash,omitempty"`
+	BaseContent         string `json:"base_content,omitempty"`
+	ProposedContent     string `json:"proposed_content,omitempty"`
+	DiffPreview         string `json:"diff_preview,omitempty"`
+	CandidateArtifactID string `json:"candidate_artifact_id,omitempty"`
+	CandidateRevID      string `json:"candidate_rev_id,omitempty"`
+	CopyPackMD          string `json:"copy_pack_md,omitempty"`
+	ProposalID          string `json:"proposal_id,omitempty"`
+	State               string `json:"state"` // "staged" | "applied" | "proposed" | "copied" | "conflict"
+}
+
+// RunRecord tracks one scheduled or manual Loop inspection run.
+type RunRecord struct {
+	ID           string    `json:"id"`
+	LoopID       string    `json:"loop_id"`
+	Kind         string    `json:"kind"`   // "baseline" | "incremental" | "manual"
+	Status       string    `json:"status"` // "gate_closed" | "completed" | "error"
+	GateReason   string    `json:"gate_reason,omitempty"`
+	TokensUsed   int       `json:"tokens_used"`
+	NewInsights  int       `json:"new_insights"`
+	Summary      string    `json:"summary,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	FinishedAt   time.Time `json:"finished_at"`
+}
+
+// TasteSignal records a user's archive/dismiss/edit feedback for rubric evolution.
+type TasteSignal struct {
+	ID        string    `json:"id"`
+	LoopID    string    `json:"loop_id"`
+	TargetID  string    `json:"target_id"`
+	Reason    string    `json:"reason"`
+	Pattern   string    `json:"pattern"`
+	Detail    string    `json:"detail,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// RubricSuggestion proposes a transparent Markdown rule addition to a Loop's RUBRIC.md
+// after TasteDistillThreshold consistent user preference signals accumulate.
+type RubricSuggestion struct {
+	ID           string    `json:"id"`
+	LoopID       string    `json:"loop_id"`
+	Pattern      string    `json:"pattern"`
+	ProposedRule string    `json:"proposed_rule"`
+	SignalCount  int       `json:"signal_count"`
+	Status       string    `json:"status"` // "pending" | "accepted" | "dismissed"
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// LoopOverview bundles a Loop with its latest metrics and counts for dashboard rendering.
+type LoopOverview struct {
+	Loop              Loop              `json:"loop"`
+	Metrics           []MetricSpec      `json:"metrics"`
+	SuggestionsCount  int               `json:"suggestions_count"`
+	InReviewCount     int               `json:"in_review_count"`
+	ResolvedCount     int               `json:"resolved_count"`
+	TopInsights       []Insight         `json:"top_insights,omitempty"`
+	PendingRubricCard *RubricSuggestion `json:"pending_rubric_card,omitempty"`
+}
+
+// LLMFunc allows the host to wire tiered Flash / Default LLM completion without
+// coupling internal/loop to shell or modelbroker internals.
+type LLMFunc func(ctx context.Context, tier, system, prompt string, maxTokens int) (text string, tokens int, err error)
+
+// HashBytes returns the lowercase hex SHA-256 of b.
+func HashBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// HashString returns the lowercase hex SHA-256 of s.
+func HashString(s string) string {
+	return HashBytes([]byte(s))
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

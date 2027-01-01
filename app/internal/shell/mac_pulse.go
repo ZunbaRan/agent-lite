@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -158,23 +158,48 @@ func scanLocalDisk() diskScanReport {
 		return rep
 	}
 
+	devDirs := []string{
+		filepath.Join(home, "Library", "Developer"),
+		filepath.Join(home, "go", "pkg"),
+		filepath.Join(home, ".npm"),
+		filepath.Join(home, ".cache"),
+	}
+	devHintZH, devHintEN := "Xcode / Go / npm / HuggingFace 缓存", "Xcode / Go / npm caches"
+	cacheDirs := []string{filepath.Join(home, "Library", "Caches")}
+	if runtime.GOOS == "windows" {
+		localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if localApp == "" {
+			localApp = filepath.Join(home, "AppData", "Local")
+		}
+		devDirs = []string{
+			filepath.Join(localApp, "go-build"),
+			filepath.Join(localApp, "npm-cache"),
+			filepath.Join(localApp, "pip", "Cache"),
+			filepath.Join(home, "go", "pkg"),
+			filepath.Join(home, ".nuget", "packages"),
+			filepath.Join(home, ".cargo"),
+			filepath.Join(home, ".cache"),
+		}
+		devHintZH, devHintEN = "Go / npm / pip / NuGet / AI 模型缓存", "Go / npm / pip / NuGet caches"
+		cacheDirs = []string{
+			filepath.Join(localApp, "Temp"),
+			filepath.Join(localApp, "Microsoft", "Edge", "User Data", "Default", "Cache"),
+			filepath.Join(localApp, "Google", "Chrome", "User Data", "Default", "Cache"),
+			filepath.Join(localApp, "CrashDumps"),
+			filepath.Join(localApp, "D3DSCache"),
+		}
+	}
+
 	specs := []struct {
 		id, zh, en, seed, hintZH, hintEN string
 		dirs                             []string
 	}{
-		{"dev", "开发与构建缓存", "Dev & Build Caches", theme.SeedIris, "Xcode / Go / npm / HuggingFace 缓存", "Xcode / Go / npm caches",
-			[]string{
-				filepath.Join(home, "Library", "Developer"),
-				filepath.Join(home, "go", "pkg"),
-				filepath.Join(home, ".npm"),
-				filepath.Join(home, ".cache"),
-			}},
+		{"dev", "开发与构建缓存", "Dev & Build Caches", theme.SeedIris, devHintZH, devHintEN, devDirs},
 		{"downloads", "下载与安装包", "Downloads", theme.SeedTerracotta, "安装包、视频与临时压缩包", "Installers & archives",
 			[]string{filepath.Join(home, "Downloads")}},
 		{"docs", "文稿与桌面", "Documents & Desktop", theme.SeedTeal, "项目代码、文档与桌面文件", "Projects & desktop files",
 			[]string{filepath.Join(home, "Documents"), filepath.Join(home, "Desktop")}},
-		{"caches", "应用缓存", "App Caches", theme.SeedOchre, "浏览器与桌面软件临时缓存", "Browser & desktop app caches",
-			[]string{filepath.Join(home, "Library", "Caches")}},
+		{"caches", "应用缓存", "App Caches", theme.SeedOchre, "浏览器与桌面软件临时缓存", "Browser & desktop app caches", cacheDirs},
 	}
 
 	var allTop []diskItemStat
@@ -300,8 +325,13 @@ func (f *fragment) macPulseView() {
 					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 						kit.CloverIcon("mp-ico", teal, lucide.HardDrive(), 32)
 						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-							ui.Text(s.tr("Mac 磁盘空间全景", "Mac Storage Overview")).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(teal.OnContainer), style.SingleLine(true))
+							heroTitle := s.tr("Mac 磁盘空间全景", "Mac Storage Overview")
 							statusSub := s.tr("实时本地体检 · 数据不上传", "Live local scan · stays on Mac")
+							if runtime.GOOS == "windows" {
+								heroTitle = s.tr("Windows 磁盘空间全景", "Windows Storage Overview")
+								statusSub = s.tr("实时本地体检 · 数据不上传", "Live local scan · stays on PC")
+							}
+							ui.Text(heroTitle).Style(style.Font(theme.Display), style.FontSize(13), style.FontWeight(600), style.TextColor(teal.OnContainer), style.SingleLine(true))
 							if rep.Scanning {
 								statusSub = s.tr("正在深度扫描常用目录…", "Scanning local directories…")
 							}
@@ -438,8 +468,8 @@ func (f *fragment) macPulseView() {
 						})
 						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 							fine(shortenPath(it.Path)).Style(style.Grow(1), style.SingleLine(true))
-							mini(fmt.Sprintf("rev-%d", i), s.tr("访达", "Finder")).OnClick(func() {
-								_ = exec.Command("open", "-R", it.Path).Start()
+							mini(fmt.Sprintf("rev-%d", i), s.fileManagerName()).OnClick(func() {
+								_ = revealInFileManager(it.Path)
 							})
 							mini(fmt.Sprintf("ask-%d", i), s.tr("问 AI", "Ask AI")).OnClick(func() {
 								s.showMain("mac_pulse")

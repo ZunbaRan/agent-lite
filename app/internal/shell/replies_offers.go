@@ -5,7 +5,7 @@ package shell
 // of its last message and turned into what the person would send back
 // ("需要的话我可以把…" → "把…", "Want me to push it?" → "Push it").
 //
-// Ported from Alma (MIT), desktop-native/internal/herdr/replies.go and
+// MIT License — structured reply & offer directives:
 // server-go/internal/afterturn/suggestions.go (looksLikeCode). It is the
 // ONLY local fallback: there are no canned template replies. A sentence
 // that merely holds an opener ("这一步不需要我们手动处理") offers nothing,

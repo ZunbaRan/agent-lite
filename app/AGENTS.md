@@ -48,7 +48,7 @@ Agent Lite separates **3 top-level Shell window tiers** from **3 core conversati
    - **`Muse` Mode (`main` + `side` / Side Task)**: Personal thinking partner, long-term memory companion, and selection-anchored side-chat (`BTW`) branching.
    - **`Bot` Mode (`Grok Bot` style: `main` + `bot` + `bot_group`)**: Persona-driven assistants and multi-bot rooms with sharded memory, animated mascot stage (`bot_mascot*.go`), buffered `"正在输入…"` IM bubble delivery, stickers, and Apple Messages spring-bubble scroll inertia (`imSpringScrollEngine`).
    - **Amphibious Main Chat (`main`)**: **Main Chat is simultaneously both `Bot` Mode and `Muse` Mode** — carrying the chief Bot's persona/IM bubble presence while serving as the user's global Muse companion with ambient capture and Side Task branching.
-   - **`Workbench` Mode (`workbench`)**: Borderless prose-and-code execution workspace (collapsible thinking/tool timeline, right-pane Git Diff & deliverable preview, embedded PTY terminal, Local / Git Worktree / Cloud Sandbox Runner). Uses Alma-grade streaming (`wb_alma_stream.go`): adaptive inter-burst word/CJK pacing (`wbAdaptivePacer`), `300ms` GPU word fade, `500ms` `4px` calm structural block appear, live height floor anti-jitter (`wbHeightFloor`), zero-cut-off post-`TurnDone` tail settle (no elastic jelly bounce on Workbench prose), and `500ms` critically-damped `C^1` velocity-preserving smooth follow-scroll (`wbSmoothScroller`).
+   - **`Workbench` Mode (`workbench`)**: Borderless prose-and-code execution workspace (collapsible thinking/tool timeline, right-pane Git Diff & deliverable preview, embedded PTY terminal, Local / Git Worktree / Cloud Sandbox Runner). Uses native 120Hz streaming (`wb_stream_reveal.go`): adaptive inter-burst word/CJK pacing (`wbAdaptivePacer`), `300ms` GPU word fade, `500ms` `4px` calm structural block appear, live height floor anti-jitter (`wbHeightFloor`), zero-cut-off post-`TurnDone` tail settle (no elastic jelly bounce on Workbench prose), and `500ms` critically-damped `C^1` velocity-preserving smooth follow-scroll (`wbSmoothScroller`).
 3. **Module Workspaces (Extra Domain-Optimal Modes)**:
    - `Artifacts Studio` (`Docs`, `Slides`, `Sheets`, `Design`, `Canvas`, `Whiteboard`), `Artifacts Builder` (`React + SQLite` micro-apps), `Intelligent UI` (`Readex` split `<Lab>` simulator + Q&A stack), `Projects`, `Feed`, `Calendar`, etc.
 
@@ -71,6 +71,11 @@ Agent Lite separates **3 top-level Shell window tiers** from **3 core conversati
 
 ## Rules
 
+- **Mandatory macOS + Windows Dual-Platform Parity (CRITICAL).**
+  Agent Lite Desktop Client and CLI support **macOS (`darwin/arm64`) and Windows (`windows/amd64`)** synchronously (`CGO_ENABLED=0` on both):
+  1. Never hardcode `exec.Command("open", ...)`, `/bin/sh`, `/bin/zsh`, or `/usr/bin/sips` in shared packages — use `openExternalURL` / `openLocalPath` / `revealInFileManager` (`internal/shell/osopen.go`), pure-Go image codecs, and PowerShell/`cmd.exe` branches on Windows.
+  2. Every `_darwin.go` / `_unix.go` platform capability (`internal/ptyterm`, `internal/macos`, `internal/sandboxrun`, `internal/modules/supervisor`, `internal/shell/disk_*`) must have a matching `_windows.go` implementation (`ConPTY`, Win32/GDI via `golang.org/x/sys/windows`, `taskkill /T /F`, `GetDiskFreeSpaceEx`).
+  3. Always use `filepath.Join` for filesystem paths and run `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...` alongside `go tool mygo vet .` before finishing any task.
 - **No reading the clipboard history.** The agent never gets a tool that
   reads it. Fragment summaries for the clipboard give counts only.
   `TestToolList` and `TestClipFragmentSummaryHasNoContent` guard this.
@@ -91,8 +96,8 @@ Agent Lite separates **3 top-level Shell window tiers** from **3 core conversati
   `lab`, `fine`, `cardBox`, `statusPill`), `toneOf(id)`, and the curves and
   poses in `anim.go` (`curveSpring` is the prototype's `--spring`), not
   stock widgets or ad-hoc colors.
-- **Settings keeps the 18-page IA layout with Quiet-M3E visual style.** Settings pages (`settings_alma_shell.go`,
-  `settings_alma_pages.go`, `settings_alma_kit.go`) keep the 2-column navigation + grouped card layout (`sGroup`, `sRow`, `sgCard`, `sgSection`), while all controls (`consolePrimaryBtn`, `consoleQuietBtn`, `consoleToggleSwitch`, `consoleSegmented`, `consoleInputStyle`, `mgBtn`, `sgSwitch`, `sgTabStrip`, `sgChip`) render Agent Lite's Quiet-M3E tokens (capsule `Radius(999)` pills/buttons/segments, MD3 Slate switches, `lk.ROuter` 16px cards, and borderless filled `lk.Field` inputs). The 扩展 view is retired: `openExtensionsTab` and `cViewExtensions` redirect to the matching Settings page.
+- **Settings keeps the 18-page IA layout with Quiet-M3E visual style.** Settings pages (`settings_shell.go`,
+  `settings_pages.go`, `settings_kit.go`) keep the 2-column navigation + grouped card layout (`sGroup`, `sRow`, `sgCard`, `sgSection`), while all controls (`consolePrimaryBtn`, `consoleQuietBtn`, `consoleToggleSwitch`, `consoleSegmented`, `consoleInputStyle`, `mgBtn`, `sgSwitch`, `sgTabStrip`, `sgChip`) render Agent Lite's Quiet-M3E tokens (capsule `Radius(999)` pills/buttons/segments, MD3 Slate switches, `lk.ROuter` 16px cards, and borderless filled `lk.Field` inputs). The 扩展 view is retired: `openExtensionsTab` and `cViewExtensions` redirect to the matching Settings page.
 - **Every tool goes through `BeforeTool`** (mcpserver). It names the card
   the tool touches (`toolInfo`), snapshots its items for Before → After,
   yields while the user's pointer is on that card, and marks the rows it
@@ -104,7 +109,7 @@ Agent Lite separates **3 top-level Shell window tiers** from **3 core conversati
   something moves (a turn, a timer, the open capsule's ring); a view that
   always asks for frames also hangs `ui.Tester`, so the capsule's idle ring
   turns only with windows (`s.panel != nil`).
-- **120Hz Alma-Grade Motion Standard (Lite / Chat / Workbench / Cards).**
+- **120Hz Native 120Hz Motion Standard (Lite / Chat / Workbench / Cards).**
   Every mode and interactive surface must deliver liquid 120fps desktop feel:
   1. **Zero full-window rebuilds during streaming or live steps.** Never call
      `s.invalidate()` or `s.onMain()` on `TextDelta`, `ThinkDelta`, silent

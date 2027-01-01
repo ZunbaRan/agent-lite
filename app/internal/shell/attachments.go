@@ -8,7 +8,7 @@ import (
 	"image/draw"
 	_ "image/gif"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"net/url"
 	"os"
@@ -23,6 +23,9 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+	"golang.org/x/image/webp"
 
 	"agentlite/internal/agent"
 	"agentlite/internal/artifact"
@@ -49,8 +52,8 @@ func (s *Shell) hasPendingAttachments() bool {
 }
 
 // imageMimeForPath returns the direct multimodal MIME type for common raster
-// images, or ("", true) if the extension is an image that needs macOS sips
-// conversion to PNG, or ("", false) for non-image files.
+// images, or ("", true) if the extension is an image that needs conversion to
+// PNG (convertImageToPNG), or ("", false) for non-image files.
 func imageMimeForPath(path string) (mime string, needsConvert bool) {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".png":
@@ -59,19 +62,67 @@ func imageMimeForPath(path string) (mime string, needsConvert bool) {
 		return "image/jpeg", false
 	case ".gif":
 		return "image/gif", false
-	case ".webp":
-		return "image/webp", false
-	case ".heic", ".heif", ".tif", ".tiff", ".bmp":
+	case ".webp", ".heic", ".heif", ".tif", ".tiff", ".bmp":
 		return "", true
 	default:
 		return "", false
 	}
 }
 
-func convertImageToPNGMacOS(srcPath string) ([]byte, error) {
-	if runtime.GOOS != "darwin" {
-		return nil, fmt.Errorf("image conversion unsupported on %s", runtime.GOOS)
+// convertImageToPNG re-encodes an image file models do not take as PNG. HEIC
+// has no Go decoder and needs macOS.
+func convertImageToPNG(srcPath string) ([]byte, error) {
+	var (
+		decode       func(io.Reader) (image.Image, error)
+		decodeConfig func(io.Reader) (image.Config, error)
+	)
+	switch ext := strings.ToLower(filepath.Ext(srcPath)); ext {
+	case ".bmp":
+		decode, decodeConfig = bmp.Decode, bmp.DecodeConfig
+	case ".tif", ".tiff":
+		decode, decodeConfig = tiff.Decode, tiff.DecodeConfig
+	case ".webp":
+		decode, decodeConfig = webp.Decode, webp.DecodeConfig
+	case ".heic", ".heif":
+		if runtime.GOOS == "darwin" {
+			return convertImageWithSips(srcPath)
+		}
+		return nil, fmt.Errorf("HEIC images are unsupported on %s", runtime.GOOS)
+	default:
+		return nil, fmt.Errorf("no image converter for %q", ext)
 	}
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := decodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	if err := checkImageDimensions(cfg); err != nil {
+		return nil, err
+	}
+	img, err := decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&out, img); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// checkImageDimensions bounds a full decode, even of a tiny compressed input.
+func checkImageDimensions(cfg image.Config) error {
+	if int64(cfg.Width)*int64(cfg.Height) > 100<<20 || max(cfg.Width, cfg.Height) > 65535 {
+		return fmt.Errorf("image too large to decode: %d×%d", cfg.Width, cfg.Height)
+	}
+	return nil
+}
+
+func convertImageWithSips(srcPath string) ([]byte, error) {
 	tmp, err := os.CreateTemp("", "agentlite-img-*.png")
 	if err != nil {
 		return nil, err
@@ -98,9 +149,8 @@ func downscaleImageBytes(raw []byte, mime string) ([]byte, string, error) {
 	if len(raw) <= maxDirectImageBytes && pixels <= 24<<20 && max(cfg.Width, cfg.Height) <= maxImageEdgePx {
 		return raw, mime, nil
 	}
-	// Bound the full decode even for tiny compressed inputs.
-	if pixels > 100<<20 || max(cfg.Width, cfg.Height) > 65535 {
-		return nil, "", fmt.Errorf("image too large to decode: %d×%d", cfg.Width, cfg.Height)
+	if err := checkImageDimensions(cfg); err != nil {
+		return nil, "", err
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -156,7 +206,7 @@ func loadImageAttachmentFromFile(absPath string) (agent.ImageAttachment, bool) {
 	}
 	var raw []byte
 	if needsConvert {
-		raw, err = convertImageToPNGMacOS(absPath)
+		raw, err = convertImageToPNG(absPath)
 		if err != nil || len(raw) == 0 {
 			return agent.ImageAttachment{}, false
 		}

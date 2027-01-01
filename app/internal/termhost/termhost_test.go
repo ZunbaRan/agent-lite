@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -95,7 +96,7 @@ func TestParseExec(t *testing.T) {
 // take the echo for the command's start or end.
 func TestWrapCommandEchoHoldsNoMarker(t *testing.T) {
 	const id = "0123456789ab"
-	for _, shell := range []string{"zsh", "bash", "sh", "fish"} {
+	for _, shell := range []string{"zsh", "bash", "sh", "fish", "pwsh", "powershell", "cmd"} {
 		line := wrapCommand(shell, "echo 'it''s'; ls", id)
 		if strings.Contains(line, markerHead+markerBegin) || strings.Contains(line, markerHead+markerEnd) {
 			t.Errorf("%s: typed line holds a whole marker: %s", shell, line)
@@ -105,6 +106,13 @@ func TestWrapCommandEchoHoldsNoMarker(t *testing.T) {
 		}
 		if strings.ContainsAny(line, "\r\n") {
 			t.Errorf("%s: a one-line command typed as several lines: %q", shell, line)
+		}
+	}
+	// Multi-line commands on Windows shells must also fold onto a single typed line.
+	for _, shell := range []string{"pwsh", "powershell", "cmd"} {
+		line := wrapCommand(shell, "cd C:\\temp\r\necho 'hi'", id)
+		if strings.ContainsAny(line, "\r\n") {
+			t.Errorf("%s: multi-line command was not folded onto one typed line: %q", shell, line)
 		}
 	}
 }
@@ -122,7 +130,61 @@ func TestStripMarkersShowsTheCommand(t *testing.T) {
 	got := stripMarkers(lines)
 	want := []string{"host% echo 'a b'", "a b", "host%"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("stripMarkers = %q, want %q", got, want)
+		t.Fatalf("stripMarkers(zsh) = %q, want %q", got, want)
+	}
+
+	psLines := []string{
+		"PS C:\\work> " + strings.TrimPrefix(wrapCommand("pwsh", "Write-Output 'a b'", id), " "),
+		markerHead + markerBegin + id,
+		"a b",
+		"",
+		markerHead + markerEnd + id + ":0",
+		"PS C:\\work>",
+	}
+	if gotPS := stripMarkers(psLines); !reflect.DeepEqual(gotPS, []string{"PS C:\\work> Write-Output 'a b'", "a b", "PS C:\\work>"}) {
+		t.Fatalf("stripMarkers(pwsh) = %q", gotPS)
+	}
+
+	cmdLines := []string{
+		"C:\\work>" + wrapCommand("cmd", "echo a b", id),
+		markerHead + markerBegin + id,
+		"a b",
+		"",
+		markerHead + markerEnd + id + ":0",
+		"C:\\work>",
+	}
+	if gotCmd := stripMarkers(cmdLines); !reflect.DeepEqual(gotCmd, []string{"C:\\work>echo a b", "a b", "C:\\work>"}) {
+		t.Fatalf("stripMarkers(cmd) = %q", gotCmd)
+	}
+}
+
+func TestExecWindowsConPTY(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows ConPTY test")
+	}
+	dir := t.TempDir()
+	h := New(Options{ForceFallback: true, Cols: 120, Rows: 30})
+	t.Cleanup(h.CloseAll)
+	s, err := h.Ensure("win", dir)
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if s.shell != "pwsh" && s.shell != "powershell" {
+		t.Skipf("PowerShell not default shell (%s)", s.shell)
+	}
+	res, err := h.Exec(context.Background(), "win", "Write-Output 'hello-win'; cmd /c exit 7", 30*time.Second)
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if strings.TrimSpace(res.Output) != "hello-win" || res.ExitCode != 7 {
+		t.Fatalf("Exec = %+v, want hello-win & exit 7", res)
+	}
+	res, err = h.Exec(context.Background(), "win", "$env:AL_WIN_KEPT='yes'\nWrite-Output $env:AL_WIN_KEPT", 30*time.Second)
+	if err != nil || strings.TrimSpace(res.Output) != "yes" || res.ExitCode != 0 {
+		t.Fatalf("multi-line PowerShell Exec = %+v, %v", res, err)
+	}
+	if screen, err := h.ReadScreen("win", 0); err != nil || hasMarkerLine(screen) {
+		t.Fatalf("ReadScreen on Windows leaked markers: err=%v\n%s", err, strings.Join(screen, "\n"))
 	}
 }
 

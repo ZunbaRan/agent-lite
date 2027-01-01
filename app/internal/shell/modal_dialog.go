@@ -100,7 +100,7 @@ func modalHostStyle() style.Attr { return style.Position(style.Relative) }
 // consoleModalDialog asks for a centred dialog card over the view being
 // built: a scrim that closes it on a click, a header with the title, an
 // optional subtitle and ×, and body in a scrolling column drawn with the
-// Alma settings kit (radius-6 buttons, 1px-bordered fields). The nearest
+// Settings kit (radius-6 buttons, 1px-bordered fields). The nearest
 // host draws it (consoleModalRoot).
 func (s *Shell) consoleModalDialog(key, title, subtitle string, width float32, onClose func(), body func()) {
 	e := modalEntry{s: s, key: key, title: title, subtitle: subtitle, width: width, onClose: onClose, body: body}

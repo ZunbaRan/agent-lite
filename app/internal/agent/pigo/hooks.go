@@ -275,6 +275,17 @@ func (hm *hookManager) envSlice() []string {
 	return out
 }
 
+// powershellHookScript makes PowerShell exit with the command's own exit code,
+// as sh -c does: -Command alone turns any failure into 1, and a hook blocks
+// with 2.
+func powershellHookScript(command string) string {
+	return command + "\n" +
+		"$hookOK = $?\n" +
+		"if ($hookOK) { exit 0 }\n" +
+		"if ($LASTEXITCODE) { exit $LASTEXITCODE }\n" +
+		"exit 1"
+}
+
 func (hm *hookManager) runHook(rule hookRule, eventName, cwd string, payload hookStdinPayload) (blocked bool, reason string) {
 	name := strings.TrimSpace(rule.Name)
 	if name == "" {
@@ -292,7 +303,7 @@ func (hm *hookManager) runHook(rule hookRule, eventName, cwd string, payload hoo
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", rule.Command)
+	cmd := hookCommand(ctx, rule.Command)
 	if cwd != "" {
 		cmd.Dir = cwd
 	}

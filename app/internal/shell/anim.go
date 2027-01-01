@@ -13,7 +13,7 @@ import (
 // --snap, --out) and the same keyframes, played once when something first
 // shows. MyGo poses only repaint, so this stays cheap (docs/ui/motion.md).
 
-// The curves. Alma Calm (Wave 3B): default transitions never overshoot.
+// The curves. Calm Motion (Wave 3B): default transitions never overshoot.
 // The prototype's --spring / --glide / --snap names stay, so every caller
 // keeps compiling, but they now land on strong ease-outs with no bounce;
 // the one overshoot left is curveSignature, for a single signature
@@ -25,14 +25,14 @@ var (
 	curveGlide     = ui.CubicBezier(0.22, 1, 0.36, 1)    // --glide: windows sliding, no overshoot
 	curveSnap      = curveCalm                           // --snap: hover and press
 	curveSignature = ui.CubicBezier(0.2, 1.5, 0.35, 1)   // the prototype's old --spring: the single signature overshoot
-	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: Alma/Radix expo-out landing
+	curveOut       = ui.CubicBezier(0.16, 1, 0.3, 1)     // --out: Radix expo-out landing
 	curveIn        = ui.CubicBezier(0.55, 0, 0.85, 0.25) // --in: snappy accelerating tuck-in exit
 	curveRadixExit = ui.CubicBezier(0.4, 0, 0.7, 0.2)    // asymmetric crisp popover exit
 	curveEaseOut   = ui.CubicBezier(0, 0, 0.58, 1)       // fast opacity ramp
 	curveMenuPop   = curveCalm                           // context menu pop, in and out
 )
 
-// Alma Calm timings.
+// Calm Motion timings.
 const (
 	snapColorDur = 120 * time.Millisecond // a hover's colours
 	snapPoseDur  = 160 * time.Millisecond // a press or hover's pose
@@ -70,9 +70,9 @@ func easingOvershoots(e ui.Easing) bool {
 }
 
 // reduceMotion reports whether macOS / desktop Reduce Motion is active on a live window.
-// Safe to call inside a ui.View, inside reactive Memos/Bindings flushed outside a window
-// frame, and in headless unit tests (returns false when s.panel == nil).
-func (s *Shell) reduceMotion() (rm bool) {
+// Prefer the window context kept during reactive flushes. The current
+// context can be absent outside a window frame (including headless tests).
+func (s *Shell) reduceMotion() bool {
 	if s == nil || s.panel == nil {
 		return false
 	}
@@ -82,18 +82,13 @@ func (s *Shell) reduceMotion() (rm bool) {
 		c = s.uiCtxs[n-1]
 	}
 	s.queueMu.Unlock()
-	if c != nil {
-		return c.Preferences().ReduceMotion
+	if c == nil {
+		c = safeCurrentUIContext()
 	}
-	defer func() {
-		if recover() != nil {
-			rm = false
-		}
-	}()
-	return ui.Current().Preferences().ReduceMotion
+	return c != nil && c.Preferences().ReduceMotion
 }
 
-// radixPopoverMotion returns Alma's asymmetric presence.radix popover choreography:
+// radixPopoverMotion returns Agent Lite's asymmetric presence.radix popover choreography:
 //   - Enter: 420ms CubicBezier(0.16,1,0.3,1) Pose from Scale(0.94) + 180ms Opacity ramp
 //   - Exit:  220ms CubicBezier(0.4,0,0.7,0.2) to Scale(0.96), Flip-aware around anchor.
 func radixPopoverMotion(originX, originY, offsetY float32) style.Attr {
@@ -168,20 +163,20 @@ var (
 
 // Entrances from the prototype's keyframes.
 var (
-	poseFadeUp = style.Transform{Y: 10}                         // fadeUp
-	poseDealIn = style.Transform{Y: 16, Rotate: -3, Scale: 0.9} // dealIn
-	poseSendUp = style.Transform{Y: 40, Scale: 0.7}             // sendUp
-	posePopIn  = style.Transform{Scale: 0.2}                    // popIn
-	posePop    = style.Transform{Y: 40, Scale: 0.7}             // popCard
-	poseLiteIn = style.Transform{X: 80, Y: 6, Scale: 0.14}      // liteIn
-	poseRise   = style.Transform{Y: 16, Rotate: -3, Scale: 0.9} // the dock deals in
-	poseSweep  = style.Transform{X: -60}                        // pills onto the shelf
-	poseSugIn  = style.Transform{Y: 22, Scale: 0.92}            // sugIn
-	posePetal  = style.Transform{Y: 50, Scale: 0.3}             // petal
-	poseEvIn   = style.Transform{X: -24, Scale: 0.9}            // evIn: a trace step
+	poseFadeUp = style.Transform{Y: 10}                           // fadeUp
+	poseDealIn = style.Transform{Y: 16, Rotate: -3, Scale: 0.9}   // dealIn
+	poseSendUp = style.Transform{Y: 40, Scale: 0.7}               // sendUp
+	posePopIn  = style.Transform{Scale: 0.2}                      // popIn
+	posePop    = style.Transform{Y: 40, Scale: 0.7}               // popCard
+	poseLiteIn = style.Transform{X: 80, Y: 6, Scale: 0.14}        // liteIn
+	poseRise   = style.Transform{Y: 16, Rotate: -3, Scale: 0.9}   // the dock deals in
+	poseSweep  = style.Transform{X: -60}                          // pills onto the shelf
+	poseSugIn  = style.Transform{Y: 22, Scale: 0.92}              // sugIn
+	posePetal  = style.Transform{Y: 50, Scale: 0.3}               // petal
+	poseEvIn   = style.Transform{X: -24, Scale: 0.9}              // evIn: a trace step
 	poseDeal   = style.Transform{Y: -70, Rotate: -14, Scale: 0.5} // deal: chips fall in
-	poseMgrIn  = style.Transform{Scale: 1.04}                   // mgrIn
-	poseSwing  = style.Transform{Y: -80, Rotate: 6}             // swingIn
+	poseMgrIn  = style.Transform{Scale: 1.04}                     // mgrIn
+	poseSwing  = style.Transform{Y: -80, Rotate: 6}               // swingIn
 )
 
 // dealPose is a small chip dealt like a card, tilted one way or the other.

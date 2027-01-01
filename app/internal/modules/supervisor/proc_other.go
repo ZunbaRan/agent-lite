@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package supervisor
 
@@ -8,7 +8,7 @@ import (
 	"os/exec"
 )
 
-const systemPath = `C:\Windows\System32;C:\Windows`
+const systemPath = ""
 
 func configureProcess(cmd *exec.Cmd) {}
 

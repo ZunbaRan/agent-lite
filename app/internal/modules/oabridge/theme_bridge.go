@@ -208,7 +208,7 @@ html:root[data-mode][data-al-skin="paper"] {
   --al-sheen-grad: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.24) 30%, rgba(255,255,255,.72) 50%, rgba(255,255,255,.24) 70%, rgba(255,255,255,0) 100%);
 }
 
-/* 2. 柔暗 (Alma-calibrated Cool Blue-Slate Soft Dark - softdark) */
+/* 2. 柔暗 (calibrated Cool Blue-Slate Soft Dark - softdark) */
 html:root[data-al-skin="softdark"],
 html:root[data-theme][data-al-skin="softdark"],
 html:root[data-mode][data-al-skin="softdark"] {
@@ -481,14 +481,14 @@ body:has(.left-rail) #__al_collab_hud__ { left: 236px !important; }
   border-left: 1px solid var(--m3-line);
 }
 
-/* ==================== ALMA MOTION & VISUAL CRAFT ENGINE ==================== */
+/* ==================== AGENT LITE MOTION & VISUAL CRAFT ENGINE ==================== */
 * { scrollbar-width: thin; scrollbar-color: rgba(120,126,142,.28) transparent; }
 ::-webkit-scrollbar { width: 5px; height: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(120,126,142,.28); border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(120,126,142,.48); }
 
-/* B. Alma FLIP Sliding Segmented Pill & Underline Tab Glider */
+/* B. FLIP Sliding Segmented Pill & Underline Tab Glider */
 [data-al-seg-ready="1"] { position: relative; isolation: isolate; }
 [data-al-seg-ready="1"] > button,
 [data-al-seg-ready="1"] > [role="tab"] { position: relative; z-index: 1; }
@@ -520,7 +520,7 @@ body:has(.left-rail) #__al_collab_hud__ { left: 236px !important; }
   will-change: transform;
 }
 
-/* C. Alma One-Shot 20deg Specular Sheen Sweep */
+/* C. One-Shot 20deg Specular Sheen Sweep */
 .__al_sheen_clip {
   position: absolute;
   inset: 0;
@@ -550,7 +550,7 @@ body:has(.left-rail) #__al_collab_hud__ { left: 236px !important; }
   100% { transform: translate3d(260%, 0, 0) skewX(-20deg); opacity: 0; }
 }
 
-/* D. Alma BlurSettle Content Swap */
+/* D. BlurSettle Content Swap */
 .al-blur-settle {
   animation: __al_blur_settle 190ms var(--al-out) 1;
 }
@@ -559,7 +559,7 @@ body:has(.left-rail) #__al_collab_hud__ { left: 236px !important; }
   100% { opacity: 1; filter: blur(0); transform: none; }
 }
 
-/* E. Alma Character-Level Text-Run Shimmer (idle-paused) */
+/* E. Character-Level Text-Run Shimmer (idle-paused) */
 .al-text-shimmer:not(button):not(.btn):not([class*="m3-btn-"]),
 [data-al-busy="true"]:not(button):not(.btn):not([class*="m3-btn-"]),
 .is-busy:not(button):not(.btn):not([class*="m3-btn-"]) {

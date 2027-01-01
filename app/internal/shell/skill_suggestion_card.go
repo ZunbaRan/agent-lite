@@ -16,7 +16,7 @@ import (
 	"agentlite/internal/theme"
 )
 
-// ==================== ALMA-STYLE AUTO SKILL SUGGESTION CARD ====================
+// ==================== NATIVE AUTO SKILL SUGGESTION CARD ====================
 //
 // Proposes an inline, non-intrusive SKILL.md confirmation bubble right below an
 // assistant turn when a multi-step tool workflow completes. All per-session and
@@ -188,7 +188,7 @@ func inspectTraceToolActivity(trace SanitizedSessionTrace, turnToolCalls int) (c
 	return cumCalls, distinctNonTrivial, stepSummaries
 }
 
-// MaybeScheduleSkillSuggestion evaluates Alma's automatic skill extraction trigger
+// MaybeScheduleSkillSuggestion evaluates Agent Lite's automatic skill extraction trigger
 // rules at the end of an assistant turn and attaches an inline confirmation card
 // to (sessionID, msgID) when the workflow is rich enough to solidify.
 func (s *Shell) MaybeScheduleSkillSuggestion(sessionID string, msgID int, turnToolCalls int) {
@@ -218,7 +218,7 @@ func (s *Shell) MaybeScheduleSkillSuggestion(sessionID string, msgID int, turnTo
 
 	cumCalls, distinctSteps, stepSummaries := inspectTraceToolActivity(trace, turnToolCalls)
 
-	// Alma trigger rules:
+	// Skill suggestion trigger rules:
 	// 1. Cumulative tool chain >= 4 (or >= 4 cumulative calls across >= 2 distinct non-trivial steps),
 	//    OR current turn ran >= 3 tool calls across >= 2 distinct non-trivial steps.
 	qualifies := len(trace.ToolChain) >= 4 ||
@@ -513,7 +513,7 @@ func (s *Shell) ActiveSkillSuggestionDraft(sessionID string, msgID int) (Suggest
 	return entry.draft, entry.stage, true
 }
 
-// RenderInlineSkillSuggestion renders Alma's inline confirmation card/bubble
+// RenderInlineSkillSuggestion renders Agent Lite's inline confirmation card/bubble
 // right below the assistant message when a skill suggestion is attached to
 // (sessionID, msgID), or renders nothing at all otherwise.
 func (s *Shell) RenderInlineSkillSuggestion(sessionID string, msgID int) {

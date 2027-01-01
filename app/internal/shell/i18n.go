@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"runtime"
 	"strings"
 
 	"agentlite/internal/apps"
@@ -12,6 +13,37 @@ import (
 // Follows Settings().Language for all UI chrome while keeping active chat
 // session language independently locked until New Chat.
 
+var nonDarwinShortcutReplacer = strings.NewReplacer(
+	"⌥⌘I", "Ctrl+Shift+I",
+	"⌘⌥M", "Ctrl+Alt+M",
+	"⌥⇧ Space", "Alt+Shift+Space",
+	"⌥ Space", "Alt+Space",
+	"⌘Enter", "Ctrl+Enter",
+	"⌘ ", "Ctrl+",
+	"⌘", "Ctrl+",
+	"⌥ ", "Alt+",
+	"⌥", "Alt+",
+	"⌃ ", "Ctrl+",
+	"⌃", "Ctrl+",
+	"⇧ ", "Shift+",
+)
+
+// platformText keeps Apple key glyphs (⌘/⌥/⌃/⇧) on macOS and converts them to
+// native Ctrl/Alt/Shift labels on Windows & Linux (avoiding missing-glyph tofu boxes).
+func platformText(str string) string {
+	if runtime.GOOS == "darwin" || !strings.ContainsAny(str, "⌘⌥⌃⇧") {
+		return str
+	}
+	return nonDarwinShortcutReplacer.Replace(str)
+}
+
+func cmdKey(key string) string {
+	if runtime.GOOS == "darwin" {
+		return "⌘" + key
+	}
+	return "Ctrl+" + key
+}
+
 func (s *Shell) isZH() bool {
 	if s == nil || s.settings == nil {
 		return true
@@ -21,9 +53,9 @@ func (s *Shell) isZH() bool {
 
 func (s *Shell) tr(zh, en string) string {
 	if s.isZH() {
-		return zh
+		return platformText(zh)
 	}
-	return en
+	return platformText(en)
 }
 
 type biCopy struct{ zh, en string }

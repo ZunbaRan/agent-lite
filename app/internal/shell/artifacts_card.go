@@ -2,8 +2,6 @@ package shell
 
 import (
 	"fmt"
-	"os/exec"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -419,11 +417,9 @@ func (f *fragment) artifactFilesSection(wsRoot, projFilter, q, kindFilter string
 					s.locateArtifactFile(fa)
 				})
 				mini("art-fprev-"+fa.ID, s.tr("预览", "Preview")).OnClick(func() { _ = s.artifacts().Open(OpenArtifactIntent{Path: fa.Path, Origin: "library"}) })
-				if runtime.GOOS == "darwin" {
-					mini("art-freveal-"+fa.ID, "Finder").OnClick(func() {
-						_ = exec.Command("open", "-R", fa.Path).Start()
-					})
-				}
+				mini("art-freveal-"+fa.ID, s.fileManagerName()).OnClick(func() {
+					_ = revealInFileManager(fa.Path)
+				})
 				mini("art-fpath-"+fa.ID, s.tr("复制路径", "Path")).OnClick(func() {
 					s.copyText(fa.Path)
 					s.toast(s.tr("已复制路径", "Copied path"))

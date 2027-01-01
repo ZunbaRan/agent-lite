@@ -3,7 +3,6 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -184,7 +183,7 @@ func (s *Shell) renderSettingCardChrome(settingID, key string, host SurfaceHost,
 	}
 	hl := settingID != "" && s.isSettingHighlighted(settingID)
 	if inSettingsKit() {
-		// Alma grid: inside an sGroup the item is one row of the group's card;
+		// Settings grid: inside an sGroup the item is one row of the group's card;
 		// on its own it is one sgCard. A search / deep-link target is ringed
 		// (card) or tinted (row) instead of carrying a "已定位" banner.
 		if sgInGroup() {
@@ -571,7 +570,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 						s.openFragment("builtin:update", nil, "user")
 					})
 				case updReady:
-					s.consolePrimaryBtn("cset-upd-relaunch", s.tr("重启以完成更新 →", "Restart to Update →"), func() {
+					s.consolePrimaryBtn("cset-upd-relaunch", s.updateReadyAction()+" →", func() {
 						s.relaunchForUpdate()
 					})
 				default:
@@ -633,10 +632,10 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 
 			hotkeys := []struct{ k, label, keys string }{
-				{"hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space"},
-				{"hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space"},
-				{"hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K"},
-				{"hk-set", s.tr("打开设置", "Open Settings"), "⌘ ,"},
+				{"hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), platformText("⌥ Space")},
+				{"hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), platformText("⌥⇧ Space")},
+				{"hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), platformText("⌘ K")},
+				{"hk-set", s.tr("打开设置", "Open Settings"), platformText("⌘ ,")},
 			}
 			s.consoleList("hk-list", len(hotkeys), func(i int) {
 				hk := hotkeys[i]
@@ -2992,13 +2991,9 @@ func (s *Shell) toggleMyGoWindowInspector(target *mygo.Window, name string) {
 func (s *Shell) OpenDiagnosticLogsFolder() {
 	paths := applog.ActivePaths()
 	applog.Info("ui", "open_logs_folder", "dir", paths.Dir)
-	switch runtime.GOOS {
-	case "darwin":
-		_ = exec.Command("open", paths.Dir).Start()
-	case "windows":
-		_ = exec.Command("explorer", paths.Dir).Start()
-	default:
-		_ = exec.Command("xdg-open", paths.Dir).Start()
+	if err := openLocalPath(paths.Dir); err != nil {
+		s.consoleToast(s.tr("无法打开日志目录: ", "Couldn't open logs folder: ") + err.Error())
+		return
 	}
 	s.consoleToast(s.tr("已打开日志目录: ", "Opened logs folder: ") + paths.Dir)
 }

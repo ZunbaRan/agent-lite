@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Ported from Alma (server-go/internal/chanops/silent.go).
+// Adapted for Agent Lite.
 // MIT License, Copyright (c) 2025-2026 yetone.
 
 const silentWS = `\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`

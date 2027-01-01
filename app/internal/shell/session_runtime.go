@@ -344,6 +344,10 @@ func (s *Shell) closeAllSessionRuntimes() {
 	}
 	s.closeScriptCheckStateStore()
 	s.closeBotRoomBackends()
+	if s.botSvc != nil {
+		_ = s.botSvc.Close()
+		s.botSvc = nil
+	}
 }
 
 // pumpSessionEvents forwards events from a dedicated side-chat backend to the

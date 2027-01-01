@@ -28,7 +28,7 @@ import (
 )
 
 // The WeChat iLink bot: a QR login, a long poll, sends and CDN media. Adapted
-// from Alma (server-go/internal/weixin and weixinbot). MIT License, Copyright
+// MIT License, Copyright
 // (c) 2025-2026 yetone. Unlike there, the cursor is saved only after the
 // messages before it were handled, senders pass an allowlist, nothing a user
 // wrote is logged or put on disk, and a file is sent only when the caller

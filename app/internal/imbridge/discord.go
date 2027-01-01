@@ -22,7 +22,7 @@ import (
 )
 
 // The Discord bot: Gateway v10 and REST. The close-code table, heartbeat and
-// resume rules follow Alma (server-go/internal/discord/gateway.go, rest.go).
+// resume rules follows deterministic delivery rules.go, rest.go).
 // MIT License, Copyright (c) 2025-2026 yetone.
 
 const (

@@ -11,10 +11,10 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// ==================== WORKBENCH ALMA-GRADE STREAMING & ANTI-JITTER ====================
+// ==================== WORKBENCH 120HZ STREAMING & ANTI-JITTER ====================
 //
 // Scoped strictly to Workbench mode (leaving Muse & Bot IM bubble choreography
-// untouched). Ports Alma's 5 native streaming & scroll-stability mechanisms:
+// untouched). Ports Agent Lite's 5 native streaming & scroll-stability mechanisms:
 //   1. Adaptive inter-burst pacing (wbAdaptivePacer): tracks exponential moving
 //      average of network chunk gaps (<= 1s) and locks a constant byte/s pace per
 //      burst with whole-word / CJK-ideograph carry accounting, eliminating
@@ -35,7 +35,7 @@ const (
 	wbPaceMaxGap        = time.Second            // ignore pauses >1s (tool execution / deep thinking)
 	wbPaceMinRate       = 260.0                  // minimum bytes/s so trickles never crawl
 	wbPaceStreamCatchUp = 32 * time.Millisecond  // handoff horizon to markdown.Stream once paced
-	wbPaceWordFade      = 280 * time.Millisecond // Alma 16-level cubic ease-out per-word GPU fade
+	wbPaceWordFade      = 280 * time.Millisecond // 16-level cubic ease-out per-word GPU fade
 	wbPaceStepInterval  = 16 * time.Millisecond  // timer step interval outside e.frame (monotonic clock)
 
 	wbFloorSlackRatio = 0.40                   // max slack as fraction of viewport height
@@ -305,7 +305,7 @@ func wbSnapWordEnd(src string, i, target int) int {
 }
 
 // wbCalmBlocksAppear wraps Workbench's live streamed structural blocks
-// (CodeBlock, display Math, HTML) in Alma's 500ms curveCalm 4px rise + fade.
+// (CodeBlock, display Math, HTML) in Agent Lite's 500ms curveCalm 4px rise + fade.
 // Paragraphs, blockquotes, lists, and headings avoid vertical shifts so reading
 // lines stay anchored.
 func wbCalmBlocksAppear(opts *markdown.Options) {

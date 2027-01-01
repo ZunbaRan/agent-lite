@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1342,18 +1343,20 @@ func (s *Shell) consoleTopBar() {
 			).DragWindow().Children(func() {
 				// Left cluster
 				ui.Row().Key("c-top-left").Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					// Traffic lights
-					ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
-						dot := func(k, lbl string, col style.Color, fn func()) {
-							ui.Box().Key(k).Style(
-								style.Width(12), style.Height(12), style.Radius(6),
-								style.Background(col), style.Cursor(style.CursorPointer),
-							).Role(ui.RoleButton).Label(lbl).OnClick(fn)
-						}
-						dot("c-close", s.tr("隐藏控制台", "Hide Console"), style.Hex("#FF5F57"), s.HideConsole)
-						dot("c-min", s.tr("切换至轻浮窗", "Switch to Lite"), style.Hex("#FEBC2E"), s.SwitchToLiteFromConsole)
-						dot("c-max", s.tr("最大化 / 还原", "Zoom Window"), style.Hex("#28C840"), s.consoleToggleMaximize)
-					})
+					// macOS traffic lights on darwin; Windows/Linux render native caption controls on the far right.
+					if runtime.GOOS == "darwin" {
+						ui.Row().Key("c-dots").Style(style.Gap(7), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 4, 0, 0)).Children(func() {
+							dot := func(k, lbl string, col style.Color, fn func()) {
+								ui.Box().Key(k).Style(
+									style.Width(12), style.Height(12), style.Radius(6),
+									style.Background(col), style.Cursor(style.CursorPointer),
+								).Role(ui.RoleButton).Label(lbl).OnClick(fn)
+							}
+							dot("c-close", s.tr("隐藏控制台", "Hide Console"), style.Hex("#FF5F57"), s.HideConsole)
+							dot("c-min", s.tr("切换至轻浮窗", "Switch to Lite"), style.Hex("#FEBC2E"), s.SwitchToLiteFromConsole)
+							dot("c-max", s.tr("最大化 / 还原", "Zoom Window"), style.Hex("#28C840"), s.consoleToggleMaximize)
+						})
+					}
 
 					// Agent Lite 4-Dot Mark (Full circular button)
 					ui.Box().Key("c-brand").Style(
@@ -1486,7 +1489,7 @@ func (s *Shell) consoleTopBar() {
 						}
 					})
 
-					// Visible Global Search (⌘K) pill
+					// Visible Global Search (⌘K / Ctrl+K) pill
 					ui.Row().Key("c-cmdk-btn").Style(
 						style.Height(30), style.Padding(0, 9), style.Radius(999), style.Gap(5),
 						style.Align(style.Center), style.Background(theme.SurfaceContainer),
@@ -1494,7 +1497,7 @@ func (s *Shell) consoleTopBar() {
 						style.Cursor(style.CursorPointer), style.NoShrink(true),
 					).Role(ui.RoleButton).Label(s.tr("全局搜索", "Global Search")).Tooltip(s.tr("全局检索设置、工具、文档与对话 (⌘K)", "Search settings, tools, files & chats (⌘K)")).Children(func() {
 						ui.Icon(iconSearch).Style(style.FontSize(12.5), style.TextColor(theme.Ink2))
-						ui.Text("⌘K").Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
+						ui.Text(cmdKey("K")).Style(style.Font(mono), style.FontSize(11), style.FontWeight(500), style.TextColor(theme.Ink2), style.SingleLine(true))
 					}).OnClick(func() {
 						s.toggleExplore()
 					})
@@ -1529,6 +1532,35 @@ func (s *Shell) consoleTopBar() {
 					topIconBtn("c-settings", s.tr("设置", "Settings"), iconGear, s.console.view == cViewSettings, 90, func() {
 						s.consoleSwitchView(cViewSettings)
 					})
+
+					// Windows / Linux native top-right caption controls (Minimize to Lite, Maximize/Restore, Hide/Close).
+					if runtime.GOOS != "darwin" {
+						ui.Row().Key("c-win-caption").Style(style.Gap(2), style.Align(style.Center), style.NoShrink(true), style.Margin(0, 0, 0, 4)).Children(func() {
+							capBtn := func(k, lbl string, ic *ui.SVG, isClose bool, fn func()) {
+								hoverBg := theme.SurfaceHigh
+								hoverFg := theme.Ink
+								if isClose {
+									hoverBg = style.Hex("#E81123")
+									hoverFg = style.Hex("#FFFFFF")
+								}
+								ui.Box().Key(k).Group().Style(
+									style.Width(32), style.Height(28), style.Radius(7),
+									style.Align(style.Center), style.Justify(style.Center),
+									style.Cursor(style.CursorPointer),
+									style.Hover(style.Background(hoverBg)),
+								).Role(ui.RoleButton).Label(lbl).Tooltip(lbl).OnClick(fn).Children(func() {
+									ui.Icon(ic).Style(
+										style.FontSize(13.5), style.TextColor(theme.Ink2),
+										style.GroupHover(style.TextColor(hoverFg)),
+										style.Margin(style.AutoMargin),
+									)
+								})
+							}
+							capBtn("c-min", s.tr("切换至轻浮窗", "Switch to Lite"), lucide.Minus(), false, s.SwitchToLiteFromConsole)
+							capBtn("c-max", s.tr("最大化 / 还原", "Zoom Window"), lucide.Square(), false, s.consoleToggleMaximize)
+							capBtn("c-close", s.tr("隐藏控制台", "Hide Console"), iconClose, true, s.HideConsole)
+						})
+					}
 				})
 			})
 
@@ -3260,7 +3292,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 
 							// Reactive action buttons subscribe to inSig without rebuilding TextArea;
 							// the 32x32 primary action circle morphs smoothly in-place (150ms ease-out)
-							// between Send and Stop to match Alma's tactile send choreography.
+							// between Send and Stop to match Agent Lite's tactile send choreography.
 							ui.Row().Key("c-comp-actions").Style(style.Gap(6), style.When(narrow.Get, style.Gap(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								lookDynamic(func() {
 									_ = s.revSig().Get()

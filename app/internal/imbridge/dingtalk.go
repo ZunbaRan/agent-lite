@@ -16,8 +16,7 @@ import (
 )
 
 // The DingTalk robot in Stream mode: the app opens a WebSocket to the
-// gateway, so no public address is needed. Adapted from Alma (server-go/
-// internal/dingtalk). MIT License, Copyright (c) 2025-2026 yetone.
+// gateway, so no public address is needed. MIT License, Copyright (c) 2025-2026 yetone.
 
 const (
 	DefaultDingTalkAPIBase = "https://api.dingtalk.com"

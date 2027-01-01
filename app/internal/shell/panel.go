@@ -3,6 +3,7 @@ package shell
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,6 +56,37 @@ type panelState struct {
 	stepToggled  map[int]bool
 	turnDoneAt   time.Time
 	turnDoneGen  uint64
+	lastRegion   [3]int
+}
+
+// syncPanelInputRegion restricts the transparent outer panel window's mouse hit
+// area on Windows/Linux to the visible card (plus inline chips when shown), so
+// the 14px shadow inset and 112px bottom chips reserve pass clicks through to
+// apps behind the panel.
+func (s *Shell) syncPanelInputRegion() {
+	if runtime.GOOS == "darwin" || s.panel == nil {
+		return
+	}
+	pw, ph := s.panelCardW(), s.panelCardH()
+	hasChips := 0
+	if s.chipsShown() || (s.panelClosing && len(s.chat.chips) > 0) {
+		hasChips = 1
+	}
+	key := [3]int{pw, ph, hasChips}
+	if s.ps.lastRegion == key {
+		return
+	}
+	s.ps.lastRegion = key
+	h := ph
+	if hasChips == 1 {
+		h = ph + 12 + panelChipsH
+	}
+	s.panel.SetInputRegion([]mygo.Rectangle{{
+		X:      panelPad,
+		Y:      panelPad,
+		Width:  pw,
+		Height: h,
+	}})
 }
 
 func (s *Shell) panelScroll() *panelScrollState {
@@ -152,7 +184,7 @@ func (s *Shell) armNextSugsHold() {
 }
 
 // panelOnTurnDone collapses completed expandable step groups in Mode 1 Panel
-// with Alma's calm 380ms post-TurnDone breathing pause on live windows (and
+// with Agent Lite's calm 380ms post-TurnDone breathing pause on live windows (and
 // immediately with 0 timers in headless ui.Tester runs), and arms the brief
 // fallback-chip hold window while async LLM follow-up suggestions load.
 func (s *Shell) panelOnTurnDone(turnID int) {
@@ -277,6 +309,7 @@ func (s *Shell) PanelView() {
 	ui.Watch(func() uint64 { return s.revSig().Get() }, func(_, _ uint64) {
 		s.SyncDraftSignal(inSig)
 		s.drainToasts()
+		s.syncPanelInputRegion()
 	})
 
 	buildCard := func(card ui.Element) {
@@ -480,6 +513,7 @@ func (s *Shell) panelResizeGrip() {
 						return
 					}
 					s.panel.SetBounds(next)
+					s.syncPanelInputRegion()
 				})
 			}
 		case ui.PointerRelease, ui.PointerCancel:
@@ -631,9 +665,13 @@ func (s *Shell) header() {
 			})
 			ui.Row().Style(style.Gap(0), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if s.upd.status == updReady {
+					short := s.tr("重启更新 →", "Restart →")
+					if s.upd.downloadPath != "" {
+						short = s.updateReadyAction() + " →"
+					}
 					ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(24), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
-						Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
-						ui.Text(s.tr("重启更新 →", "Restart →")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
+						Label(s.updateReadyAction()).Tooltip(s.updateSummaryText()).Children(func() {
+						ui.Text(short).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
 					}).OnClick(func() {
 						s.relaunchForUpdate()
 					})
@@ -1493,7 +1531,7 @@ func (s *Shell) stepGroupView(m *message) {
 }
 
 // panelStreamMarkdownOpts returns a cached *markdown.Options configured for
-// Alma's 120Hz liquid per-word/CJK fade on live windows (ByWord, CatchUp 120ms,
+// Agent Lite's 120Hz liquid per-word/CJK fade on live windows (ByWord, CatchUp 120ms,
 // Fade 220ms) and synchronous AtOnce reveal (Fade -1, 0 timers) headless.
 func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 	if size <= 0 {
@@ -1509,7 +1547,7 @@ func (s *Shell) panelStreamMarkdownOpts(size float32) *markdown.Options {
 		opts.Theme.FontSize = size
 	}
 	if live {
-		opts.Reveal = almaStreamReveal()
+		opts.Reveal = nativeStreamReveal()
 	} else {
 		opts.Reveal = &markdown.Reveal{
 			Unit: markdown.AtOnce,

@@ -17,9 +17,9 @@ import (
 	"agentlite/internal/theme"
 )
 
-// ==================== ALMA 120FPS NATIVE STREAMING & MOTION ENGINE ====================
+// ==================== AGENT LITE 120FPS NATIVE STREAMING & MOTION ENGINE ====================
 //
-// Delivers Alma-grade 120Hz liquid smoothness using MyGo's native GPU animation
+// Delivers native 120Hz 120Hz liquid smoothness using MyGo's native GPU animation
 // and streaming Markdown primitives (zero 22ms goroutine ticker, zero ui.Row
 // wrap-jump hacks, zero full-window invalidations during text streaming, and
 // zero idle frames/timers when settled):
@@ -142,7 +142,7 @@ func (st *streamAnimState) ensureMsgSigs(m *message) *msgStreamSigs {
 	return sigs
 }
 
-// Alma's streaming reveal: words wait at most 180ms and fade in over
+// Agent Lite's streaming reveal: words wait at most 180ms and fade in over
 // 320ms, a little slower than the 120/220 it was, so a fast model's reply
 // reads as one calm flow rather than a flicker of words. (MyGo beta.2's
 // Reveal has no Ease of its own; its fade is the framework's ease-out.)
@@ -153,7 +153,7 @@ const (
 	sfQuietEvery        = 500 * time.Millisecond // how often an off-screen stream's deltas reach its views
 )
 
-func almaStreamReveal() *markdown.Reveal {
+func nativeStreamReveal() *markdown.Reveal {
 	return &markdown.Reveal{
 		Unit:    markdown.ByWord,
 		CatchUp: streamRevealCatchUp,
@@ -161,7 +161,7 @@ func almaStreamReveal() *markdown.Reveal {
 	}
 }
 
-// calmBlockAppear gives a code block streamed into a live reply Alma's
+// calmBlockAppear gives a code block streamed into a live reply a
 // gentle block appear: it rises 4px into place as it fades in, 500ms on a
 // strong ease-out, where its words alone would pop the whole well in at
 // once. Only the live streaming options carry it, so history never
@@ -179,7 +179,7 @@ func calmBlockAppear(opts *markdown.Options) {
 	}
 }
 
-// imStreamMarkdownOpts returns a shared *markdown.Options configured for Alma's
+// imStreamMarkdownOpts returns a shared *markdown.Options configured for native 120Hz
 // liquid per-word/CJK-ideograph fade on live desktop windows, and synchronous
 // AtOnce reveal (0 timers / 0 idle frames) in headless ui.Tester runs.
 func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
@@ -191,7 +191,7 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.imMarkdownOpts()
 	if live {
-		opts.Reveal = almaStreamReveal()
+		opts.Reveal = nativeStreamReveal()
 		calmBlockAppear(opts)
 	} else {
 		opts.Reveal = &markdown.Reveal{
@@ -205,7 +205,7 @@ func (s *Shell) imStreamMarkdownOpts() *markdown.Options {
 }
 
 // wbStreamMarkdownOpts returns a shared *markdown.Options for Workbench mode
-// (SurfaceLow code blocks) configured with the exact same Alma 120Hz Reveal on
+// (SurfaceLow code blocks) configured with the exact same 120Hz Reveal on
 // live windows and synchronous AtOnce reveal in headless ui.Tester runs.
 func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	st := streamExt(s)
@@ -216,7 +216,7 @@ func (s *Shell) wbStreamMarkdownOpts() *markdown.Options {
 	}
 	opts := s.wbMarkdownOpts()
 	if live {
-		opts.Reveal = almaStreamReveal()
+		opts.Reveal = nativeStreamReveal()
 		wbCalmBlocksAppear(opts)
 	} else {
 		opts.Reveal = &markdown.Reveal{
@@ -300,7 +300,7 @@ func (s *Shell) streamTurnStart() time.Time {
 	return streamExt(s).turnStart
 }
 
-// markStreamUserMsg schedules Alma's one-shot 20-degree diagonal glossy shimmer
+// markStreamUserMsg schedules Agent Lite's one-shot 20-degree diagonal glossy shimmer
 // sweep for the newly sent user message bubble (live windows only) and re-arms
 // sticky bottom auto-scroll.
 func (s *Shell) markStreamUserMsg(msgID int) {
@@ -477,7 +477,7 @@ func buildUserBubbleShimmerFrames(elapsed time.Duration) (xFrames, opFrames []ui
 	return xFrames, opFrames, true
 }
 
-// consoleRenderUserBubbleShimmer renders Alma's one-shot 20° forward-leaning
+// consoleRenderUserBubbleShimmer renders Agent Lite's one-shot 20° forward-leaning
 // diagonal specular light sweep (t=70..590ms) clipped inside a newly sent user
 // bubble. Never loops, never replays on history/rebuilds, never panics on
 // mid-flight rebuilds at any elapsed timestamp, and emits 0 frames in headless
@@ -958,7 +958,7 @@ func (s *Shell) friendlyBusyLabel(raw string) string {
 	}
 }
 
-// consoleChatBusyRow renders Alma's staggered Thinking/Activity cue with
+// consoleChatBusyRow renders Agent Lite's staggered Thinking/Activity cue with
 // subtle GPU text shimmer and smooth height+opacity collapse on handoff
 // to the streaming answer. Subscribes ONLY to st.busySig (0 full rebuilds).
 func (s *Shell) consoleChatBusyRow() {
@@ -1743,7 +1743,7 @@ func (s *Shell) wbRenderAgentBodyWithFade(m *message, enableFade bool) (*msgStre
 // ==================== WORKBENCH CONTINUOUS 500MS CRITICALLY-DAMPED SMOOTH AUTO-SCROLL ====================
 //
 // Frame-rate independent analytical critically-damped 2nd-order spring (zeta = 1.0,
-// ~500ms settle matching Alma's ui.Smooth, C^1 continuous velocity across line
+// ~500ms settle matching Agent Lite's ui.Smooth, C^1 continuous velocity across line
 // wraps, strictly monotonic with zero overshoot, and 0 idle frames when converged).
 
 const (

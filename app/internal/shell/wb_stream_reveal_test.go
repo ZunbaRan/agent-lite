@@ -253,7 +253,7 @@ func TestWbLivePacedAgentBodyUsesMonotonicTimerOutsideFrameAndZeroReactiveViolat
 	}
 
 	// Stream additional bursts and force a mid-stream parent Dynamic rebuild while p != nil
-	// (regression check for former wb_alma_stream.go:194 signal write inside component body).
+	// (regression check for former wb_stream_reveal.go:194 signal write inside component body).
 	msg.text += "\n\n第二段补充：即使父容器在流式期间发生重绘，组件体内部也绝不直接写入信号。"
 	s.notifyStreamTextDelta(msg)
 	tt.Advance(32 * time.Millisecond)

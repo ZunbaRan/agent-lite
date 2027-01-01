@@ -1,6 +1,6 @@
 package imbridge
 
-// The poll loop's backoff, the album debounce and the group rules follow Alma
+// The poll loop's backoff, the album debounce and the group rules follows deterministic delivery rules
 // (server-go/internal/telegram/poll.go, telegrambridge/media.go, group.go).
 // MIT License, Copyright (c) 2025-2026 yetone.
 

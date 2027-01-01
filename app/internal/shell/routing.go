@@ -96,7 +96,7 @@ func parseDeliveryDirective(raw string) (DeliveryTier, string) {
 }
 
 // pruneProvisionalMsgs cleans up empty/duplicate pre-tool stubs belonging to
-// turnID while PRESERVING substantive mid-loop commentary messages (Alma-style
+// turnID while PRESERVING substantive mid-loop commentary messages (native
 // progress messages emitted before/between tool calls) so they remain visible
 // in Personal Agent IM Chat, L2 Chat, and Workbench timelines.
 // When keepLastIfOnly is true and turnID has no non-provisional agent message,

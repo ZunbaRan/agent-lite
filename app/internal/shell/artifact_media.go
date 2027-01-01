@@ -1205,7 +1205,7 @@ func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
 					s.openMessagePartFromChat(sid, p)
 				})
 				if ready && vis.canReveal {
-					iconBtn("reveal-"+p.ID, s.tr("在 Finder 中显示", "Show in Finder"), lucide.FolderOpen(), iconStyle{size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14}).Style(style.NoShrink(true), style.Margin(0, 5, 0, 0)).OnClick(func() {
+					iconBtn("reveal-"+p.ID, s.tr("在 "+s.fileManagerName()+" 中显示", "Show in "+s.fileManagerName()), lucide.FolderOpen(), iconStyle{size: 28, fg: theme.Ink2, hover: theme.SurfaceHigh, iconPx: 14}).Style(style.NoShrink(true), style.Margin(0, 5, 0, 0)).OnClick(func() {
 						if sid == s.activeSessID() {
 							s.revealPart(p)
 						}

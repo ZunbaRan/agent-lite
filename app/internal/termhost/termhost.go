@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -906,8 +907,16 @@ func newMarkerID() string {
 }
 
 // shellKind names the shell sessions run, as the terminal and ptyterm
-// choose it: $SHELL, else zsh on macOS.
+// choose it: PowerShell (else cmd) on Windows; $SHELL, else zsh on macOS.
 func shellKind() string {
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{"pwsh.exe", "powershell.exe"} {
+			if _, err := exec.LookPath(name); err == nil {
+				return strings.TrimSuffix(name, ".exe")
+			}
+		}
+		return "cmd"
+	}
 	if sh := strings.TrimSpace(os.Getenv("SHELL")); sh != "" {
 		return filepath.Base(sh)
 	}
@@ -924,16 +933,55 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func psScriptExpr(command string) string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(command, "\r\n", "\n"), "\r", "\n")
+	parts := strings.Split(norm, "\n")
+	for i, p := range parts {
+		parts[i] = psQuote(p)
+	}
+	return strings.Join(parts, " + \"`n\" + ")
+}
+
+func psUnquoteExpr(expr string) string {
+	parts := strings.Split(expr, " + \"`n\" + ")
+	for i, p := range parts {
+		if len(p) >= 2 && p[0] == '\'' && p[len(p)-1] == '\'' {
+			p = strings.ReplaceAll(p[1:len(p)-1], "''", "'")
+		}
+		parts[i] = p
+	}
+	return strings.Join(parts, "\n")
+}
+
 // wrapCommand returns the line Exec types for command: it prints the start
 // marker, runs the command in the shell itself (so cd and exports stay),
 // and prints the end marker with the exit code.
 //
-// The markers are typed in two pieces that printf joins, so the echo of the
-// line never holds one. The INT trap keeps zsh from dropping the rest of
-// the line when Ctrl+C ends the command, so the end marker still prints,
-// with 130. The line starts with a space, which shells set up to do so
-// keep out of their history.
+// The markers are typed in two pieces that printf/Write-Host joins (or caret-
+// escaped in cmd.exe), so the echo of the line never holds one. The INT trap
+// (and try/finally in PowerShell) keeps the shell from dropping the end marker
+// when Ctrl+C ends the command, printing 130. The line starts with a space on
+// shells that keep space-prefixed lines out of history.
 func wrapCommand(shell, command, id string) string {
+	switch shell {
+	case "pwsh", "powershell":
+		begin := "Write-Host (" + psQuote(markerHead) + " + " + psQuote(markerBegin+id) + ")"
+		end := "Write-Host (\"`n\" + " + psQuote(markerHead) + " + " + psQuote(markerEnd+id+":") + " + $__al_ec)"
+		body := ". ([scriptblock]::Create(" + psScriptExpr(command) + " + \"`n`$__al_ok = `$?\")) | Out-Default"
+		return " " + begin +
+			"; $__al_ec = 130; $__al_ok = $true; $global:LASTEXITCODE = 0; try { " + body +
+			"; if (-not $__al_ok) { $__al_ec = if ($LASTEXITCODE) { [int]$LASTEXITCODE } else { 1 } } else { $__al_ec = 0 }" +
+			" } catch { [Console]::Error.WriteLine($_); $__al_ec = if ($LASTEXITCODE) { [int]$LASTEXITCODE } else { 1 } }" +
+			" finally { " + end + " }"
+	case "cmd":
+		oneLine := strings.ReplaceAll(strings.ReplaceAll(command, "\r\n", "\n"), "\r", "\n")
+		oneLine = strings.Join(strings.Split(oneLine, "\n"), " & ")
+		return "echo " + markerHead + "^" + markerBegin + id + "& " + oneLine + " & echo.& call echo " + markerHead + "^^" + markerEnd + id + ":%^errorlevel%"
+	}
 	begin := "printf '%s%s\\n' " + shellQuote(markerHead) + " " + shellQuote(markerBegin+id)
 	end := func(status string) string {
 		return "printf '\\n%s%s:%s\\n' " + shellQuote(markerHead) + " " + shellQuote(markerEnd+id) + " " + status
@@ -1001,6 +1049,10 @@ var (
 	// wrapScrolledEchoRe matches a narrow-column readline echo where \r scrolled
 	// off the leading BEGIN marker portion of wrapCommand.
 	wrapScrolledEchoRe = regexp.MustCompile(`^.*eval '(.*)'; printf '\\n%s%s:%s\\n' '` + markerHead + `' '` + markerEnd + `[0-9a-f]+'.*$`)
+	// wrapPSEchoRe matches a PowerShell echoed wrapper line.
+	wrapPSEchoRe = regexp.MustCompile(`^(.*?) ?Write-Host \('` + markerHead + `' \+ '` + markerBegin + `[0-9a-f]+'\); \$__al_ec = 130; .*?\. \(\[scriptblock\]::Create\((.*?) \+ "` + "`" + `n` + "`" + `\$__al_ok = ` + "`" + `\$\?"\)\) \| Out-Default; .*finally \{ Write-Host \("` + "`" + `n" \+ '` + markerHead + `' \+ '` + markerEnd + `[0-9a-f]+:' \+ \$__al_ec\) \}$`)
+	// wrapCmdEchoRe matches a cmd.exe echoed wrapper line.
+	wrapCmdEchoRe = regexp.MustCompile(`^(.*?)echo ` + markerHead + `\^` + markerBegin + `[0-9a-f]+& (.*) & echo\.& call echo ` + markerHead + `\^\^` + markerEnd + `[0-9a-f]+:%\^errorlevel%$`)
 )
 
 // stripMarkers takes Exec's marker lines out of lines, and shows the lines
@@ -1023,7 +1075,23 @@ func stripMarkers(lines []string) []string {
 			}
 		} else if m := wrapScrolledEchoRe.FindStringSubmatch(ln); m != nil {
 			ln = strings.ReplaceAll(m[1], `'\''`, "'")
-		} else if strings.Contains(ln, "'"+markerHead+"' '"+markerEnd) || strings.Contains(ln, "'"+markerHead+"' '"+markerBegin) {
+		} else if m := wrapPSEchoRe.FindStringSubmatch(ln); m != nil {
+			cmd := psUnquoteExpr(m[2])
+			if prompt := strings.TrimRight(m[1], " "); prompt != "" {
+				ln = prompt + " " + cmd
+			} else {
+				ln = cmd
+			}
+		} else if m := wrapCmdEchoRe.FindStringSubmatch(ln); m != nil {
+			ln = m[1] + m[2]
+		} else if strings.Contains(ln, "'"+markerHead+"' '"+markerEnd) ||
+			strings.Contains(ln, "'"+markerHead+"' '"+markerBegin) ||
+			strings.Contains(ln, "'"+markerHead+"' + '") ||
+			strings.Contains(ln, "$__al_ec") ||
+			strings.Contains(ln, "$__al_ok") ||
+			strings.Contains(ln, "[scriptblock]::Create(") ||
+			strings.Contains(ln, markerHead+"^"+markerBegin) ||
+			strings.Contains(ln, markerHead+"^^"+markerEnd) {
 			continue
 		}
 		out = append(out, ln)

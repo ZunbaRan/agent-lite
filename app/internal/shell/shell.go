@@ -109,6 +109,7 @@ type Shell struct {
 	ballDragWin    mygo.Point
 	ballDraggedAt  time.Time
 	ballDragGen    uint64
+	ballDragAbort  bool // the press was canceled: its end is no click
 	petalsShownAt  time.Time
 	petalsLeftAt   time.Time
 	mouseWasDown   bool

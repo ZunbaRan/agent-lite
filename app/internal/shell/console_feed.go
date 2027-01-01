@@ -7,10 +7,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,16 +203,7 @@ func resolveLocalFeedImagePath(raw string) string {
 
 func openFeedImageTarget(raw string) bool {
 	if local := resolveLocalFeedImagePath(raw); local != "" {
-		var cmd *exec.Cmd
-		switch runtime.GOOS {
-		case "darwin":
-			cmd = exec.Command("open", local)
-		case "windows":
-			cmd = exec.Command("cmd", "/c", "start", "", local)
-		default:
-			cmd = exec.Command("xdg-open", local)
-		}
-		return cmd.Start() == nil
+		return openLocalPath(local) == nil
 	}
 	return openSafeFeedURL(raw)
 }
@@ -300,24 +289,7 @@ func (s *Shell) feedImageThumb(fu *feedUIState, raw string) ui.ImageSource {
 }
 
 func openSafeFeedURL(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return false
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", u.String())
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u.String())
-	default:
-		cmd = exec.Command("xdg-open", u.String())
-	}
-	return cmd.Start() == nil
+	return openExternalURL(raw) == nil
 }
 
 // feedUnreadBadgeCount returns the count of unread scheduled feed posts.

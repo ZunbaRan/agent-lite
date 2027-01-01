@@ -45,14 +45,14 @@ func TestAppShotHelpers(t *testing.T) {
 
 func TestCaptureForegroundAppShotGracefulFallback(t *testing.T) {
 	shot, err := CaptureForegroundAppShot("Agent Lite")
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		if err == nil {
-			t.Fatalf("expected error on non-darwin platform")
+			t.Fatalf("expected error on an unsupported platform")
 		}
 		return
 	}
 
-	// On darwin, CaptureForegroundAppShot must never panic and must either:
+	// On darwin and windows, CaptureForegroundAppShot must never panic and must either:
 	// - succeed with valid PNG + AppName + WindowID,
 	// - return os.ErrPermission when Screen Recording is not granted (with metadata populated), or
 	// - return ErrNoForegroundWindow in a completely headless session.

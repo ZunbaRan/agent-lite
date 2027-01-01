@@ -10,7 +10,7 @@ import (
 
 // In a group the bot answers only when spoken to (an @mention, a reply to it,
 // a command naming it), and only in groups it was brought into by somebody it
-// trusts. The rules for being spoken to follow Alma
+// trusts. The rules for being spoken to follows deterministic delivery rules
 // (server-go/internal/telegrambridge/group.go), without its answering to the
 // bare name. MIT License, Copyright (c) 2025-2026 yetone.
 

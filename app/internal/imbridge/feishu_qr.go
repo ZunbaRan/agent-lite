@@ -34,8 +34,8 @@ import (
 // Copyright (c) 2026 Lark Technologies Pte. Ltd.) and hands back the secret
 // and who scanned.
 //
-// RegisterWithCLI runs lark-cli, as Alma does (server-go/internal/feishu,
-// MIT License, Copyright (c) 2025-2026 yetone). Recent versions encrypt the
+// RegisterWithCLI runs lark-cli via local CLI integration (MIT License,
+// Copyright (c) 2025-2026 yetone). Recent versions encrypt the
 // new secret under the OS keychain, where only lark-cli reads it; then the
 // app's id comes back with ErrFeishuSecretInKeychain.
 

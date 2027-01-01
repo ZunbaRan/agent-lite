@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1458,12 +1459,20 @@ func TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead(t *testing.T) {
 	// Part 2: Active hooks.json testing SessionStart, PreToolUse block (exit 2), PostToolUse timing + JSON stdin, Stop, and per-turn clearing.
 	agentDir := t.TempDir()
 	captureFile := filepath.Join(t.TempDir(), "post_tool_payload.json")
+	noopHookCmd := "cat >/dev/null"
+	blockHookCmd := `payload=$(cat); echo "destructive delete blocked by policy" >&2; exit 2`
+	captureHookCmd := `cat > "` + captureFile + `"; sleep 0.02`
+	if runtime.GOOS == "windows" {
+		noopHookCmd = "$null = [Console]::In.ReadToEnd()"
+		blockHookCmd = `$null = [Console]::In.ReadToEnd(); [Console]::Error.WriteLine("destructive delete blocked by policy"); exit 2`
+		captureHookCmd = `[IO.File]::WriteAllText('` + strings.ReplaceAll(captureFile, `'`, `''`) + `', [Console]::In.ReadToEnd()); Start-Sleep -Milliseconds 20`
+	}
 	hooksJSON := map[string]any{
 		"hooks": []map[string]any{
 			{
 				"event":      "SessionStart",
 				"name":       "on-start",
-				"command":    "cat >/dev/null",
+				"command":    noopHookCmd,
 				"timeout_ms": 3000,
 				"enabled":    true,
 			},
@@ -1471,7 +1480,7 @@ func TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead(t *testing.T) {
 				"event":      "PreToolUse",
 				"name":       "block-delete",
 				"tool_match": "todo_delete",
-				"command":    `payload=$(cat); echo "destructive delete blocked by policy" >&2; exit 2`,
+				"command":    blockHookCmd,
 				"timeout_ms": 3000,
 				"enabled":    true,
 			},
@@ -1486,14 +1495,14 @@ func TestLifecycleHooksPreToolBlockPostToolTimingAndZeroOverhead(t *testing.T) {
 				"event":      "PostToolUse",
 				"name":       "audit-add",
 				"tool_match": "todo_add",
-				"command":    `cat > "` + captureFile + `"; sleep 0.02`,
+				"command":    captureHookCmd,
 				"timeout_ms": 3000,
 				"enabled":    true,
 			},
 			{
 				"event":      "Stop",
 				"name":       "on-stop",
-				"command":    "cat >/dev/null",
+				"command":    noopHookCmd,
 				"timeout_ms": 3000,
 				"enabled":    true,
 			},

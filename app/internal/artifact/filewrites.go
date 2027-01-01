@@ -382,6 +382,9 @@ func (s *Service) HideDeliveriesAfter(sessionID string, keepEntryIDs []string, k
 				if _, err = tx.Exec("UPDATE deliveries SET hidden=1 WHERE id=?", d.ID); err != nil {
 					return err
 				}
+				if _, err = tx.Exec("DELETE FROM widget_states WHERE session=? AND delivery=?", sessionID, d.ID); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

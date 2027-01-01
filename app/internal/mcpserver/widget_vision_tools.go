@@ -50,10 +50,42 @@ func (s *Server) SetArtifactVisualQA(fn func(ctx context.Context, artID string, 
 	s.visionMu.Unlock()
 }
 
+// SetInlineWidgetCapable wires the host capability check for inline HTML widgets.
+func (s *Server) SetInlineWidgetCapable(fn func(sessionID string) bool) {
+	s.visionMu.Lock()
+	s.inlineWidgetCapable = fn
+	s.visionMu.Unlock()
+}
+
+// ResetInlineTurnAliases clears per-turn alias deduplication state when a turn ends or starts.
+func (s *Server) ResetInlineTurnAliases(sessionID string) {
+	s.inlineTurnMu.Lock()
+	defer s.inlineTurnMu.Unlock()
+	if s.inlineTurnAliases == nil {
+		return
+	}
+	prefix := strings.TrimSpace(sessionID) + "::"
+	for k := range s.inlineTurnAliases {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.inlineTurnAliases, k)
+		}
+	}
+	for k := range s.inlineTurnSeq {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.inlineTurnSeq, k)
+		}
+	}
+}
+
+var reWidgetAlias = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+var reViewportHeightUnit = regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?(?:d|s|l)?vh\b`)
+
 type sendWidgetInput struct {
-	Title   string `json:"title" jsonschema:"widget title shown on the inline capsule and preview header"`
-	HTML    string `json:"html" jsonschema:"self-contained interactive HTML document or fragment (<= 512 KiB; window.sendPrompt(text) ready)"`
-	Caption string `json:"caption,omitempty" jsonschema:"optional short caption shown under the delivery capsule"`
+	Title   string `json:"title" jsonschema:"widget title shown on summary cards, accessibility labels, and preview header"`
+	HTML    string `json:"html" jsonschema:"self-contained offline HTML/SVG/CSS/JS fragment or document (<= 512 KiB; no external CDN or vh height units)"`
+	Caption string `json:"caption,omitempty" jsonschema:"optional short caption"`
+	ID      string `json:"id,omitempty" jsonschema:"optional position alias ([a-z0-9-]{1,32}) referenced via a top-level al-widget Markdown fence"`
+	Display string `json:"display,omitempty" jsonschema:"optional display mode: preview (default) or inline"`
 }
 
 type imageOCRInput struct {
@@ -69,9 +101,43 @@ type artifactVisualQAInput struct {
 }
 
 func (s *Server) addWidgetAndVisionTools() {
-	addStudioUI(s, "send_widget", "Deliver a versioned interactive HTML widget (<= 512 KiB, window.sendPrompt bridge ready) as an inline capsule and open it in Preview.", s.sendWidget)
+	addStudioUI(s, "send_widget", "Deliver a versioned interactive HTML widget (<= 512 KiB, offline CSS/SVG/Canvas, widgetState & sendPrompt ready). Pass display:\"inline\" + id:\"<alias>\" and place ```al-widget\\n<alias>\\n``` in prose to embed inline.", s.sendWidget)
 	addStudio(s, "image_ocr", "Run on-demand OCR on a workspace image/PDF or artifact_id and return extracted text with line count.", s.imageOCR)
 	addStudio(s, "artifact_visual_qa", "Run fast structural layout checks and out-of-band visual QA on HTML/SVG/Mermaid/DOCX/PPTX/XLSX deliverables before sending to the user.", s.artifactVisualQA)
+}
+
+func (s *Server) allocateWidgetAlias(sessionID, turnID, rawID string) (string, error) {
+	turnKey := strings.TrimSpace(sessionID) + "::" + strings.TrimSpace(turnID)
+	alias := strings.ToLower(strings.TrimSpace(rawID))
+	if alias != "" && !reWidgetAlias.MatchString(alias) {
+		return "", fmt.Errorf("invalid widget id %q: must match [a-z0-9][a-z0-9-]{0,31}", rawID)
+	}
+	s.inlineTurnMu.Lock()
+	defer s.inlineTurnMu.Unlock()
+	if s.inlineTurnAliases == nil {
+		s.inlineTurnAliases = map[string]map[string]bool{}
+		s.inlineTurnSeq = map[string]int{}
+	}
+	used := s.inlineTurnAliases[turnKey]
+	if used == nil {
+		used = map[string]bool{}
+		s.inlineTurnAliases[turnKey] = used
+	}
+	if alias != "" {
+		if turnID != "" && used[alias] {
+			return "", fmt.Errorf("duplicate widget id %q in the same turn; choose a distinct id per widget", alias)
+		}
+		used[alias] = true
+		return alias, nil
+	}
+	for {
+		s.inlineTurnSeq[turnKey]++
+		cand := fmt.Sprintf("widget-%d", s.inlineTurnSeq[turnKey])
+		if !used[cand] {
+			used[cand] = true
+			return cand, nil
+		}
+	}
 }
 
 func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, any, error) {
@@ -101,6 +167,23 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	if !utf8.ValidString(in.HTML) || strings.IndexByte(in.HTML, 0) >= 0 {
 		return fail("widget html must be valid UTF-8 text")
 	}
+	reqDisplay := strings.ToLower(strings.TrimSpace(in.Display))
+	switch reqDisplay {
+	case "", "preview":
+		reqDisplay = "preview"
+	case "inline":
+	default:
+		return fail("unsupported display %q: expected \"inline\" or \"preview\"", in.Display)
+	}
+
+	var alias string
+	if reqDisplay == "inline" || strings.TrimSpace(in.ID) != "" {
+		var aerr error
+		alias, aerr = s.allocateWidgetAlias(inv.SessionID, inv.TurnID, in.ID)
+		if aerr != nil {
+			return fail("%v", aerr)
+		}
+	}
 
 	a, err := s.artifactSvc.Create(artifact.CreateInput{
 		Kind:          "html",
@@ -117,6 +200,13 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 		return fail("%v", err)
 	}
 
+	storedDisplay := reqDisplay
+	wMeta := &artifact.WidgetMeta{
+		Version: 1,
+		Alias:   alias,
+		Display: storedDisplay,
+	}
+
 	rec, err := s.artifactSvc.RecordDelivery(artifact.DeliveryRecord{
 		SessionID:  inv.SessionID,
 		Role:       "assistant",
@@ -128,6 +218,7 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 		Name:       title,
 		MIME:       "text/html",
 		Caption:    in.Caption,
+		Widget:     wMeta,
 	})
 	if err != nil {
 		return fail("%v", err)
@@ -135,7 +226,16 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 	if s.deliveryHandler != nil {
 		s.deliveryHandler(rec)
 	}
-	if s.artifactOpener != nil {
+
+	effectiveDisplay := reqDisplay
+	if reqDisplay == "inline" {
+		s.visionMu.RLock()
+		capFn := s.inlineWidgetCapable
+		s.visionMu.RUnlock()
+		if capFn != nil && !capFn(inv.SessionID) {
+			effectiveDisplay = "summary"
+		}
+	} else if s.artifactOpener != nil {
 		s.artifactOpener(inv.SessionID, a.ID, a.HeadRevisionID, "preview")
 	}
 
@@ -150,6 +250,23 @@ func (s *Server) sendWidget(ctx context.Context, in sendWidgetInput) (*Result, a
 		"kind":        "html",
 		"widget":      true,
 		"name":        name,
+		"display":     effectiveDisplay,
+	}
+	if alias != "" {
+		out["id"] = alias
+	}
+	if reqDisplay == "inline" {
+		out["fence"] = "```al-widget\n" + alias + "\n```"
+		var warnings []string
+		if reViewportHeightUnit.MatchString(in.HTML) {
+			warnings = append(warnings, "Avoid viewport height units (vh/dvh/svh) in inline widgets; size containers to content height so the host frame never ratchets.")
+		}
+		if issues, _ := qaCheckHTML(in.HTML, "", ""); len(issues) > 0 {
+			warnings = append(warnings, issues...)
+		}
+		if len(warnings) > 0 {
+			out["warnings"] = warnings
+		}
 	}
 	return artifactResult(out)
 }

@@ -913,10 +913,14 @@ func (s *Shell) consoleRenderAgentBubbleBody(m *message) (*msgStreamSigs, ui.Rea
 // renderer used by both IM Chat (imStreamMarkdownOpts) and Workbench
 // (wbStreamMarkdownOpts).
 func (s *Shell) consoleRenderAgentBubbleBodyWithOpts(m *message, opts *markdown.Options) (*msgStreamSigs, ui.Reader[bool]) {
+	return s.consoleRenderAgentBubbleBodyForSurface(m, opts, widgetSurfaceBoardIM)
+}
+
+func (s *Shell) consoleRenderAgentBubbleBodyForSurface(m *message, opts *markdown.Options, surface widgetSurfaceMode) (*msgStreamSigs, ui.Reader[bool]) {
 	if opts == nil {
 		opts = s.imStreamMarkdownOpts()
 	}
-	opts = s.markdownOptsForMessage(s.activeSessID(), m, opts)
+	opts = s.markdownOptsForSurface(s.activeSessID(), m, opts, surface)
 	if m.done {
 		marked := s.highlightedAgentText(m)
 		markdown.View(marked, s.highlightedMarkdownOpts(m, marked, opts))

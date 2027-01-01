@@ -409,3 +409,91 @@ func TestArtifactVisualQA_StructuralChecksAndOutOfBandVision(t *testing.T) {
 		t.Fatalf("unexpected callback args: id=%q kind=%q checklist=%q", gotArtID, gotKind, gotChecklist)
 	}
 }
+
+func TestSendWidget_InlineAliasSuppressionAndSummaryFallback(t *testing.T) {
+	s := artifactServer(t)
+	inv := Invocation{SessionID: "sess-inline", TurnID: "turn-inline-1", ToolCallID: "tc-1", Principal: "agent"}
+	s.SetInvocationResolver(func(context.Context) Invocation { return inv })
+
+	capable := true
+	s.SetInlineWidgetCapable(func(string) bool { return capable })
+
+	var delivered []artifact.DeliveryRecord
+	s.SetDeliveryHandler(func(rec artifact.DeliveryRecord) {
+		delivered = append(delivered, rec)
+	})
+	openerCalls := 0
+	s.SetArtifactOpener(func(_, _, _, _ string) {
+		openerCalls++
+	})
+
+	studioCS := connectMCPServer(t, s.StudioMCP())
+
+	// 1. Unknown display mode fails closed.
+	if txt, isErr := call(t, studioCS, "send_widget", map[string]any{
+		"title": "Bad", "html": "<div>x</div>", "display": "popup",
+	}); !isErr || !strings.Contains(txt, "unsupported display") {
+		t.Fatalf("expected unsupported display error, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	// 2. Invalid alias pattern fails closed.
+	if txt, isErr := call(t, studioCS, "send_widget", map[string]any{
+		"title": "Bad ID", "html": "<div>x</div>", "display": "inline", "id": "../bad alias!",
+	}); !isErr || !strings.Contains(txt, "invalid widget id") {
+		t.Fatalf("expected invalid widget id error, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	// 3. Two inline widgets in one turn: zero Preview opener calls, duplicate alias rejected, auto-alias assigned when omitted.
+	out1 := artifactCall(t, studioCS, "send_widget", map[string]any{
+		"title":   "Refund By Channel",
+		"html":    "<div style='height:100vh'>chart 1</div>",
+		"display": "inline",
+		"id":      "refund-by-channel",
+	})
+	if out1["display"] != "inline" || out1["id"] != "refund-by-channel" {
+		t.Fatalf("unexpected inline receipt 1: %#v", out1)
+	}
+	fence1, _ := out1["fence"].(string)
+	if fence1 != "```al-widget\nrefund-by-channel\n```" {
+		t.Fatalf("unexpected fence1: %q", fence1)
+	}
+	// Verify 100vh warning surfaced to the model.
+	if _, hasWarn := out1["warnings"]; !hasWarn {
+		t.Fatalf("expected 100vh warning in inline widget receipt, got %#v", out1)
+	}
+
+	// Duplicate alias in the same turn must be rejected clearly.
+	if txt, isErr := call(t, studioCS, "send_widget", map[string]any{
+		"title": "Dup", "html": "<div>dup</div>", "display": "inline", "id": "refund-by-channel",
+	}); !isErr || !strings.Contains(txt, "duplicate widget id") {
+		t.Fatalf("expected duplicate alias error in same turn, got isErr=%v txt=%q", isErr, txt)
+	}
+
+	// Omitted alias auto-assigns widget-1.
+	out2 := artifactCall(t, studioCS, "send_widget", map[string]any{
+		"title":   "Refund Rate",
+		"html":    "<div>chart 2</div>",
+		"display": "inline",
+	})
+	if out2["display"] != "inline" || out2["id"] != "widget-1" {
+		t.Fatalf("expected auto-assigned widget-1, got %#v", out2)
+	}
+	if openerCalls != 0 {
+		t.Fatalf("inline send_widget must NEVER auto-open Preview! openerCalls=%d", openerCalls)
+	}
+	if len(delivered) != 2 || delivered[0].Widget == nil || delivered[0].Widget.Alias != "refund-by-channel" || delivered[1].Widget.Alias != "widget-1" {
+		t.Fatalf("unexpected stored WidgetMeta on deliveries: %+v", delivered)
+	}
+
+	// 4. When host inline switch is disabled, display degrades to "summary" without popping open Preview.
+	capable = false
+	out3 := artifactCall(t, studioCS, "send_widget", map[string]any{
+		"title":   "Fallback Chart",
+		"html":    "<div>chart 3</div>",
+		"display": "inline",
+		"id":      "fallback-chart",
+	})
+	if out3["display"] != "summary" || openerCalls != 0 {
+		t.Fatalf("expected summary fallback with 0 opener calls, got %#v openerCalls=%d", out3, openerCalls)
+	}
+}

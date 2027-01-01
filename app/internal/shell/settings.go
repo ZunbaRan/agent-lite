@@ -85,6 +85,7 @@ type Settings struct {
 	DisabledApps   []string          `json:"disabled_apps,omitempty"`
 	SmartSuggest     *bool             `json:"smart_suggest,omitempty"`    // nil = enabled (Layer 1 & Layer 2 LLM suggestions)
 	AutoApproveLocal *bool             `json:"auto_approve_local,omitempty"` // nil = enabled (skip local bash/read popups; still confirm A2A/outbound/catastrophic)
+	InlineHTMLWidgets *bool            `json:"inline_html_widgets,omitempty"` // nil = enabled: allow trusted send_widget(display:"inline") interactive WebViews in Workbench & Board Chat
 	DeveloperMode    bool              `json:"developer_mode,omitempty"`     // show cache %, event dots, GPU/architecture diagnostics
 	NestedDelegation bool              `json:"nested_delegation,omitempty"`  // allow delegated child sessions to create further child sessions (default false)
 	UnattendedDailySpendCapUSD float64 `json:"unattended_daily_spend_cap_usd,omitempty"` // daily budget for cron/background turns: 0 = default ($5.00), negative = no cap (see spend_cap.go)

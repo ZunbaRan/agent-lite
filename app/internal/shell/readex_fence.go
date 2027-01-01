@@ -28,25 +28,42 @@ func hasReadexFenceHint(text string) bool {
 // updates and post-TurnDone Stream->View swaps bind to the exact same external
 // uilab.LabInstance without losing user slider positions or 3D orbit angles.
 func (s *Shell) markdownOptsForMessage(sessID string, m *message, base *markdown.Options) *markdown.Options {
-	if s == nil || base == nil || !s.isReadexEnabled() {
+	return s.markdownOptsForSurface(sessID, m, base, s.defaultWidgetSurfaceForActiveChat())
+}
+
+// markdownOptsForSurface attaches independent per-message code-fence renderers
+// for Readex (`readex`|`uilab`|`dil`) and Inline HTML Widgets (`al-widget`),
+// keeping the two feature switches completely decoupled.
+func (s *Shell) markdownOptsForSurface(sessID string, m *message, base *markdown.Options, surface widgetSurfaceMode) *markdown.Options {
+	if s == nil || base == nil {
 		return base
 	}
-	if m != nil && m.done && !hasReadexFenceHint(m.text) {
+	readexOn := s.isReadexEnabled()
+	wantReadex := readexOn && (m == nil || !m.done || hasReadexFenceHint(m.text))
+	wantWidget := m == nil || m.role != roleUser && (!m.done || hasInlineWidgetFenceHint(m.text))
+	if !wantReadex && !wantWidget {
 		return base
 	}
 	sid := normalizeSessID(sessID)
-	msgKey := readexMsgKey(m)
 	opts := cloneMarkdownOptions(base)
 	if opts.Code == nil {
 		opts.Code = map[string]func(*markdown.CodeBlockView){}
 	}
-	hook := func(b *markdown.CodeBlockView) {
-		slot := fmt.Sprintf("line-%d", b.SourceLine())
-		s.renderReadexFenceBlock(sid, msgKey, slot, b)
+	if wantReadex {
+		msgKey := readexMsgKey(m)
+		hook := func(b *markdown.CodeBlockView) {
+			slot := fmt.Sprintf("line-%d", b.SourceLine())
+			s.renderReadexFenceBlock(sid, msgKey, slot, b)
+		}
+		opts.Code["readex"] = hook
+		opts.Code["uilab"] = hook
+		opts.Code["dil"] = hook
 	}
-	opts.Code["readex"] = hook
-	opts.Code["uilab"] = hook
-	opts.Code["dil"] = hook
+	if wantWidget {
+		opts.Code["al-widget"] = func(b *markdown.CodeBlockView) {
+			s.renderInlineWidgetFenceBlock(sid, m, surface, b)
+		}
+	}
 	return opts
 }
 

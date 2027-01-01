@@ -106,7 +106,8 @@ func TestWidgetGrantCSPAndBootstrapInjection(t *testing.T) {
 		"typeof text !== 'string'",
 		"text.trim()",
 		"4000",
-		"!(!navigator.userActivation || navigator.userActivation.isActive)",
+		"!(navigator.userActivation && navigator.userActivation.isActive)",
+		"__alAwaitHostEvents",
 		"1200",
 		`fetch("/__agentlite/widget-prompt"`,
 		`"X-AgentLite-Grant"`,
@@ -117,6 +118,9 @@ func TestWidgetGrantCSPAndBootstrapInjection(t *testing.T) {
 		if !strings.Contains(body, snippet) {
 			t.Fatalf("bootstrap script missing %q", snippet)
 		}
+	}
+	if strings.Contains(body, "__agentLiteTestBypassActivation") {
+		t.Fatalf("production bootstrap must never include __agentLiteTestBypassActivation bypass backdoor")
 	}
 
 	tok := extractPromptToken(t, body)

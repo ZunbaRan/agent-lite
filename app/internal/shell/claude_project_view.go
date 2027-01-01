@@ -1191,7 +1191,7 @@ func (s *Shell) renderClaudeProjectMessageItem(key string, m *message) {
 		}
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
 			if txt != "" {
-				markdown.View(txt, s.wbMarkdownOpts())
+				markdown.View(txt, s.markdownOptsForSurface(s.activeSessID(), m, s.wbMarkdownOpts(), widgetSurfaceSummary))
 			}
 			s.projectMessageParts(m)
 		})

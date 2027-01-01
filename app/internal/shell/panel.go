@@ -1581,7 +1581,7 @@ func (s *Shell) markdownOpts() *markdown.Options {
 func (s *Shell) agentText(m *message, size float32) {
 	opts := s.panelStreamMarkdownOpts(size)
 	ui.Column().Style(style.FontSize(size), style.LineHeight(1.68)).Children(func() {
-		s.consoleRenderAgentBubbleBodyWithOpts(m, opts)
+		s.consoleRenderAgentBubbleBodyForSurface(m, opts, widgetSurfaceSummary)
 	})
 }
 

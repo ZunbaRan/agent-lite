@@ -73,6 +73,16 @@ type ArtifactRef struct {
 
 func (a Artifact) Ref() ArtifactRef { return ArtifactRef{a.ID, a.HeadRevisionID} }
 
+const (
+	MaxWidgetStateBytes = 16 << 10 // 16 KiB combined JSON state cap
+)
+
+type WidgetMeta struct {
+	Version int    `json:"version,omitempty"`
+	Alias   string `json:"alias,omitempty"`
+	Display string `json:"display,omitempty"` // "inline" | "preview"
+}
+
 type DeliveryRecord struct {
 	Role                                        string // empty means assistant, "user" is set only by the host
 	ID, SessionID, EntryID, ToolCallID, Kind    string
@@ -80,6 +90,7 @@ type DeliveryRecord struct {
 	Width, Height                               int
 	Size                                        int64
 	Caption                                     string
+	Widget                                      *WidgetMeta `json:"widget,omitempty"`
 	Hidden                                      bool
 	CreatedAt                                   time.Time
 }

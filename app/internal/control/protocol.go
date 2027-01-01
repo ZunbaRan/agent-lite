@@ -291,9 +291,11 @@ func NormalizeSurfaceID(raw string) string {
 		"setting:make_room":          "setting:make-room",
 		"setting:update_alerts":      "setting:update-alerts",
 		"setting:updates":            "setting:update-alerts",
-		"setting:login":              "setting:channels-launchd",
-		"setting:launchd":            "setting:channels-launchd",
-		"setting:channels":           "setting:channels-launchd",
+		"setting:login":               "setting:channels-launchd",
+		"setting:launchd":             "setting:channels-launchd",
+		"setting:channels":            "setting:channels-launchd",
+		"setting:inline_html_widgets": "setting:inline-html-widgets",
+		"setting:widget_m0_probe":     "setting:widget-m0-probe",
 	}
 	if canon, ok := aliases[s]; ok {
 		return canon

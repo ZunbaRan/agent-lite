@@ -344,6 +344,8 @@ func (s *Shell) closeAllSessionRuntimes() {
 	}
 	s.closeScriptCheckStateStore()
 	s.closeBotRoomBackends()
+	s.closeInlineWidgets()
+	s.closeWidgetBridge()
 	if s.botSvc != nil {
 		_ = s.botSvc.Close()
 		s.botSvc = nil

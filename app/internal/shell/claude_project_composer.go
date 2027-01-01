@@ -180,14 +180,22 @@ func (s *Shell) projectMessageParts(m *message) {
 		ui.Row().Key(fmt.Sprintf("cp-parts-%d", m.id)).Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			for i, p := range m.parts {
 				if !galleryImage(p) {
+					p := p
 					vis := s.classifyMessagePartVisual(p)
-					ui.Row().Key(i).Style(
+					ready := p.ArtifactID != "" || p.DeliveryID != "" || p.AssetID != ""
+					pill := ui.Row().Key(i).Role(ui.RoleButton).Label(p.Name).Disabled(!ready).Style(
 						style.Padding(5, 9), style.Radius(10), style.Gap(6), style.Align(style.Center), style.MaxWidth(280),
 						style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(vis.border),
+						style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
 					).Tooltip(strings.TrimSpace(p.Name + "\n" + p.Caption)).Children(func() {
 						ui.Icon(vis.icon).Style(style.FontSize(13), style.TextColor(vis.fg), style.NoShrink(true))
 						ui.Text(p.Name).Style(style.FontSize(11.5), style.FontWeight(500), style.MinWidth(0), style.TextColor(theme.Ink), style.SingleLine(true))
 					})
+					if ready {
+						pill.OnClick(func() {
+							s.openMessagePartFromChat(s.activeSessID(), p)
+						})
+					}
 					continue
 				}
 				pending := ""

@@ -1131,7 +1131,8 @@ func (s *Shell) consoleSideTaskBody() {
 									style.Width(style.Fill), style.Padding(10, 12), style.Radius(14), style.Gap(8),
 									style.Background(theme.SurfaceLowest),
 								).Children(func() {
-									markdown.View(m.text, s.markdownOptsForMessage(activeID, m, s.imMarkdownOpts()))
+									markdown.View(m.text, s.markdownOptsForSurface(activeID, m, s.imMarkdownOpts(), widgetSurfaceSummary))
+									s.renderMessagePartsForSessionSized(activeID, m, true, widgetSurfaceSummary)
 									if m.done && strings.TrimSpace(m.text) != "" {
 										ui.Row().Style(style.Gap(6), style.Wrap(true), style.Align(style.Center)).Children(func() {
 											ui.Box().Key(fmt.Sprintf("c-st-quote-%d", i)).Style(

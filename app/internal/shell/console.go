@@ -2921,6 +2921,7 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						},
 					},
 				})
+				s.bindInlineWidgetScrollViewport(chatSV, stAnim.imScrollState)
 				chatSV.Children(func() {
 					chatInner = ui.Column().Style(
 						style.MaxWidth(760), style.Width(style.Fill), style.Margin(0, style.AutoMargin),
@@ -3752,13 +3753,13 @@ func (s *Shell) consoleRenderMessage(m *message, showCitations bool) {
 							}
 
 							hoverIcon(fmt.Sprintf("c-act-reply-%d", m.id), s.tr("引用回复", "Reply"), lucide.Reply(), "", func() {
-								s.SetDraftReplyQuote(s.DraftSessionID(), s.settings.get().EffectiveAgentName(), strings.TrimSpace(m.text), m.id)
+								s.SetDraftReplyQuote(s.DraftSessionID(), s.settings.get().EffectiveAgentName(), strings.TrimSpace(s.sanitizeMessageTextForCopy(s.activeSessID(), m)), m.id)
 								s.focusInput = true
 								s.consoleToast(s.tr("已引用该消息，可在输入框直接回复", "Quote attached to composer"))
 							})
 
 							hoverIcon(fmt.Sprintf("c-act-copy-%d", m.id), s.tr("复制", "Copy"), iconCopy, "", func() {
-								s.copyText(m.text)
+								s.copyText(s.sanitizeMessageTextForCopy(s.activeSessID(), m))
 								s.consoleToast(s.tr("已复制到剪贴板", "Copied to clipboard"))
 							})
 

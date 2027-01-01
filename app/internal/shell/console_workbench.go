@@ -1227,6 +1227,7 @@ func (s *Shell) wbConfirmRewind() {
 			s.consoleToast(s.tr("回退后隐藏附件失败：", "Failed to hide rewound attachments: ") + err.Error())
 		}
 	}
+	s.evictInlineWidgetsForSession(s.activeSessID())
 	ext.rewindModalOpen = false
 	ext.rewindMsgID = 0
 	s.wbSetFocusedTurn(0)
@@ -1817,6 +1818,7 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 						},
 					},
 				})
+				s.bindInlineWidgetScrollViewport(sv, ext.scrollState)
 				var scrollLoop *ui.FrameLoop
 				if s.panel != nil {
 					scrollLoop = ui.OnFrame(func(f ui.Frame) bool {
@@ -3640,7 +3642,7 @@ func (s *Shell) consoleWbTimeline() (hasStreamingAgent bool, totalTurns int) {
 								style.Opacity(0.65), style.Hover(style.Opacity(1)),
 							).Children(func() {
 								quietIcon(fmt.Sprintf("wba-copy-%d", aMsg.id), fmt.Sprintf(s.tr("复制轮次 #%d 回复", "Copy turn #%d reply"), curTurn), iconCopy, func() {
-									s.copyText(aMsg.text)
+									s.copyText(s.sanitizeMessageTextForCopy(s.activeSessID(), aMsg))
 									s.wbNotify(s.tr("已复制回复", "Copied reply"))
 									s.invalidate()
 								})

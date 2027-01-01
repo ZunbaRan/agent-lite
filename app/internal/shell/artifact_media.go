@@ -571,7 +571,12 @@ func (s *Shell) configureMarkdownMedia(opts *markdown.Options) {
 }
 
 func deliveryPart(d artifact.DeliveryRecord) agent.MessagePart {
-	return agent.MessagePart{ID: d.ID, DeliveryID: d.ID, Kind: d.Kind, AssetID: d.AssetID, ArtifactID: d.ArtifactID, RevisionID: d.RevisionID, Name: d.Name, MIME: d.MIME, Width: d.Width, Height: d.Height, Size: d.Size, Caption: d.Caption}
+	p := agent.MessagePart{ID: d.ID, DeliveryID: d.ID, Kind: d.Kind, AssetID: d.AssetID, ArtifactID: d.ArtifactID, RevisionID: d.RevisionID, Name: d.Name, MIME: d.MIME, Width: d.Width, Height: d.Height, Size: d.Size, Caption: d.Caption}
+	if d.Widget != nil {
+		p.WidgetAlias = d.Widget.Alias
+		p.WidgetDisplay = d.Widget.Display
+	}
+	return p
 }
 func (m *message) partsSignal() *ui.Signal[int] {
 	if m.msgPartsSig == nil {
@@ -629,6 +634,9 @@ func (s *Shell) HandleDelivery(d artifact.DeliveryRecord) {
 			target = &st.msgs
 		}
 		if s.mergeDelivery(target, d, false) && active {
+			if d.Widget != nil && strings.EqualFold(d.Widget.Display, "inline") {
+				s.prewarmInlineWidgetWindowIfNeeded()
+			}
 			// The tail signal only covers appends. Insertion before an
 			// already-mounted prompt needs the new row at its real position.
 			if last := (*target)[len(*target)-1]; last.role != roleAgent || len(last.parts) == 0 || last.parts[0].DeliveryID != d.ID {
@@ -656,7 +664,7 @@ func (s *Shell) mergeDelivery(msgs *[]*message, d artifact.DeliveryRecord, histo
 		for j, p := range m.parts {
 			if d.ID != "" && (p.DeliveryID == d.ID || p.ID == d.ID) {
 				nextPart := deliveryPart(d)
-				if p.AssetID != nextPart.AssetID || p.Name != nextPart.Name || p.MIME != nextPart.MIME || p.RevisionID != nextPart.RevisionID || p.Size != nextPart.Size {
+				if p.AssetID != nextPart.AssetID || p.Name != nextPart.Name || p.MIME != nextPart.MIME || p.RevisionID != nextPart.RevisionID || p.Size != nextPart.Size || p.WidgetAlias != nextPart.WidgetAlias || p.WidgetDisplay != nextPart.WidgetDisplay {
 					m.parts[j] = nextPart
 					m.partsChanged()
 				}
@@ -715,7 +723,16 @@ func (s *Shell) mergeDelivery(msgs *[]*message, d artifact.DeliveryRecord, histo
 	if !history && role == roleAgent && (d.EntryID == "" || d.ToolCallID == "") {
 		target.needsReceipt = true
 	}
+	isInlineWidget := p.WidgetDisplay == "inline"
 	for i, old := range target.parts {
+		if isInlineWidget || old.WidgetDisplay == "inline" {
+			if p.DeliveryID != "" && old.DeliveryID == p.DeliveryID {
+				target.parts[i] = p
+				target.partsChanged()
+				return false
+			}
+			continue
+		}
 		if p.ArtifactID != "" && old.ArtifactID == p.ArtifactID {
 			target.parts[i] = p
 			target.partsChanged()
@@ -1136,7 +1153,14 @@ func (s *Shell) openMessagePartFromChat(sid string, p agent.MessagePart) {
 }
 
 func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
-	sid := s.activeSessID()
+	surf := s.defaultWidgetSurfaceForActiveChat()
+	if compact {
+		surf = widgetSurfaceSummary
+	}
+	s.renderMessagePartsForSessionSized(s.activeSessID(), m, compact, surf)
+}
+
+func (s *Shell) renderMessagePartsForSessionSized(sid string, m *message, compact bool, surface widgetSurfaceMode) {
 	fileWidth := float32(360)
 	if compact {
 		fileWidth = 268
@@ -1144,8 +1168,19 @@ func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
 	sig := m.partsSignal()
 	ui.Dynamic(func() {
 		_ = sig.Get()
+		var plan turnWidgetPlan
+		if m != nil && m.role == roleAgent {
+			plan = resolveTurnInlineWidgets(s.messagesForSession(sid), m)
+		}
 		for i := 0; i < len(m.parts); {
 			p := m.parts[i]
+			if m != nil && m.role == roleAgent && isInlineWidgetPart(p) {
+				// Inline widget deliveries render either at their claimed al-widget
+				// fence or once at the turn tail after TurnDone (never as a duplicate
+				// attachment capsule alongside the chart).
+				i++
+				continue
+			}
 			if galleryImage(p) {
 				start := i
 				for i < len(m.parts) && galleryImage(m.parts[i]) {
@@ -1212,6 +1247,12 @@ func (s *Shell) renderMessagePartsSized(m *message, compact bool) {
 					})
 				}
 			})
+		}
+		// Render unreferenced inline widgets once at the settled turn tail (§3.2.4).
+		if m != nil && m.role == roleAgent && plan.TurnDone && m.id == plan.TailAnchorMsgID && len(plan.TailFallbackParts) > 0 {
+			for _, wp := range plan.TailFallbackParts {
+				s.renderInlineWidgetPlacement(sid, wp, surface, false)
+			}
 		}
 	})
 }

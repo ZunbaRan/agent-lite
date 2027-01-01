@@ -605,14 +605,26 @@ func injectWidgetBootstrapHTML(source, promptToken string) string {
 	script := `<meta charset="utf-8"><meta name="referrer" content="no-referrer"><script>(function(){` +
 		`var __lastPromptAt=0;` +
 		`var __grantToken="` + promptToken + `";` +
+		`var __hostQueue=[];` +
+		`var __hostWaiter=null;` +
+		`function __pushHostEvent(ev){` +
+		`if(__hostWaiter){var fn=__hostWaiter;__hostWaiter=null;fn([ev]);return;}` +
+		`if(__hostQueue.length<32){__hostQueue.push(ev);}` +
+		`}` +
+		`Object.defineProperty(window,"__alAwaitHostEvents",{configurable:false,writable:false,value:function(){` +
+		`window.__alHostPullActive=true;` +
+		`if(__hostQueue.length>0){var batch=__hostQueue.splice(0,__hostQueue.length);return Promise.resolve(batch);}` +
+		`return new Promise(function(resolve){__hostWaiter=resolve;});` +
+		`}});` +
 		`window.sendPrompt = async function(text){` +
 		`if(typeof text !== 'string'){throw new TypeError('sendPrompt expects a string');}` +
 		`var trimmed=text.trim();` +
 		`if(trimmed.length<1||trimmed.length>` + strconv.Itoa(maxWidgetPrompt) + `){throw new RangeError('sendPrompt length must be 1..4000');}` +
-		`if(!(!navigator.userActivation || navigator.userActivation.isActive)&&!window.__agentLiteTestBypassActivation){throw new Error('sendPrompt requires user activation');}` +
+		`if(!(navigator.userActivation && navigator.userActivation.isActive)){throw new Error('sendPrompt requires user activation');}` +
 		`var now=Date.now();` +
 		`if(now-__lastPromptAt<1200){throw new Error('sendPrompt debounced (1200ms)');}` +
 		`__lastPromptAt=now;` +
+		`if(window.__alHostPullActive){__pushHostEvent({kind:"prompt",prompt:trimmed});return true;}` +
 		`var res=await fetch("/__agentlite/widget-prompt",{method:"POST",headers:{"Content-Type":"application/json","X-AgentLite-Grant":__grantToken},body:JSON.stringify({prompt:trimmed})});` +
 		`if(!res.ok){throw new Error("sendPrompt HTTP "+res.status);}` +
 		`return true;` +

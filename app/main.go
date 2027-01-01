@@ -719,6 +719,7 @@ func start() error {
 	mcp.SetBotService(sh.BotService(), sh.ResolveSessionBotCaller)
 	mcp.SetVisionOCR(sh.RunVisionOCR)
 	mcp.SetArtifactVisualQA(sh.RunOutOfBandArtifactVisualQA)
+	mcp.SetInlineWidgetCapable(sh.IsInlineHTMLWidgetsCapableForSession)
 	mcp.SetComputerUseDriver(sh.ComputerUseDriver())
 	if legacyPi {
 		if err := mcp.Start(); err != nil {

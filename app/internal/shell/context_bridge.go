@@ -243,29 +243,72 @@ func (s *Shell) rolloverActiveSessionPart() {
 	s.consoleToast(s.tr("已开启全新上下文分段", "Started fresh context segment"))
 }
 
-// ==================== 2. WIDGET window.sendPrompt BIDIRECTIONAL ROUTER ====================
+// ==================== 2. WIDGET window.sendPrompt NATIVE DRAFT CONFIRMATION ROUTER ====================
 
-func (s *Shell) handleInteractiveWidgetPrompt(targetSessID, prompt string) {
-	txt := strings.TrimSpace(prompt)
+func sanitizeWidgetProposalText(raw string) string {
+	txt := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if txt == "" {
+		return ""
+	}
+	// Strip reserved wire-injection tags so untrusted widget scripts can never
+	// spoof internal context blocks.
+	for _, reserved := range []string{"[view_state]", "[/view_state]", "[widget_state]", "[/widget_state]", "[user_annotations]", "[/user_annotations]"} {
+		txt = strings.ReplaceAll(txt, reserved, "")
+	}
+	txt = strings.TrimSpace(txt)
+	runes := []rune(txt)
+	if len(runes) > 4000 {
+		txt = strings.TrimSpace(string(runes[:4000]))
+	}
+	return txt
+}
+
+// handleInteractiveWidgetPrompt stages a widget's proposed follow-up question
+// into the active session's native composer draft WITHOUT auto-sending,
+// WITHOUT switching sessions, and WITHOUT overwriting any existing user draft.
+func (s *Shell) handleInteractiveWidgetPrompt(targetSessID, widgetTitle, prompt, modelStateJSON string) {
+	if s == nil {
+		return
+	}
+	activeID := s.activeSessID()
+	if targetSessID != "" && normalizeSessID(targetSessID) != normalizeSessID(activeID) {
+		// Drop proposals from background or inactive sessions so an off-focus
+		// widget can never hijack the user's current conversation.
+		return
+	}
+	txt := sanitizeWidgetProposalText(prompt)
 	if txt == "" {
 		return
 	}
-	macos.PerformHaptic(macos.HapticAlignment)
-	if targetSessID != "" && targetSessID != s.activeSessID() && s.sessionByID(targetSessID) != nil {
-		s.switchSession(targetSessID)
-	}
-	if s.IsConsoleVisible() {
-		s.consoleSwitchView(cViewChat)
-		s.setConsoleDraft(txt)
-		if s.isWorkbenchSessionActive() {
-			s.wbSendWithChips(txt)
-		} else {
-			s.consoleSendIMWithMode(txt, false)
-		}
+	if !s.allowWidgetPromptProposal(activeID) {
 		return
 	}
+	macos.PerformHaptic(macos.HapticAlignment)
+	if strings.TrimSpace(modelStateJSON) != "" {
+		s.stageWidgetFollowUpState(activeID, widgetTitle, modelStateJSON)
+	}
+	draftSess := s.DraftSessionID()
+	cur := strings.TrimSpace(s.DraftText(draftSess))
+	next := txt
+	if cur != "" {
+		if strings.Contains(cur, txt) {
+			next = cur
+		} else {
+			next = cur + "\n\n" + txt
+		}
+	}
+	if s.IsConsoleVisible() {
+		if s.console.view != cViewChat {
+			s.consoleSwitchView(cViewChat)
+		}
+		s.setConsoleDraft(next)
+		s.consoleToast(s.tr("已填入追问草稿，确认后点击发送", "Added follow-up to composer draft — review and press Send"))
+		s.invalidate()
+		return
+	}
+	s.SetDraftText(draftSess, next)
 	s.showPanel("widget-prompt")
-	s.send(txt, "widget")
+	s.invalidate()
 }
 
 // ==================== 3. VISION OCR, OUT-OF-BAND VISUAL QA & COMPUTER USE BRIDGES ====================

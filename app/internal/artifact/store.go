@@ -142,4 +142,16 @@ CREATE TABLE IF NOT EXISTS candidates(
  updated INTEGER NOT NULL,
  FOREIGN KEY(artifact,revision) REFERENCES revisions(artifact,id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS candidates_by_artifact ON candidates(artifact,status);
+CREATE TABLE IF NOT EXISTS widget_states(
+ session TEXT NOT NULL,
+ delivery TEXT NOT NULL,
+ revision TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1,
+ epoch INTEGER NOT NULL DEFAULT 0,
+ seq INTEGER NOT NULL DEFAULT 0,
+ model_json BLOB,
+ priv_json BLOB,
+ updated INTEGER NOT NULL,
+ PRIMARY KEY(session,delivery,revision));
+CREATE INDEX IF NOT EXISTS widget_states_by_session ON widget_states(session);
 `

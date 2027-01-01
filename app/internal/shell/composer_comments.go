@@ -238,6 +238,7 @@ func (s *Shell) commentCount(n int) string {
 
 func (s *Shell) renderComposerCommentPill() {
 	s.renderReadexViewStateComposerPill()
+	s.renderWidgetStateComposerPill()
 	st := s.commentStore()
 	ui.Show(func() bool { return len(st.items.Get()) > 0 }, func() {
 		var cancel func()

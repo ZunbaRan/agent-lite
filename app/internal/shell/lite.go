@@ -1375,7 +1375,7 @@ func (s *Shell) liteCards(turns []liteTurn, now time.Time) {
 									mc.Children(func() {
 										if m.role == roleAgent {
 											ui.Column().Style(style.FontSize(13.5), style.LineHeight(1.68)).Children(func() {
-												s.consoleRenderAgentBubbleBodyWithOpts(m, s.liteStreamMarkdownOpts())
+												s.consoleRenderAgentBubbleBodyForSurface(m, s.liteStreamMarkdownOpts(), widgetSurfaceSummary)
 												s.renderMessagePartsSized(m, true)
 											})
 										} else {

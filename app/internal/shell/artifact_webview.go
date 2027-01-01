@@ -45,6 +45,13 @@ type artifactWebView struct {
 	loadGen           uint64
 	watchActive       bool
 	scrollWatchActive bool
+	promptWatchActive bool
+	inlineDeliveryID  string
+	inlineRevisionID  string
+	inlineSessionID   string
+	inlineEpoch       uint64
+	inlineLastSeq     uint64
+	inlineShell       *Shell
 	testCapture       func() ([]byte, error)
 	lastSelText       string
 	lastSelAt         time.Time
@@ -125,6 +132,13 @@ func (h *artifactHost) closeWeb() {
 	if w.server != nil {
 		_ = w.server.Close()
 	}
+	if w.inlineShell != nil && w.inlineDeliveryID != "" {
+		artID := ""
+		if h.doc != nil {
+			artID = h.doc.meta.ID
+		}
+		w.inlineShell.notifyExpandedWidgetPreviewClosed(w.inlineSessionID, artID, w.inlineRevisionID)
+	}
 }
 
 // A Dynamic rebuild may mount the same WebView before or after cleanup
@@ -180,13 +194,29 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 			return false
 		}
 		targetSessID := d.session
-		p.SetPromptHandler(func(prompt string) error {
-			s.onMain(func() {
-				s.handleInteractiveWidgetPrompt(targetSessID, prompt)
+		trustedWidget := s.isTrustedInteractiveWidgetDoc(d)
+		inlineDelID, inlineEpoch, initModel, initPriv := s.resolveExpandedInlineWidgetGrant(d, x)
+		var url string
+		if inlineDelID != "" && x.buffer != nil {
+			url, err = p.GrantInlineWidget(preview.InlineWidgetGrantOptions{
+				Source:           x.buffer.String(),
+				Title:            d.meta.Title,
+				Dark:             dark,
+				InitialModelJSON: initModel,
+				InitialPrivJSON:  initPriv,
+				Epoch:            inlineEpoch,
 			})
-			return nil
-		})
-		url, err := artifactGrantPage(p, d.kind, d.meta.Title, x, dark, h.slide)
+		} else {
+			if trustedWidget {
+				p.SetPromptHandler(func(prompt string) error {
+					s.onMain(func() {
+						s.handleInteractiveWidgetPrompt(targetSessID, d.meta.Title, prompt, "")
+					})
+					return nil
+				})
+			}
+			url, err = artifactGrantPage(p, d.kind, d.meta.Title, x, dark, h.slide)
+		}
 		if err != nil {
 			_ = p.Close()
 			if errors.Is(err, preview.ErrResourceTooLarge) {
@@ -216,7 +246,24 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 				e.PreventDefault()
 			}
 		})
-		w := &artifactWebView{webAnnotations: marks, server: p, win: h.win, view: v, baseURL: url, pdfPage: initPage, source: x, version: version, dark: dark, slide: h.slide, failed: ui.NewSignal(false)}
+		w := &artifactWebView{
+			webAnnotations:   marks,
+			server:           p,
+			win:              h.win,
+			view:             v,
+			baseURL:          url,
+			pdfPage:          initPage,
+			source:           x,
+			version:          version,
+			dark:             dark,
+			slide:            h.slide,
+			failed:           ui.NewSignal(false),
+			inlineDeliveryID: inlineDelID,
+			inlineRevisionID: x.rev.ID,
+			inlineSessionID:  targetSessID,
+			inlineEpoch:      inlineEpoch,
+			inlineShell:      s,
+		}
 		h.web = w
 		failed := func() {
 			if h.web == w {
@@ -237,10 +284,16 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 				w.loadGen++
 				w.watchActive = false
 				w.scrollWatchActive = false
+				w.promptWatchActive = false
 				marks.scrollX, marks.scrollY = 0, 0
 				marks.repaint()
 				s.watchWebSelection(h, w)
 				s.watchWebViewport(h, w)
+				if inlineDelID != "" {
+					s.watchExpandedInlineWidgetEvents(h, w, targetSessID, d.meta.Title)
+				} else if trustedWidget {
+					s.watchPreviewWidgetPrompts(h, w, targetSessID, d.meta.Title)
+				}
 			})
 			// Only arm immediately if the real document already finished loading
 			// before OnDidFinishLoad was registered; never arm against about:blank.
@@ -248,6 +301,11 @@ func (s *Shell) renderArtifactWeb(h *artifactHost) bool {
 				w.loadGen++
 				s.watchWebSelection(h, w)
 				s.watchWebViewport(h, w)
+				if inlineDelID != "" {
+					s.watchExpandedInlineWidgetEvents(h, w, targetSessID, d.meta.Title)
+				} else if trustedWidget {
+					s.watchPreviewWidgetPrompts(h, w, targetSessID, d.meta.Title)
+				}
 			}
 		}
 		w.off = h.win.OnClosed(func() {

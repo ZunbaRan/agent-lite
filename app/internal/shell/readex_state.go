@@ -508,29 +508,32 @@ func (s *Shell) hasDirtySessionViewState(sessID string) bool {
 		return false
 	}
 	sid := normalizeSessID(sessID)
-	return len(s.readexState().reg.DirtyLabsForSession(sid)) > 0
+	return len(s.readexState().reg.DirtyLabsForSession(sid)) > 0 || s.hasStagedWidgetState(sid)
 }
 
-// consumeSessionViewStatePrefix snapshots any dirty inline <Lab> controls touched
-// by the user in sessID since the last message send, clears their dirty flags,
-// and formats a sanitized [view_state]...[/view_state] wire prefix.
+// consumeSessionViewStatePrefix snapshots any dirty inline <Lab> controls or
+// staged HTML widget modelContent touched by the user in sessID since the last
+// message send, clears their dirty flags, and formats a sanitized wire prefix.
 func (s *Shell) consumeSessionViewStatePrefix(sessID string) string {
 	if s == nil {
 		return ""
 	}
 	sid := normalizeSessID(sessID)
+	var out strings.Builder
 	st := s.readexState()
 	snaps := st.reg.DirtyLabsForSession(sid)
-	if len(snaps) == 0 {
-		return ""
+	if len(snaps) > 0 {
+		st.reg.MarkSessionSent(sid)
+		st.bumpDirtySignal()
+		if block := strings.TrimSpace(uilab.FormatViewStateBlock(snaps)); block != "" {
+			out.WriteString(block)
+			out.WriteString("\n\n")
+		}
 	}
-	st.reg.MarkSessionSent(sid)
-	st.bumpDirtySignal()
-	block := strings.TrimSpace(uilab.FormatViewStateBlock(snaps))
-	if block == "" {
-		return ""
+	if wblk := s.consumeSessionWidgetStatePrefix(sid); wblk != "" {
+		out.WriteString(wblk)
 	}
-	return block + "\n\n"
+	return out.String()
 }
 
 // renderReadexViewStateComposerPill renders a calm Quiet-M3E removable pill

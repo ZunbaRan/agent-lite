@@ -753,11 +753,14 @@ func (s *Shell) sessionCardMessage(sessID, key string, m *message, accent theme.
 			})
 		})
 	case roleAgent:
-		if strings.TrimSpace(m.text) == "" {
+		if strings.TrimSpace(m.text) == "" && len(m.parts) == 0 {
 			return
 		}
-		ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(14), style.Background(theme.SurfaceLow)).Children(func() {
-			markdown.View(m.text, s.markdownOptsForMessage(sessID, m, s.imMarkdownOpts()))
+		ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(14), style.Gap(8), style.Background(theme.SurfaceLow)).Children(func() {
+			if strings.TrimSpace(m.text) != "" {
+				markdown.View(m.text, s.markdownOptsForSurface(sessID, m, s.imMarkdownOpts(), widgetSurfaceSummary))
+			}
+			s.renderMessagePartsForSessionSized(sessID, m, true, widgetSurfaceSummary)
 		})
 	case roleStep:
 		if sum, _, _ := stepGroupSummary(m.steps); sum != "" {

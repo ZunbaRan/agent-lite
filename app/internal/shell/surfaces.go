@@ -215,9 +215,13 @@ var settingIDAliases = map[string]string{
 	"rules":              "rules-optional",
 	"rules_optional":     "rules-optional",
 	"rules-optional":     "rules-optional",
-	"domains":            "domain-modules",
-	"domain_modules":     "domain-modules",
-	"domain-modules":     "domain-modules",
+	"domains":             "domain-modules",
+	"domain_modules":      "domain-modules",
+	"domain-modules":      "domain-modules",
+	"inline_html_widgets": "inline-html-widgets",
+	"inline-html-widgets": "inline-html-widgets",
+	"widget_m0_probe":     "widget-m0-probe",
+	"widget-m0-probe":     "widget-m0-probe",
 }
 
 func normalizeSettingItemID(raw string) string {

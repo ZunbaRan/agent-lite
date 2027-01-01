@@ -191,6 +191,10 @@ type Server struct {
 	visionMu           sync.RWMutex
 	visionOCR          func(ctx context.Context, pngOrFilePath string, rawBytes []byte, langs []string) (string, error)
 	visualQA           func(ctx context.Context, artID string, filePath string, kind string, checklist string) (VisualQAReport, error)
+	inlineWidgetCapable func(sessionID string) bool
+	inlineTurnMu       sync.Mutex
+	inlineTurnAliases  map[string]map[string]bool
+	inlineTurnSeq      map[string]int
 	cuMu               sync.Mutex
 	cuDriver           ComputerUseDriver
 	cuApproved         map[string]bool

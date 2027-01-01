@@ -200,18 +200,20 @@ type SessionStep struct {
 // MessagePart is a lightweight attachment reference. Payload bytes stay out of
 // the reconstructed transcript.
 type MessagePart struct {
-	ID         string `json:"id,omitempty"`
-	Kind       string `json:"kind"` // image | file | artifact
-	DeliveryID string `json:"delivery_id,omitempty"`
-	AssetID    string `json:"asset_id,omitempty"`
-	ArtifactID string `json:"artifact_id,omitempty"`
-	RevisionID string `json:"revision_id,omitempty"`
-	Name       string `json:"name,omitempty"`
-	MIME       string `json:"mime,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	Size       int64  `json:"size,omitempty"`
-	Caption    string `json:"caption,omitempty"`
+	ID            string `json:"id,omitempty"`
+	Kind          string `json:"kind"` // image | file | artifact
+	DeliveryID    string `json:"delivery_id,omitempty"`
+	AssetID       string `json:"asset_id,omitempty"`
+	ArtifactID    string `json:"artifact_id,omitempty"`
+	RevisionID    string `json:"revision_id,omitempty"`
+	Name          string `json:"name,omitempty"`
+	MIME          string `json:"mime,omitempty"`
+	Width         int    `json:"width,omitempty"`
+	Height        int    `json:"height,omitempty"`
+	Size          int64  `json:"size,omitempty"`
+	Caption       string `json:"caption,omitempty"`
+	WidgetAlias   string `json:"widget_alias,omitempty"`
+	WidgetDisplay string `json:"widget_display,omitempty"`
 }
 
 // SessionMessage is a single user or assistant message reconstructed from a

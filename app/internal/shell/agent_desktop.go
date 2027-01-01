@@ -549,6 +549,12 @@ func (s *Shell) ControlApp(_ context.Context, setting, value string) (string, er
 		case "sidecar":
 			s.closeSidecar()
 			msg = "closed sidecar"
+		case "inline_html_widgets":
+			on := v == "true" || v == "1" || v == "on"
+			s.SetInlineHTMLWidgetsEnabled(on)
+			msg = fmt.Sprintf("inline_html_widgets set to %v", on)
+		case "widget_m0_probe":
+			msg, err = s.runInlineWidgetM0ProbeCommand(value)
 		default:
 			err = fmt.Errorf("unknown app setting %q", setting)
 		}

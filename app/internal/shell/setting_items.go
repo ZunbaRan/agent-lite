@@ -614,6 +614,15 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 					s.invalidate()
 				})
 			})
+			ui.Row().Key("cset-inline-widgets-row").Style(style.Align(style.Center), style.Gap(10), style.Padding(8, 10), style.Radius(12), style.Background(theme.SurfaceLow)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+					ui.Text(s.tr("聊天正文内嵌 HTML Widget", "Inline HTML Widgets in Chat")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+					ui.Text(s.tr("在工作台与看板宽屏对话正文中直接嵌入零网络交互式图表与控件；关闭后自动退化为原生摘要卡片", "Embed zero-network interactive HTML charts/widgets inline in wide Workbench & Board chat; degrades to native summary cards when off")).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				})
+				s.consoleToggleSwitch("cset-inline-widgets-sw", s.tr("内嵌 HTML Widget", "Inline HTML Widgets"), s.IsInlineHTMLWidgetsEnabled(), func() {
+					s.SetInlineHTMLWidgetsEnabled(!s.IsInlineHTMLWidgetsEnabled())
+				})
+			})
 			ui.Row().Key("cset-dev-tools-row").Style(style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Margin(4, 0, 0, 0)).Children(func() {
 				s.consoleQuietBtn("cset-mygo-insp", s.tr("MyGo 调试器 (⌥⌘I)", "MyGo Inspector (⌥⌘I)"), func() {
 					s.ToggleMyGoInspector()
@@ -2497,6 +2506,26 @@ func (s *Shell) GetSettingSnapshot(id string) (SettingItemSnapshot, bool) {
 		return s.snapshotForDef(consoleSettingDef{ID: "a2a-enabled", Tab: "team", TabLabel: s.settingsTabLabel("team"), Title: "LAN A2A Node Enabled"}), true
 	case "a2a-pairing":
 		return s.snapshotForDef(consoleSettingDef{ID: "a2a-pairing", Tab: "team", TabLabel: s.settingsTabLabel("team"), Title: "LAN A2A Pairing Token"}), true
+	case "inline-html-widgets":
+		return SettingItemSnapshot{
+			ID:       "inline-html-widgets",
+			Tab:      "developer",
+			TabLabel: s.settingsTabLabel("developer"),
+			Title:    s.tr("聊天正文内嵌 HTML Widget", "Inline HTML Widgets in Chat"),
+			Subtitle: s.tr("宽屏对话正文零网络交互式 HTML 图表与控件", "Zero-network interactive inline HTML charts & controls"),
+			Type:     "bool",
+			Value:    s.IsInlineHTMLWidgetsEnabled(),
+		}, true
+	case "widget-m0-probe":
+		out, _ := s.runInlineWidgetM0ProbeCommand("telemetry")
+		return SettingItemSnapshot{
+			ID:       "widget-m0-probe",
+			Tab:      "developer",
+			TabLabel: s.settingsTabLabel("developer"),
+			Title:    "Inline HTML Widget M0 Probe",
+			Type:     "string",
+			Value:    out,
+		}, true
 	}
 	return SettingItemSnapshot{}, false
 }
@@ -2847,6 +2876,27 @@ func (s *Shell) SetSettingValue(id string, value any) (SettingItemSnapshot, erro
 		}
 		s.setA2APairingToken(strings.TrimSpace(str))
 		s.syncA2AIdentity()
+
+	case "inline-html-widgets":
+		b, ok := coerceBool(value)
+		if !ok {
+			return SettingItemSnapshot{}, fmt.Errorf("inline-html-widgets requires boolean value")
+		}
+		s.SetInlineHTMLWidgetsEnabled(b)
+
+	case "widget-m0-probe":
+		out, err := s.runInlineWidgetM0ProbeCommand(fmt.Sprint(value))
+		if err != nil {
+			return SettingItemSnapshot{}, err
+		}
+		return SettingItemSnapshot{
+			ID:       "widget-m0-probe",
+			Tab:      "developer",
+			TabLabel: s.settingsTabLabel("developer"),
+			Title:    "Inline HTML Widget M0 Probe",
+			Type:     "string",
+			Value:    out,
+		}, nil
 
 	case "domain-modules":
 		ve := viewsExt(s)

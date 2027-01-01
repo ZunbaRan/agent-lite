@@ -75,6 +75,49 @@ func (l *taskLive) disablePreview() {
 	}
 }
 
+// A desktop restart never restores a grant. Release live grants before the
+// team client shuts down so peers cannot enqueue work for a departed runner.
+// The server checks both the runner device and epoch. Bound the whole wait,
+// even if a host is unavailable or many projects are open.
+func (s *Shell) releaseTaskGrants() {
+	if len(s.taskLive) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	s.team.mu.Lock()
+	dev := s.team.dev
+	s.team.mu.Unlock()
+	if dev == nil {
+		return
+	}
+	team := dev.Projects()
+	if team == nil {
+		return
+	}
+	done := make(chan struct{}, len(s.taskLive))
+	pending := 0
+	for _, l := range s.taskLive {
+		if l.epoch == 0 {
+			continue
+		}
+		epoch, pid, run := l.epoch, l.pid, l.run
+		l.disarm()
+		pending++
+		go func() {
+			_, _ = team.ActOnTaskSession(ctx, pid, run, project.SessionAction{Op: "reclaim", Epoch: epoch})
+			done <- struct{}{}
+		}()
+	}
+	for range pending {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
 func (s *Shell) dropTaskRelays(pid string) {
 	if v := lanCollab(s).sessionPanel; v != nil && v.expiry != nil && (pid == "" || v.pid == pid) {
 		v.expiry.Stop()
@@ -105,7 +148,7 @@ func (l *taskLive) record(e agent.Event) bool {
 		epoch = l.active.Epoch
 	}
 	n := len(l.pending)
-	sameBatch := n > 0 && l.batchEpoch == epoch && l.pending[n-1].Number == a.Number
+	sameBatch := l.sameProgressBatch(a.Number, epoch)
 	switch e.Kind {
 	case agent.StatusChg:
 		if e.Status != agent.Busy {
@@ -168,7 +211,28 @@ func (l *taskLive) record(e agent.Event) bool {
 	default:
 		return false
 	}
-	if !sameBatch {
+	l.enqueueProgress(a, epoch)
+	return true
+}
+
+// Only the phase leaves the runner. The approval itself stays in the
+// original task's local confirmation queue, including paths and arguments.
+func (s *Shell) noteTaskApproval(sid string) {
+	l := s.taskLive[sid]
+	if l == nil || l.active == nil || l.epoch == 0 || l.epoch != l.active.Epoch {
+		return
+	}
+	l.enqueueProgress(project.SessionActivity{Number: l.active.Number, Phase: "approval"}, l.epoch)
+	s.scheduleProgress(l)
+}
+
+func (l *taskLive) sameProgressBatch(number, epoch int64) bool {
+	n := len(l.pending)
+	return n > 0 && l.batchEpoch == epoch && l.pending[n-1].Number == number
+}
+
+func (l *taskLive) enqueueProgress(a project.SessionActivity, epoch int64) {
+	if !l.sameProgressBatch(a.Number, epoch) {
 		// Don't let an ignored idle event flush final progress before upload.
 		// Only actual progress under a different grant supersedes it.
 		l.pending = nil
@@ -178,7 +242,6 @@ func (l *taskLive) record(e agent.Event) bool {
 		l.pending = l.pending[1:]
 	}
 	l.pending = append(l.pending, a)
-	return true
 }
 
 func (s *Shell) observeTaskEvent(sid string, e agent.Event) {

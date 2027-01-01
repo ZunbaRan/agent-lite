@@ -291,7 +291,8 @@ func (s *Shell) renderTaskActivity(v *taskSessionPanel, sid string, help func(st
 			"writing": s.tr("正在生成", "Writing"), "tool": s.tr("调用", "Running"),
 			"success": s.tr("已完成", "Finished"), "error": s.tr("工具失败", "Tool error"),
 			"done": s.tr("本轮已结束", "Turn complete"), "stopped": s.tr("已停止", "Stopped"),
-			"failed": s.tr("执行失败", "Failed"),
+			"failed":   s.tr("执行失败", "Failed"),
+			"approval": s.tr("等待执行者审批", "Awaiting runner approval"),
 		}
 		tools := map[string]string{
 			"read": s.tr("读取文件", "read"), "write": s.tr("写入文件", "write"),
@@ -319,7 +320,7 @@ func (s *Shell) renderTaskActivity(v *taskSessionPanel, sid string, help func(st
 					dot = theme.OkFg
 				case "error", "failed":
 					dot = theme.ErrFg
-				case "stopped":
+				case "stopped", "approval":
 					dot = theme.WaitFg
 				}
 				ui.Box().Style(style.Width(7), style.Height(7), style.Radius(4), style.Background(dot), style.NoShrink(true))

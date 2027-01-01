@@ -291,9 +291,13 @@ func TestTaskSessionRecoveryAndLateReceipts(t *testing.T) {
 		t.Fatal("stale running still shown as live")
 	}
 	act(host, receipt, nil)
+	act(host, SessionAction{Op: "progress", Epoch: epoch, Activity: []SessionActivity{{Number: 4, Phase: "approval", Preview: "private", Tool: "read", Characters: 77}}}, nil)
+	if a := get().Activity; len(a) != 1 || a[0].Phase != "approval" || a[0].Preview != "" || a[0].Tool != "" || a[0].Characters != 0 {
+		t.Fatalf("approval must be metadata only: %+v", a)
+	}
 	progress := SessionAction{Op: "progress", Epoch: epoch, Activity: []SessionActivity{{Number: 4, Phase: "writing", Preview: "shared excerpt"}}}
 	act(host, progress, nil)
-	if v := get(); len(v.Activity) != 1 || v.Activity[0].Preview != "shared excerpt" {
+	if v := get(); len(v.Activity) != 2 || v.Activity[1].Preview != "shared excerpt" {
 		t.Fatal(v.Activity)
 	}
 	act(host, SessionAction{Op: "reclaim"}, nil)
@@ -307,7 +311,7 @@ func TestTaskSessionRecoveryAndLateReceipts(t *testing.T) {
 	act(host, receipt, nil)
 	receipt.Status = "running"
 	act(host, receipt, nil)
-	if v := get(); v.Turns[3].Status != "done" || v.Turns[3].Preview != "" || len(v.Activity) != 1 || v.Activity[0].Preview != "shared excerpt" {
+	if v := get(); v.Turns[3].Status != "done" || v.Turns[3].Preview != "" || len(v.Activity) != 2 || v.Activity[1].Preview != "shared excerpt" {
 		t.Fatalf("late receipt exposed text or overwrote a final result: %+v", v)
 	}
 	send.Number = 5

@@ -214,12 +214,13 @@ func (s *Shell) CheckIMForeignToolPrivacyForSession(sessionID, toolName string, 
 	items = append(items, "拟执行操作："+describeA2APrivacyToolCall(base, input))
 	items = append(items, "仅授权本次调用；后续每次访问本机隐私数据都会单独确认")
 
-	confirmFn := s.confirm
+	// The requester may be a delegated project task running in the
+	// background. Its approval belongs to that thread, never the active chat.
+	confirmFn := func(ctx context.Context, req mcpserver.ConfirmRequest) bool {
+		return s.confirmForSession(ctx, scope.SessionID, req)
+	}
 	if s.a2aConfirm != nil {
 		confirmFn = s.a2aConfirm
-	}
-	if confirmFn == nil {
-		return true, fmt.Sprintf("Blocked: owner confirmation unavailable; cannot disclose local data to %s.", peerLabel)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mcpserver.ConfirmTimeout)
 	defer cancel()

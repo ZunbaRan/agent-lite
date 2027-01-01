@@ -1913,6 +1913,7 @@ func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcp
 			s.invalidate()
 		}
 		s.activitySyncConfirm()
+		s.noteTaskApproval(targetID)
 
 		body := strings.Join(req.Items, " · ")
 		if body == "" {

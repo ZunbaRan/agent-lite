@@ -521,6 +521,11 @@ func (s *Shared) recordSessionActivity(pid, id string, st *sessionState, in Sess
 			return ErrInvalid
 		}
 		switch e.Phase {
+		case "approval":
+			if number == 0 {
+				return ErrInvalid
+			}
+			e.Tool, e.Characters = "", 0
 		case "running", "thinking", "writing", "tool", "success", "error", "done", "stopped", "failed":
 		default:
 			return ErrInvalid

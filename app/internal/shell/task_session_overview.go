@@ -56,6 +56,19 @@ func taskPerson(d project.TaskSession, uid string) project.Member {
 	return project.Member{}
 }
 
+// A late progress update from another command must not reopen approval.
+func taskWaitingApproval(d project.TaskSession, t project.SessionTurn) bool {
+	if t.Epoch != d.Epoch || t.Status != "running" || d.Controller == "" {
+		return false
+	}
+	for i := len(d.Activity) - 1; i >= 0; i-- {
+		if a := d.Activity[i]; a.Number == t.Number {
+			return a.Phase == "approval"
+		}
+	}
+	return false
+}
+
 // Stop receipts describe delivery only. Keep showing the actual send's status
 // until its runner acknowledges the effect of the stop.
 func (s *Shell) taskNext(d project.TaskSession) (string, string, style.Color, style.Color) {
@@ -79,6 +92,14 @@ func (s *Shell) taskNext(d project.TaskSession) (string, string, style.Color, st
 			next = s.tr("正在执行本轮指令，可查看最新步骤。", "This instruction is running. Follow progress in activity.")
 			if _, _, stopping := taskCommandState(d); stopping {
 				next = s.tr("已请求停止，等待原设备确认。", "Stop requested. Awaiting confirmation from the runner.")
+			} else if taskWaitingApproval(d, t) {
+				bg, fg = theme.WaitBg, theme.WaitFg
+				label = fmt.Sprintf(s.tr("#%d · 等待审批", "#%d · Awaiting approval"), t.Number)
+				if d.Executor {
+					next = s.tr("请在「需要我」中核对这次工具请求。", "Review the tool request in My Attention.")
+				} else {
+					next = fmt.Sprintf(s.tr("等待执行者 %s 在原设备上确认工具请求。", "Waiting for %s to review the tool request on the original device."), taskDisplayName(taskPerson(d, d.Runner)))
+				}
 			}
 		case "claimed", "queued":
 			next = s.tr("等待原设备开始执行，请保持设备在线。", "Waiting for the original device to start. Keep it online.")
@@ -167,6 +188,12 @@ func (s *Shell) renderTaskBrief(v *taskSessionPanel, help func(string)) {
 			s.consolePill(label, bg, fg)
 		}
 		ui.Text(next).Style(style.Grow(1), style.MinWidth(0), style.FontSize(13), style.FontWeight(500), style.LineHeight(1.48), style.TextColor(theme.Ink))
+		if d.Executor && len(d.Turns) > 0 && taskWaitingApproval(d, d.Turns[len(d.Turns)-1]) {
+			s.consoleTintedBtn("cp-review-approval", s.tr("查看审批", "Review request"), func() {
+				s.consoleSwitchView(cViewAttention)
+				s.invalidate()
+			})
+		}
 	})
 	if run.Summary != "" && run.Summary != "执行详情请进入协作会话查看" && run.Summary != "See the shared session for details" {
 		help(s.tr("初始摘要 · ", "Initial summary · ") + run.Summary)

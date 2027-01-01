@@ -163,7 +163,7 @@ func (b *stoppableTaskBackend) Abort() error {
 }
 
 func TestTaskSessionDesktopDelegation(t *testing.T) {
-	for _, scenario := range []string{"steps", "preview", "reclaim", "stop"} {
+	for _, scenario := range []string{"steps", "preview", "reclaim", "stop", "quit"} {
 		t.Run(scenario, func(t *testing.T) { testTaskSessionDesktopDelegation(t, scenario) })
 	}
 }
@@ -323,6 +323,14 @@ func testTaskSessionDesktopDelegation(t *testing.T, scenario string) {
 	v := lanCollab(mate).sessionPanel
 	if v.data.Assignee != v.data.Me || v.data.SharePreview != preview {
 		t.Fatalf("assignment or preview state: %+v", v.data)
+	}
+	if scenario == "quit" {
+		s.releaseTaskGrants()
+		d, err := mate.teamProjects().TaskSession(ctx, pid, run)
+		if err != nil || d.Controller != "" || d.Assignee != d.Me || s.taskControlError(sid) != nil {
+			t.Fatalf("shutdown left a grant or changed assignment: %+v, %v", d, err)
+		}
+		return
 	}
 	if scenario == "preview" {
 		if !pc.HasText("请核实能否改成 15 日，并标出起算条件。") || pc.HasText("未发出的个人草稿") {

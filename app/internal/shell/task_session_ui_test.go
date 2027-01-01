@@ -229,3 +229,53 @@ func TestTaskSessionHandoffAndTimeline(t *testing.T) {
 		t.Fatal(items)
 	}
 }
+
+func TestTaskSessionLocalApproval(t *testing.T) {
+	e, ct := setupWorkbenchTestEnv(t)
+	s := e.s
+	defer s.Close()
+	sid := "remote-test-thread"
+	release := s.BeginIMForeignTurn(IMForeignTurnScope{SessionID: sid, FromName: "小周"})
+	defer release()
+	l := s.liveFor("project", "task", sid)
+	l.active = &project.SessionCommand{Epoch: 3, Number: 2}
+	l.epoch = 3
+	l.timer = true // inspect the batch without starting a network upload
+	blocked := make(chan bool, 1)
+	go func() {
+		block, _ := s.CheckIMForeignToolPrivacyForSession(sid, "read", map[string]any{"path": "/example/only-on-runner"})
+		blocked <- block
+	}()
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && len(l.pending) == 0; {
+		time.Sleep(5 * time.Millisecond)
+		settle(ct)
+	}
+	msgs := s.sessionMsgsLocked(sid)
+	if len(msgs) != 1 || msgs[0].confirm == nil || s.pendingConfirm() {
+		t.Fatal("expected a confirmation on the task, not on the active chat")
+	}
+	s.answerConfirm(msgs[0].confirm, false)
+	select {
+	case ok := <-blocked:
+		if !ok {
+			t.Fatal("rejected file read went through")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval did not resolve")
+	}
+	if len(l.pending) != 1 || l.pending[0] != (project.SessionActivity{Number: 2, Phase: "approval"}) || l.batchEpoch != 3 {
+		t.Fatalf("approval exposed extra details: %+v", l.pending)
+	}
+	d := project.TaskSession{Me: "zhou", Controller: "zhou", Runner: "lin", Members: []project.Member{{UID: "lin", DisplayName: "小林"}}, Epoch: 3, Activity: l.pending, Turns: []project.SessionTurn{{Epoch: 3, Number: 2, Status: "running", Action: "send"}}}
+	if _, txt, _, _ := s.taskNext(d); !strings.Contains(txt, "小林") {
+		t.Fatal(txt)
+	}
+	d.Executor = true
+	if _, txt, _, _ := s.taskNext(d); !strings.Contains(txt, "需要我") {
+		t.Fatal(txt)
+	}
+	d.Activity = append(d.Activity, project.SessionActivity{Number: 2, Phase: "error"})
+	if taskWaitingApproval(d, d.Turns[0]) {
+		t.Fatal("stale approval after tool result")
+	}
+}

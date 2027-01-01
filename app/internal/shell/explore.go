@@ -1146,9 +1146,7 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 				filePath: fh.Path,
 				run: func() {
 					s.hideExplore()
-					if runtime.GOOS == "darwin" {
-						_ = exec.Command("open", "-R", fh.Path).Start()
-					}
+					_ = revealInFileManager(fh.Path)
 				},
 			})
 		}
@@ -1775,9 +1773,7 @@ func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
 						s.consoleSwitchView(cViewFiles)
 						return
 					}
-					if runtime.GOOS == "darwin" && abs != "" {
-						_ = exec.Command("open", "-R", abs).Start()
-					}
+					_ = revealInFileManager(abs)
 				},
 			})
 		}

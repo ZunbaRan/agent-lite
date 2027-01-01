@@ -3,7 +3,6 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -571,7 +570,7 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 						s.openFragment("builtin:update", nil, "user")
 					})
 				case updReady:
-					s.consolePrimaryBtn("cset-upd-relaunch", s.tr("重启以完成更新 →", "Restart to Update →"), func() {
+					s.consolePrimaryBtn("cset-upd-relaunch", s.updateReadyAction()+" →", func() {
 						s.relaunchForUpdate()
 					})
 				default:
@@ -2992,13 +2991,9 @@ func (s *Shell) toggleMyGoWindowInspector(target *mygo.Window, name string) {
 func (s *Shell) OpenDiagnosticLogsFolder() {
 	paths := applog.ActivePaths()
 	applog.Info("ui", "open_logs_folder", "dir", paths.Dir)
-	switch runtime.GOOS {
-	case "darwin":
-		_ = exec.Command("open", paths.Dir).Start()
-	case "windows":
-		_ = exec.Command("explorer", paths.Dir).Start()
-	default:
-		_ = exec.Command("xdg-open", paths.Dir).Start()
+	if err := openLocalPath(paths.Dir); err != nil {
+		s.consoleToast(s.tr("无法打开日志目录: ", "Couldn't open logs folder: ") + err.Error())
+		return
 	}
 	s.consoleToast(s.tr("已打开日志目录: ", "Opened logs folder: ") + paths.Dir)
 }

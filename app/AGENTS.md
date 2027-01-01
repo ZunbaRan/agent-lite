@@ -71,6 +71,11 @@ Agent Lite separates **3 top-level Shell window tiers** from **3 core conversati
 
 ## Rules
 
+- **Mandatory macOS + Windows Dual-Platform Parity (CRITICAL).**
+  Agent Lite Desktop Client and CLI support **macOS (`darwin/arm64`) and Windows (`windows/amd64`)** synchronously (`CGO_ENABLED=0` on both):
+  1. Never hardcode `exec.Command("open", ...)`, `/bin/sh`, `/bin/zsh`, or `/usr/bin/sips` in shared packages — use `openExternalURL` / `openLocalPath` / `revealInFileManager` (`internal/shell/osopen.go`), pure-Go image codecs, and PowerShell/`cmd.exe` branches on Windows.
+  2. Every `_darwin.go` / `_unix.go` platform capability (`internal/ptyterm`, `internal/macos`, `internal/sandboxrun`, `internal/modules/supervisor`, `internal/shell/disk_*`) must have a matching `_windows.go` implementation (`ConPTY`, Win32/GDI via `golang.org/x/sys/windows`, `taskkill /T /F`, `GetDiskFreeSpaceEx`).
+  3. Always use `filepath.Join` for filesystem paths and run `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...` alongside `go tool mygo vet .` before finishing any task.
 - **No reading the clipboard history.** The agent never gets a tool that
   reads it. Fragment summaries for the clipboard give counts only.
   `TestToolList` and `TestClipFragmentSummaryHasNoContent` guard this.

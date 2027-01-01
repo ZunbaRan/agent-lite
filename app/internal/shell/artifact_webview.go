@@ -135,7 +135,7 @@ func (s *Shell) artifactWebTooLarge(h *artifactHost) {
 	fine(s.tr("文件或生成的预览超过 32 MiB，无法在此预览。", "The file or generated preview exceeds the 32 MiB preview limit."))
 	if d := h.doc; d.kind == "html" || d.kind == "svg" {
 		mini("av-source", s.tr("查看源码", "View source")).Disabled(d.current().buffer == nil).OnClick(func() { h.mode = "code"; s.invalidateArtifactHost(h) })
-		mini("av-reveal", s.tr("在访达中显示", "Reveal file")).OnClick(func() { s.revealArtifactFile(d) })
+		mini("av-reveal", s.tr("在 "+s.fileManagerName()+" 中显示", "Reveal file")).OnClick(func() { s.revealArtifactFile(d) })
 		return
 	}
 	mini("av-external", s.tr("用系统默认应用打开", "Open with default app")).OnClick(func() { s.openArtifactExternal(h.doc) })

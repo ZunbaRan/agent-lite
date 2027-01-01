@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -935,8 +933,8 @@ func (s *Shell) collabDownloadArtifact(pid string, a project.Artifact) {
 			s.viewsSetNotice(s.tr("下载失败：", "Download failed: ") + s.teamErrText(err))
 			return
 		}
-		if runtime.GOOS == "darwin" && !s.team.inline {
-			_ = exec.Command("open", "-R", path).Start()
+		if !s.team.inline {
+			_ = revealInFileManager(path)
 		}
 		s.viewsSetNotice(s.tr("已保存到 ", "Saved to ") + path)
 	})

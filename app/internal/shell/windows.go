@@ -605,10 +605,13 @@ func (s *Shell) showBall() {
 	s.ball.SetPosition(s.ballPosition())
 	// Where the user drags it, it stays (also across launches).
 	s.ball.OnMove(func() {
-		x, y := s.ball.Position()
-		x, y = x+ballPad, y+ballPad // the disc's top-left
-		if p := s.settings.get().BallPos; p == nil || p.X != x || p.Y != y {
-			s.settings.update(func(st *Settings) { st.BallPos = &Point{x, y} })
+		// A drag saves the place once, when it ends (finishBallDrag).
+		if !s.ballDragging {
+			x, y := s.ball.Position()
+			x, y = x+ballPad, y+ballPad // the disc's top-left
+			if p := s.settings.get().BallPos; p == nil || p.X != x || p.Y != y {
+				s.settings.update(func(st *Settings) { st.BallPos = &Point{x, y} })
+			}
 		}
 		if s.liteVisible() {
 			s.placeLite()
@@ -683,129 +686,36 @@ func (s *Shell) ballView() {
 			}
 			return 3
 		}, curve(curveSpring, 550))
-		ui.Dynamic(func() {
+		// The orb holds the pointer's capture while the ball is dragged, so it
+		// must outlive every s.invalidate(): only its look (style.Dynamic) and
+		// its contents (ui.Dynamic in Children) follow the shell's state.
+		orb := ui.Box().Key("orb").Style(
+			style.Width(ballSize), style.Height(ballSize),
+			style.Margin(style.AutoMargin), style.Cursor(style.CursorPointer),
+			style.Origin(0.5, 0.5),
+			style.Hover(style.Scale(1.1), style.Radius(ballSize*0.4)),
+			style.Pressed(style.Scale(0.9)),
+			ui.Animate(&ui.Transition{Pose: true, Opacity: true, Radius: true, Colors: true, Animation: curve(curveSpring, 550)}),
+			style.Dynamic(func() style.Attr {
+				_ = s.revSig().Get()
+				active := sessRunMemo.Get() || s.runningBGCount() > 0 || len(s.data.Timers.Running()) > 0
+				return s.ballOrbStyle(active)
+			}),
+		).Label(func() string {
 			_ = s.revSig().Get()
-			now := s.data.Now()
-			running := s.data.Timers.Running()
-			bgRun := s.runningBGCount()
-			sessRun := sessRunMemo.Get()
-			agentRun := sessRun || bgRun > 0
-			activeCookie := agentRun || len(running) > 0
-			hov := s.ballIn
-			held := s.ballDragging
-			r := float32(ballSize) / 2
-			if hov && !held {
-				r = ballSize * 0.4
-			}
-			targetOp := float32(1.0)
-			if s.ballDimmed && !hov && !held && !activeCookie {
-				targetOp = 0.38
-			}
+			return s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")
+		}).Role(ui.RoleButton)
+		orb.OnPointer(s.ballPointer)
 
-			orbSt := style.Of(
-				style.Width(ballSize), style.Height(ballSize),
-				style.Margin(style.AutoMargin), style.Cursor(style.CursorPointer),
-				style.Origin(0.5, 0.5),
-				style.Opacity(targetOp),
-				style.Hover(style.Scale(1.1), style.Radius(ballSize*0.4)),
-				style.Pressed(style.Scale(0.9)),
-				ui.Animate(&ui.Transition{Pose: true, Opacity: true, Radius: true, Colors: true, Animation: curve(curveSpring, 550)}),
-			)
-			if activeCookie {
-				// The activity orb brings its own disc.
-				orbSt = style.Of(orbSt, style.Background(style.Transparent))
-			} else {
-				orbBg := theme.PureInk
-				if theme.IsDark() {
-					orbBg = theme.SurfaceContainer
-				}
-				orbSt = style.Of(orbSt,
-					style.Radius(r),
-					style.Background(orbBg),
-					style.BorderWidth(1), style.BorderColor(theme.Outline),
-					style.Shadow(theme.Elev2),
-				)
-			}
-
-			orb := ui.Box().Key("orb").Style(orbSt).
-				Label(s.tr("打开 Agent Lite · 悬停查看更多 · 拖拽移动", "Open Agent Lite. Hover for more · Drag to move")).
-				Role(ui.RoleButton)
-
-			// Pointer-captured press & drag: lets the user move the ball anywhere on
-			// screen while distinguishing drags from clicks cleanly.
-			orb.OnPointer(func(ev ui.PointerEvent) {
-				switch ev.Kind {
-				case ui.PointerPress:
-					s.ballClickAt = time.Now()
-					s.ballActiveAt = time.Now()
-					s.ballDimmed = false
-					s.ballHoverSince = time.Time{}
-					if s.ball != nil && s.panel != nil {
-						p := mygo.Screen.CursorScreenPoint()
-						x, y := s.ball.Position()
-						s.ballDragging = true
-						s.ballDragMoved = false
-						s.ballDragCursor = p
-						s.ballDragWin = mygo.Point{X: x, Y: y}
-					}
-				case ui.PointerMove:
-					if !s.ballDragging || s.ball == nil || s.panel == nil {
-						return
-					}
-					p := mygo.Screen.CursorScreenPoint()
-					ddx := p.X - s.ballDragCursor.X
-					ddy := p.Y - s.ballDragCursor.Y
-					if ddx*ddx+ddy*ddy >= 16 {
-						if !s.ballDragMoved {
-							s.hidePetals()
-						}
-						s.ballDragMoved = true
-						s.ballDraggedAt = time.Now()
-						nx, ny := s.ballDragWin.X+ddx, s.ballDragWin.Y+ddy
-						s.ballDragGen++
-						gen := s.ballDragGen
-						go mygo.RunOnMain(func() {
-							if s.ball == nil || s.ballDragGen != gen || s.quitting {
-								return
-							}
-							primaryH := mygo.Screen.PrimaryDisplay().Bounds.Height
-							if !macos.MoveWindow(s.ball.NativeHandle(), nx, ny, ballWin, primaryH) {
-								s.ball.SetPosition(nx, ny)
-							}
-							bx, by := nx+ballPad, ny+ballPad
-							if cur := s.settings.get().BallPos; cur == nil || cur.X != bx || cur.Y != by {
-								s.settings.update(func(st *Settings) { st.BallPos = &Point{bx, by} })
-							}
-							if s.liteVisible() {
-								s.placeLite()
-							}
-						})
-					}
-				case ui.PointerRelease:
-					if s.ballDragging {
-						moved := s.ballDragMoved
-						s.ballDragging = false
-						s.ballDragMoved = false
-						s.ballActiveAt = time.Now()
-						if moved {
-							s.ballDraggedAt = time.Now()
-						} else {
-							// Fire click reliably on pointer release so clicking
-							// the ball while petals are visible ALWAYS opens Lite.
-							s.ballClicked()
-						}
-					}
-				case ui.PointerCancel:
-					if s.ballDragging {
-						s.ballDragging = false
-						s.ballDragMoved = false
-						s.ballActiveAt = time.Now()
-					}
-				}
-			})
-
-			run := s.pulseRun
-			orb.Children(func() {
+		orb.Children(func() {
+			ui.Dynamic(func() {
+				_ = s.revSig().Get()
+				now := s.data.Now()
+				running := s.data.Timers.Running()
+				bgRun := s.runningBGCount()
+				agentRun := sessRunMemo.Get() || bgRun > 0
+				activeCookie := agentRun || len(running) > 0
+				run := s.pulseRun
 				if run > 0 && time.Now().Before(s.pulseUntil) {
 					for i, col := range []style.Color{theme.Blue, theme.Mint} {
 						opts := ui.KeyframeOptions{Delay: time.Duration(i) * 250 * time.Millisecond}
@@ -865,15 +775,42 @@ func (s *Shell) ballView() {
 						ui.Text(fmt.Sprint(stowed)).Style(style.FontSize(10.5), style.FontWeight(600), style.FontFeatures("tnum"), style.TextColor(theme.PureInk), style.Margin(style.AutoMargin))
 					})
 				}
-			}).OnClick(func() {
-				// On real macOS windows, PointerRelease already handles non-drag clicks;
-				// keep OnClick for headless tests where s.panel == nil.
-				if s.panel == nil && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
-					s.ballClicked()
-				}
 			})
+		}).OnClick(func() {
+			// On real windows PointerRelease and the drag ticker already handle
+			// clicks; OnClick is for headless tests, where s.panel == nil.
+			if s.panel == nil && !s.ballDragMoved && time.Since(s.ballDraggedAt) > 150*time.Millisecond {
+				s.ballClicked()
+			}
 		})
 	})
+}
+
+// ballOrbStyle is the part of the ball's look that follows the shell's state.
+// active means an activity orb or a countdown, which bring their own disc.
+func (s *Shell) ballOrbStyle(active bool) style.Attr {
+	opacity := float32(1)
+	if s.ballDimmed && !s.ballIn && !s.ballDragging && !active {
+		opacity = 0.38
+	}
+	if active {
+		return style.Of(style.Opacity(opacity), style.Background(style.Transparent))
+	}
+	radius := float32(ballSize) / 2
+	if s.ballIn && !s.ballDragging {
+		radius = ballSize * 0.4
+	}
+	bg := theme.PureInk
+	if theme.IsDark() {
+		bg = theme.SurfaceContainer
+	}
+	return style.Of(
+		style.Opacity(opacity),
+		style.Radius(radius),
+		style.Background(bg),
+		style.BorderWidth(1), style.BorderColor(theme.Outline),
+		style.Shadow(theme.Elev2),
+	)
 }
 
 // ---------- settings actions ----------

@@ -1,8 +1,8 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package macos
 
-// WatchDoubleTapCmd returns a no-op stop function on non-darwin platforms.
+// WatchDoubleTapCmd returns a no-op stop function where there is no watcher.
 func WatchDoubleTapCmd(onTrigger func()) (stop func()) {
 	return func() {}
 }

@@ -367,7 +367,7 @@ func (s *Shell) pollBallHover() (hot bool) {
 	// Detect clicks on blank space / other apps outside Agent Lite windows
 	// and trigger exit animations immediately (0 ms delay).
 	down := macos.LeftMouseDown()
-	if down && !s.mouseWasDown && !s.pointInOwnWindow(pt) {
+	if down && !s.mouseWasDown && !s.ballDragging && !s.pointInOwnWindow(pt) {
 		s.hidePetals()
 		s.hideExplore()
 		s.dismissLiteOnOutsideClick()

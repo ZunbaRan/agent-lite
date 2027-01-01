@@ -10,10 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -1726,16 +1724,7 @@ func openSafeExternalURL(raw string) error {
 	if safe == "" {
 		return errors.New("refusing to open unsafe URL")
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", safe)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", safe)
-	default:
-		cmd = exec.Command("xdg-open", safe)
-	}
-	return cmd.Start()
+	return openExternalURL(safe)
 }
 
 // modelCatalogMeta holds UI display and per-model thinking capability metadata

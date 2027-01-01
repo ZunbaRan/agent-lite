@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -408,7 +406,7 @@ func (s *Shell) readProjectFilePreviewText(p memory.ProjectMeta, it projectFileI
 			return s.tr("无法读取文件：", "Could not read file: ") + err.Error(), false, false
 		}
 		if !utf8.Valid(raw) {
-			return s.tr("（二进制文件，无法在面板内直接预览，请在 Finder 中打开查看）", "(Binary file — reveal in Finder to inspect)"), false, false
+			return s.tr("（二进制文件，无法在面板内直接预览，请在 "+s.fileManagerName()+" 中打开查看）", "(Binary file — reveal in "+s.fileManagerName()+" to inspect)"), false, false
 		}
 		if len(raw) == 0 {
 			return s.tr("（空文件）", "(Empty file)"), false, false
@@ -702,9 +700,9 @@ func (s *Shell) renderClaudeProjectFilePreview(p memory.ProjectMeta, it projectF
 				s.consoleQuietBtn("cp-fprev-dl", s.tr("下载", "Download"), func() {
 					s.collabDownloadArtifact(p.ID, art)
 				})
-			} else if it.AbsPath != "" && runtime.GOOS == "darwin" && !s.team.inline {
-				s.consoleQuietBtn("cp-fprev-finder", s.tr("Finder", "Finder"), func() {
-					_ = exec.Command("open", "-R", it.AbsPath).Start()
+			} else if it.AbsPath != "" && !s.team.inline {
+				s.consoleQuietBtn("cp-fprev-finder", s.fileManagerName(), func() {
+					_ = revealInFileManager(it.AbsPath)
 				})
 			}
 		})

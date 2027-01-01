@@ -631,9 +631,13 @@ func (s *Shell) header() {
 			})
 			ui.Row().Style(style.Gap(0), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if s.upd.status == updReady {
+					short := s.tr("重启更新 →", "Restart →")
+					if s.upd.downloadPath != "" {
+						short = s.updateReadyAction() + " →"
+					}
 					ui.Box().Key("upd-relaunch").Style(style.Padding(4, 10), style.MinHeight(24), style.Radius(999), style.Background(theme.Blue), style.Cursor(style.CursorPointer), style.NoShrink(true)).Role(ui.RoleButton).
-						Label(s.tr("重启以完成更新", "Restart to Update")).Tooltip(s.tr("重启并切换到新版本 v"+s.upd.version, "Restart Agent Lite to launch v"+s.upd.version)).Children(func() {
-						ui.Text(s.tr("重启更新 →", "Restart →")).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
+						Label(s.updateReadyAction()).Tooltip(s.updateSummaryText()).Children(func() {
+						ui.Text(short).Style(style.FontSize(10.5), style.FontWeight(500), style.TextColor(theme.PureWhite), style.Margin(style.AutoMargin), style.SingleLine(true))
 					}).OnClick(func() {
 						s.relaunchForUpdate()
 					})

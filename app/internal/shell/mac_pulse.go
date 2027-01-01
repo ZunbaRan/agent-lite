@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -438,8 +437,8 @@ func (f *fragment) macPulseView() {
 						})
 						ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 							fine(shortenPath(it.Path)).Style(style.Grow(1), style.SingleLine(true))
-							mini(fmt.Sprintf("rev-%d", i), s.tr("访达", "Finder")).OnClick(func() {
-								_ = exec.Command("open", "-R", it.Path).Start()
+							mini(fmt.Sprintf("rev-%d", i), s.fileManagerName()).OnClick(func() {
+								_ = revealInFileManager(it.Path)
 							})
 							mini(fmt.Sprintf("ask-%d", i), s.tr("问 AI", "Ask AI")).OnClick(func() {
 								s.showMain("mac_pulse")

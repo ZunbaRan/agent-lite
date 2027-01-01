@@ -660,6 +660,15 @@ func (s *Shell) appendSessionError(req queuedPrompt, errText string, decQueue, c
 	s.invalidate()
 }
 
+func originConsumesDraft(origin string) bool {
+	switch origin {
+	case "image-annotation", "image-multi-pin", "drop-portal", "drop_portal":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *Shell) dispatchUserMessage(text, origin string, steer bool) {
 	imgs := slices.Clone(s.chat.pendingImages)
 	s.dispatchUserMessageWithImages(text, origin, steer, imgs)
@@ -672,7 +681,7 @@ func (s *Shell) dispatchUserMessageWithWorkbenchContext(text, origin string, ste
 }
 
 func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, imgs []agent.ImageAttachment) {
-	consumeDraft := origin != "image-annotation"
+	consumeDraft := originConsumesDraft(origin)
 	var files []string
 	if consumeDraft {
 		files = slices.Clone(s.chat.pendingFiles)
@@ -680,14 +689,44 @@ func (s *Shell) dispatchUserMessageWithImages(text, origin string, steer bool, i
 	s.dispatchAttachmentsWithContext(text, origin, steer, imgs, files, consumeDraft, "")
 }
 
+// dispatchUserMessageWithAttachments dispatches text with explicit local file
+// paths and image attachments. When consumeDraft is false (e.g. Drop Portal,
+// Lightbox annotations), unrelated composer draft text, pending files, pending
+// images, and composer comments remain untouched. Returns true only when the
+// message was actually dispatched or queued.
+func (s *Shell) dispatchUserMessageWithAttachments(text, origin string, consumeDraft bool, files []string, images []agent.ImageAttachment) bool {
+	if s == nil {
+		return false
+	}
+	if !originConsumesDraft(origin) {
+		consumeDraft = false
+	}
+	applog.Info("chat", "user_send", "origin", origin, "session", s.activeSessID(), "chars", len([]rune(text)), "running", s.chat.running)
+	curRec := s.activeSession()
+	if ok, msg := s.checkCloudSendAllowed(s.isCloudSession(curRec)); !ok {
+		s.addMsg(&message{role: roleNotice, text: msg, isErr: true, done: true})
+		s.consoleToast(s.tr("云端服务器不可达，无法发送对话", "Cloud server unreachable — cannot send message"))
+		s.invalidate()
+		return false
+	}
+	if curRec != nil && curRec.Kind == "bot_group" {
+		s.sendBotGroupUserMessage(curRec, text)
+		return true
+	}
+	if s.handleBotNewPartCommand(curRec, text) {
+		return true
+	}
+	return s.dispatchAttachmentsWithContext(text, origin, false, images, files, consumeDraft, "")
+}
+
 func (s *Shell) dispatchAttachments(text, origin string, steer bool, imgs []agent.ImageAttachment, files []string, consumeDraft bool) {
 	s.dispatchAttachmentsWithContext(text, origin, steer, imgs, files, consumeDraft, "")
 }
 
-func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, imgs []agent.ImageAttachment, files []string, consumeDraft bool, wbPrefix string) {
+func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, imgs []agent.ImageAttachment, files []string, consumeDraft bool, wbPrefix string) bool {
 	if err := s.taskControlError(s.activeSessID()); err != nil {
 		s.consoleToast(err.Error())
-		return
+		return false
 	}
 	text = strings.TrimSpace(text)
 	imgs = slices.Clone(imgs)
@@ -702,7 +741,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	hasComments := consumeDraft && s.hasComposerComments()
 	hasViewState := consumeDraft && s.hasDirtySessionViewState(s.activeSessID())
 	if text == "" && len(imgs) == 0 && len(files) == 0 && !hasComments && !hasViewState && wbPrefix == "" {
-		return
+		return false
 	}
 	if text == "" {
 		switch {
@@ -738,7 +777,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 				}
 			}
 		}
-		return
+		return false
 	}
 	// A user-initiated message is never an incoming A2A peer privacy turn.
 	s.clearA2ATurn()
@@ -773,7 +812,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		clearDraft()
 		s.chat.hasAnswer = false
 		s.enqueueCompactionAttachmentsWithContext(s.activeSessID(), wireText, origin, imgs, files, wbPrefix)
-		return
+		return true
 	}
 	activeSessID := s.activeSessID()
 	req := queuedPrompt{sessID: activeSessID, text: wireText, wbPrefix: wbPrefix, origin: origin, imgs: imgs, files: files, comments: comments}
@@ -793,7 +832,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		fullWire := ctxPrefix + wbPrefix + appShotPrefix + filesWirePrefix + wireText
 		if !steer && s.tryDispatchMuseParallelTurn(activeSessID, fullDisplayText, fullWire, req, apps) {
 			s.invalidate()
-			return
+			return true
 		}
 		uMsg := s.addMsg(&message{role: roleUser, text: fullDisplayText, done: true, queuedFollowUp: true, ctx: apps})
 		s.markStreamUserMsg(uMsg.id)
@@ -809,12 +848,12 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 		}
 		s.submitUserPrompt(uMsg, req, fullWire, true, steer)
 		s.invalidate()
-		return
+		return true
 	}
 
-	if origin != "retry" && !s.isWorkbenchSessionActive() && wbPrefix == "" && len(imgs) == 0 && len(files) == 0 && wireText == text && isGreetingPrompt(text) {
+	if consumeDraft && origin != "retry" && !s.isWorkbenchSessionActive() && wbPrefix == "" && len(imgs) == 0 && len(files) == 0 && wireText == text && isGreetingPrompt(text) {
 		s.handleGreetingPrompt(text, origin)
-		return
+		return true
 	}
 	// If user bypassed the inline permission card with a normal task, stop nagging.
 	if s.pro.pendingUserGreeting != "" || len(s.chat.msgs) > 0 {
@@ -855,6 +894,7 @@ func (s *Shell) dispatchAttachmentsWithContext(text, origin string, steer bool, 
 	s.invalidate()
 	wirePayload := ctxPrefix + wbPrefix + appShotPrefix + filesWirePrefix + wireText
 	s.submitUserPrompt(userMsg, req, wirePayload, false, false)
+	return true
 }
 
 // runChip runs a chip: open fragments directly, ask through the agent.

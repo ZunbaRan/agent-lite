@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -230,10 +231,14 @@ func FrontApp() FrontAppRecord {
 }
 
 // ActivateAppByBundleOrPID brings a previously recorded external Windows app to
-// the foreground by PID (or process name fallback), ignoring this process.
+// the foreground by PID (or process name fallback), ignoring this process and
+// refusing forbidden password managers / security panes.
 func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 	self := windows.GetCurrentProcessId()
 	if pid > 0 && uint32(pid) == self {
+		return false
+	}
+	if IsForbiddenPasteTarget(bundleID) {
 		return false
 	}
 	wantName := strings.TrimSuffix(strings.TrimSpace(bundleID), ".exe")
@@ -245,14 +250,18 @@ func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 		if wpid == 0 || wpid == self {
 			continue
 		}
+		pname := processName(wpid)
 		match := false
 		if pid > 0 && int(wpid) == pid {
 			match = true
-		} else if pid <= 0 && wantName != "" && strings.EqualFold(processName(wpid), wantName) {
+		} else if pid <= 0 && wantName != "" && strings.EqualFold(pname, wantName) {
 			match = true
 		}
 		if !match {
 			continue
+		}
+		if IsForbiddenPasteTarget(pname) {
+			return false
 		}
 		if r, _, _ := procIsIconic.Call(uintptr(hwnd)); r != 0 {
 			procShowWindow.Call(uintptr(hwnd), swRestore)
@@ -278,6 +287,13 @@ type winKeyInput struct {
 
 // PasteIntoFrontApp synthesizes Ctrl+V via Win32 SendInput into the foreground window.
 func PasteIntoFrontApp() error {
+	if cur := FrontApp(); IsForbiddenPasteTarget(cur.Name, cur.BundleID) {
+		label := strings.TrimSpace(cur.Name)
+		if label == "" {
+			label = strings.TrimSpace(cur.BundleID)
+		}
+		return forbiddenTargetError(label)
+	}
 	inputs := [4]winKeyInput{
 		{Type: inputKeyboard, VK: vkControl},
 		{Type: inputKeyboard, VK: vkKeyV},
@@ -301,6 +317,7 @@ func WatchGlobalEsc(fn func()) func() {
 		return func() {}
 	}
 	stopCh := make(chan struct{})
+	var stopped atomic.Bool
 	var once sync.Once
 	go func() {
 		ticker := time.NewTicker(30 * time.Millisecond)
@@ -311,8 +328,11 @@ func WatchGlobalEsc(fn func()) func() {
 			case <-stopCh:
 				return
 			case <-ticker.C:
+				if stopped.Load() {
+					return
+				}
 				down := keyDown(vkEscape)
-				if down && !wasDown {
+				if down && !wasDown && !stopped.Load() {
 					fn()
 				}
 				wasDown = down
@@ -320,6 +340,7 @@ func WatchGlobalEsc(fn func()) func() {
 		}
 	}()
 	return func() {
+		stopped.Store(true)
 		once.Do(func() { close(stopCh) })
 	}
 }

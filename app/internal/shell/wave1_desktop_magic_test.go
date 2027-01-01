@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -523,4 +525,421 @@ func TestWave1_QuickPasteBackCaptureIgnoreSelfAndTrigger(t *testing.T) {
 	if len(e.s.ReferenceStickers()) != 1 || e.s.ReferenceStickers()[0].Body != replyText {
 		t.Fatalf("expected sticker pinned from Lite reply, got %+v", e.s.ReferenceStickers())
 	}
+}
+
+func TestWave1_ClickThroughShortcutDynamicRegistrationLifecycle(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+
+	var regCalls []string
+	var unregCalls []string
+	s.setStickerShortcutHooks(
+		func(acc string, _ func()) error {
+			regCalls = append(regCalls, acc)
+			return nil
+		},
+		func(acc string) {
+			unregCalls = append(unregCalls, acc)
+		},
+	)
+
+	// 1. Startup / 0 click-through stickers: 0 registrations, global Cmd/Ctrl+Shift+P untouched.
+	if s.isStickerRestoreShortcutRegistered() {
+		t.Fatal("click-through restore shortcut must NOT be registered at startup with 0 click-through stickers")
+	}
+	if mygo.GlobalShortcut.IsRegistered(stickerRestoreGlobalShortcut) {
+		t.Fatalf("global shortcut %q must NOT be registered while 0 click-through stickers exist", stickerRestoreGlobalShortcut)
+	}
+	if len(regCalls) != 0 || len(unregCalls) != 0 {
+		t.Fatalf("expected 0 shortcut calls initially, got reg=%v unreg=%v", regCalls, unregCalls)
+	}
+
+	// Pinning interactive stickers (click-through off) must NOT register the global shortcut.
+	stk1 := s.PinReferenceSticker("笔记 1", "内容 1")
+	stk2 := s.PinReferenceSticker("笔记 2", "内容 2")
+	if len(regCalls) != 0 || s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("interactive stickers must not register global shortcut; reg=%v", regCalls)
+	}
+
+	// 2. 0 -> 1 click-through transition registers CmdOrCtrl+Shift+P exactly once.
+	s.SetStickerClickThrough(stk1.ID, true)
+	if len(regCalls) != 1 || regCalls[0] != stickerRestoreGlobalShortcut || !s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("expected 1 registration on 0->1 transition, got reg=%v registered=%v", regCalls, s.isStickerRestoreShortcutRegistered())
+	}
+
+	// 3. 1 -> 2 transition must NOT double-register.
+	s.SetStickerClickThrough(stk2.ID, true)
+	if len(regCalls) != 1 || len(unregCalls) != 0 {
+		t.Fatalf("1->2 transition must not re-register; reg=%v unreg=%v", regCalls, unregCalls)
+	}
+
+	// 4. Closing 1 sticker (2 -> 1) keeps shortcut registered.
+	s.CloseReferenceSticker(stk1.ID)
+	if len(unregCalls) != 0 || !s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("2->1 transition must keep shortcut registered; unreg=%v", unregCalls)
+	}
+
+	// 5. Closing last click-through sticker (1 -> 0) immediately unregisters!
+	s.CloseReferenceSticker(stk2.ID)
+	if len(unregCalls) != 1 || unregCalls[0] != stickerRestoreGlobalShortcut || s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("1->0 close transition must unregister immediately; unreg=%v registered=%v", unregCalls, s.isStickerRestoreShortcutRegistered())
+	}
+
+	// 6. Re-enable on a fresh sticker, then restore all -> unregisters cleanly.
+	stk3 := s.PinReferenceSticker("笔记 3", "内容 3")
+	s.SetStickerClickThrough(stk3.ID, true)
+	if len(regCalls) != 2 || !s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("expected 2nd registration on 0->1, got reg=%v", regCalls)
+	}
+	s.RestoreAllClickThroughStickers()
+	if len(unregCalls) != 2 || s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("RestoreAllClickThroughStickers must unregister shortcut; unreg=%v", unregCalls)
+	}
+
+	// 7. Quit cleanup also unregisters an active click-through shortcut.
+	s.SetStickerClickThrough(stk3.ID, true)
+	if !s.isStickerRestoreShortcutRegistered() {
+		t.Fatal("expected registered before cleanup")
+	}
+	s.cleanupDesktopOverlays()
+	if len(unregCalls) != 3 || s.isStickerRestoreShortcutRegistered() {
+		t.Fatalf("cleanupDesktopOverlays must unregister shortcut; unreg=%v", unregCalls)
+	}
+}
+
+func TestWave1_MultiPinAndDropPortalPreserveUnrelatedComposerDraft(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+	s.setLanguage(LangZH)
+
+	tmp := t.TempDir()
+	trayDoc := filepath.Join(tmp, "tray-notes.md")
+	if err := os.WriteFile(trayDoc, []byte("# Tray notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trayPNG := filepath.Join(tmp, "tray-shot.png")
+	writeTinyTestPNG(t, trayPNG)
+
+	// Populate unrelated composer draft text, pending files, pending images, and composer comments.
+	unrelatedDraft := "我正在写的未发送草稿，绝对不能被吞掉"
+	unrelatedFiles := []string{"/tmp/unrelated-composer-file.pdf"}
+	unrelatedImgs := []agent.ImageAttachment{{Label: "unrelated-composer-img", MimeType: "image/png", Data: "AAAA"}}
+	unrelatedComments := []ComposerComment{{ID: "c-keep-1", SourceKind: "markdown", SourceTitle: "spec.md", Comment: "保留这条批注"}}
+
+	s.setChatInput(unrelatedDraft)
+	s.chat.pendingFiles = append([]string(nil), unrelatedFiles...)
+	s.chat.pendingImages = append([]agent.ImageAttachment(nil), unrelatedImgs...)
+	s.setComposerComments(unrelatedComments)
+
+	assertDraftIntact := func(stage string) {
+		t.Helper()
+		if s.chat.input != unrelatedDraft {
+			t.Fatalf("%s: composer draft clobbered: got %q, want %q", stage, s.chat.input, unrelatedDraft)
+		}
+		if len(s.chat.pendingFiles) != 1 || s.chat.pendingFiles[0] != unrelatedFiles[0] {
+			t.Fatalf("%s: composer pendingFiles clobbered: got %v, want %v", stage, s.chat.pendingFiles, unrelatedFiles)
+		}
+		if len(s.chat.pendingImages) != 1 || s.chat.pendingImages[0].Label != unrelatedImgs[0].Label {
+			t.Fatalf("%s: composer pendingImages clobbered: got %+v", stage, s.chat.pendingImages)
+		}
+		gotComments := s.composerComments()
+		if len(gotComments) != 1 || gotComments[0].ID != unrelatedComments[0].ID {
+			t.Fatalf("%s: composer comments clobbered: got %+v", stage, gotComments)
+		}
+	}
+
+	// 1. Lightbox "image-multi-pin" dispatch must NOT consume composer draft/attachments/comments.
+	s.dispatchUserMessageWithImages("多点标注反馈", "image-multi-pin", false, []agent.ImageAttachment{
+		{Label: "multi-pin-sheet", MimeType: "image/png", Data: "BBBB"},
+	})
+	e.pump(t)
+	if len(e.fake.Prompts) != 1 {
+		t.Fatalf("expected 1 prompt from image-multi-pin, got %d", len(e.fake.Prompts))
+	}
+	if strings.Contains(e.fake.Prompts[0], "unrelated-composer-file.pdf") || strings.Contains(e.fake.Prompts[0], "保留这条批注") {
+		t.Fatalf("image-multi-pin erroneously bundled unrelated composer attachments/comments:\n%s", e.fake.Prompts[0])
+	}
+	assertDraftIntact("after image-multi-pin")
+
+	// 2. Drop Portal dispatch when setup is incomplete MUST return false, keep tray items intact,
+	//    keep Drop Portal open, and preserve composer draft!
+	s.OpenDropPortal()
+	s.AddTrayFiles([]string{trayDoc, trayPNG})
+	s.SetTrayNote("请核对两份材料")
+	s.hasKey = false
+	if ok := s.DispatchTrayToActiveSession(); ok {
+		t.Fatal("expected Drop Portal dispatch rejected while setup is incomplete")
+	}
+	if s.TrayCount() != 2 || s.TrayNote() != "请核对两份材料" || !s.IsDropPortalOpen() {
+		t.Fatalf("rejected Drop Portal dispatch must NOT clear tray or close portal; count=%d note=%q open=%v",
+			s.TrayCount(), s.TrayNote(), s.IsDropPortalOpen())
+	}
+	assertDraftIntact("after rejected drop-portal")
+
+	// 3. Once setup is complete, Drop Portal dispatches cleanly, attaches tray files/images,
+	//    clears tray, closes portal, and STILL leaves unrelated composer draft 100% intact!
+	s.hasKey = true
+	if ok := s.DispatchTrayToActiveSession(); !ok {
+		t.Fatal("expected Drop Portal dispatch to succeed once setup is complete")
+	}
+	e.pump(t)
+	if len(e.fake.Prompts) != 2 {
+		t.Fatalf("expected 2 total prompts after Drop Portal dispatch, got %d", len(e.fake.Prompts))
+	}
+	if !strings.Contains(e.fake.Prompts[1], trayDoc) {
+		t.Fatalf("Drop Portal prompt missing attached tray file %q:\n%s", trayDoc, e.fake.Prompts[1])
+	}
+	if strings.Contains(e.fake.Prompts[1], "unrelated-composer-file.pdf") || strings.Contains(e.fake.Prompts[1], "保留这条批注") {
+		t.Fatalf("Drop Portal prompt erroneously consumed unrelated composer draft/attachments:\n%s", e.fake.Prompts[1])
+	}
+	if s.TrayCount() != 0 || s.TrayNote() != "" || s.IsDropPortalOpen() {
+		t.Fatalf("successful Drop Portal dispatch should clear tray and close portal; count=%d note=%q open=%v",
+			s.TrayCount(), s.TrayNote(), s.IsDropPortalOpen())
+	}
+	assertDraftIntact("after successful drop-portal")
+}
+
+func TestWave1_DropPortalUnknownExtensionsAndFoldersStayAttached(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+	s.setLanguage(LangZH)
+
+	tmp := t.TempDir()
+	zipPath := filepath.Join(tmp, "release-bundle.zip")
+	logPath := filepath.Join(tmp, "crash.log")
+	htmlPath := filepath.Join(tmp, "preview.html")
+	makefilePath := filepath.Join(tmp, "Makefile")
+	unknownPath := filepath.Join(tmp, "weights.binpack")
+	dirPath := filepath.Join(tmp, "configs")
+
+	for _, f := range []string{zipPath, logPath, htmlPath, makefilePath, unknownPath} {
+		if err := os.WriteFile(f, []byte("sample"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(dirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	paths := []string{zipPath, logPath, htmlPath, makefilePath, unknownPath, dirPath}
+	added := s.AddTrayFiles(paths)
+	if len(added) != len(paths) {
+		t.Fatalf("AddTrayFiles added %d items, want %d", len(added), len(paths))
+	}
+	for i, it := range added {
+		if it.Path != filepath.Clean(paths[i]) {
+			t.Errorf("item[%d] Path = %q, want %q", i, it.Path, filepath.Clean(paths[i]))
+		}
+		if it.Kind == DropKindText {
+			t.Errorf("item[%d] (%s) must NOT be classified as plain text", i, it.Name)
+		}
+		if it.Kind != DropKindFile {
+			t.Errorf("item[%d] (%s) Kind = %q, want %q", i, it.Name, it.Kind, DropKindFile)
+		}
+	}
+
+	// Verify DropKindFile provides 3 adaptive file actions in both ZH and EN.
+	for _, zh := range []bool{true, false} {
+		if acts := PortalActionsForKind(DropKindFile, zh); len(acts) != 3 {
+			t.Fatalf("PortalActionsForKind(DropKindFile, zh=%v) len = %d, want 3", zh, len(acts))
+		}
+	}
+
+	if ok := s.DispatchTrayToActiveSession(); !ok {
+		t.Fatal("expected DispatchTrayToActiveSession to succeed")
+	}
+	e.pump(t)
+	if len(e.fake.Prompts) != 1 {
+		t.Fatalf("expected 1 dispatched prompt, got %d", len(e.fake.Prompts))
+	}
+	sent := e.fake.Prompts[0]
+	for _, p := range paths {
+		if !strings.Contains(sent, p) {
+			t.Errorf("dispatched prompt missing attached path %q:\n%s", p, sent)
+		}
+	}
+}
+
+func TestWave1_PasteBackForbiddenAppsAndTargetVerification(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+	s.setLanguage(LangZH)
+
+	// 1. CapturePrevFrontApp refuses password managers and clears any stale target.
+	s.setFrontAppHook(func() macos.FrontAppRecord {
+		return macos.FrontAppRecord{Name: "Slack", BundleID: "com.tinyspeck.slackmacgap", PID: 4242}
+	})
+	if !s.CapturePrevFrontApp() {
+		t.Fatal("expected Slack to be captured")
+	}
+	for _, forbidden := range []macos.FrontAppRecord{
+		{Name: "1Password", BundleID: "com.1password.1password", PID: 7001},
+		{Name: "Keychain Access", BundleID: "com.apple.keychainaccess", PID: 7002},
+		{Name: "Bitwarden", BundleID: "com.bitwarden.desktop", PID: 7003},
+		{Name: "KeePassXC", BundleID: "org.keepassxc.keepassxc", PID: 7004},
+		{Name: "Dashlane", BundleID: "com.dashlane.Dashlane", PID: 7005},
+		{Name: "LastPass", BundleID: "com.lastpass.LastPass", PID: 7006},
+		{Name: "Enpass", BundleID: "in.sinew.enpass-desktop", PID: 7007},
+	} {
+		rec := forbidden
+		s.setFrontAppHook(func() macos.FrontAppRecord { return rec })
+		if s.CapturePrevFrontApp() {
+			t.Fatalf("CapturePrevFrontApp must refuse forbidden app %+v", rec)
+		}
+		if app, ok := s.PrevFrontApp(); ok {
+			t.Fatalf("CapturePrevFrontApp must not retain target after seeing %+v, got %+v", rec, app)
+		}
+	}
+
+	// 2. Direct forbidden-target guard in PasteBackToPrevApp: downgrades to copy-only, 0 pastes!
+	pasteCalls := 0
+	s.setActivateAppHook(func(string, int) bool { return true })
+	s.setPasteOnlyHook(func() error {
+		pasteCalls++
+		return nil
+	})
+	st := quickPasteExt(s)
+	st.mu.Lock()
+	st.prevApp = PrevAppInfo{Name: "1Password", BundleID: "com.1password.1password", PID: 7001}
+	st.mu.Unlock()
+
+	reply := "这是需要贴回的回复正文"
+	err := s.PasteBackToPrevApp(reply)
+	if !errors.Is(err, macos.ErrForbiddenTarget) {
+		t.Fatalf("expected ErrForbiddenTarget for 1Password, got %v", err)
+	}
+	if pasteCalls != 0 {
+		t.Fatalf("must NOT synthesize paste into password manager; pasteCalls=%d", pasteCalls)
+	}
+	if s.testClipboard != reply {
+		t.Fatalf("clipboard should still preserve reply text on security downgrade, got %q", s.testClipboard)
+	}
+
+	// 3. Focus-switch mismatch before paste: user switched from Slack (PID 4242) to Chrome (PID 9999)
+	//    -> MUST abort paste and downgrade to copy-only!
+	s.setFrontAppHook(func() macos.FrontAppRecord {
+		return macos.FrontAppRecord{Name: "Slack", BundleID: "com.tinyspeck.slackmacgap", PID: 4242}
+	})
+	if !s.CapturePrevFrontApp() {
+		t.Fatal("expected Slack captured")
+	}
+	s.setFrontAppHook(func() macos.FrontAppRecord {
+		return macos.FrontAppRecord{Name: "Google Chrome", BundleID: "com.google.Chrome", PID: 9999}
+	})
+	s.console.toastMsg = ""
+	err = s.PasteBackToPrevApp(reply)
+	if err == nil {
+		t.Fatal("expected focus-switch mismatch error")
+	}
+	if pasteCalls != 0 {
+		t.Fatalf("must NOT synthesize paste after focus switch; pasteCalls=%d", pasteCalls)
+	}
+	if s.testClipboard != reply {
+		t.Fatalf("clipboard must preserve reply on focus mismatch, got %q", s.testClipboard)
+	}
+	if !strings.Contains(s.console.toastMsg, "焦点已切换") {
+		t.Fatalf("expected informative focus-switch toast, got %q", s.console.toastMsg)
+	}
+
+	// 4. Focus switched to password manager after activation -> MUST abort paste with ErrForbiddenTarget!
+	s.setFrontAppHook(func() macos.FrontAppRecord {
+		return macos.FrontAppRecord{Name: "Bitwarden", BundleID: "com.bitwarden.desktop", PID: 7003}
+	})
+	err = s.PasteBackToPrevApp(reply)
+	if !errors.Is(err, macos.ErrForbiddenTarget) || pasteCalls != 0 {
+		t.Fatalf("expected ErrForbiddenTarget with 0 pastes when focus switched to Bitwarden; err=%v calls=%d", err, pasteCalls)
+	}
+
+	// 5. Clipboard overwritten before paste -> MUST abort paste without firing Cmd+V/Ctrl+V!
+	s.setFrontAppHook(func() macos.FrontAppRecord {
+		return macos.FrontAppRecord{Name: "Slack", BundleID: "com.tinyspeck.slackmacgap", PID: 4242}
+	})
+	s.setReadClipboardHook(func() (string, bool) {
+		return "unrelated-clipboard-secret", true
+	})
+	s.console.toastMsg = ""
+	err = s.PasteBackToPrevApp(reply)
+	if err == nil || pasteCalls != 0 {
+		t.Fatalf("expected clipboard-mismatch abort with 0 pastes; err=%v calls=%d", err, pasteCalls)
+	}
+	if !strings.Contains(s.console.toastMsg, "剪贴板") {
+		t.Fatalf("expected informative clipboard-changed toast, got %q", s.console.toastMsg)
+	}
+
+	// 6. Target PID and clipboard both match -> paste executes cleanly!
+	s.setReadClipboardHook(nil)
+	s.console.toastMsg = ""
+	err = s.PasteBackToPrevApp(reply)
+	if err != nil || pasteCalls != 1 {
+		t.Fatalf("expected verified paste to succeed once; err=%v calls=%d", err, pasteCalls)
+	}
+	if !strings.Contains(s.console.toastMsg, "已贴回 Slack") {
+		t.Fatalf("expected success toast '已贴回 Slack', got %q", s.console.toastMsg)
+	}
+}
+
+func TestWave1_DesktopGuideStaleEscGenerationAndQuitRace(t *testing.T) {
+	e := newEnv(t)
+	s := e.s
+
+	var escMu sync.Mutex
+	var escCallbacks []func()
+	s.setWatchGlobalEscHook(func(fn func()) func() {
+		escMu.Lock()
+		escCallbacks = append(escCallbacks, fn)
+		escMu.Unlock()
+		return func() {}
+	})
+
+	// 1. Show Guide #1, then immediately replace it with Guide #2.
+	s.ShowDesktopGuide(DesktopGuideTarget{X: 100, Y: 100, W: 80, H: 32, Label: "旧引导", Duration: 5 * time.Second})
+	s.ShowDesktopGuide(DesktopGuideTarget{X: 220, Y: 180, W: 90, H: 36, Label: "新引导", Duration: 5 * time.Second})
+
+	escMu.Lock()
+	if len(escCallbacks) != 2 {
+		escMu.Unlock()
+		t.Fatalf("expected 2 registered Esc callbacks, got %d", len(escCallbacks))
+	}
+	staleEsc := escCallbacks[0]
+	currentEsc := escCallbacks[1]
+	escMu.Unlock()
+
+	// 2. Firing the stale Escape callback from Guide #1 twice rapidly must NEVER
+	//    arm or dismiss replacement Guide #2!
+	staleEsc()
+	staleEsc()
+	s.runQueued()
+	g := s.ActiveDesktopGuide()
+	if g == nil || g.Label != "新引导" {
+		t.Fatalf("stale Escape callback dismissed or altered newer guide: %+v", g)
+	}
+
+	// 3. Firing current Guide #2's Escape callback twice rapidly dismisses it cleanly.
+	currentEsc()
+	currentEsc()
+	s.runQueued()
+	if s.ActiveDesktopGuide() != nil {
+		t.Fatal("expected current guide dismissed after double Esc")
+	}
+
+	// 4. Race-safety check: concurrent guide auto-expire timer + background Esc watcher + main-thread markQuitting() under -race.
+	var wg sync.WaitGroup
+	s.ShowDesktopGuide(DesktopGuideTarget{X: 10, Y: 10, W: 50, H: 24, Label: "竞态检测", Duration: 5 * time.Millisecond})
+	escMu.Lock()
+	raceEsc := escCallbacks[len(escCallbacks)-1]
+	escMu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 8 {
+			raceEsc()
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	time.Sleep(3 * time.Millisecond)
+	s.markQuitting()
+	time.Sleep(20 * time.Millisecond)
+	wg.Wait()
+	s.runQueued()
+	s.DismissDesktopGuide()
 }

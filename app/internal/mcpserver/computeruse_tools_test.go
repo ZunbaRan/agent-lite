@@ -292,6 +292,38 @@ func TestDesktopGuideAction_ZeroConfirmRefResolutionAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected resolved guide request: %+v", g)
 	}
 
+	// 2b. Expired or unknown ref without explicit (x, y, w, h) MUST fail cleanly
+	//     asking the agent to re-run desktop_inspect, and MUST NOT draw at (0, 0).
+	errTxt, isErr := call(t, cs, "desktop_act", map[string]any{
+		"app":    "Notes",
+		"action": "desktop_guide",
+		"ref":    "ax-expired-999",
+		"hint":   "点这里",
+	})
+	if !isErr || !strings.Contains(errTxt, "desktop_inspect") {
+		t.Fatalf("expected expired desktop_guide ref to fail with desktop_inspect guidance, got isErr=%v txt=%q", isErr, errTxt)
+	}
+	if len(gotGuides) != 1 {
+		t.Fatalf("expired ref must NOT invoke desktop guide handler; got %d invocations (%+v)", len(gotGuides), gotGuides)
+	}
+	if len(drv.acts) != 0 {
+		t.Fatalf("expired ref must NOT invoke driver.Act; got %d acts", len(drv.acts))
+	}
+
+	// Ref from a different session must also fail cleanly without invoking guide handler.
+	_, otherStudio, _ := s.SessionServersForKind("sess-other-guide", "main")
+	otherCS := connectMCPServer(t, otherStudio)
+	if otherErrTxt, otherBad := call(t, otherCS, "desktop_act", map[string]any{
+		"app":    "Notes",
+		"action": "desktop_guide",
+		"ref":    "ax-btn-new",
+	}); !otherBad || !strings.Contains(otherErrTxt, "desktop_inspect") {
+		t.Fatalf("expected cross-session ref to fail cleanly, got bad=%v txt=%q", otherBad, otherErrTxt)
+	}
+	if len(gotGuides) != 1 {
+		t.Fatalf("cross-session ref must NOT invoke desktop guide handler; got %d", len(gotGuides))
+	}
+
 	// 3. Forbidden password managers remain strictly refused even for desktop_guide.
 	if txt, bad := call(t, cs, "desktop_act", map[string]any{
 		"app": "1Password", "action": "desktop_guide", "x": 100, "y": 100, "w": 80, "h": 32,

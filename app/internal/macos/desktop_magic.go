@@ -1,12 +1,38 @@
 package macos
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 // FrontAppRecord identifies the currently active external desktop application.
 type FrontAppRecord struct {
 	Name     string
 	BundleID string
 	PID      int
+}
+
+// IsForbiddenPasteTarget reports whether any identifier (app name, bundle ID,
+// or Windows executable name) refers to a password manager, credential store,
+// or system security pane that must never be captured or auto-pasted into.
+func IsForbiddenPasteTarget(identifiers ...string) bool {
+	if IsForbiddenTarget(identifiers...) {
+		return true
+	}
+	for _, id := range identifiers {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasSuffix(lower, ".exe") {
+			base := strings.TrimSpace(trimmed[:len(trimmed)-4])
+			if base != "" && IsForbiddenTarget(base) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Win32 extended window style flags used by SetWindowClickThrough and SetWindowAlpha.

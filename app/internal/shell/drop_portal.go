@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"agentlite/internal/agent"
 	"agentlite/internal/macos"
 	"agentlite/internal/theme"
 )
@@ -26,13 +28,14 @@ const (
 	DropKindLink  = "link"
 	DropKindCode  = "code"
 	DropKindDoc   = "doc"
+	DropKindFile  = "file"
 	DropKindText  = "text"
 )
 
 // DropItem is one material staged inside the Temporary Material Tray.
 type DropItem struct {
 	ID      string
-	Kind    string // "sheet"|"image"|"audio"|"link"|"code"|"doc"|"text"
+	Kind    string // "sheet"|"image"|"audio"|"link"|"code"|"doc"|"file"|"text"
 	Name    string
 	Path    string
 	Text    string
@@ -141,6 +144,17 @@ func ClassifyDropItem(pathOrText string) DropItem {
 				}
 			}
 		}
+		// Existing local file or folder with unknown/no extension (e.g. .zip, .log, .html, Makefile, dir)
+		// must stay classified as a file attachment rather than plain text with an empty Path.
+		if _, err := os.Stat(raw); err == nil {
+			cleaned := filepath.Clean(raw)
+			return DropItem{
+				Kind:    DropKindFile,
+				Name:    dropPathBase(cleaned),
+				Path:    cleaned,
+				AddedAt: now,
+			}
+		}
 	}
 
 	// 3. Raw text fallback
@@ -149,6 +163,34 @@ func ClassifyDropItem(pathOrText string) DropItem {
 		Name:    oneLine(raw, 28),
 		Text:    raw,
 		AddedAt: now,
+	}
+}
+
+// classifyDropFilePath classifies an explicit file/folder path dropped onto
+// Agent Lite, guaranteeing Path is always populated and assigning DropKindFile
+// for folders or unrecognized extensions (.zip, .log, .html, Makefile, etc.).
+func classifyDropFilePath(rawPath string) DropItem {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return DropItem{}
+	}
+	cleaned := filepath.Clean(raw)
+	item := ClassifyDropItem(cleaned)
+	switch item.Kind {
+	case DropKindSheet, DropKindImage, DropKindAudio, DropKindCode, DropKindDoc, DropKindFile:
+		item.Path = cleaned
+		item.Text = ""
+		if item.Name == "" {
+			item.Name = dropPathBase(cleaned)
+		}
+		return item
+	default:
+		return DropItem{
+			Kind:    DropKindFile,
+			Name:    dropPathBase(cleaned),
+			Path:    cleaned,
+			AddedAt: time.Now(),
+		}
 	}
 }
 
@@ -233,6 +275,19 @@ func PortalActionsForKind(kind string, zh bool) []PortalAction {
 			{ID: "doc-actions", Kind: kind, Label: "Decisions & Actions", Prompt: "Extract finalized decisions, open questions, and concrete follow-up actions."},
 			{ID: "doc-risks", Kind: kind, Label: "Review Risks", Prompt: "Review the document for gaps, ambiguities, and execution risks."},
 		}
+	case DropKindFile:
+		if zh {
+			return []PortalAction{
+				{ID: "file-inspect", Kind: kind, Label: "解析文件内容", Prompt: "查看并解析所附文件或目录的结构、关键内容与核心信息。"},
+				{ID: "file-summary", Kind: kind, Label: "提炼结构与要点", Prompt: "梳理这些附件的核心要点、关键配置或重要条目并给出简明摘要。"},
+				{ID: "file-audit", Kind: kind, Label: "检查风险与异常", Prompt: "检查所附文件或目录中的异常、错误日志、遗漏项与潜在风险。"},
+			}
+		}
+		return []PortalAction{
+			{ID: "file-inspect", Kind: kind, Label: "Inspect File Contents", Prompt: "Inspect the attached file or folder structure and summarize its key contents."},
+			{ID: "file-summary", Kind: kind, Label: "Summarize Key Details", Prompt: "Extract the most important entries, configuration, and takeaways from these attachments."},
+			{ID: "file-audit", Kind: kind, Label: "Audit Issues & Risks", Prompt: "Check the attached file or folder for errors, anomalies, missing pieces, and risks."},
+		}
 	default:
 		if zh {
 			return []PortalAction{
@@ -249,14 +304,8 @@ func PortalActionsForKind(kind string, zh bool) []PortalAction {
 	}
 }
 
-// AddTrayItem classifies and stages a file path, link, or text snippet into the
-// Temporary Material Tray WITHOUT immediately firing a prompt.
-func (s *Shell) AddTrayItem(pathOrText string) DropItem {
-	if s == nil {
-		return DropItem{}
-	}
-	item := ClassifyDropItem(pathOrText)
-	if item.Path == "" && item.Text == "" {
+func (s *Shell) stageDropItem(item DropItem) DropItem {
+	if s == nil || (item.Path == "" && item.Text == "") {
 		return DropItem{}
 	}
 	st := dropPortalExt(s)
@@ -276,12 +325,22 @@ func (s *Shell) AddTrayItem(pathOrText string) DropItem {
 	return item
 }
 
-// AddTrayFiles stages multiple dropped file paths into the Temporary Material
-// Tray without firing a prompt.
+// AddTrayItem classifies and stages a file path, link, or text snippet into the
+// Temporary Material Tray WITHOUT immediately firing a prompt.
+func (s *Shell) AddTrayItem(pathOrText string) DropItem {
+	if s == nil {
+		return DropItem{}
+	}
+	return s.stageDropItem(ClassifyDropItem(pathOrText))
+}
+
+// AddTrayFiles stages multiple dropped local file/folder paths into the
+// Temporary Material Tray without firing a prompt, preserving Path and a file
+// kind even for unknown extensions (.zip, .log, .html, Makefile) and folders.
 func (s *Shell) AddTrayFiles(paths []string) []DropItem {
 	var added []DropItem
 	for _, p := range paths {
-		if it := s.AddTrayItem(p); it.ID != "" {
+		if it := s.stageDropItem(classifyDropFilePath(p)); it.ID != "" {
 			added = append(added, it)
 		}
 	}
@@ -452,22 +511,43 @@ func (s *Shell) dispatchTrayInternal(actionPrompt string) bool {
 
 	prompt := s.FormatTrayDispatchPrompt(actionPrompt)
 
-	// Attach all existing local files/images directly to the active composer.
-	var existingPaths []string
+	// Partition existing local tray paths into images and files directly without
+	// mutating or consuming unrelated composer drafts/attachments.
+	var trayFiles []string
+	var trayImages []agent.ImageAttachment
 	for _, it := range items {
-		if it.Path != "" {
-			if _, err := os.Stat(it.Path); err == nil {
-				existingPaths = append(existingPaths, it.Path)
+		if it.Path == "" {
+			continue
+		}
+		abs, err := filepath.Abs(it.Path)
+		if err != nil {
+			abs = filepath.Clean(it.Path)
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			mime, needsConvert := imageMimeForPath(abs)
+			if mime != "" || needsConvert {
+				if att, ok := loadImageAttachmentFromFile(abs); ok {
+					if !slices.ContainsFunc(trayImages, func(x agent.ImageAttachment) bool { return x.FilePath == att.FilePath }) {
+						trayImages = append(trayImages, att)
+					}
+					continue
+				}
 			}
 		}
-	}
-	if len(existingPaths) > 0 {
-		s.AttachPaths(existingPaths)
+		if !slices.Contains(trayFiles, abs) {
+			trayFiles = append(trayFiles, abs)
+		}
 	}
 
+	if !s.dispatchUserMessageWithAttachments(prompt, "drop-portal", false, trayFiles, trayImages) {
+		return false
+	}
 	s.ClearTray()
 	s.CloseDropPortal()
-	s.send(prompt, "drop_portal")
 	return true
 }
 
@@ -482,7 +562,8 @@ func (s *Shell) IsDropPortalOpen() bool {
 	return st.open
 }
 
-// OpenDropPortal opens the Screen-Edge Drop Portal / Material Tray surface.
+// OpenDropPortal opens the Screen-Edge Drop Portal / Material Tray surface
+// without holding st.mu across window creation/show calls or stealing focus.
 func (s *Shell) OpenDropPortal() {
 	if s == nil {
 		return
@@ -490,10 +571,13 @@ func (s *Shell) OpenDropPortal() {
 	st := dropPortalExt(s)
 	st.mu.Lock()
 	st.open = true
+	win := st.win
+	st.mu.Unlock()
+
 	// Open a floating screen-edge portal window when invoked outside Board/Lite.
 	openStandalone := s.panel != nil && !s.IsConsoleVisible() && !s.liteVisible()
 	if openStandalone {
-		if st.win == nil {
+		if win == nil {
 			wa := mygo.Screen.PrimaryDisplay().WorkArea
 			w, h := 360, 420
 			x := wa.X + wa.Width - w - 24
@@ -503,7 +587,7 @@ func (s *Shell) OpenDropPortal() {
 				x = clamp(b.X+b.Width-w, wa.X+12, wa.X+wa.Width-w-12)
 				y = clamp(b.Y-h-14, wa.Y+12, wa.Y+wa.Height-h-12)
 			}
-			win := mygo.NewWindow(mygo.WindowOptions{
+			created := mygo.NewWindow(mygo.WindowOptions{
 				Title:         s.tr("任意门 · 临时收集筐", "Drop Portal · Material Tray"),
 				Panel:         true,
 				Hidden:        true,
@@ -518,25 +602,45 @@ func (s *Shell) OpenDropPortal() {
 				Height:        h,
 				Content:       ui.View(s.dropPortalView),
 			})
-			win.OnClose(func(e *mygo.CloseEvent) {
-				if s.quitting {
+			created.OnClose(func(e *mygo.CloseEvent) {
+				if s.quitting || s.isQuitting() {
 					return
 				}
 				e.PreventDefault()
 				s.CloseDropPortal()
 			})
-			win.OnFileDrop(func(e *mygo.FileDropEvent) {
+			created.OnFileDrop(func(e *mygo.FileDropEvent) {
 				if e != nil && len(e.Paths) > 0 {
 					s.AddTrayFiles(e.Paths)
 				}
 			})
-			macos.DisableWindowAnimation(win.NativeHandle())
-			macos.SetFloatLayer(win.NativeHandle())
-			st.win = win
+			macos.DisableWindowAnimation(created.NativeHandle())
+			macos.SetFloatLayer(created.NativeHandle())
+
+			var redundant *mygo.Window
+			stillOpen := false
+			st.mu.Lock()
+			if st.win == nil {
+				st.win = created
+				win = created
+			} else {
+				win = st.win
+				redundant = created
+			}
+			stillOpen = st.open
+			st.mu.Unlock()
+			if redundant != nil {
+				redundant.Destroy()
+			}
+			if !stillOpen {
+				s.invalidate()
+				return
+			}
 		}
-		st.win.Show()
+		if win != nil {
+			win.ShowInactive()
+		}
 	}
-	st.mu.Unlock()
 	s.invalidate()
 }
 
@@ -597,6 +701,8 @@ func dropKindIcon(kind string) *ui.SVG {
 		return lucide.Layers()
 	case DropKindDoc:
 		return lucide.FileText()
+	case DropKindFile:
+		return lucide.FileUp()
 	default:
 		return lucide.Type()
 	}
@@ -616,6 +722,8 @@ func (s *Shell) dropKindLabel(kind string) string {
 		return s.tr("代码", "Code")
 	case DropKindDoc:
 		return s.tr("文档", "Doc")
+	case DropKindFile:
+		return s.tr("文件", "File")
 	default:
 		return s.tr("文本", "Text")
 	}

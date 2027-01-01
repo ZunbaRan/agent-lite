@@ -66,4 +66,25 @@ func TestDesktopMagicZeroHandleAndSelfGuards(t *testing.T) {
 	if ActivateAppByBundleOrPID("", 0) {
 		t.Fatal("ActivateAppByBundleOrPID with empty bundle and zero PID must return false")
 	}
+
+	// Forbidden password managers and security apps must always be blocked.
+	for _, blocked := range []string{
+		"1Password", "1Password.exe", "com.1password.1password",
+		"Keychain Access", "com.apple.keychainaccess",
+		"Bitwarden", "Bitwarden.exe", "com.bitwarden.desktop",
+		"KeePassXC", "KeePassXC.exe", "org.keepassxc.keepassxc",
+		"Dashlane", "LastPass", "Enpass",
+	} {
+		if !IsForbiddenPasteTarget(blocked) {
+			t.Errorf("IsForbiddenPasteTarget(%q) = false, want true", blocked)
+		}
+		if ActivateAppByBundleOrPID(blocked, 0) {
+			t.Errorf("ActivateAppByBundleOrPID(%q, 0) must refuse forbidden target", blocked)
+		}
+	}
+	for _, safe := range []string{"Slack", "com.tinyspeck.slackmacgap", "Notes", "Code.exe"} {
+		if IsForbiddenPasteTarget(safe) {
+			t.Errorf("IsForbiddenPasteTarget(%q) = true, want false", safe)
+		}
+	}
 }

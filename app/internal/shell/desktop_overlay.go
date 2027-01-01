@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"sync"
@@ -21,6 +22,8 @@ import (
 const (
 	defaultDesktopGuideDuration = 15 * time.Second
 	desktopGuideDoubleEscWindow = 550 * time.Millisecond
+
+	stickerRestoreGlobalShortcut = "CmdOrCtrl+Shift+P"
 
 	stickerMinOpacity     = 0.35
 	stickerMaxOpacity     = 0.95
@@ -64,6 +67,12 @@ type desktopOverlayState struct {
 
 	stickers      []*ReferenceSticker
 	nextStickerID int
+
+	shortcutMu                sync.Mutex
+	stickerShortcutRegistered bool
+	registerShortcutHook      func(acc string, fn func()) error
+	unregisterShortcutHook    func(acc string)
+	watchGlobalEscHook        func(fn func()) func()
 }
 
 var (
@@ -133,27 +142,30 @@ func (s *Shell) ShowDesktopGuide(target DesktopGuideTarget) {
 	}
 
 	st := desktopOverlayExt(s)
+	quitting := shellQuittingFlag(s)
+
 	st.mu.Lock()
-	if st.guideTimer != nil {
-		st.guideTimer.Stop()
-		st.guideTimer = nil
-	}
-	if st.guideStopEsc != nil {
-		st.guideStopEsc()
-		st.guideStopEsc = nil
-	}
+	oldTimer := st.guideTimer
+	st.guideTimer = nil
+	oldStopEsc := st.guideStopEsc
+	st.guideStopEsc = nil
 	st.guideGen++
 	gen := st.guideGen
 	copyTarget := target
 	st.guide = &copyTarget
 	st.lastEscAt = time.Time{}
+	existingWin := st.guideWin
+	escHook := st.watchGlobalEscHook
 
 	// Auto-expire cleanly after Duration (default 15s).
 	st.guideTimer = time.AfterFunc(target.Duration, func() {
-		if s.quitting {
+		if quitting.Load() {
 			return
 		}
 		s.onMain(func() {
+			if quitting.Load() || s.quitting {
+				return
+			}
 			st.mu.Lock()
 			match := st.guideGen == gen && st.guide != nil
 			st.mu.Unlock()
@@ -162,11 +174,20 @@ func (s *Shell) ShowDesktopGuide(target DesktopGuideTarget) {
 			}
 		})
 	})
+	st.mu.Unlock()
+
+	if oldTimer != nil {
+		oldTimer.Stop()
+	}
+	if oldStopEsc != nil {
+		oldStopEsc()
+	}
 
 	if s.panel != nil {
 		bounds, _, _, _, _ := computeDesktopGuideLayout(copyTarget)
-		if st.guideWin == nil {
-			st.guideWin = mygo.NewWindow(mygo.WindowOptions{
+		win := existingWin
+		if win == nil {
+			created := mygo.NewWindow(mygo.WindowOptions{
 				Title:             "Agent Lite Teaching Guide",
 				Panel:             true,
 				Hidden:            true,
@@ -183,24 +204,62 @@ func (s *Shell) ShowDesktopGuide(target DesktopGuideTarget) {
 				Height:            bounds.Height,
 				Content:           ui.View(s.desktopGuideView),
 			})
-			macos.DisableWindowAnimation(st.guideWin.NativeHandle())
+			macos.DisableWindowAnimation(created.NativeHandle())
+			var redundant *mygo.Window
+			st.mu.Lock()
+			if st.guideWin == nil {
+				st.guideWin = created
+				win = created
+			} else {
+				win = st.guideWin
+				redundant = created
+			}
+			st.mu.Unlock()
+			if redundant != nil {
+				redundant.Destroy()
+			}
 		}
-		win := st.guideWin
-		win.SetBounds(bounds)
-		win.SetIgnoreMouseEvents(true)
-		macos.SetFloatLayer(win.NativeHandle())
-		macos.SetWindowClickThrough(win.NativeHandle(), true)
-		win.ShowInactive()
-		st.guideStopEsc = macos.WatchGlobalEsc(func() {
-			if s.quitting {
+		st.mu.Lock()
+		stillCurrent := st.guideGen == gen && st.guide != nil
+		st.mu.Unlock()
+		if stillCurrent && win != nil {
+			win.SetBounds(bounds)
+			win.SetIgnoreMouseEvents(true)
+			macos.SetFloatLayer(win.NativeHandle())
+			macos.SetWindowClickThrough(win.NativeHandle(), true)
+			win.ShowInactive()
+		}
+	}
+
+	if escHook != nil || s.panel != nil {
+		escCb := func() {
+			if quitting.Load() {
 				return
 			}
 			s.onMain(func() {
-				s.handleDesktopGuideEsc(time.Now())
+				if quitting.Load() || s.quitting {
+					return
+				}
+				s.handleDesktopGuideEscForGen(gen, time.Now())
 			})
-		})
+		}
+		var stopEsc func()
+		if escHook != nil {
+			stopEsc = escHook(escCb)
+		} else {
+			stopEsc = macos.WatchGlobalEsc(escCb)
+		}
+		if stopEsc != nil {
+			st.mu.Lock()
+			if st.guideGen == gen && st.guide != nil {
+				st.guideStopEsc = stopEsc
+				st.mu.Unlock()
+			} else {
+				st.mu.Unlock()
+				stopEsc()
+			}
+		}
 	}
-	st.mu.Unlock()
 	s.invalidate()
 }
 
@@ -280,12 +339,19 @@ func (s *Shell) ActiveDesktopGuide() *DesktopGuideTarget {
 // handleDesktopGuideEsc tracks double-Esc presses within 550ms to dismiss an
 // active teaching guide overlay. Returns true when the guide was dismissed.
 func (s *Shell) handleDesktopGuideEsc(now time.Time) bool {
+	return s.handleDesktopGuideEscForGen(0, now)
+}
+
+// handleDesktopGuideEscForGen validates guideGen before tracking a double-Esc
+// dismissal so a queued Escape callback from an older guide can never arm or
+// dismiss a newer replacement guide.
+func (s *Shell) handleDesktopGuideEscForGen(gen uint64, now time.Time) bool {
 	if s == nil {
 		return false
 	}
 	st := desktopOverlayExt(s)
 	st.mu.Lock()
-	if st.guide == nil {
+	if st.guide == nil || (gen != 0 && st.guideGen != gen) {
 		st.mu.Unlock()
 		return false
 	}
@@ -297,6 +363,16 @@ func (s *Shell) handleDesktopGuideEsc(now time.Time) bool {
 	st.lastEscAt = now
 	st.mu.Unlock()
 	return false
+}
+
+func (s *Shell) setWatchGlobalEscHook(fn func(func()) func()) {
+	if s == nil {
+		return
+	}
+	st := desktopOverlayExt(s)
+	st.mu.Lock()
+	st.watchGlobalEscHook = fn
+	st.mu.Unlock()
 }
 
 // desktopGuideView renders the transparent breathing guide ring, directional
@@ -467,6 +543,9 @@ func (s *Shell) PinReferenceSticker(title, body string) *ReferenceSticker {
 	}
 	idx := len(st.stickers)
 	st.stickers = append(st.stickers, stk)
+	stkTitle := stk.Title
+	stkOpacity := stk.Opacity
+	st.mu.Unlock()
 
 	if s.panel != nil {
 		wa := mygo.Screen.PrimaryDisplay().WorkArea
@@ -474,7 +553,7 @@ func (s *Shell) PinReferenceSticker(title, body string) *ReferenceSticker {
 		y := wa.Y + 64 + (idx%4)*28
 		stkID := id
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:         stk.Title,
+			Title:         stkTitle,
 			Panel:         true,
 			Hidden:        true,
 			Frameless:     true,
@@ -488,26 +567,39 @@ func (s *Shell) PinReferenceSticker(title, body string) *ReferenceSticker {
 			Height:        stickerDefaultH,
 			MinWidth:      240,
 			MinHeight:     160,
-			Opacity:       stk.Opacity,
+			Opacity:       stkOpacity,
 			Content: ui.View(func() {
 				s.stickerView(stkID)
 			}),
 		})
 		win.OnClose(func(e *mygo.CloseEvent) {
-			if s.quitting {
+			if s.quitting || s.isQuitting() {
 				return
 			}
 			e.PreventDefault()
 			s.CloseReferenceSticker(stkID)
 		})
-		stk.win = win
 		macos.DisableWindowAnimation(win.NativeHandle())
 		macos.SetFloatLayer(win.NativeHandle())
-		macos.SetWindowAlpha(win.NativeHandle(), stk.Opacity)
-		macos.SetWindowClickThrough(win.NativeHandle(), false)
+
+		st.mu.Lock()
+		_, cur := s.findStickerLocked(st, stkID)
+		if cur == nil {
+			st.mu.Unlock()
+			win.Destroy()
+			return stk
+		}
+		cur.win = win
+		curOpacity := cur.Opacity
+		curCT := cur.ClickThrough
+		st.mu.Unlock()
+
+		win.SetOpacity(curOpacity)
+		win.SetIgnoreMouseEvents(curCT)
+		macos.SetWindowAlpha(win.NativeHandle(), curOpacity)
+		macos.SetWindowClickThrough(win.NativeHandle(), curCT)
 		win.ShowInactive()
 	}
-	st.mu.Unlock()
 
 	s.toast(s.tr("已置顶为参考贴纸", "Pinned as floating reference sticker"))
 	s.invalidate()
@@ -558,6 +650,79 @@ func (s *Shell) findStickerLocked(st *desktopOverlayState, id string) (int, *Ref
 	return -1, nil
 }
 
+func (s *Shell) setStickerShortcutHooks(reg func(acc string, fn func()) error, unreg func(acc string)) {
+	if s == nil {
+		return
+	}
+	st := desktopOverlayExt(s)
+	st.mu.Lock()
+	st.registerShortcutHook = reg
+	st.unregisterShortcutHook = unreg
+	st.mu.Unlock()
+}
+
+func (s *Shell) isStickerRestoreShortcutRegistered() bool {
+	if s == nil {
+		return false
+	}
+	st := desktopOverlayExt(s)
+	st.shortcutMu.Lock()
+	defer st.shortcutMu.Unlock()
+	return st.stickerShortcutRegistered
+}
+
+// syncStickerRestoreShortcut dynamically registers the global click-through
+// restore shortcut ONLY when clickThroughCount transitions 0 -> 1, and
+// immediately unregisters it when clickThroughCount returns to 0 so global
+// Cmd/Ctrl+Shift+P is never hijacked while idle.
+func (s *Shell) syncStickerRestoreShortcut() {
+	if s == nil {
+		return
+	}
+	st := desktopOverlayExt(s)
+	st.shortcutMu.Lock()
+	defer st.shortcutMu.Unlock()
+
+	st.mu.Lock()
+	wantActive := false
+	for _, stk := range st.stickers {
+		if stk.ClickThrough {
+			wantActive = true
+			break
+		}
+	}
+	regHook := st.registerShortcutHook
+	unregHook := st.unregisterShortcutHook
+	st.mu.Unlock()
+
+	if wantActive == st.stickerShortcutRegistered {
+		return
+	}
+	if wantActive {
+		if regHook != nil {
+			if err := regHook(stickerRestoreGlobalShortcut, func() { s.RestoreAllClickThroughStickers() }); err == nil {
+				st.stickerShortcutRegistered = true
+			}
+			return
+		}
+		if s.panel == nil {
+			return
+		}
+		if err := mygo.GlobalShortcut.Register(stickerRestoreGlobalShortcut, func() { s.RestoreAllClickThroughStickers() }); err != nil {
+			log.Printf("shortcut %s: %v", stickerRestoreGlobalShortcut, err)
+			return
+		}
+		st.stickerShortcutRegistered = true
+		return
+	}
+	if unregHook != nil {
+		unregHook(stickerRestoreGlobalShortcut)
+	} else if s.panel != nil {
+		mygo.GlobalShortcut.Unregister(stickerRestoreGlobalShortcut)
+	}
+	st.stickerShortcutRegistered = false
+}
+
 // SetStickerClickThrough enables or disables OS mouse click-through on sticker id.
 func (s *Shell) SetStickerClickThrough(id string, on bool) bool {
 	if s == nil {
@@ -578,6 +743,7 @@ func (s *Shell) SetStickerClickThrough(id string, on bool) bool {
 		win.SetIgnoreMouseEvents(on)
 		macos.SetWindowClickThrough(win.NativeHandle(), on)
 	}
+	s.syncStickerRestoreShortcut()
 	if on {
 		s.toast(s.tr("贴纸已开启鼠标穿透 · ⌘⇧P 或从悬浮球恢复交互", "Sticker click-through enabled · ⌘⇧P or ball pill to restore"))
 	} else {
@@ -638,6 +804,7 @@ func (s *Shell) RestoreAllClickThroughStickers() int {
 			macos.SetWindowClickThrough(w.NativeHandle(), false)
 		}
 	}
+	s.syncStickerRestoreShortcut()
 	if len(restored) > 0 {
 		s.toast(fmt.Sprintf(s.tr("已恢复 %d 张贴纸的鼠标交互", "Restored interaction for %d sticker(s)"), len(restored)))
 		s.invalidate()
@@ -667,6 +834,7 @@ func (s *Shell) CloseReferenceSticker(id string) bool {
 		macos.SetWindowClickThrough(win.NativeHandle(), false)
 		win.Destroy()
 	}
+	s.syncStickerRestoreShortcut()
 	s.invalidate()
 	return true
 }
@@ -688,6 +856,7 @@ func (s *Shell) CloseAllReferenceStickers() {
 			stk.win.Destroy()
 		}
 	}
+	s.syncStickerRestoreShortcut()
 	if len(old) > 0 {
 		s.invalidate()
 	}
@@ -699,6 +868,7 @@ func (s *Shell) cleanupDesktopOverlays() {
 	}
 	s.DismissDesktopGuide()
 	s.CloseAllReferenceStickers()
+	s.syncStickerRestoreShortcut()
 	st := desktopOverlayExt(s)
 	st.mu.Lock()
 	gw := st.guideWin

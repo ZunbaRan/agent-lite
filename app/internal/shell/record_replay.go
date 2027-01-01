@@ -101,6 +101,11 @@ func NewSkillRecorder() *SkillRecorder {
 	return &SkillRecorder{}
 }
 
+var (
+	reOpaqueAXRef = regexp.MustCompile(`^(?:[a-zA-Z]{0,3}[-_#]?\d+|ax[-_][a-z0-9_-]*\d+|ref[-_][a-z0-9_-]+|[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+	rePinWord     = regexp.MustCompile(`\b(?:pin|otp|totp|2fa|mfa|cvv|ssn)\b`)
+)
+
 // IsSensitiveStep detects explicitly flagged sensitive steps or credential/password inputs
 // that must never be stored in the rolling ring or persisted into SKILL.md.
 func IsSensitiveStep(step RecordedStep) bool {
@@ -109,16 +114,82 @@ func IsSensitiveStep(step RecordedStep) bool {
 	}
 	hay := strings.ToLower(step.ControlLabel + " " + step.SemanticIntent + " " + step.Window)
 	for _, kw := range []string{
-		"password", "passwd", "passcode", "secret", "api_key", "api key", "apikey",
-		"token", "otp", "cvv", "pin码", "密码", "口令", "验证码", "私钥", "密钥", "银行卡",
+		"password", "passwd", "passcode", "securetextfield", "axsecuretextfield",
+		"secret", "api_key", "api key", "apikey", "credential",
+		"token", "pin码", "pin code", "密码", "口令", "验证码", "私钥", "密钥", "银行卡",
 	} {
 		if strings.Contains(hay, kw) {
 			return true
 		}
 	}
+	if rePinWord.MatchString(hay) {
+		return true
+	}
 	valLower := strings.ToLower(strings.TrimSpace(step.RawValue))
 	if strings.HasPrefix(valLower, "sk-") || strings.HasPrefix(valLower, "ghp_") || strings.HasPrefix(valLower, "bearer ") {
 		return true
+	}
+	return false
+}
+
+func isSensitiveDesktopControl(role, label, window, ref string) bool {
+	hay := strings.ToLower(strings.TrimSpace(role + " " + label + " " + window + " " + ref))
+	if hay == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"axsecuretextfield", "securetextfield", "secure",
+		"password", "passwd", "passcode", "secret", "api_key", "api key", "apikey",
+		"token", "credential", "pin码", "pin code", "密码", "口令", "验证码", "私钥", "密钥", "银行卡",
+	} {
+		if strings.Contains(hay, kw) {
+			return true
+		}
+	}
+	return rePinWord.MatchString(hay)
+}
+
+func isOpaqueAXRef(s string) bool {
+	t := strings.ToLower(strings.TrimSpace(s))
+	if t == "" {
+		return true
+	}
+	return reOpaqueAXRef.MatchString(t)
+}
+
+// isConfirmedSafeDesktopInput returns true ONLY when a desktop text-entry
+// target is positively identified as a safe non-sensitive control (such as a
+// search/filter box, document editor body, title, or date/month filter) and
+// is neither an opaque AX ref (like "e14") nor a secure/unknown input control.
+func isConfirmedSafeDesktopInput(role, explicitLabel, ref string) bool {
+	if isSensitiveDesktopControl(role, explicitLabel, "", ref) {
+		return false
+	}
+	roleLow := strings.ToLower(strings.TrimSpace(role))
+	if roleLow == "axsearchfield" || roleLow == "searchfield" {
+		return true
+	}
+	candidate := strings.TrimSpace(explicitLabel)
+	if candidate == "" {
+		candidate = strings.TrimSpace(ref)
+	}
+	if candidate == "" || isOpaqueAXRef(candidate) {
+		return false
+	}
+	low := strings.ToLower(candidate)
+	for _, safeKW := range []string{
+		"search", "filter", "query", "find",
+		"editor", "body", "note", "notes", "document", "markdown", "draft", "memo",
+		"title", "subject", "headline", "heading", "comment", "caption", "summary",
+		"month", "date", "year", "period", "range",
+		"team", "project", "department", "filename", "file name", "folder", "path", "url", "address",
+		"搜索", "筛选", "过滤", "查询", "查找",
+		"正文", "笔记", "文档", "草稿", "备忘", "标题", "主题", "批注", "备注", "摘要",
+		"月份", "日期", "周期", "团队", "项目", "部门", "文件名", "路径",
+	} {
+		if strings.Contains(low, safeKW) {
+			return true
+		}
 	}
 	return false
 }
@@ -564,7 +635,9 @@ func SaveRecordedSkillDraft(s *Shell, draft RecordedSkillDraft) (sysmgr.Skill, e
 // ==================== PER-SHELL RECORD & REPLAY STATE + MODAL UI ====================
 
 type recordReplayUIState struct {
-	recorder   *SkillRecorder
+	mu         sync.Mutex
+	recorder   *SkillRecorder // main/default session recorder (alias of recorders[mainSessionID] for backward compat)
+	recorders  map[string]*SkillRecorder
 	modalOpen  bool
 	draft      RecordedSkillDraft
 	hasDraft   bool
@@ -587,8 +660,10 @@ func recordReplayExt(s *Shell) *recordReplayUIState {
 	defer rrExtMu.Unlock()
 	st, ok := rrExtMap[s]
 	if !ok {
+		mainRec := NewSkillRecorder()
 		st = &recordReplayUIState{
-			recorder:   NewSkillRecorder(),
+			recorder:   mainRec,
+			recorders:  map[string]*SkillRecorder{mainSessionID: mainRec},
 			dryRunVars: map[string]*string{},
 		}
 		rrExtMap[s] = st
@@ -596,13 +671,52 @@ func recordReplayExt(s *Shell) *recordReplayUIState {
 	return st
 }
 
-// RecordSkillStep feeds an observed semantic desktop/tool step into the Shell's rolling
-// capture ring and active recording session (automatically skipping sensitive steps).
+func (st *recordReplayUIState) recorderForSession(sessionID string) *SkillRecorder {
+	sid := normalizeSessID(sessionID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.recorders == nil {
+		st.recorders = map[string]*SkillRecorder{}
+	}
+	if st.recorder != nil && st.recorders[mainSessionID] == nil {
+		st.recorders[mainSessionID] = st.recorder
+	}
+	if rec, ok := st.recorders[sid]; ok && rec != nil {
+		return rec
+	}
+	rec := NewSkillRecorder()
+	st.recorders[sid] = rec
+	if sid == mainSessionID && st.recorder == nil {
+		st.recorder = rec
+	}
+	return rec
+}
+
+func (s *Shell) skillRecorderForSession(sessionID string) *SkillRecorder {
+	if s == nil {
+		return nil
+	}
+	return recordReplayExt(s).recorderForSession(sessionID)
+}
+
+// RecordSkillStep feeds an observed semantic desktop/tool step into the active
+// session's rolling capture ring and explicit recording session (automatically
+// skipping sensitive steps and private bot sessions).
 func (s *Shell) RecordSkillStep(step RecordedStep) bool {
 	if s == nil {
 		return false
 	}
-	return recordReplayExt(s).recorder.RecordObservedStep(step)
+	return s.RecordSkillStepForSession(s.activeSessID(), step)
+}
+
+// RecordSkillStepForSession feeds an observed semantic step into the specific
+// sessionID's rolling capture ring and active recording session. Private Bot
+// sessions are always excluded.
+func (s *Shell) RecordSkillStepForSession(sessionID string, step RecordedStep) bool {
+	if s == nil || s.IsPrivateBotSession(sessionID) {
+		return false
+	}
+	return recordReplayExt(s).recorderForSession(sessionID).RecordObservedStep(step)
 }
 
 func isIgnoredSkillRecorderTool(base string) bool {
@@ -629,10 +743,15 @@ func firstNonEmptyMapString(m map[string]any, keys ...string) string {
 }
 
 // observeToolEndForSkillRecorder automatically feeds completed non-sensitive tool calls
-// from live chat/workbench turns into the rolling 20-step skill capture ring and any
-// active recording session, dropping steps containing secrets or credentials.
+// from live chat/workbench turns into the owning session's rolling 20-step skill capture
+// ring and active recording session, excluding private bot sessions and redacting/dropping
+// credentials or unconfirmed desktop text inputs.
 func (s *Shell) observeToolEndForSkillRecorder(sessionID, toolName, argsJSON, result string, isErr bool) {
 	if s == nil || isErr {
+		return
+	}
+	sid := normalizeSessID(sessionID)
+	if s.IsPrivateBotSession(sid) {
 		return
 	}
 	base := normalizedToolName(toolName)
@@ -643,12 +762,12 @@ func (s *Shell) observeToolEndForSkillRecorder(sessionID, toolName, argsJSON, re
 	if strings.TrimSpace(argsJSON) != "" {
 		_ = json.Unmarshal([]byte(argsJSON), &args)
 	}
+	rec := recordReplayExt(s).recorderForSession(sid)
 	// Never capture steps whose arguments contain API keys, bearer tokens, private keys, or passwords.
 	if strings.TrimSpace(argsJSON) != "" && len(ScanOutboundSecrets(argsJSON, nil)) > 0 {
-		st := recordReplayExt(s)
-		st.recorder.mu.Lock()
-		st.recorder.redactedCount++
-		st.recorder.mu.Unlock()
+		rec.mu.Lock()
+		rec.redactedCount++
+		rec.mu.Unlock()
 		return
 	}
 
@@ -661,17 +780,51 @@ func (s *Shell) observeToolEndForSkillRecorder(sessionID, toolName, argsJSON, re
 	switch base {
 	case "desktop_act":
 		action := strings.ToLower(firstNonEmptyMapString(args, "action"))
+		if action == "desktop_guide" {
+			return
+		}
 		step.App = firstNonEmptyMapString(args, "app")
-		step.ControlLabel = firstNonEmptyMapString(args, "ref", "label", "action")
-		step.RawValue = firstNonEmptyMapString(args, "text", "value", "keys")
+		step.Window = firstNonEmptyMapString(args, "window", "window_title")
+		role := firstNonEmptyMapString(args, "role", "ax_role")
+		explicitLabel := firstNonEmptyMapString(args, "label", "title", "control_label", "description")
+		ref := firstNonEmptyMapString(args, "ref")
+		// Always inspect explicit label/title/description BEFORE falling back to opaque ref.
+		controlLabel := explicitLabel
+		if controlLabel == "" {
+			controlLabel = ref
+		}
+		if controlLabel == "" {
+			controlLabel = action
+		}
+		step.ControlLabel = controlLabel
+		rawVal := firstNonEmptyMapString(args, "text", "value", "keys")
+
+		if isSensitiveDesktopControl(role, explicitLabel, step.Window, ref) {
+			step.Sensitive = true
+			_ = s.RecordSkillStepForSession(sid, step)
+			return
+		}
+
 		switch action {
 		case "type_text", "ax_set_value":
 			step.Kind = "control_input"
-			step.SemanticIntent = fmt.Sprintf("在 %s 的「%s」输入内容", step.App, step.ControlLabel)
-		case "desktop_guide":
-			return
+			if isConfirmedSafeDesktopInput(role, explicitLabel, ref) {
+				step.RawValue = rawVal
+				step.SemanticIntent = fmt.Sprintf("在 %s 的「%s」输入内容", step.App, step.ControlLabel)
+			} else {
+				// Never retain plaintext values typed into opaque AX refs (e.g. "e14")
+				// or unconfirmed/unknown desktop controls.
+				step.RawValue = ""
+				step.SemanticIntent = fmt.Sprintf("在 %s 的「%s」输入参数", step.App, step.ControlLabel)
+				if rawVal != "" {
+					rec.mu.Lock()
+					rec.redactedCount++
+					rec.mu.Unlock()
+				}
+			}
 		default:
 			step.Kind = "control_click"
+			step.RawValue = rawVal
 			step.SemanticIntent = fmt.Sprintf("在 %s 执行 %s（%s）", step.App, action, step.ControlLabel)
 		}
 	case "desktop_inspect":
@@ -714,41 +867,65 @@ func (s *Shell) observeToolEndForSkillRecorder(sessionID, toolName, argsJSON, re
 	if len(ScanOutboundSecrets(step.RawValue+" "+step.SemanticIntent, nil)) > 0 {
 		step.Sensitive = true
 	}
-	_ = s.RecordSkillStep(step)
+	_ = s.RecordSkillStepForSession(sid, step)
 }
 
-// StartSkillRecording starts an explicit skill recording session on the Shell.
+// StartSkillRecording starts an explicit skill recording session on the active session.
 func (s *Shell) StartSkillRecording(title string) {
 	if s == nil {
 		return
 	}
+	s.StartSkillRecordingForSession(s.activeSessID(), title)
+}
+
+// StartSkillRecordingForSession starts an explicit skill recording session for sessionID.
+func (s *Shell) StartSkillRecordingForSession(sessionID, title string) {
+	if s == nil || s.IsPrivateBotSession(sessionID) {
+		return
+	}
 	st := recordReplayExt(s)
-	st.recorder.StartSkillRecording(title)
+	st.recorderForSession(sessionID).StartSkillRecording(title)
 	st.statusMsg = s.tr("正在录制语义操作流（密码与敏感输入会自动忽略）…", "Recording semantic actions (passwords & secrets auto-excluded)…")
 	st.errMsg = ""
 	s.invalidate()
 }
 
-// StopSkillRecording stops the active recording and synthesizes an editable SKILL.md draft.
+// StopSkillRecording stops the active session's recording and synthesizes an editable SKILL.md draft.
 func (s *Shell) StopSkillRecording(skillName, description string) RecordedSkillDraft {
 	if s == nil {
 		return RecordedSkillDraft{}
 	}
+	return s.StopSkillRecordingForSession(s.activeSessID(), skillName, description)
+}
+
+// StopSkillRecordingForSession stops sessionID's recording and synthesizes an editable SKILL.md draft.
+func (s *Shell) StopSkillRecordingForSession(sessionID, skillName, description string) RecordedSkillDraft {
+	if s == nil {
+		return RecordedSkillDraft{}
+	}
 	st := recordReplayExt(s)
-	steps := st.recorder.StopSkillRecording()
+	steps := st.recorderForSession(sessionID).StopSkillRecording()
 	draft := SynthesizeRecordedSkill(skillName, description, steps)
 	st.applyDraft(s, draft)
 	s.invalidate()
 	return draft
 }
 
-// CaptureRecentSkillSteps performs Ableton-style post-hoc capture on the last N buffered steps.
+// CaptureRecentSkillSteps performs Ableton-style post-hoc capture on the active session's last N buffered steps.
 func (s *Shell) CaptureRecentSkillSteps(n int, skillName, description string) RecordedSkillDraft {
 	if s == nil {
 		return RecordedSkillDraft{}
 	}
+	return s.CaptureRecentSkillStepsForSession(s.activeSessID(), n, skillName, description)
+}
+
+// CaptureRecentSkillStepsForSession performs Ableton-style post-hoc capture on sessionID's last N buffered steps.
+func (s *Shell) CaptureRecentSkillStepsForSession(sessionID string, n int, skillName, description string) RecordedSkillDraft {
+	if s == nil {
+		return RecordedSkillDraft{}
+	}
 	st := recordReplayExt(s)
-	steps := st.recorder.CaptureRecentSteps(n)
+	steps := st.recorderForSession(sessionID).CaptureRecentSteps(n)
 	draft := SynthesizeRecordedSkill(skillName, description, steps)
 	st.applyDraft(s, draft)
 	s.invalidate()
@@ -796,7 +973,7 @@ func (s *Shell) renderSkillRecorderModal() {
 		s.tr("显式录制或事后捕捉最近操作，自动抽取变量生成可审阅、可 Dry-Run 预演的 SKILL.md（自动跳过密码等敏感输入）。",
 			"Record or post-hoc capture recent steps, extract variables into a reviewable SKILL.md with dry-run replay (passwords excluded)."),
 		580, closeModal, func() {
-			rec := st.recorder
+			rec := st.recorderForSession(s.activeSessID())
 			isRec := rec.IsRecording()
 			ringLen := rec.RingLen()
 

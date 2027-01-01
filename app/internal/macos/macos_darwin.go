@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -785,7 +786,8 @@ func FrontApp() (rec FrontAppRecord) {
 }
 
 // ActivateAppByBundleOrPID brings a previously recorded external macOS
-// application to the front (ignoring this process itself).
+// application to the front (ignoring this process itself and refusing any
+// forbidden password manager / security pane).
 func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 	selfPID := os.Getpid()
 	selfBundle := strings.TrimSpace(SelfBundleID())
@@ -796,7 +798,21 @@ func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 	if bundleID != "" && selfBundle != "" && strings.EqualFold(bundleID, selfBundle) {
 		return false
 	}
+	if IsForbiddenPasteTarget(bundleID) {
+		return false
+	}
 	if pid > 0 {
+		var pidName, pidBundle string
+		pool(func() {
+			app := objc.ID(objc.GetClass("NSRunningApplication")).Send(sel("runningApplicationWithProcessIdentifier:"), int32(pid))
+			if app != 0 {
+				pidName = goString(app.Send(sel("localizedName")))
+				pidBundle = goString(app.Send(sel("bundleIdentifier")))
+			}
+		})
+		if IsForbiddenPasteTarget(pidName, pidBundle) {
+			return false
+		}
 		if bringToFront(pid) {
 			return true
 		}
@@ -816,6 +832,11 @@ func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 			if app == 0 {
 				continue
 			}
+			candName := goString(app.Send(sel("localizedName")))
+			candBundle := goString(app.Send(sel("bundleIdentifier")))
+			if IsForbiddenPasteTarget(candName, candBundle) {
+				continue
+			}
 			cand := int(objc.Send[int32](app, sel("processIdentifier")))
 			if cand > 0 && cand != selfPID {
 				resolvedPID = cand
@@ -832,6 +853,13 @@ func ActivateAppByBundleOrPID(bundleID string, pid int) bool {
 // PasteIntoFrontApp synthesizes Cmd+V into the currently active macOS app.
 // Intended solely for explicit user-triggered Quick Paste-Back actions.
 func PasteIntoFrontApp() error {
+	if cur := FrontApp(); IsForbiddenPasteTarget(cur.Name, cur.BundleID) {
+		label := strings.TrimSpace(cur.Name)
+		if label == "" {
+			label = strings.TrimSpace(cur.BundleID)
+		}
+		return forbiddenTargetError(label)
+	}
 	loadComputerUseCG()
 	if !AccessibilityGranted() {
 		return fmt.Errorf("macos: accessibility permission required to paste: %w", os.ErrPermission)
@@ -884,7 +912,12 @@ func WatchGlobalEsc(fn func()) func() {
 		keyDownMask uint64 = 1 << 10 // NSEventMaskKeyDown
 		vkEscape    uint16 = 53      // kVK_Escape
 	)
+	var stopped atomic.Bool
+	var once sync.Once
 	block := objc.NewBlock(func(_ objc.Block, ev objc.ID) {
+		if stopped.Load() {
+			return
+		}
 		if ev != 0 && objc.Send[uint16](ev, sel("keyCode")) == vkEscape {
 			fn()
 		}
@@ -892,10 +925,13 @@ func WatchGlobalEsc(fn func()) func() {
 	nsEvent := objc.ID(objc.GetClass("NSEvent"))
 	mon := nsEvent.Send(sel("addGlobalMonitorForEventsMatchingMask:handler:"), keyDownMask, block)
 	return func() {
-		if mon != 0 {
-			nsEvent.Send(sel("removeMonitor:"), mon)
-			mon = 0
-		}
-		block.Release()
+		stopped.Store(true)
+		once.Do(func() {
+			if mon != 0 {
+				nsEvent.Send(sel("removeMonitor:"), mon)
+				mon = 0
+			}
+			block.Release()
+		})
 	}
 }

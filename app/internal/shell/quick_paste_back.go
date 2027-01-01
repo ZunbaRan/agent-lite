@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/icons/lucide"
@@ -47,10 +48,13 @@ func (p PrevAppInfo) valid() bool {
 }
 
 type quickPasteBackState struct {
-	mu            sync.Mutex
-	prevApp       PrevAppInfo
-	frontAppHook  func() macos.FrontAppRecord
-	pasteBackHook func(app PrevAppInfo, text string) error
+	mu              sync.Mutex
+	prevApp         PrevAppInfo
+	frontAppHook    func() macos.FrontAppRecord
+	activateAppHook func(bundleID string, pid int) bool
+	readClipHook    func() (string, bool)
+	pasteOnlyHook   func() error
+	pasteBackHook   func(app PrevAppInfo, text string) error
 }
 
 var (
@@ -87,8 +91,35 @@ func isSelfFrontApp(rec macos.FrontAppRecord) bool {
 	return lowName == "agent lite" || lowName == "agent-lite" || lowName == "agentlite"
 }
 
+// isForbiddenPasteApp reports whether name or bundleID belongs to a password
+// manager, credential store, or system security pane that must never be
+// captured or auto-pasted into.
+func isForbiddenPasteApp(name, bundleID string) bool {
+	return macos.IsForbiddenPasteTarget(name, bundleID)
+}
+
+// frontAppMatchesTarget verifies that the currently frontmost OS app still
+// matches the captured target (by PID when available, otherwise by bundle ID
+// or app name) and is neither Agent Lite nor a forbidden security app.
+func frontAppMatchesTarget(cur macos.FrontAppRecord, target PrevAppInfo) bool {
+	if isSelfFrontApp(cur) || isForbiddenPasteApp(cur.Name, cur.BundleID) {
+		return false
+	}
+	if target.PID > 0 {
+		return cur.PID == target.PID
+	}
+	if bid := strings.TrimSpace(target.BundleID); bid != "" {
+		return strings.EqualFold(strings.TrimSpace(cur.BundleID), bid)
+	}
+	if name := strings.TrimSpace(target.Name); name != "" {
+		return strings.EqualFold(strings.TrimSpace(cur.Name), name)
+	}
+	return false
+}
+
 // CapturePrevFrontApp records the currently active external desktop application
-// before Lite opens, strictly ignoring Agent Lite itself.
+// before Lite opens, strictly ignoring Agent Lite itself and refusing password
+// managers / system security panes.
 func (s *Shell) CapturePrevFrontApp() bool {
 	if s == nil {
 		return false
@@ -110,6 +141,14 @@ func (s *Shell) CapturePrevFrontApp() bool {
 		PID:      rec.PID,
 	}
 	if !info.valid() || isSelfFrontApp(rec) {
+		return false
+	}
+	if isForbiddenPasteApp(info.Name, info.BundleID) {
+		// Never retain a stale previous app when the user actually switched
+		// into a password manager or security pane before opening Lite.
+		st.mu.Lock()
+		st.prevApp = PrevAppInfo{}
+		st.mu.Unlock()
 		return false
 	}
 	st.mu.Lock()
@@ -152,6 +191,31 @@ func (s *Shell) setPasteBackHook(fn func(app PrevAppInfo, text string) error) {
 	st.mu.Lock()
 	st.pasteBackHook = fn
 	st.mu.Unlock()
+}
+
+func (s *Shell) setActivateAppHook(fn func(bundleID string, pid int) bool) {
+	st := quickPasteExt(s)
+	st.mu.Lock()
+	st.activateAppHook = fn
+	st.mu.Unlock()
+}
+
+func (s *Shell) setReadClipboardHook(fn func() (string, bool)) {
+	st := quickPasteExt(s)
+	st.mu.Lock()
+	st.readClipHook = fn
+	st.mu.Unlock()
+}
+
+func (s *Shell) setPasteOnlyHook(fn func() error) {
+	st := quickPasteExt(s)
+	st.mu.Lock()
+	st.pasteOnlyHook = fn
+	st.mu.Unlock()
+}
+
+func normalizeClipboardCompare(s string) string {
+	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 
 func pasteShortcutDisplay() string {
@@ -226,6 +290,16 @@ func (s *Shell) PasteBackToPrevApp(replyText string) error {
 	}
 
 	appLabel := app.DisplayName()
+	forbiddenMsg := s.tr(
+		"安全保护：已复制到剪贴板，不支持自动贴回密码管理器或系统安全面板",
+		"Security guard: copied to clipboard — auto-paste into password managers is disabled",
+	)
+	if isForbiddenPasteApp(app.Name, app.BundleID) {
+		s.consoleToast(forbiddenMsg)
+		s.toast(forbiddenMsg)
+		return fmt.Errorf("paste-back refused for %s: %w", appLabel, macos.ErrForbiddenTarget)
+	}
+
 	fallbackMsg := fmt.Sprintf(
 		s.tr("已复制回复，请切回 %s 按 %s 粘贴", "Copied reply — press %s in %s to paste"),
 		appLabel, pasteShortcutDisplay(),
@@ -233,6 +307,14 @@ func (s *Shell) PasteBackToPrevApp(replyText string) error {
 	if !s.uiChinese {
 		fallbackMsg = fmt.Sprintf("Copied reply — press %s in %s to paste", pasteShortcutDisplay(), appLabel)
 	}
+	focusMismatchMsg := fmt.Sprintf(
+		s.tr("目标窗口焦点已切换，已仅复制到剪贴板，请切回 %s 手动粘贴", "Target window focus changed — copied to clipboard only; paste into %s manually"),
+		appLabel,
+	)
+	clipMismatchMsg := s.tr(
+		"剪贴板内容已变化，已取消自动粘贴以防误贴",
+		"Clipboard contents changed — canceled auto-paste to avoid pasting the wrong text",
+	)
 	okMsg := fmt.Sprintf(s.tr("已贴回 %s", "Pasted back into %s"), appLabel)
 
 	s.hideLite()
@@ -240,6 +322,10 @@ func (s *Shell) PasteBackToPrevApp(replyText string) error {
 	st := quickPasteExt(s)
 	st.mu.Lock()
 	hook := st.pasteBackHook
+	frontHook := st.frontAppHook
+	activateHook := st.activateAppHook
+	readClipHook := st.readClipHook
+	pasteOnlyHook := st.pasteOnlyHook
 	st.mu.Unlock()
 
 	if hook != nil {
@@ -254,33 +340,90 @@ func (s *Shell) PasteBackToPrevApp(replyText string) error {
 		return nil
 	}
 
-	if s.panel == nil {
+	hasLowLevelHooks := activateHook != nil || pasteOnlyHook != nil
+	if s.panel == nil && !hasLowLevelHooks {
 		// Headless without hook: clipboard copy already succeeded.
 		s.consoleToast(fallbackMsg)
 		s.toast(fallbackMsg)
 		return errors.ErrUnsupported
 	}
 
+	activateFn := activateHook
+	if activateFn == nil {
+		activateFn = macos.ActivateAppByBundleOrPID
+	}
+	frontFn := frontHook
+	if frontFn == nil {
+		frontFn = macos.FrontApp
+	}
+	readClipFn := readClipHook
+	if readClipFn == nil {
+		if s.panel == nil {
+			readClipFn = func() (string, bool) { return s.testClipboard, true }
+		} else {
+			readClipFn = func() (string, bool) { return mygo.Clipboard.ReadText(), true }
+		}
+	}
+	pasteFn := pasteOnlyHook
+	if pasteFn == nil {
+		pasteFn = macos.PasteIntoFrontApp
+	}
+
+	runVerified := func(skipSleeps bool) (toastMsg string, err error) {
+		if !skipSleeps {
+			time.Sleep(90 * time.Millisecond)
+		}
+		if !activateFn(app.BundleID, app.PID) {
+			return fallbackMsg, errors.New("failed to activate target app")
+		}
+		if !skipSleeps {
+			time.Sleep(80 * time.Millisecond)
+		}
+		cur := frontFn()
+		if isForbiddenPasteApp(cur.Name, cur.BundleID) {
+			return forbiddenMsg, fmt.Errorf("foreground app switched to forbidden target %q: %w", cur.Name, macos.ErrForbiddenTarget)
+		}
+		if !frontAppMatchesTarget(cur, app) {
+			return focusMismatchMsg, fmt.Errorf("foreground app mismatch before paste: got %q (pid=%d, bundle=%q), want %q (pid=%d, bundle=%q)",
+				cur.Name, cur.PID, cur.BundleID, app.Name, app.PID, app.BundleID)
+		}
+		if clipText, ok := readClipFn(); ok {
+			if normalizeClipboardCompare(clipText) != normalizeClipboardCompare(text) {
+				return clipMismatchMsg, errors.New("clipboard contents changed before paste")
+			}
+		}
+		if err := pasteFn(); err != nil {
+			if errors.Is(err, macos.ErrForbiddenTarget) {
+				return forbiddenMsg, err
+			}
+			return fallbackMsg, err
+		}
+		return okMsg, nil
+	}
+
+	// Headless tests using low-level verification hooks execute synchronously.
+	if s.panel == nil && hasLowLevelHooks {
+		msg, err := runVerified(true)
+		s.consoleToast(msg)
+		s.toast(msg)
+		return err
+	}
+
+	quitting := shellQuittingFlag(s)
 	go func() {
-		time.Sleep(90 * time.Millisecond)
-		if !macos.ActivateAppByBundleOrPID(app.BundleID, app.PID) {
-			s.onMain(func() {
-				s.consoleToast(fallbackMsg)
-				s.toast(fallbackMsg)
-			})
+		if quitting.Load() {
 			return
 		}
-		time.Sleep(80 * time.Millisecond)
-		if err := macos.PasteIntoFrontApp(); err != nil {
-			s.onMain(func() {
-				s.consoleToast(fallbackMsg)
-				s.toast(fallbackMsg)
-			})
+		msg, _ := runVerified(false)
+		if quitting.Load() {
 			return
 		}
 		s.onMain(func() {
-			s.consoleToast(okMsg)
-			s.toast(okMsg)
+			if quitting.Load() || s.quitting {
+				return
+			}
+			s.consoleToast(msg)
+			s.toast(msg)
 		})
 	}()
 	return nil

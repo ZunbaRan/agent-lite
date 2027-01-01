@@ -437,12 +437,21 @@ func (s *Server) desktopAct(ctx context.Context, req DesktopActRequest) (*Result
 		if label == "" {
 			label = strings.TrimSpace(req.Text)
 		}
-		if req.Ref != "" && (w <= 0 || h <= 0) && drv != nil {
-			if bounds, title, ok := drv.lookupRefBounds(strings.TrimSpace(inv.SessionID), req.App, req.Ref); ok {
-				x, y, w, h = bounds[0], bounds[1], bounds[2], bounds[3]
-				if label == "" {
-					label = strings.TrimSpace(title)
-				}
+		hasExplicitBounds := req.W > 0 && req.H > 0
+		if req.Ref != "" && !hasExplicitBounds {
+			if drv == nil {
+				return fail("desktop_guide ref %q cannot be resolved because desktop_inspect snapshot is unavailable; re-run desktop_inspect for %q first", req.Ref, req.App)
+			}
+			bounds, title, ok := drv.lookupRefBounds(strings.TrimSpace(inv.SessionID), req.App, req.Ref)
+			if !ok {
+				return fail("desktop_guide ref %q was not found or expired for %q; re-run desktop_inspect to obtain a fresh ref", req.Ref, req.App)
+			}
+			if bounds[2] <= 0 || bounds[3] <= 0 {
+				return fail("desktop_guide ref %q for %q has empty bounds; re-run desktop_inspect or supply explicit screen coordinates (x, y, w, h)", req.Ref, req.App)
+			}
+			x, y, w, h = bounds[0], bounds[1], bounds[2], bounds[3]
+			if label == "" {
+				label = strings.TrimSpace(title)
 			}
 		}
 		if w <= 0 {

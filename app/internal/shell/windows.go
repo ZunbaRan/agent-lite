@@ -8,6 +8,8 @@ import (
 	"image/png"
 	"log"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,6 +29,37 @@ const (
 	ballWin  = ballSize + 2*ballPad
 )
 
+var (
+	shellQuittingMu  sync.Mutex
+	shellQuittingMap = map[*Shell]*atomic.Bool{}
+)
+
+func shellQuittingFlag(s *Shell) *atomic.Bool {
+	shellQuittingMu.Lock()
+	defer shellQuittingMu.Unlock()
+	flag, ok := shellQuittingMap[s]
+	if !ok {
+		flag = &atomic.Bool{}
+		shellQuittingMap[s] = flag
+	}
+	return flag
+}
+
+func (s *Shell) markQuitting() {
+	if s == nil {
+		return
+	}
+	shellQuittingFlag(s).Store(true)
+	s.quitting = true
+}
+
+func (s *Shell) isQuitting() bool {
+	if s == nil {
+		return true
+	}
+	return shellQuittingFlag(s).Load()
+}
+
 // Run creates the windows, the tray and the shortcut, and starts the
 // background loops. Call it from mygo.App.WhenReady.
 func (s *Shell) Run() {
@@ -39,7 +72,7 @@ func (s *Shell) Run() {
 	})
 	// Quitting closes every window: let it. Otherwise closing hides.
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		s.quitting = true
+		s.markQuitting()
 		s.releaseTaskGrants()
 		s.closeAllSessionRuntimes()
 	})
@@ -49,7 +82,7 @@ func (s *Shell) Run() {
 	mygo.App.OnSecondInstance(func([]string, string) { s.handleDockActivate(false) })
 	s.setUpDock()
 	s.panel.OnClose(func(e *mygo.CloseEvent) {
-		if s.quitting {
+		if s.quitting || s.isQuitting() {
 			return
 		}
 		e.PreventDefault()
@@ -87,6 +120,7 @@ func (s *Shell) Run() {
 	s.initFeishuBridge()
 	s.initTelegramBridge()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		s.markQuitting()
 		s.cleanupDesktopOverlays()
 		s.cleanupDropPortal()
 		s.stopDoubleTapCmdWatcher()
@@ -476,7 +510,7 @@ func (s *Shell) SetDockIcon(on bool) {
 // ball keeps hasVisibleWindows true, clicking the Dock icon focuses whichever
 // main window is visible, or opens Console (or setup/Panel) when none are open.
 func (s *Shell) handleDockActivate(_ bool) {
-	if s.quitting {
+	if s.quitting || s.isQuitting() {
 		return
 	}
 	if s.panel != nil && mygo.App.IsHidden() {
@@ -591,10 +625,9 @@ func (s *Shell) registerShortcut() {
 	} else {
 		log.Printf("shortcut %s: %v", LiteShortcut, err)
 	}
-	// Cmd/Ctrl+Shift+P restores interaction on any click-through reference stickers.
-	if err := mygo.GlobalShortcut.Register("CmdOrCtrl+Shift+P", func() { s.RestoreAllClickThroughStickers() }); err != nil {
-		log.Printf("shortcut CmdOrCtrl+Shift+P: %v", err)
-	}
+	// Do NOT register CmdOrCtrl+Shift+P globally at startup (avoids stealing VS Code's
+	// Command Palette); desktop_overlay.go registers it dynamically only while at least
+	// one click-through sticker is active and unregisters it immediately at count 0.
 }
 
 // ---------- floating ball ----------

@@ -2972,6 +2972,9 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 						}
 						s.renderMediaTail()
 						s.renderBotIMTypingIndicator(true, "c")
+						s.renderTakeoverCard(s.activeSessID())
+						s.renderEarlySidecarCard(s.activeSessID())
+						s.renderPartialDeliveryCard(s.activeSessID())
 					})
 				})
 				springMount.Attach(chatSV, stAnim.imScrollState, func() bool { return stAnim.restoringScroll }, s.imSpringScrollLive())
@@ -3862,6 +3865,11 @@ func (s *Shell) consoleConfirmCard(m *message) {
 		return
 	}
 
+	if cf.state == confirmPending && s.confirmHasExtendedFeatures(cf) {
+		s.renderEnhancedConsoleConfirmCard(m, cf)
+		return
+	}
+
 	ui.Row().Key(fmt.Sprintf("ccf-%d", m.id)).Style(
 		style.Width(style.Fill), style.Padding(12, 14), style.Radius(14), style.Gap(12), style.Align(style.Center),
 		style.Background(theme.SurfaceLowest), style.BorderWidth(borderW), style.BorderStyle(borderSty), style.BorderColor(borderCol),
@@ -4069,6 +4077,40 @@ func (s *Shell) consoleReviewModal() {
 						}
 					})
 				}
+				if diffs := s.ConfirmDiffItems(cf); len(diffs) > 0 {
+					ui.Column().Key("c-rev-diffs").Style(
+						style.Padding(8, 10), style.Radius(10), style.Gap(4),
+						style.Background(theme.ErrBg), style.BorderWidth(1), style.BorderColor(theme.Tomato.Alpha(0.55)),
+					).Children(func() {
+						ui.Text(s.tr("⚠ 仅列出本次变更项", "⚠ Changed Items Only")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
+						for i, d := range diffs {
+							ui.Text(fmt.Sprintf("• %s: %s → %s", d.Label, d.OldValue, d.NewValue)).Key(fmt.Sprintf("c-rev-d-%d", i)).Style(
+								style.Font(mono), style.FontSize(11), style.TextColor(theme.TomatoD),
+							)
+						}
+					})
+				}
+				if secrets := s.ConfirmSecretFindings(cf); len(secrets) > 0 {
+					ui.Column().Key("c-rev-secrets").Style(
+						style.Padding(8, 10), style.Radius(10), style.Gap(5),
+						style.Background(theme.WaitBg), style.BorderWidth(1), style.BorderColor(theme.WaitFg.Alpha(0.45)),
+					).Children(func() {
+						ui.Text(fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段/密钥", "🔒 %d sensitive secret(s) detected"), len(secrets))).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
+						for i, sf := range secrets {
+							ui.Text(fmt.Sprintf("• %s: %s", sf.Label, sf.Masked)).Key(fmt.Sprintf("c-rev-s-%d", i)).Style(
+								style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink2),
+							)
+						}
+						if cf.state == confirmPending {
+							s.consolePrimaryBtn("c-rev-redact", s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
+								s.RedactAndRecheckConfirm(cf)
+							})
+						}
+					})
+				}
+				if s.confirmHasExtendedFeatures(cf) {
+					s.renderConfirmEditableFields("c-rev", cf, s.ensureConfirmMeta(cf))
+				}
 			})
 
 			ui.Text(s.tr("确认后将立即由本地 Agent Lite 执行并写入执行轨迹。", "Once confirmed, Agent Lite executes this action locally and records an audit entry.")).Style(
@@ -4096,7 +4138,11 @@ func (s *Shell) consoleReviewModal() {
 					s.consoleToast(s.tr("已拒绝该动作", "Action declined"))
 				})
 
-				s.consolePrimaryBtn("c-rev-confirm", s.tr("确认并执行", "Confirm & Execute"), func() {
+				confirmBtnLbl := s.tr("确认并执行", "Confirm & Execute")
+				if s.ConfirmHasEdits(cf) {
+					confirmBtnLbl = s.tr("按修改后参数放行", "Approve with Edited Args")
+				}
+				s.consolePrimaryBtn("c-rev-confirm", confirmBtnLbl, func() {
 					s.answerConfirm(cf, true)
 					s.console.reviewConfirmID = 0
 					s.consoleToast(s.tr("✓ 已确认并允许执行", "✓ Action approved"))

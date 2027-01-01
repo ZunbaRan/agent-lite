@@ -712,6 +712,8 @@ func start() error {
 	mcp.SetProjectThreadController(sh)
 	mcp.SetModuleController(sh)
 	mcp.SetLoopController(sh)
+	mcp.SetEarlySamplesController(sh)
+	mcp.SetTakeoverController(sh)
 	mcp.SetArtifactStudio(sh.ArtifactStudioServer(), sh.OnStudioArtifactOpened)
 	mcp.SetStrictOfficeProvider(sh.StrictOfficeServer, sh.OnStrictOfficeOpened)
 	mcp.SetArtifactBuilderProvider(sh.ArtifactBuilderServer, sh.OnBuilderAppOpened)
@@ -977,6 +979,9 @@ func enforceBeforeToolCall(sh *shell.Shell, sessionID, workspaceDir, toolName st
 			return true, reason
 		}
 		if block, reason := sh.CheckA2AToolPrivacyForSession(sessionID, toolName, input); block {
+			return true, reason
+		}
+		if block, reason := sh.CheckTurnBudgetBeforeToolCall(sessionID, toolName, input); block {
 			return true, reason
 		}
 		if isShellCommandTool(toolName) && sh.ConnectorStore() != nil {

@@ -131,10 +131,10 @@ func (s *Shell) jumpFromNotification(ev hitlNotice) {
 	if s.IsConsoleVisible() || (s.settings != nil && s.settings.get().Mode == ModeConsole) {
 		s.ShowConsole("notification")
 		switch {
-		case ev.SessionID != "" && ev.SessionID != s.sess.activeID && ev.Group == "hitl-confirm":
+		case ev.SessionID != "" && ev.SessionID != s.sess.activeID && (ev.Group == "hitl-confirm" || ev.Group == "hitl-takeover"):
 			s.switchSession(ev.SessionID)
 			s.consoleSwitchView(cViewChat)
-		case ev.Group == "hitl-confirm":
+		case ev.Group == "hitl-confirm" || ev.Group == "hitl-takeover":
 			s.consoleSwitchView(cViewChat)
 		case ev.TargetCard == "builtin:tasks":
 			s.consoleSwitchView(cViewTasks)

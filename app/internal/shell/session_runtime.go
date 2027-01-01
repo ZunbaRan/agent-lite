@@ -528,6 +528,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 		settleQueuedTurnBoundary(st.msgs, &st.queuedCount)
 	case agent.ToolEnd:
 		st.tool = ""
+		var matchedArgs string
 		for i := len(st.msgs) - 1; i >= 0; i-- {
 			if st.msgs[i].role == roleUser {
 				break
@@ -544,6 +545,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 					item.done = true
 					item.isErr = e.IsError
 					item.result = e.Result
+					matchedArgs = item.args
 					if files := extractStepSubjectFiles(e.Details); len(files) > 0 {
 						item.files = files
 					}
@@ -554,6 +556,7 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 				}
 			}
 		}
+		s.observeToolEndBatchProgress(sessionID, e.Tool, matchedArgs, e.Result, e.IsError)
 	case agent.Error:
 		st.running = false
 		st.msgs = append(st.msgs, &message{id: s.nextMsgID(), role: roleNotice, text: e.Text, isErr: true, done: true, createdAt: time.Now()})
@@ -564,6 +567,8 @@ func (s *Shell) applySessionEvent(sessionID string, e agent.Event) {
 	case agent.TurnDone:
 		turnErr, turnErrored := s.takeTurnError(sessionID)
 		s.settleUnattendedRun(sessionID)
+		s.resetEarlySidecarTurn(sessionID)
+		s.ResetTurnBudget(sessionID)
 		st.running = false
 		st.tool = ""
 		s.activitySyncRun(sessionID)
@@ -911,14 +916,34 @@ func (s *Shell) ConfirmSandboxToolForSession(sessionID string, mode sandbox.Mode
 		if grantable {
 			items = append(items, fmt.Sprintf(s.tr("允许后 %d 分钟内，本会话的 %s 调用不再询问", "Once allowed, %[2]s calls in this session won't ask again for %[1]d minutes"), int(sandboxGrantTTL/time.Minute), grantNS))
 		}
-		ok := s.confirmForSession(ctx, sessionID, mcpserver.ConfirmRequest{
-			Verb:   s.tr("允许执行", "Allow"),
-			Title:  fmt.Sprintf(s.tr("权限确认 · %s (%s)", "Permission Check · %s (%s)"), toolName, string(mode)),
-			Items:  items,
-			Detail: detail,
-		})
-		if !ok {
+		editableFields := extractEditableConfirmFields(toolName, input)
+		scanPaths := extractAttachmentPathsFromInput(input)
+		var scanText strings.Builder
+		scanText.WriteString(detail)
+		for _, f := range editableFields {
+			scanText.WriteByte('\n')
+			scanText.WriteString(f.Value)
+		}
+		var preset *confirmCardExt
+		if findings := ScanOutboundSecrets(scanText.String(), scanPaths); len(findings) > 0 {
+			preset = &confirmCardExt{
+				sessionID:     sessionID,
+				secrets:       findings,
+				scanFilePaths: scanPaths,
+			}
+		}
+		resp := s.confirmForSessionExtended(ctx, sessionID, mcpserver.ConfirmRequest{
+			Verb:           s.tr("允许执行", "Allow"),
+			Title:          fmt.Sprintf(s.tr("权限确认 · %s (%s)", "Permission Check · %s (%s)"), toolName, string(mode)),
+			Items:          items,
+			Detail:         detail,
+			EditableFields: editableFields,
+		}, preset)
+		if !resp.Approved {
 			return true, dec.Reason
+		}
+		if len(resp.EditedArgs) > 0 {
+			applyConfirmEditedArgs(input, resp.EditedArgs)
 		}
 		if grantable {
 			s.sandboxGrants().grant(sessionID, grantNS)

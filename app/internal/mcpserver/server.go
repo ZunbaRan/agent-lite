@@ -36,12 +36,30 @@ import (
 	"agentlite/pkg/appkit"
 )
 
+// EditableConfirmField describes a single parameter inside a confirmation card
+// that the user can tweak inline before approving execution.
+type EditableConfirmField struct {
+	Key           string `json:"key"`
+	Label         string `json:"label"`
+	Value         string `json:"value"`
+	OriginalValue string `json:"original_value,omitempty"`
+}
+
+// ConfirmResponse carries the user's approval decision plus any inline-edited
+// arguments and the approved content digest.
+type ConfirmResponse struct {
+	Approved      bool              `json:"approved"`
+	EditedArgs    map[string]string `json:"edited_args,omitempty"`
+	ContentDigest string            `json:"content_digest,omitempty"`
+}
+
 // ConfirmRequest is what a confirm card shows.
 type ConfirmRequest struct {
-	Title  string   // "Delete 2 todos?"
-	Items  []string // exactly what will change
-	Verb   string   // the button: "Delete", "Cancel reminders"
-	Detail string
+	Title          string                 // "Delete 2 todos?"
+	Items          []string               // exactly what will change
+	Verb           string                 // the button: "Delete", "Cancel reminders"
+	Detail         string
+	EditableFields []EditableConfirmField // optional inline-editable parameters
 }
 
 // UI is what tools need from the app's interface. Calls come from MCP
@@ -182,6 +200,8 @@ type Server struct {
 	imCtrl             IMController
 	moduleCtrl         ModuleController
 	loopCtrl           LoopController
+	earlySamplesCtrl   EarlySamplesController
+	takeoverCtrl       TakeoverController
 	scriptStateMu      sync.Mutex
 	scriptState        *scriptcheck.StateStore
 	ownsScriptState    bool
@@ -248,6 +268,7 @@ func New(data *apps.Data, reg *capability.Registry, ui UI) *Server {
 	s.addProjectThreadTools()
 	s.addModuleTools()
 	s.addLoopTools()
+	s.addControlTools()
 	s.addArtifactStudioTools()
 	s.addStrictOfficeTools()
 	s.addArtifactBuilderTools()
@@ -638,7 +659,7 @@ func (s *Server) artifactInvocation(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 			switch params.Name {
-			case "artifact_manage", "artifact_comment", "artifact_builder", "send_media", "send_file", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "schedule_manage", "app_control":
+			case "artifact_manage", "artifact_comment", "artifact_builder", "send_media", "send_file", "send_widget", "image_ocr", "artifact_visual_qa", "desktop_inspect", "desktop_act", "desktop_screenshot", "schedule_manage", "app_control", "report_early_samples", "request_takeover":
 				if _, explicit := InvocationFromContext(ctx); !explicit {
 					ctx = WithInvocation(ctx, s.invocation(ctx))
 				}

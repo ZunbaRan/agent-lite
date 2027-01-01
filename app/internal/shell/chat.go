@@ -1063,6 +1063,19 @@ func (s *Shell) applyEvent(e agent.Event) {
 		}
 		s.liteCompleteToolPhase(e.Tool, e.IsError)
 		s.finishToolStepRich(e.Tool, e.ToolID, e.Result, e.Details, e.IsError)
+		matchedArgs := e.Args
+		if matchedArgs == "" {
+			if t := s.curTurn(); t != nil {
+				for i := len(t.events) - 1; i >= 0; i-- {
+					ev := t.events[i]
+					if ev.kind == evTool && ((e.ToolID != "" && ev.toolID == e.ToolID) || (e.ToolID == "" && ev.name == e.Tool)) {
+						matchedArgs = ev.args
+						break
+					}
+				}
+			}
+		}
+		s.observeToolEndBatchProgress(s.activeSessID(), e.Tool, matchedArgs, e.Result, e.IsError)
 		toolBase := normalizedToolName(e.Tool)
 		if toolBase == "show_chips" {
 			// Keep active markdown.Stream mounted cleanly with zero full rebuild across ALL modes.
@@ -1103,6 +1116,8 @@ func (s *Shell) applyEvent(e agent.Event) {
 		turnSessID := s.activeSessID()
 		turnErr, turnErrored := s.takeTurnError(turnSessID)
 		s.settleUnattendedRun(turnSessID)
+		s.resetEarlySidecarTurn(turnSessID)
+		s.ResetTurnBudget(turnSessID)
 		wasProactive := s.pro.activeTurn
 		s.pro.activeTurn = false
 		wasBGWakeup := s.bgWakeupTurn
@@ -1868,85 +1883,7 @@ func (s *Shell) confirm(ctx context.Context, req mcpserver.ConfirmRequest) bool 
 // session so background approvals never hijack another foreground workbench)
 // and blocks until answered or ctx ends.
 func (s *Shell) confirmForSession(ctx context.Context, sessionID string, req mcpserver.ConfirmRequest) bool {
-	cc := &confirmCard{req: req, answer: make(chan bool, 1)}
-	s.onMain(func() {
-		activeID := s.sess.activeID
-		if activeID == "" {
-			activeID = mainSessionID
-		}
-		targetID := strings.TrimSpace(sessionID)
-		if targetID == "" {
-			targetID = activeID
-		}
-		cc.hook = s.traceHook("before_tool · confirm_gate", stWait, fmt.Sprintf("{\n  \"session\": %q,\n  \"title\": %q,\n  \"items\": %d\n}", targetID, req.Title, len(req.Items)))
-
-		var msg *message
-		if targetID == activeID {
-			msg = s.addMsg(&message{role: roleCard, confirm: cc, done: true})
-			s.notifyStreamBusyChange()
-		} else {
-			if s.sess.cache == nil {
-				s.sess.cache = map[string]*cachedChatState{}
-			}
-			st := s.sess.cache[targetID]
-			if st == nil {
-				st = &cachedChatState{}
-				s.sess.cache[targetID] = st
-			}
-			now := time.Now()
-			if s.data != nil {
-				now = s.data.Now()
-			}
-			msg = &message{id: s.nextMsgID(), role: roleCard, confirm: cc, done: true, createdAt: now}
-			st.msgs = append(st.msgs, msg)
-			sessTitle := targetID
-			if rec := s.sessionByID(targetID); rec != nil {
-				rec.Unread = true
-				if strings.TrimSpace(rec.Title) != "" {
-					sessTitle = rec.Title
-				}
-				s.saveSessions()
-			}
-			if s.IsConsoleVisible() {
-				s.consoleToast(fmt.Sprintf(s.tr("会话「%s」等待权限确认，请在「需要我」查看", "Session %q awaits permission approval in My Attention"), sessTitle))
-			}
-			s.invalidate()
-		}
-		s.activitySyncConfirm()
-		s.noteTaskApproval(targetID)
-
-		body := strings.Join(req.Items, " · ")
-		if body == "" {
-			body = strings.TrimSpace(req.Detail)
-		}
-		if body == "" {
-			body = s.tr("点击前往确认或拒绝该操作", "Click to approve or reject this action")
-		}
-		s.surfaceHITL(hitlNotice{
-			ID:        fmt.Sprintf("confirm-%d", msg.id),
-			Title:     s.tr("需要你的授权确认", "Confirmation Needed"),
-			Subtitle:  req.Title,
-			Body:      body,
-			Group:     "hitl-confirm",
-			MsgID:     msg.id,
-			SessionID: targetID,
-			PopLite:   true,
-		})
-	})
-	select {
-	case ok := <-cc.answer:
-		return ok
-	case <-ctx.Done():
-		s.onMain(func() {
-			if cc.state == confirmPending {
-				cc.state = confirmExpired
-				cc.hook.finish(stErr, "no answer in 2 minutes")
-				s.activitySyncConfirm()
-				s.invalidate()
-			}
-		})
-		return false
-	}
+	return s.confirmForSessionWithResponse(ctx, sessionID, req).Approved
 }
 
 func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
@@ -1960,7 +1897,11 @@ func (s *Shell) answerConfirm(cc *confirmCard, yes bool) {
 	} else {
 		cc.hook.finish(stErr, "rejected by user")
 	}
-	cc.answer <- yes
+	s.notifyConfirmExtendedResponse(cc, yes)
+	select {
+	case cc.answer <- yes:
+	default:
+	}
 	s.activitySyncConfirm()
 	s.notifyStreamBusyChange()
 	s.invalidate()

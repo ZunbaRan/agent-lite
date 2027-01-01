@@ -1918,6 +1918,9 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 								}, style.Of(style.Font(mono), style.FontSize(12.5)), theme.Ink3)
 							})
 						})
+						s.renderTakeoverCard(s.activeSessID())
+						s.renderEarlySidecarCard(s.activeSessID())
+						s.renderPartialDeliveryCard(s.activeSessID())
 					})
 				})
 

@@ -352,6 +352,16 @@ func (s *Shell) PanelView() {
 				lookDynamic(func() {
 					_ = s.revSig().Get()
 					s.bgStatusStrip(false)
+					sid := s.activeSessID()
+					if _, ok := s.ActiveTakeoverSession(sid); ok {
+						ui.Box().Key("p-to-wrap").Style(style.Padding(0, 14, 6, 14)).Children(func() { s.renderTakeoverCard(sid) })
+					}
+					if _, ok := s.ActiveEarlyAssumptionReview(sid); ok {
+						ui.Box().Key("p-ear-wrap").Style(style.Padding(0, 14, 6, 14)).Children(func() { s.renderEarlySidecarCard(sid) })
+					}
+					if _, ok := s.GetPartialDeliveryLedger(sid); ok {
+						ui.Box().Key("p-pdl-wrap").Style(style.Padding(0, 14, 6, 14)).Children(func() { s.renderPartialDeliveryCard(sid) })
+					}
 				})
 				s.statusLine()
 				s.composerMount(inSig, focusSig)
@@ -1778,13 +1788,36 @@ func (s *Shell) confirmView(cc *confirmCard) {
 				})
 			}
 		})
+		if cc.state == confirmPending && s.confirmHasExtendedFeatures(cc) {
+			if diffs := s.ConfirmDiffItems(cc); len(diffs) > 0 {
+				ui.Column().Key("p-cf-diffs").Style(style.Padding(8, 10), style.Radius(10), style.Gap(4), style.Background(theme.ErrBg), style.BorderWidth(1), style.BorderColor(theme.Tomato)).Children(func() {
+					ui.Text(s.tr("⚠ 内容/附件已变更（仅列出变更项）", "⚠ Changed Items Only")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
+					for i, d := range diffs {
+						ui.Text(fmt.Sprintf("• %s: %s → %s", d.Label, d.OldValue, d.NewValue)).Key(fmt.Sprintf("p-cf-d-%d", i)).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.TomatoD))
+					}
+				})
+			}
+			if secrets := s.ConfirmSecretFindings(cc); len(secrets) > 0 {
+				ui.Column().Key("p-cf-sec").Style(style.Padding(8, 10), style.Radius(10), style.Gap(5), style.Background(theme.WaitBg)).Children(func() {
+					ui.Text(fmt.Sprintf(s.tr("🔒 检测到 %d 处敏感字段", "🔒 %d secret(s) detected"), len(secrets))).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.TomatoD))
+					s.consolePrimaryBtn("p-cf-redact", s.tr("一键脱敏并原地重检放行", "Redact & Re-Check to Resume"), func() {
+						s.RedactAndRecheckConfirm(cc)
+					})
+				})
+			}
+			s.renderConfirmEditableFields("p-cf", cc, s.ensureConfirmMeta(cc))
+		}
 		switch cc.state {
 		case confirmPending:
 			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
 				ghostButton(s.tr("取消", "Cancel")).Key("cf-no").OnClick(func() {
 					s.answerConfirm(cc, false)
 				})
-				dangerButton(s.localizeConfirmVerb(cc.req.Verb)).Key("cf-yes").OnClick(func() {
+				yesLbl := s.localizeConfirmVerb(cc.req.Verb)
+				if s.ConfirmHasEdits(cc) {
+					yesLbl = s.tr("按修改后参数放行", "Approve with Edited Args")
+				}
+				dangerButton(yesLbl).Key("cf-yes").OnClick(func() {
 					s.answerConfirm(cc, true)
 				})
 			})

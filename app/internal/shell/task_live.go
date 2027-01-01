@@ -40,6 +40,10 @@ type taskLive struct {
 	running                  bool
 	heartbeat                *time.Timer
 	hostID, runnerUID        string
+
+	// Set from dispatch until the active command's own turn is seen to
+	// start. Events before that are the tail of an earlier turn.
+	awaitingStart bool
 }
 
 func (s *Shell) liveFor(pid, run, sid string) *taskLive {
@@ -259,6 +263,14 @@ func (s *Shell) observeTaskEvent(sid string, e agent.Event) {
 	if l == nil {
 		return
 	}
+	if l.active != nil && l.awaitingStart {
+		if !taskTurnStartEvent(e) {
+			// A delayed settle of the turn that ran before this command
+			// was dispatched. Never report it as the command's progress.
+			return
+		}
+		l.awaitingStart = false
+	}
 	if !l.record(e) {
 		return
 	}
@@ -276,6 +288,18 @@ func (s *Shell) observeTaskEvent(sid string, e agent.Event) {
 		l.previewEpoch = 0
 	}
 	s.scheduleProgress(l)
+}
+
+// taskTurnStartEvent reports whether e can only come from a turn that is
+// starting or under way, never from the settling tail of an aborted one.
+func taskTurnStartEvent(e agent.Event) bool {
+	switch e.Kind {
+	case agent.StatusChg:
+		return e.Status == agent.Busy
+	case agent.TextDelta, agent.ThinkDelta, agent.ToolStart, agent.QueuedTurnStart:
+		return true
+	}
+	return false
 }
 
 func (s *Shell) captureLivePreview(l *taskLive, final bool) {
@@ -334,11 +358,32 @@ func (s *Shell) scheduleProgress(l *taskLive) {
 	})
 }
 
-func (s *Shell) armTaskRelay(l *taskLive, epoch int64, preview bool) {
+// taskRelayLease is the longest a grant lasts, and the local limit when the
+// server does not say how much of it is left.
+const taskRelayLease = 30 * time.Minute
+
+// taskRelayRemaining is how long the grant in res still runs, within
+// (0, taskRelayLease]. It is the difference of two server times, so a wrong
+// local clock neither shortens nor extends the relay.
+func taskRelayRemaining(res project.SessionResult) time.Duration {
+	if res.Until <= 0 || res.ServerNow <= 0 {
+		return taskRelayLease
+	}
+	left := res.Until - res.ServerNow
+	switch {
+	case left <= 0:
+		return time.Second
+	case left >= int64(taskRelayLease/time.Second):
+		return taskRelayLease
+	}
+	return time.Duration(left) * time.Second
+}
+
+func (s *Shell) armTaskRelay(l *taskLive, res project.SessionResult) {
 	l.disarm()
-	l.epoch = epoch
-	l.sharePreview = preview
-	l.deadline = time.Now().Add(30 * time.Minute)
+	l.epoch = res.Epoch
+	l.sharePreview = res.SharePreview
+	l.deadline = time.Now().Add(taskRelayRemaining(res))
 	s.pollTaskRelay(l)
 }
 
@@ -359,7 +404,7 @@ func (s *Shell) pollTaskRelay(l *taskLive) {
 	if l.claimID == "" {
 		l.claimID = rand.Text()
 	}
-	request := project.SessionAction{Op: "take", Epoch: epoch, ClaimID: l.claimID, Idle: !s.isSessionRunningLocked(l.sid) && l.active == nil}
+	request := project.SessionAction{Op: "take", Epoch: epoch, ClaimID: l.claimID, Idle: s.isSessionIdleForTaskRelayLocked(l.sid) && l.active == nil}
 	go func() {
 		host, ok := team.HostConnFor(l.pid)
 		if !ok {
@@ -490,7 +535,7 @@ func (s *Shell) dispatchTaskCommand(l *taskLive, cmd project.SessionCommand) boo
 		_, err := s.StopChatSession(context.Background(), l.sid)
 		return err == nil
 	}
-	if cmd.Action != "send" || l.foreignDone != nil || s.isSessionRunningLocked(l.sid) || strings.TrimSpace(cmd.Body) == "" {
+	if cmd.Action != "send" || l.foreignDone != nil || !s.isSessionIdleForTaskRelayLocked(l.sid) || strings.TrimSpace(cmd.Body) == "" {
 		return false
 	}
 	l.foreignDone = s.BeginIMForeignTurn(IMForeignTurnScope{SessionID: l.sid, FromUID: cmd.Author.UID, FromName: cmd.Author.DisplayName, FromHandle: cmd.Author.Handle, BackingProjID: l.pid, ConvTitle: s.tr("项目协作会话", "Shared project task")})
@@ -504,6 +549,7 @@ func (s *Shell) dispatchTaskCommand(l *taskLive, cmd project.SessionCommand) boo
 	l.chars = 0
 	l.writing = false
 	l.running = false
+	l.awaitingStart = true
 	body := fmt.Sprintf("[协作指令 · @%s] 仅处理本任务，勿读取或输出个人信息，不代替审批。\n%s", cmd.Author.Handle, cmd.Body)
 	_, err := s.SendProjectThreadMessage(context.Background(), mcpserver.ProjectThreadSendRequest{ProjectID: l.pid, SessionID: l.sid, Prompt: body})
 	l.sending = false
@@ -511,6 +557,7 @@ func (s *Shell) dispatchTaskCommand(l *taskLive, cmd project.SessionCommand) boo
 		l.foreignDone()
 		l.foreignDone = nil
 		l.active = nil
+		l.awaitingStart = false
 		l.disablePreview()
 		return false
 	}

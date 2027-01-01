@@ -97,7 +97,7 @@ func (s *Shell) changeTaskSession(v *taskSessionPanel, sid string, in project.Se
 			}
 			if sid != "" && !s.quitting {
 				if in.Op == "grant" {
-					s.armTaskRelay(s.liveFor(v.pid, v.runID, sid), res.Epoch, res.SharePreview)
+					s.armTaskRelay(s.liveFor(v.pid, v.runID, sid), res)
 				} else if !res.Granted && (in.Op == "open" || in.Op == "restrict" || in.Op == "member" || in.Op == "reclaim") {
 					if l := s.taskLive[sid]; l != nil {
 						l.disarm()

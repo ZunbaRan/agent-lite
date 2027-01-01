@@ -174,6 +174,7 @@ func (s *Shell) finishTaskCommand(l *taskLive, aborted bool, errText string) {
 	}
 	l.active = nil
 	l.running = false
+	l.awaitingStart = false
 	l.finalPreview = ""
 	l.body.Reset()
 	l.text = false

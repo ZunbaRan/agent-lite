@@ -172,18 +172,26 @@ func (s *Shell) CheckIMForeignToolPrivacyForSession(sessionID, toolName string, 
 				sensitive = false
 			}
 		}
-	case "project_space", "wiki_manage":
-		// Shared Backing Project read-only lookup is permitted when this IM
-		// conversation is explicitly backed by that shared project.
-		if scope.BackingProjID != "" && isReadOnlySharedProjectAction(action) {
-			pid := strings.TrimSpace(a2aInputString(input, "project_id"))
-			if pid == "" {
-				pid = strings.TrimSpace(a2aInputString(input, "id"))
-			}
-			if pid == scope.BackingProjID {
-				sensitive = false
-			}
+	case "project_space":
+		// Shared Backing Project read-only lookup is permitted only when the
+		// call names that project through the parameter the tool actually
+		// reads ("id"). "list" enumerates every local project and always asks.
+		if scope.BackingProjID != "" && isSharedProjectSpaceReadAction(action) &&
+			strings.TrimSpace(a2aInputString(input, "id")) == scope.BackingProjID {
+			sensitive = false
 		}
+	case "wiki_manage":
+		// The wiki tool selects its store by "target" alone; an empty or
+		// personal target is the owner's private wiki and always asks.
+		if scope.BackingProjID != "" && isSharedProjectWikiReadAction(action) &&
+			strings.TrimSpace(a2aInputString(input, "target")) == "project:"+scope.BackingProjID {
+			sensitive = false
+		}
+	case "skill_read", "show_card", "close_fragment":
+		// Safe for an A2A inbox turn, but a remote controller's prompt must
+		// not read personal SKILL.md files or drive the owner's desktop
+		// cards without approval.
+		sensitive = true
 	case "read_own_chat":
 		// Private 1:1 owner chat history is strictly off-limits in cross-owner contexts unless explicitly approved.
 		sensitive = true
@@ -235,9 +243,21 @@ func (s *Shell) CheckIMForeignToolPrivacyForSession(sessionID, toolName string, 
 	return false, ""
 }
 
-func isReadOnlySharedProjectAction(action string) bool {
+// isSharedProjectSpaceReadAction lists the project_space actions that only
+// read one project named by "id".
+func isSharedProjectSpaceReadAction(action string) bool {
 	switch action {
-	case "get", "info", "list", "read", "search", "status", "deliverables", "claims":
+	case "read_notes", "read_rules", "read_subpage", "read_deliverable", "list_deliverables":
+		return true
+	}
+	return false
+}
+
+// isSharedProjectWikiReadAction lists the wiki_manage actions that only read
+// the wiki named by "target".
+func isSharedProjectWikiReadAction(action string) bool {
+	switch action {
+	case "index", "read", "search":
 		return true
 	}
 	return false

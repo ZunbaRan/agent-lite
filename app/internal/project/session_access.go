@@ -86,6 +86,11 @@ type SessionResult struct {
 	Epoch        int64           `json:"epoch"`
 	Granted      bool            `json:"granted"`
 	Command      *SessionCommand `json:"command,omitempty"`
+	// Until is when the grant ends and ServerNow the server clock at the
+	// reply, both in Unix seconds, so a client can time the lease without
+	// trusting its own clock.
+	Until     int64 `json:"until,omitempty"`
+	ServerNow int64 `json:"server_now,omitempty"`
 }
 type sessionDB interface {
 	QueryRow(string, ...any) *sql.Row
@@ -360,7 +365,7 @@ func (s *Shared) ActOnTaskSession(a Actor, pid, id string, in SessionAction) (Se
 	if in.Op != "progress" && in.Op != "receipt" && in.Epoch != st.Epoch {
 		return SessionResult{}, fmt.Errorf("%w: stale control grant; refresh session", ErrForbidden)
 	}
-	out := SessionResult{Epoch: st.Epoch, Granted: st.Controller != "", SharePreview: st.SharePreview}
+	out := SessionResult{Epoch: st.Epoch, Granted: st.Controller != "", SharePreview: st.SharePreview, Until: st.Until, ServerNow: now.Unix()}
 	var turn *storedTurn
 	switch in.Op {
 	case "restrict", "open", "member":
@@ -478,6 +483,7 @@ func (s *Shared) ActOnTaskSession(a Actor, pid, id string, in SessionAction) (Se
 	out.Epoch = st.Epoch
 	out.Granted = st.Controller != ""
 	out.SharePreview = st.SharePreview
+	out.Until = st.Until
 	return out, nil
 }
 

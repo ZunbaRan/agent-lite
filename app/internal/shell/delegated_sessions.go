@@ -565,6 +565,11 @@ func (s *Shell) dispatchMediaToSessionRuntime(sessID, wirePrompt string, queued,
 
 func (s *Shell) onDelegatedDispatchError(sessID, errText string) {
 	s.onMain(func() {
+		if l := s.taskLive[sessID]; l != nil {
+			// The turn never started, so no start event will follow. Its
+			// cleanup below must not be mistaken for an earlier turn's tail.
+			l.awaitingStart = false
+		}
 		s.observeTaskEvent(sessID, agent.Event{Kind: agent.Error})
 		if s.activeSessID() == sessID {
 			s.chat.running = false
@@ -746,6 +751,16 @@ func (s *Shell) StopChatSession(ctx context.Context, sessionID string) (mcpserve
 		if s.activeSessID() == sessionID {
 			s.stopActiveTurn()
 		} else if st := s.sess.cache[sessionID]; st != nil {
+			// Mirror stopActiveTurn: a background approval must not keep
+			// its confirmForSession caller blocked after the stop.
+			for _, m := range st.msgs {
+				if m.confirm != nil && m.confirm.state == confirmPending {
+					s.answerConfirm(m.confirm, false)
+				}
+				if m.role == roleAgent && !m.done {
+					m.done = true
+				}
+			}
 			st.running = false
 			st.tool = ""
 		}
@@ -786,7 +801,10 @@ func delegatedTurnStatus(aborted bool, errText string) string {
 func (s *Shell) onDelegatedTurnFinishedLocked(sessID string, aborted bool, errText string) {
 	s.broadcastDelegatedChange()
 	s.onClaudeProjectTurnFinishedLocked(sessID, aborted, errText)
-	if l := s.taskLive[sessID]; l != nil && l.active != nil {
+	if l := s.taskLive[sessID]; l != nil && l.active != nil && !l.awaitingStart {
+		// While awaitingStart is set this settle belongs to an earlier turn
+		// that was still winding down; it must not close the remote turn
+		// that was dispatched after it.
 		s.finishTaskCommand(l, aborted, errText)
 	}
 

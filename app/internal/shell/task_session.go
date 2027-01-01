@@ -225,12 +225,7 @@ func (v *taskSessionPanel) scheduleTaskRefresh(s *Shell, data project.TaskSessio
 	if data.Controller == "" {
 		return
 	}
-	delay := max(time.Second, time.Until(time.Unix(data.Until, 0))+time.Second)
-	for _, turn := range data.Turns {
-		if turn.Status == "running" && turn.Epoch == data.Epoch {
-			delay = min(delay, max(30*time.Second, time.Until(time.UnixMilli(turn.UpdatedAt))+121*time.Second))
-		}
-	}
+	delay := taskRefreshDelay(data, time.Now())
 	epoch := data.Epoch
 	v.expiry = time.AfterFunc(delay, func() {
 		s.onMainNoInv(func() {
@@ -240,6 +235,26 @@ func (v *taskSessionPanel) scheduleTaskRefresh(s *Shell, data project.TaskSessio
 			}
 		})
 	})
+}
+
+// taskRefreshDelay is how long to wait before reading a controlled session
+// again: until its grant ends, or sooner when a running turn's heartbeat
+// would go stale. Until and the turn times are server times, so they are
+// measured against the server clock of the same reply. The client clock
+// (clientNow) is only the fallback for a server that does not send its own:
+// a client clock running ahead would otherwise refresh every second.
+func taskRefreshDelay(data project.TaskSession, clientNow time.Time) time.Duration {
+	now := clientNow
+	if data.ServerNow > 0 {
+		now = time.Unix(data.ServerNow, 0)
+	}
+	delay := max(time.Second, time.Unix(data.Until, 0).Sub(now)+time.Second)
+	for _, turn := range data.Turns {
+		if turn.Status == "running" && turn.Epoch == data.Epoch {
+			delay = min(delay, max(30*time.Second, time.UnixMilli(turn.UpdatedAt).Sub(now)+121*time.Second))
+		}
+	}
+	return delay
 }
 
 // Only the original send receipt confirms completion. While a request is

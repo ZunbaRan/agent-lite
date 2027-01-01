@@ -391,3 +391,39 @@ func TestTaskSessionUpgradeClearsUnsupportedLease(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The lease end and the turn times are server times. Every reply carries the
+// server clock they were measured with, so a client never compares them with
+// its own.
+func TestTaskSessionReportsServerClock(t *testing.T) {
+	s, pid, clock := newSharedForTest(t)
+	host := ada
+	host.DeviceID = "runner"
+	id := mustPost(t, s, ada, pid, RoomMessageInput{Body: "@agent work"}).TaskRun.ID
+	if _, err := s.UpdateTaskRun(host, pid, id, TaskRunUpdate{Status: TaskRunRunning, StartIfQueued: true}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.TaskSession(host, pid, id)
+	if err != nil || view.ServerNow != clock.now().Unix() || view.Until != 0 {
+		t.Fatalf("idle session: now=%d until=%d, %v", view.ServerNow, view.Until, err)
+	}
+	until := clock.now().Add(30 * time.Minute).Unix()
+	grant, err := s.ActOnTaskSession(host, pid, id, SessionAction{Op: "grant", UID: bob.UID, Epoch: view.Epoch})
+	if err != nil || !grant.Granted || grant.ServerNow != clock.now().Unix() || grant.Until != until {
+		t.Fatalf("grant: %+v %v", grant, err)
+	}
+	clock.advance(10 * time.Minute)
+	view, err = s.TaskSession(bob, pid, id)
+	if err != nil || view.ServerNow != clock.now().Unix() || view.Until != until || view.Until-view.ServerNow != 20*60 {
+		t.Fatalf("controlled session: now=%d until=%d, %v", view.ServerNow, view.Until, err)
+	}
+	// A poll that finds nothing to do still reports the time that is left.
+	take, err := s.ActOnTaskSession(host, pid, id, SessionAction{Op: "take", Epoch: grant.Epoch, Idle: true, ClaimID: "claim"})
+	if err != nil || take.Command != nil || take.ServerNow != clock.now().Unix() || take.Until != until {
+		t.Fatalf("take: %+v %v", take, err)
+	}
+	back, err := s.ActOnTaskSession(host, pid, id, SessionAction{Op: "reclaim", Epoch: grant.Epoch})
+	if err != nil || back.Granted || back.Until != 0 || back.ServerNow != clock.now().Unix() {
+		t.Fatalf("reclaim: %+v %v", back, err)
+	}
+}

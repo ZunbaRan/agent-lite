@@ -988,3 +988,34 @@ func TestReplicaSync(t *testing.T) {
 		t.Fatalf("leaving a project that is gone: want ErrNotFound, got %v", err)
 	}
 }
+
+// Live task progress is announced about every 350ms. On a device that hosts
+// the project (no replica of it) such a frame refreshes the mounted task
+// session only, never the room, work and loops of the whole project.
+func TestSessionFrameOnHostRefreshesSessionOnly(t *testing.T) {
+	const pid = "t-abcdefgh23"
+	var sessions, changes []string
+	team := NewTeam(memory.Open(t.TempDir()), TeamHooks{
+		SessionChanged: func(id string) { sessions = append(sessions, id) },
+		Changed:        func(id string) { changes = append(changes, id) },
+	})
+	if team.isReplica(pid) {
+		t.Fatal("the project must not be a replica here")
+	}
+	ctx := context.Background()
+	for seq := range uint64(3) {
+		team.HandleChangedForHost(ctx, "srv-host", ChangeKindSession, pid, seq)
+	}
+	if len(sessions) != 3 || sessions[0] != pid || len(changes) != 0 {
+		t.Fatalf("session frames: SessionChanged=%v Changed=%v", sessions, changes)
+	}
+	// Every other kind still invalidates the project as before.
+	for _, kind := range []string{ChangeKindChat, ChangeKindTaskRuns, ChangeKindSessionAssignment, "project"} {
+		team.HandleChangedForHost(ctx, "srv-host", kind, pid, 9)
+	}
+	if len(sessions) != 3 || len(changes) != 4 {
+		t.Fatalf("other frames: SessionChanged=%v Changed=%v", sessions, changes)
+	}
+	// Hooks are optional.
+	NewTeam(memory.Open(t.TempDir()), TeamHooks{}).HandleChangedForHost(ctx, "srv-host", ChangeKindSession, pid, 1)
+}

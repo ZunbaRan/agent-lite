@@ -63,8 +63,8 @@ func TestIMCrossOwnerForeignTurnPrivacyGate(t *testing.T) {
 		t.Fatalf("expected consult_owner to own owner to be allowed, blocked: %s", reason)
 	}
 	if block, reason := e.s.CheckA2AToolPrivacyForSession(botSess, "mcp__lite__project_space", map[string]any{
-		"action":     "get",
-		"project_id": "t-shared1",
+		"action": "read_notes",
+		"id":     "t-shared1",
 	}); block {
 		t.Fatalf("expected read-only lookup on backing shared project to be allowed, blocked: %s", reason)
 	}
@@ -81,7 +81,7 @@ func TestIMCrossOwnerForeignTurnPrivacyGate(t *testing.T) {
 		{"read", map[string]any{"path": "/Users/lu/.ssh/id_ed25519"}},
 		{"bash", map[string]any{"command": "cat ~/.zshrc"}},
 		{"mcp__lite__read_own_chat", map[string]any{"query": "salary"}},
-		{"mcp__lite__project_space", map[string]any{"action": "get", "project_id": "p-private"}},
+		{"mcp__lite__project_space", map[string]any{"action": "read_notes", "id": "p-private"}},
 	} {
 		allowNext = false
 		block, _ := e.s.CheckA2AToolPrivacyForSession(botSess, tc.tool, tc.input)

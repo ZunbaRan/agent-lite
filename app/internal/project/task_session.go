@@ -36,6 +36,10 @@ type TaskSession struct {
 	Run          TaskRun           `json:"run"`
 	Role         Role              `json:"role"`
 	Messages     []RoomMessage     `json:"messages"`
+
+	// ServerNow is the server clock, in Unix seconds, when this was read.
+	// Until and the turn times are measured against it, never a client clock.
+	ServerNow int64 `json:"server_now,omitempty"`
 }
 
 type TaskSessionInput struct {
@@ -87,6 +91,7 @@ func (s *Shared) TaskSession(a Actor, pid, runID string) (TaskSession, error) {
 		Epoch: st.Epoch, Controller: st.Controller, Until: st.Until,
 		LastCommand: st.LastCommand, Pending: st.Pending != nil,
 		Activity: st.Activity, Run: run, Role: role, Messages: msgs,
+		ServerNow: s.now().Unix(),
 	}, nil
 }
 

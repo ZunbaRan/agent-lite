@@ -145,8 +145,16 @@ func TestTaskSessionRestrictedCreationNeedsDedicatedRoute(t *testing.T) {
 	if tasks, err := project.NewClient(connTo(srv, vic)).TaskRuns(ctx, pid); err != nil || len(tasks) != 1 || tasks[0].Assignee != "" || tasks[0].AssigneeHandle != "" {
 		t.Fatalf("public task projection: %+v %v", tasks, err)
 	}
-	if st := call(t, nil, http.MethodPost, session+"/control", host.Token, project.SessionAction{Op: "assign", UID: mia.UID, Epoch: view.Epoch}, nil); st != 200 {
-		t.Fatalf("legacy control authorization: %d", st)
+	assign := project.SessionAction{Op: "assign", UID: mia.UID, Epoch: view.Epoch}
+	// The pre-cutover route is gone: an old client must not reach the lease.
+	if st := call(t, nil, http.MethodPost, session+"/control", host.Token, assign, nil); st != http.StatusNotFound {
+		t.Fatalf("legacy control route: %d, want 404", st)
+	}
+	if tasks, err := project.NewClient(connTo(srv, mia)).TaskRuns(ctx, pid); err != nil || len(tasks) != 1 || tasks[0].Assignee != host.UID || tasks[0].AssignedToMe {
+		t.Fatalf("legacy control route changed the task: %+v %v", tasks, err)
+	}
+	if st := call(t, nil, http.MethodPost, session+"/control-v2", host.Token, assign, nil); st != 200 {
+		t.Fatalf("control authorization: %d", st)
 	}
 	if tasks, err := project.NewClient(connTo(srv, mia)).TaskRuns(ctx, pid); err != nil || len(tasks) != 1 || tasks[0].Assignee != mia.UID || !tasks[0].AssignedToMe {
 		t.Fatalf("assignment: %+v %v", tasks, err)

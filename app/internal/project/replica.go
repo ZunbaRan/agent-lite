@@ -617,19 +617,26 @@ func (t *Team) HandleChangedForHost(ctx context.Context, serverID, kind, id stri
 			t.hooks.Changed(slug)
 		}
 	}
-	if !t.isReplica(slug) {
-		changed()
-		return
+	replica := t.isReplica(slug)
+	if replica {
+		if o := t.origin(slug); serverID != "" && o.ServerID != "" && o.ServerID != serverID {
+			return
+		}
 	}
-	if o := t.origin(slug); serverID != "" && o.ServerID != "" && o.ServerID != serverID {
-		return
-	}
-	switch kind {
-	case ChangeKindSession:
+	if kind == ChangeKindSession {
+		// Live task progress arrives every 350ms. It refreshes the mounted
+		// task session only, also on the host of a project, where a full
+		// change would reload the room, work and loops each time.
 		if t.hooks.SessionChanged != nil {
 			t.hooks.SessionChanged(slug)
 		}
 		return
+	}
+	if !replica {
+		changed()
+		return
+	}
+	switch kind {
 	case "artifacts", ChangeKindChat, ChangeKindTaskRuns, ChangeKindSessionAssignment:
 		// Deliverables, the room and its task runs live on the server only:
 		// there is nothing to pull.

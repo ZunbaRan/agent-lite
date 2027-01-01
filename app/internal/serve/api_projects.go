@@ -594,7 +594,7 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 
 	case "task-runs":
 		switch {
-		case len(tail) == 3 && tail[1] == "session" && (tail[2] == "control" || tail[2] == "control-v2") && r.Method == http.MethodPost:
+		case len(tail) == 3 && tail[1] == "session" && tail[2] == "control-v2" && r.Method == http.MethodPost:
 			var in project.SessionAction
 			if err := decodeBody(r, &in, false); err != nil {
 				writeError(w, err)

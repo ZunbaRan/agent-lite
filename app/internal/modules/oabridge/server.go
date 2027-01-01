@@ -1372,8 +1372,6 @@ func roleAllowsWrite(role, route string) bool {
 		return role == RoleCommenter || role == RoleEditor
 	case "_api/publish", "_api/assets", "_api/upload", "_api/db/write", "_api/db/focus",
 		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
-		"_api/sheet/ai-column/preview", "_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
-		"api/ai-column/preview", "api/ai-column/fill", "api/ai-column/retry",
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
 		"_api/design/system-copy", "_api/ds/generate":
 		return role == RoleEditor
@@ -1655,7 +1653,7 @@ func (s *Server) dispatchHTTP(w http.ResponseWriter, r *http.Request, isLANListe
 	}
 
 	rel := strings.Join(rest, "/")
-	if strings.HasPrefix(rel, "_api/") {
+	if strings.HasPrefix(rel, "_api/") || strings.HasPrefix(rel, "api/ai-column/") {
 		return s.handlePageAPI(art, rel, w, r, viewer)
 	}
 
@@ -1897,6 +1895,16 @@ func wrapLANCardHTML(title, mainInner string) string {
 
 // ---------- `_api/*` Page API Handlers ----------
 
+func isSheetAIColumnModelRoute(route string) bool {
+	switch strings.TrimPrefix(strings.TrimSpace(route), "/") {
+	case "_api/sheet/ai-column/preview", "_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
+		"api/ai-column/preview", "api/ai-column/fill", "api/ai-column/retry":
+		return true
+	default:
+		return false
+	}
+}
+
 func isMutatingPageRoute(route string) bool {
 	switch route {
 	case "_api/comments/create", "_api/comments/reply", "_api/comments/edit",
@@ -1905,8 +1913,8 @@ func isMutatingPageRoute(route string) bool {
 		"_api/history/restore", "_api/history/note", "_api/history/dismiss",
 		"_api/publish", "_api/upload", "_api/db/write", "_api/db/focus",
 		"_api/sheet/send", "_api/sheet/update", "_api/sheet/import",
-		"_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
-		"api/ai-column/fill", "api/ai-column/retry",
+		"_api/sheet/ai-column/preview", "_api/sheet/ai-column/fill", "_api/sheet/ai-column/retry",
+		"api/ai-column/preview", "api/ai-column/fill", "api/ai-column/retry",
 		"_api/doc/suggest", "_api/collab/agent-act", "_api/room/emit",
 		"_api/viewer/rename", "_api/design/system-copy", "_api/ds/generate":
 		return true
@@ -1916,6 +1924,9 @@ func isMutatingPageRoute(route string) bool {
 }
 
 func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseWriter, r *http.Request, viewer Viewer) error {
+	if isSheetAIColumnModelRoute(route) && viewer.Role != RoleOwner {
+		return newHTTPError(403, "not_granted", "仅文档创建者可使用 AI 调研列（避免消耗创建者的模型与联网搜索配额）。", nil)
+	}
 	if isMutatingPageRoute(route) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return newHTTPError(405, "method_not_allowed", "Mutating endpoint requires POST.", nil)
 	}
@@ -2964,6 +2975,9 @@ func (s *Server) handlePageAPI(art *OpenArtifact, route string, w http.ResponseW
 	}
 
 	if strings.HasPrefix(route, "_api/sheet/") || strings.HasPrefix(route, "api/ai-column/") {
+		if isSheetAIColumnModelRoute(route) && viewer.Role != RoleOwner {
+			return newHTTPError(403, "not_granted", "仅文档创建者可使用 AI 调研列（避免消耗创建者的模型与联网搜索配额）。", nil)
+		}
 		if art.Sheet == nil {
 			return newHTTPError(404, "not_found", "This artifact is not a Sheet.", nil)
 		}

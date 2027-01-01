@@ -1384,10 +1384,10 @@ window.__AGENTLITE_JUMP_CELL__ = (addr) => { const clean = String(addr || '').tr
 if (!state.loadedOnce || !Array.isArray(state.sheets) || !state.sheets.length) { state.pendingJumpCell = clean; return; }
 jumpToThread({ anchor: clean }); }; async function loadComments() { try {
 const res = await apiJson('_api/comments'); state.comments = Array.isArray(res.threads) ? res.threads : [];} catch (_) { state.comments = []; }
-syncComments(); } function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; $('wb-title-input').disabled = !editable;
+syncComments(); } function applyRoleRestrictions() { const editable = canEdit();const role = state.session?.viewer?.role || 'owner'; const isOwner = role === 'owner'; $('wb-title-input').disabled = !editable;
 $('fx-input').readOnly = !editable; $('import-btn').disabled = !editable;
 $('insert-chart-btn').disabled = !editable;
-if ($('ai-col-btn')) $('ai-col-btn').disabled = !editable; if (!editable) { const rb = $('role-badge');
+if ($('ai-col-btn')) $('ai-col-btn').disabled = !isOwner; if (!editable) { const rb = $('role-badge');
 rb.style.display = 'inline-block'; rb.textContent = role === 'commenter' ? '可评论' : '只读';} state.rail?.refresh(); updateUndoButtons();
 } function connectSSE() { const es = new EventSource('_api/events?client=' + encodeURIComponent(clientId));
 es.addEventListener('sheet', async (ev) => { if (state.saving) return;try { const payload = JSON.parse(ev.data || '{}');
@@ -1407,20 +1407,26 @@ if (status === 'failed') return '<span class="ai-badge failed">✕ 失败</span>
 return '<span class="ai-badge not_found">待调研</span>';
 }
 function nextEmptyColLetter() {
-const sh = activeSheet(); let maxC = -1;
-for (const k of Object.keys(sh.cells || {})) { const p = parseCellAddr(k); if (p && p.c > maxC) maxC = p.c; }
-return colToName(Math.min(TOTAL_COLS - 1, maxC + 1));
+const sh = activeSheet(); let maxC = -1; const used = new Set();
+for (const [k, cell] of Object.entries(sh.cells || {})) {
+if (!cell || (!cell.f && (cell.v === null || cell.v === undefined || cell.v === ''))) continue;
+const p = parseCellAddr(k); if (p) { used.add(p.c); if (p.c > maxC) maxC = p.c; }
+}
+if (maxC + 1 < TOTAL_COLS) return colToName(maxC + 1);
+for (let c = 0; c < TOTAL_COLS; c++) { if (!used.has(c)) return colToName(c); }
+return '';
 }
 function renderSelectedAICellMeta() {
 const bar = $('ai-cell-meta-bar'); if (!bar) return;
 const sh = activeSheet(); const ref = cellRef(state.sel.ar, state.sel.ac);
 const meta = state.websets?.cells?.[sh.name + '!' + ref];
 if (!meta) { bar.classList.remove('show'); bar.innerHTML = ''; return; }
+const isOwner = (state.session?.viewer?.role || 'owner') === 'owner';
 const tip = [meta.source ? ('来源: ' + meta.source) : '', meta.note ? ('备注: ' + meta.note) : '', meta.updatedAt ? ('更新: ' + meta.updatedAt) : ''].filter(Boolean).join(' · ');
 bar.title = tip || 'AI 调研单元格';
 bar.innerHTML = aiStatusBadgeHTML(meta.status, meta.manualLocked) +
 (meta.source ? `<span class="ai-src" title="${escapeHtml(tip)}">${escapeHtml(meta.source)}</span>` : '') +
-(canEdit() && !meta.manualLocked ? `<button id="ai-retry-cell-btn" class="ai-retry-btn" type="button" title="仅重查此格，不影响其余行">↻ 重查此格</button>` : '');
+(isOwner && !meta.manualLocked ? `<button id="ai-retry-cell-btn" class="ai-retry-btn" type="button" title="仅重查此格，不影响其余行">↻ 重查此格</button>` : '');
 bar.classList.add('show');
 $('ai-retry-cell-btn')?.addEventListener('click', async () => {
 const btn = $('ai-retry-cell-btn'); setSheetsBusy(btn, true);
@@ -1428,13 +1434,16 @@ try {
 const res = await apiJson('_api/sheet/ai-column/retry', { method: 'POST', headers: { 'content-type': 'application/json' },
 body: JSON.stringify({ sheet: sh.name, cellRef: ref, rowIdx: state.sel.ar }) });
 if (res.state) applyServerState(res.state); else await loadWorkbookState();
-showToast('已重查 ' + ref + '：' + (res.row?.status === 'found' ? '已核实' : (res.row?.status || '完成')));
+showToast(res.row?.skipped ? ('已跳过过期写入：' + (res.row.note || ref)) : ('已重查 ' + ref + '：' + (res.row?.status === 'found' ? '已核实' : (res.row?.status || '完成'))));
 } catch (err) { showToast('重查失败：' + err.message); } finally { setSheetsBusy(btn, false); }
 });
 }
 function openAIColModal() {
-if (!canEdit()) { showToast('只读模式下无法创建 AI 调研列'); return; }
-$('ai-col-letter').value = nextEmptyColLetter();
+const isOwner = (state.session?.viewer?.role || 'owner') === 'owner';
+if (!isOwner) { showToast('仅文档创建者可使用 AI 调研列'); return; }
+const nextCol = nextEmptyColLetter();
+$('ai-col-letter').value = nextCol;
+if (!nextCol) showToast('工作表已无空列，请先释放空列或手动指定列');
 $('ai-col-preview-box').style.display = 'none'; $('ai-col-preview-box').innerHTML = '';
 $('ai-col-modal').classList.add('open'); setTimeout(() => $('ai-col-header')?.focus(), 20);
 }

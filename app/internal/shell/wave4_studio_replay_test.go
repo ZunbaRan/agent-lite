@@ -200,6 +200,164 @@ func TestWave4BestTakeAssemblyAndLockedParagraphRewriteGuard(t *testing.T) {
 	}
 }
 
+func TestWave4BestTakeCJKDuplicateHeadingsDirtyGuardAndDeletedOptIn(t *testing.T) {
+	// 1. CJK headings ("2026 计划" vs "2026 总结") AND duplicate "## Notes" under two chapters
+	//    must produce distinct slot keys and never drop sections.
+	v1 := strings.Join([]string{
+		"# 第一章",
+		"## 2026 计划",
+		"计划 v1",
+		"",
+		"## 2026 总结",
+		"总结 v1",
+		"",
+		"## Notes",
+		"第一章 Notes v1",
+		"",
+		"# 第二章",
+		"## Notes",
+		"第二章 Notes v1",
+		"",
+	}, "\n")
+	v2 := strings.Join([]string{
+		"# 第一章",
+		"## 2026 计划",
+		"计划 v2",
+		"",
+		"## 2026 总结",
+		"总结 v2",
+		"",
+		"## Notes",
+		"第一章 Notes v2",
+		"",
+		"# 第二章",
+		"## Notes",
+		"第二章 Notes v2",
+		"",
+	}, "\n")
+
+	asm := NewBestTakeAssembler("art-cjk", []BestTakeVersion{
+		{RevisionID: "r1", Number: 1, Markdown: v1},
+		{RevisionID: "r2", Number: 2, Markdown: v2},
+	})
+	if len(asm.Slots) != 6 {
+		t.Fatalf("expected 6 distinct slots (2 chapters + 2 CJK sections + 2 Notes), got %d: %+v", len(asm.Slots), asm.Slots)
+	}
+	slotIdxByKey := map[string]int{}
+	for i, sl := range asm.Slots {
+		slotIdxByKey[sl.Key] = i
+	}
+	for _, wantKey := range []string{"sec:第一章/2026-计划", "sec:第一章/2026-总结", "sec:第一章/notes", "sec:第二章/notes"} {
+		if _, ok := slotIdxByKey[wantKey]; !ok {
+			t.Fatalf("missing distinct slot key %q in %+v", wantKey, slotIdxByKey)
+		}
+	}
+	// Pick v1 for 2026 计划 and 第一章/Notes, keep v2 for 2026 总结 and 第二章/Notes.
+	asm.PickVersion(slotIdxByKey["sec:第一章/2026-计划"], 1)
+	asm.PickVersion(slotIdxByKey["sec:第一章/notes"], 1)
+	out := asm.AssembleMarkdown()
+	for _, must := range []string{"计划 v1", "总结 v2", "第一章 Notes v1", "第二章 Notes v2"} {
+		if !strings.Contains(out, must) {
+			t.Fatalf("assembled CJK/duplicate-heading doc missing %q:\n%s", must, out)
+		}
+	}
+
+	// 2. Deleted sections from older revisions MUST be ExcludedByDefault=true (never silently resurrected),
+	//    and only included when explicitly opted in via ToggleInclude / UI button.
+	e := viewerEnv(t)
+	s := e.s
+	delV1 := "## 保留段落\n保留 v1\n\n## 已删旧段落\n旧版废弃内容，不应自动复活。\n\n## 结论\n结论 v1\n"
+	delV2 := "## 保留段落\n保留 v2\n\n## 结论\n结论 v2\n"
+	a, err := s.artifactSvc.Create(artifact.CreateInput{
+		Title:     "best-take-guards.md",
+		Kind:      "markdown",
+		SessionID: s.activeSessID(),
+		Content:   []byte(delV1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err = s.artifactSvc.Update(artifact.UpdateInput{
+		ArtifactID:         a.ID,
+		ExpectedRevisionID: a.HeadRevisionID,
+		Content:            []byte(delV2),
+		Author:             "user",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.artifacts().Open(OpenArtifactIntent{ArtifactID: a.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	v := viewerTester(s)
+	settle(v)
+	viewerClick(t, v, s.tr("拼装 / 定稿锁", "Best Take / Lock"))
+
+	delAsm := bestTakeExt(s).assemblers[a.ID]
+	if delAsm == nil || len(delAsm.Slots) != 3 {
+		t.Fatalf("expected 3 slots (2 latest + 1 deleted older), got %+v", delAsm)
+	}
+	deletedSlot := delAsm.Slots[2]
+	if !deletedSlot.ExcludedByDefault || deletedSlot.Included || deletedSlot.Title != "已删旧段落" {
+		t.Fatalf("expected deleted older section to be ExcludedByDefault=true & Included=false, got %+v", deletedSlot)
+	}
+	defaultMD := delAsm.AssembleMarkdown()
+	if strings.Contains(defaultMD, "旧版废弃内容") {
+		t.Fatalf("deleted section was silently resurrected in default AssembleMarkdown:\n%s", defaultMD)
+	}
+
+	// 3. Dirty-editor & conflict guards MUST block AssembleBestTakeRevision AND UI commit!
+	d := s.artifacts().board.doc
+	d.live.buffer.Set("本地未保存草稿，绝对不能被 Best Take 静默丢弃！")
+	if !d.dirty() {
+		t.Fatalf("expected d.dirty() == true after modifying live buffer")
+	}
+	if _, gerr := AssembleBestTakeRevision(s, d, delAsm); gerr == nil {
+		t.Fatalf("expected AssembleBestTakeRevision to fail when d.dirty() == true")
+	}
+	// Trigger UI refresh and verify clicking disabled commit button does NOT create a new revision or discard draft.
+	s.invalidateArtifactHost(d.host)
+	settle(v)
+	revsBefore, _ := s.artifactSvc.Versions(a.ID)
+	_ = v.Click(s.tr("合成为新版本", "Assemble New Version"))
+	settle(v)
+	revsAfterDirty, _ := s.artifactSvc.Versions(a.ID)
+	if len(revsAfterDirty) != len(revsBefore) {
+		t.Fatalf("dirty editor commit should be blocked, revs changed %d -> %d", len(revsBefore), len(revsAfterDirty))
+	}
+	if !strings.Contains(d.live.buffer.String(), "本地未保存草稿") {
+		t.Fatalf("unsaved draft was discarded!")
+	}
+
+	// Conflict guard check too.
+	d.live.buffer.Set(string(d.live.raw))
+	d.live.buffer.MarkSaved()
+	d.conflict = d.live
+	if _, cerr := AssembleBestTakeRevision(s, d, delAsm); cerr == nil {
+		t.Fatalf("expected AssembleBestTakeRevision to fail when d.conflict != nil")
+	}
+	d.conflict = nil
+	s.invalidateArtifactHost(d.host)
+	settle(v)
+
+	// 4. Commit without opting in deleted section -> v3 MUST NOT contain deleted section.
+	viewerClick(t, v, s.tr("合成为新版本", "Assemble New Version"))
+	v3Raw, _ := s.artifactSvc.ReadContent(a.ID)
+	if strings.Contains(string(v3Raw), "旧版废弃内容") {
+		t.Fatalf("default Best Take commit resurrected deleted section:\n%s", string(v3Raw))
+	}
+
+	// 5. Re-open Best Take, explicitly opt in the deleted section via UI toggle button, and commit -> v4 includes it!
+	viewerClick(t, v, s.tr("拼装 / 定稿锁", "Best Take / Lock"))
+	viewerClick(t, v, "段落 3 恢复历史段")
+	viewerClick(t, v, s.tr("合成为新版本", "Assemble New Version"))
+	v4Raw, _ := s.artifactSvc.ReadContent(a.ID)
+	if !strings.Contains(string(v4Raw), "旧版废弃内容，不应自动复活。") {
+		t.Fatalf("expected opted-in deleted section to appear in v4:\n%s", string(v4Raw))
+	}
+}
+
 // ==================== Feature #10 — Single-Axis Dual-Handle Version Timeline Diff ====================
 
 func TestWave4SingleAxisDualHandleTimelineDiff(t *testing.T) {

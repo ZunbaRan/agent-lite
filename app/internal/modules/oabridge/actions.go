@@ -654,7 +654,18 @@ func (s *Server) AgentDocRead(root string) (any, error) {
 	return art.Doc.ReadState()
 }
 
-// AgentDocWrite creates or updates a Markdown sub-document tab in a `docs` artifact and broadcasts live updates + Agent trajectory.
+// AgentDocWriteResult wraps DocState with lock-protection metadata returned when
+// AI writes to a Studio Docs tab through lock-aware safe rewrite.
+type AgentDocWriteResult struct {
+	docscore.DocState
+	SkippedLocked int      `json:"skippedLocked"`
+	SkippedBlocks []string `json:"skippedBlocks,omitempty"`
+	Notice        string   `json:"notice,omitempty"`
+}
+
+// AgentDocWrite creates or updates a Markdown sub-document tab in a `docs` artifact
+// through lock-aware safe rewrite (preserving all `<!-- al:lock -->` locked blocks),
+// returning skipped-lock metadata and broadcasting live updates + Agent trajectory.
 func (s *Server) AgentDocWrite(root, tabID, tabTitle, markdown string) (any, error) {
 	art, err := s.ensureOpenForAction(root)
 	if err != nil {
@@ -663,7 +674,7 @@ func (s *Server) AgentDocWrite(root, tabID, tabTitle, markdown string) (any, err
 	if art.Doc == nil {
 		return nil, fmt.Errorf("%s is not a docs artifact", root)
 	}
-	state, err := art.Doc.WriteTab(tabID, tabTitle, markdown, "✦ Agent Lite")
+	state, skippedCount, skippedTitles, err := art.Doc.WriteTabSafe(tabID, tabTitle, markdown, "✦ Agent Lite")
 	if err != nil {
 		return nil, err
 	}
@@ -697,8 +708,18 @@ func (s *Server) AgentDocWrite(root, tabID, tabTitle, markdown string) (any, err
 	if resolvedID != "" {
 		targetKey = "tab:" + resolvedID
 	}
-	art.EmitAgentTrajectory("doc_write", targetKey, resolvedTitle, fmt.Sprintf("更新了文档页签「%s」", resolvedTitle), "done")
-	return state, nil
+	notice := docscore.FormatSkippedLocksNotice(skippedCount, skippedTitles)
+	summary := fmt.Sprintf("更新了文档页签「%s」", resolvedTitle)
+	if notice != "" {
+		summary += "（" + notice + "）"
+	}
+	art.EmitAgentTrajectory("doc_write", targetKey, resolvedTitle, summary, "done")
+	return AgentDocWriteResult{
+		DocState:      state,
+		SkippedLocked: skippedCount,
+		SkippedBlocks: skippedTitles,
+		Notice:        notice,
+	}, nil
 }
 
 // AgentDocSuggest records an open Track-Changes suggestion card in `project/suggestions.json` and broadcasts live updates + Agent trajectory.

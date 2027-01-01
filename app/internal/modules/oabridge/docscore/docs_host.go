@@ -619,6 +619,10 @@ func (h *Host) WriteTab(tabID, tabTitle, markdown, author string) (DocState, err
 		h.mu.Unlock()
 		return DocState{}, err
 	}
+	if disk := h.readLocksDiskUnlocked(); disk[cleanID] != nil {
+		disk[cleanID] = LockedBlocksMap(normalizedMD)
+		_ = h.writeLocksDiskUnlocked(disk)
+	}
 
 	idx := slices.IndexFunc(m.Tabs, func(t TabEntry) bool { return t.ID == cleanID })
 	trimmedTitle := strings.TrimSpace(tabTitle)

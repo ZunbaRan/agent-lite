@@ -245,6 +245,9 @@ type Host struct {
 	mu          sync.Mutex
 	root        string
 	wb          *Workbook
+	workbookGen uint64
+	nextSheetID uint64
+	sheetIDs    map[string]uint64
 	onMutate    []func()
 	onFrame     func(map[string]any)
 	recentOpIDs map[string]int
@@ -268,6 +271,8 @@ func NewHost(absRoot string, onMutate ...func()) (*Host, error) {
 
 	h := &Host{
 		root:        root,
+		workbookGen: 1,
+		sheetIDs:    make(map[string]uint64),
 		onMutate:    onMutate,
 		recentOpIDs: make(map[string]int),
 		peopleNames: map[string]string{"owner": "Owner"},
@@ -277,6 +282,7 @@ func NewHost(absRoot string, onMutate ...func()) (*Host, error) {
 	if err := h.loadOrMigrateUnlocked(); err != nil {
 		return nil, err
 	}
+	h.reinitSheetIDsUnlocked()
 	h.loadWebsetsUnlocked()
 	return h, nil
 }
@@ -972,10 +978,11 @@ func (h *Host) applyUpdateUnlocked(payload map[string]any, opID, actor string, s
 	// Work on a clone so failed validation leaves live state clean
 	draft := h.wb.Clone()
 	var changedNothing []int
+	var sheetMuts []sheetMetaMutation
 	anyChanged := false
 
 	for idx, ed := range edits {
-		changed, aerr := applySingleEdit(draft, ed)
+		changed, aerr := applySingleEditTracked(draft, ed, &sheetMuts)
 		if aerr != nil {
 			return nil, fmt.Errorf("edit #%d (%v): %w", idx+1, ed["kind"], aerr)
 		}
@@ -1006,6 +1013,7 @@ func (h *Host) applyUpdateUnlocked(payload map[string]any, opID, actor string, s
 	if err := h.persistUnlocked(); err != nil {
 		return nil, err
 	}
+	h.applySheetMutationsToWebsetsUnlocked(sheetMuts)
 	h.markManualLocksForEditsUnlocked(edits, actor)
 	h.appendJournalUnlocked(base, edits, opID, actor)
 	if opID != "" {
@@ -1065,7 +1073,17 @@ func extractEditMaps(payload map[string]any) ([]map[string]any, error) {
 	return nil, errors.New("payload.edits is required")
 }
 
+type sheetMetaMutation struct {
+	kind    string // "add" | "rename" | "delete"
+	oldName string
+	newName string
+}
+
 func applySingleEdit(wb *Workbook, ed map[string]any) (bool, error) {
+	return applySingleEditTracked(wb, ed, nil)
+}
+
+func applySingleEditTracked(wb *Workbook, ed map[string]any, muts *[]sheetMetaMutation) (bool, error) {
 	kind, _ := ed["kind"].(string)
 	if kind == "" {
 		kind, _ = ed["op"].(string)
@@ -1088,6 +1106,9 @@ func applySingleEdit(wb *Workbook, ed map[string]any) (bool, error) {
 			return false, nil
 		}
 		wb.Sheets = append(wb.Sheets, NewSheet(name))
+		if muts != nil {
+			*muts = append(*muts, sheetMetaMutation{kind: "add", newName: name})
+		}
 		return true, nil
 
 	case "renameSheet":
@@ -1127,6 +1148,9 @@ func applySingleEdit(wb *Workbook, ed map[string]any) (bool, error) {
 				RewriteSheetRefsInFormula("="+wb.Charts[i].Range, actualOld, newName), "=",
 			)
 		}
+		if muts != nil {
+			*muts = append(*muts, sheetMetaMutation{kind: "rename", oldName: actualOld, newName: newName})
+		}
 		return true, nil
 
 	case "deleteSheet", "removeSheet":
@@ -1147,6 +1171,9 @@ func applySingleEdit(wb *Workbook, ed map[string]any) (bool, error) {
 			}
 		}
 		wb.Charts = filteredCharts
+		if muts != nil {
+			*muts = append(*muts, sheetMetaMutation{kind: "delete", oldName: removedName})
+		}
 		return true, nil
 
 	case "writeCells", "putCells", "setCells":
@@ -1200,7 +1227,7 @@ func applySingleEdit(wb *Workbook, ed map[string]any) (bool, error) {
 		}
 		return true, nil
 
-	case "setCell", "writeCell":
+	case "setCell", "writeCell", "putCell":
 		sheetName := strings.TrimSpace(asString(ed["sheet"]))
 		cellRef := strings.TrimSpace(firstNonEmpty(asString(ed["cell"]), asString(ed["addr"]), asString(ed["ref"]), asString(ed["a1"])))
 		if qSheet, loc := SplitSheetQualifier(cellRef); qSheet != "" {
@@ -1913,9 +1940,13 @@ func (h *Host) ImportXLSX(raw []byte) error {
 	parsed.Recalculate()
 
 	h.wb = parsed
+	h.workbookGen++
+	h.reinitSheetIDsUnlocked()
+	h.websets = emptyWebsetsState()
 	if err := h.persistUnlocked(); err != nil {
 		return err
 	}
+	_ = h.persistWebsetsUnlocked()
 	h.resetJournalFromWorkbookUnlocked("import")
 	h.notifyMutatedUnlocked("import")
 	return nil
@@ -1948,13 +1979,23 @@ func (h *Host) ImportCSV(sheetName string, raw []byte) error {
 		return err
 	}
 
+	var replacedSheetName string
 	if idx := h.wb.SheetIndex(targetName); idx >= 0 {
+		replacedSheetName = h.wb.Sheets[idx].Name
 		h.wb.Sheets[idx] = parsedSheet
 	} else if len(h.wb.Sheets) == 1 && h.wb.Sheets[0].Name == "Sheet1" && len(h.wb.Sheets[0].Cells) == 0 {
+		replacedSheetName = h.wb.Sheets[0].Name
 		h.wb.Sheets[0] = parsedSheet
 	} else {
 		h.wb.Sheets = append(h.wb.Sheets, parsedSheet)
 	}
+
+	h.workbookGen++
+	if replacedSheetName != "" {
+		h.invalidateWebsetsForSheetUnlocked(replacedSheetName)
+		delete(h.sheetIDs, strings.ToLower(strings.TrimSpace(replacedSheetName)))
+	}
+	h.allocateSheetIDUnlocked(parsedSheet.Name)
 
 	h.wb.Recalculate()
 	h.wb.Revision++
@@ -1962,6 +2003,7 @@ func (h *Host) ImportCSV(sheetName string, raw []byte) error {
 	if err := h.persistUnlocked(); err != nil {
 		return err
 	}
+	_ = h.persistWebsetsUnlocked()
 	h.resetJournalFromWorkbookUnlocked("import")
 	h.notifyMutatedUnlocked("import")
 	return nil

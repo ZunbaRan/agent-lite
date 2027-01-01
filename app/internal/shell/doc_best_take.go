@@ -38,6 +38,8 @@ type BestTakeSlot struct {
 	Candidates        map[int]docscore.MarkdownBlock // version number -> block
 	SelectedVersion   int
 	Locked            bool
+	ExcludedByDefault bool // true when section exists only in older revisions (deleted from latest)
+	Included          bool // whether this slot is included in AssembleMarkdown()
 }
 
 // BestTakeAssembler aligns N versions of a Markdown artifact by heading/ordinal and lets
@@ -49,7 +51,20 @@ type BestTakeAssembler struct {
 	Notice     string
 }
 
+func bestTakeBlockKey(blk docscore.MarkdownBlock, ord int) string {
+	if blk.Heading == "" {
+		return fmt.Sprintf("ord:%d", ord)
+	}
+	if strings.TrimSpace(blk.Key) != "" {
+		return blk.Key
+	}
+	return fmt.Sprintf("ord:%d", ord)
+}
+
 // NewBestTakeAssembler builds an aligned multi-version block assembler from chronological versions.
+// Sections present in the latest revision are included by default in latest order; sections that
+// exist only in older revisions (deleted from latest) are marked ExcludedByDefault=true and
+// Included=false so deleted sections are never silently resurrected unless the user opts in.
 func NewBestTakeAssembler(artifactID string, versions []BestTakeVersion) *BestTakeAssembler {
 	sorted := make([]BestTakeVersion, len(versions))
 	copy(sorted, versions)
@@ -64,26 +79,41 @@ func NewBestTakeAssembler(artifactID string, versions []BestTakeVersion) *BestTa
 		ArtifactID: artifactID,
 		Versions:   sorted,
 	}
+	if len(sorted) == 0 {
+		return asm
+	}
 
-	slotByKey := map[string]int{}
+	latestVer := sorted[len(sorted)-1]
+	latestKeys := make(map[string]bool, len(latestVer.Blocks))
+	latestOrder := make([]string, 0, len(latestVer.Blocks))
+	for ord, blk := range latestVer.Blocks {
+		k := bestTakeBlockKey(blk, ord)
+		if !latestKeys[k] {
+			latestKeys[k] = true
+			latestOrder = append(latestOrder, k)
+		}
+	}
+
+	slotByKey := map[string]*BestTakeSlot{}
+	var olderOrder []string
 	for _, ver := range sorted {
+		isLatest := ver.Number == latestVer.Number
 		for ord, blk := range ver.Blocks {
-			matchKey := blk.Key
-			if blk.Heading == "" {
-				matchKey = fmt.Sprintf("ord:%d", ord)
-			}
-			idx, exists := slotByKey[matchKey]
+			matchKey := bestTakeBlockKey(blk, ord)
+			slot, exists := slotByKey[matchKey]
 			if !exists {
-				idx = len(asm.Slots)
-				slotByKey[matchKey] = idx
-				asm.Slots = append(asm.Slots, BestTakeSlot{
-					Key:        matchKey,
-					Title:      blk.Title,
-					Index:      idx,
-					Candidates: map[int]docscore.MarkdownBlock{},
-				})
+				slot = &BestTakeSlot{
+					Key:               matchKey,
+					Title:             blk.Title,
+					Candidates:        map[int]docscore.MarkdownBlock{},
+					ExcludedByDefault: !latestKeys[matchKey],
+					Included:          latestKeys[matchKey],
+				}
+				slotByKey[matchKey] = slot
+				if !latestKeys[matchKey] {
+					olderOrder = append(olderOrder, matchKey)
+				}
 			}
-			slot := &asm.Slots[idx]
 			if _, seen := slot.Candidates[ver.Number]; !seen {
 				slot.AvailableVersions = append(slot.AvailableVersions, ver.Number)
 			}
@@ -92,14 +122,25 @@ func NewBestTakeAssembler(artifactID string, versions []BestTakeVersion) *BestTa
 			if blk.Title != "" {
 				slot.Title = blk.Title
 			}
-			if blk.Locked {
-				slot.Locked = true
+			if isLatest {
+				slot.Locked = blk.Locked
 			}
 		}
 	}
 
-	for i := range asm.Slots {
-		sort.Ints(asm.Slots[i].AvailableVersions)
+	orderedKeys := make([]string, 0, len(latestOrder)+len(olderOrder))
+	orderedKeys = append(orderedKeys, latestOrder...)
+	orderedKeys = append(orderedKeys, olderOrder...)
+
+	asm.Slots = make([]BestTakeSlot, 0, len(orderedKeys))
+	for idx, k := range orderedKeys {
+		slot := slotByKey[k]
+		if slot == nil {
+			continue
+		}
+		sort.Ints(slot.AvailableVersions)
+		slot.Index = idx
+		asm.Slots = append(asm.Slots, *slot)
 	}
 	return asm
 }
@@ -166,14 +207,38 @@ func (a *BestTakeAssembler) ToggleLock(slotIdx int) bool {
 	return slot.Locked
 }
 
-// AssembleMarkdown joins the selected candidate block for each slot, embedding `<!-- al:lock -->`
-// on locked blocks and stripping stale markers on unlocked blocks.
+// ToggleInclude toggles whether slotIdx is included in the assembled output
+// (used to explicitly opt in deleted sections from older revisions).
+func (a *BestTakeAssembler) ToggleInclude(slotIdx int) bool {
+	if a == nil || slotIdx < 0 || slotIdx >= len(a.Slots) {
+		return false
+	}
+	slot := &a.Slots[slotIdx]
+	if slot.Locked && slot.Included {
+		a.Notice = fmt.Sprintf("🔒 段落「%s」已开启定稿锁，请先解锁再移除", slot.Title)
+		return slot.Included
+	}
+	slot.Included = !slot.Included
+	if slot.Included {
+		a.Notice = fmt.Sprintf("已选入历史段落「%s」(v%d)", slot.Title, slot.SelectedVersion)
+	} else {
+		a.Notice = fmt.Sprintf("已排除段落「%s」", slot.Title)
+	}
+	return slot.Included
+}
+
+// AssembleMarkdown joins the selected candidate block for each included slot, embedding
+// `<!-- al:lock -->` on locked blocks and stripping stale markers on unlocked blocks.
+// Slots with Included == false (e.g., deleted sections marked ExcludedByDefault) are omitted.
 func (a *BestTakeAssembler) AssembleMarkdown() string {
 	if a == nil || len(a.Slots) == 0 {
 		return ""
 	}
 	parts := make([]string, 0, len(a.Slots))
 	for _, slot := range a.Slots {
+		if !slot.Included {
+			continue
+		}
 		blk, ok := slot.Candidates[slot.SelectedVersion]
 		if !ok && len(slot.AvailableVersions) > 0 {
 			blk = slot.Candidates[slot.AvailableVersions[len(slot.AvailableVersions)-1]]
@@ -197,11 +262,37 @@ func (a *BestTakeAssembler) AssembleMarkdown() string {
 	return strings.Join(parts, "\n\n") + "\n"
 }
 
+func bestTakeDocGuardError(s *Shell, d *artifactDocState) error {
+	if d == nil {
+		return nil
+	}
+	tr := func(zh, en string) string {
+		if s != nil {
+			return s.tr(zh, en)
+		}
+		return zh
+	}
+	if d.busy {
+		return errors.New(tr("文档正在保存或同步中，请稍后再合成为新版本", "Document is busy saving or syncing; please wait"))
+	}
+	if d.dirty() {
+		return errors.New(tr("编辑器存在未保存的修改，请先保存或放弃本地草稿后再合成为新版本", "Unsaved editor edits present; save or discard edits before assembling"))
+	}
+	if d.conflict != nil {
+		return errors.New(tr("文档存在版本冲突，请先处理冲突后再合成为新版本", "Document has an unresolved version conflict; resolve it before assembling"))
+	}
+	return nil
+}
+
 // AssembleBestTakeRevision commits the assembled Markdown as a brand-new Artifact revision
-// and updates the live document state when d is provided.
+// and updates the live document state when d is provided. It enforces the same dirty / busy /
+// conflict guard as normal version restore so unsaved editor edits are never silently discarded.
 func AssembleBestTakeRevision(s *Shell, d *artifactDocState, asm *BestTakeAssembler) (artifact.Artifact, error) {
 	if s == nil || s.artifactSvc == nil || asm == nil {
 		return artifact.Artifact{}, errors.New("artifact service unavailable")
+	}
+	if err := bestTakeDocGuardError(s, d); err != nil {
+		return artifact.Artifact{}, err
 	}
 	artID := asm.ArtifactID
 	expectedRev := ""
@@ -212,6 +303,8 @@ func AssembleBestTakeRevision(s *Shell, d *artifactDocState, asm *BestTakeAssemb
 		if d.live != nil {
 			expectedRev = d.live.rev.ID
 		}
+		d.busy = true
+		defer func() { d.busy = false }()
 	}
 	if expectedRev == "" {
 		cur, err := s.artifactSvc.Get(artID)
@@ -359,6 +452,13 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 		return
 	}
 
+	commitDisabled := func() bool {
+		if h.editor != nil && d.live != nil && h.editor.Buffer == d.live.buffer {
+			_ = h.editor.Version()
+		}
+		return d.busy || d.dirty() || d.conflict != nil
+	}
+
 	ui.Column().Key("bt-panel-"+artID).Style(artifactFill(), style.Padding(12), style.Gap(10), style.Overflow(style.Clip)).Children(func() {
 		ui.Row().Key("bt-head").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true), style.NoShrink(true)).Children(func() {
 			ui.Text(s.tr("Best Take 分块拼装 · 定稿锁", "Best Take Assembly · Paragraph Lock")).Style(
@@ -370,7 +470,8 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 				bt.open[artID] = false
 				s.invalidateArtifactHost(h)
 			})
-			ui.Row().Key("bt-commit").Role(ui.RoleButton).Label(s.tr("合成为新版本", "Assemble New Version")).Focusable().Style(
+			ui.Row().Key("bt-commit").Role(ui.RoleButton).Label(s.tr("合成为新版本", "Assemble New Version")).Focusable().
+				Disabled(commitDisabled).Style(
 				style.Align(style.Center), style.Gap(4), style.Height(26), style.Padding(0, 10),
 				style.Radius(999), style.Background(theme.SecContainer), style.Hover(style.Background(theme.SurfaceHigh)),
 				style.Cursor(style.CursorPointer), style.NoShrink(true),
@@ -378,6 +479,11 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 				ui.Icon(lucide.Sparkles()).Style(style.FontSize(12), style.TextColor(theme.OnSecContainer))
 				ui.Text(s.tr("合成为新版本", "Assemble New Version")).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.OnSecContainer))
 			}).OnClick(func() {
+				if err := bestTakeDocGuardError(s, d); err != nil {
+					asm.Notice = err.Error()
+					s.invalidateArtifactHost(h)
+					return
+				}
 				updated, err := AssembleBestTakeRevision(s, d, asm)
 				if err != nil {
 					asm.Notice = err.Error()
@@ -390,6 +496,13 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 				s.invalidateArtifactHost(h)
 			})
 		})
+
+		if guardErr := bestTakeDocGuardError(s, d); guardErr != nil {
+			ui.Text(guardErr.Error()).Key("bt-guard-notice").Style(
+				style.FontSize(11.5), style.TextColor(theme.ErrFg), style.Background(theme.SurfaceLow),
+				style.Padding(5, 10), style.Radius(8), style.Width(style.Fill),
+			)
+		}
 
 		if asm.Notice != "" {
 			ui.Text(asm.Notice).Key("bt-notice").Style(
@@ -409,6 +522,9 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 					if slot.Locked {
 						cardBg = theme.SecContainer.Alpha(0.32)
 						borderCol = theme.Ink2.Alpha(0.35)
+					} else if !slot.Included {
+						cardBg = theme.SurfaceLowest
+						borderCol = theme.Line.Alpha(0.6)
 					}
 					ui.Column().Key(fmt.Sprintf("bt-slot-%d", slotIdx)).Style(
 						style.Width(style.Fill), style.Padding(10), style.Gap(6), style.Radius(12),
@@ -418,6 +534,18 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 							ui.Text(fmt.Sprintf("%d. %s", slotIdx+1, slot.Title)).Style(
 								style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
 							)
+							if slot.ExcludedByDefault {
+								incLbl := s.tr("+ 恢复旧版段", "+ Include deleted")
+								if slot.Included {
+									incLbl = s.tr("✓ 已选入恢复", "✓ Included")
+								}
+								mini(fmt.Sprintf("bt-include-%d", slotIdx), incLbl).
+									Label(fmt.Sprintf("段落 %d 恢复历史段", slotIdx+1)).
+									OnClick(func() {
+										asm.ToggleInclude(slotIdx)
+										s.invalidateArtifactHost(h)
+									})
+							}
 							for _, vNum := range slot.AvailableVersions {
 								vNum := vNum
 								picked := vNum == slot.SelectedVersion
@@ -450,6 +578,9 @@ func (s *Shell) renderArtifactBestTakePanel(h *artifactHost) {
 									s.invalidateArtifactHost(h)
 								})
 						})
+						if slot.ExcludedByDefault && !slot.Included {
+							fine(s.tr("此段落仅存在于旧版本（最新版已删除），默认不会自动复活；点击「+ 恢复旧版段」可选入拼装。", "Exists only in older versions (deleted in latest). Skipped by default; click '+ Include deleted' to opt in."))
+						}
 						snippet := strings.TrimSpace(curBlk.Body)
 						if snippet == "" {
 							snippet = strings.TrimSpace(curBlk.Raw)

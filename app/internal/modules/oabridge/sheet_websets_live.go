@@ -1,9 +1,12 @@
 package oabridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -34,8 +37,7 @@ type sheetAIEvalPayload struct {
 
 // makeSheetAIEvaluator bridges Studio Sheets AI Research Columns ("Websets") to the
 // host ModelBroker (real configured LLM) plus optional live web search snippets.
-// When no ModelBroker is attached (offline unit tests / headless mode), it delegates
-// cleanly to sheetscore.DefaultAICellEvaluator.
+// When no ModelBroker is attached, it returns a clean error instead of fabricating values.
 func (s *Server) makeSheetAIEvaluator(artID string) sheetscore.AICellEvaluator {
 	return func(ctx context.Context, in sheetscore.AICellEvalInput) (sheetscore.AICellEvalResult, error) {
 		s.mu.RLock()
@@ -44,7 +46,7 @@ func (s *Server) makeSheetAIEvaluator(artID string) sheetscore.AICellEvaluator {
 		s.mu.RUnlock()
 
 		if broker == nil {
-			return sheetscore.DefaultAICellEvaluator(ctx, in)
+			return sheetscore.AICellEvalResult{}, errors.New("未配置可用模型，请先在设置中配置模型")
 		}
 
 		entity := strings.TrimSpace(in.Entity)
@@ -116,13 +118,17 @@ Never fabricate or guess unverified numbers, prices, dates, or URLs. If the answ
 			return sheetscore.AICellEvalResult{}, fmt.Errorf("AI research model call failed: %w", err)
 		}
 
-		parsed := parseSheetAIEvalJSON(resp.Text)
+		parsed, parseErr := parseSheetAIEvalJSON(resp.Text)
+		if parseErr != nil {
+			return sheetscore.AICellEvalResult{}, parseErr
+		}
 		status := strings.ToLower(strings.TrimSpace(parsed.Status))
 		val := strings.TrimSpace(parsed.Value)
 		src := strings.TrimSpace(parsed.Source)
 		note := strings.TrimSpace(parsed.Note)
 
-		if status == "not_found" || status == "missing" || status == "none" || isUnverifiedSheetValue(val) {
+		switch status {
+		case sheetscore.AICellNotFound:
 			if src == "" {
 				if topURL != "" {
 					src = topURL
@@ -139,30 +145,55 @@ Never fabricate or guess unverified numbers, prices, dates, or URLs. If the answ
 				Source: src,
 				Note:   note,
 			}, nil
-		}
 
-		if src == "" {
-			if topURL != "" {
-				src = topURL
-			} else if resp.Model != "" {
-				src = "llm:" + resp.Model
-			} else {
-				src = "llm:modelbroker"
+		case sheetscore.AICellFound:
+			if val == "" {
+				return sheetscore.AICellEvalResult{}, errors.New("AI 响应声明 found 但 value 为空")
 			}
-		}
-		if note == "" {
-			if topURL != "" {
-				note = "已联网检索并核实"
-			} else {
-				note = "已由模型分析填充"
+			if isUnverifiedSheetValue(val) {
+				if src == "" {
+					if topURL != "" {
+						src = topURL
+					} else {
+						src = "llm:unverified"
+					}
+				}
+				if note == "" {
+					note = "未检索到可核实数据"
+				}
+				return sheetscore.AICellEvalResult{
+					Value:  "",
+					Status: sheetscore.AICellNotFound,
+					Source: src,
+					Note:   note,
+				}, nil
 			}
+			if src == "" {
+				if topURL != "" {
+					src = topURL
+				} else if resp.Model != "" {
+					src = "llm:" + resp.Model
+				} else {
+					src = "llm:modelbroker"
+				}
+			}
+			if note == "" {
+				if topURL != "" {
+					note = "已联网检索并核实"
+				} else {
+					note = "已由模型分析填充"
+				}
+			}
+			return sheetscore.AICellEvalResult{
+				Value:  val,
+				Status: sheetscore.AICellFound,
+				Source: src,
+				Note:   note,
+			}, nil
+
+		default:
+			return sheetscore.AICellEvalResult{}, fmt.Errorf("AI 响应包含无效状态 %q（期望 found 或 not_found）", parsed.Status)
 		}
-		return sheetscore.AICellEvalResult{
-			Value:  val,
-			Status: sheetscore.AICellFound,
-			Source: src,
-			Note:   note,
-		}, nil
 	}
 }
 
@@ -189,35 +220,43 @@ func truncateSheetResearchText(s string, maxRunes int) string {
 	return strings.TrimSpace(string(r[:maxRunes]))
 }
 
-func parseSheetAIEvalJSON(raw string) sheetAIEvalPayload {
+func parseSheetAIEvalJSON(raw string) (sheetAIEvalPayload, error) {
 	clean := strings.TrimSpace(raw)
-	if strings.HasPrefix(clean, "```") {
-		if nl := strings.IndexByte(clean, '\n'); nl >= 0 {
-			clean = clean[nl+1:]
-		}
-		if end := strings.LastIndex(clean, "```"); end >= 0 {
-			clean = clean[:end]
-		}
-		clean = strings.TrimSpace(clean)
-	}
-	var out sheetAIEvalPayload
-	if json.Unmarshal([]byte(clean), &out) == nil && (out.Value != "" || out.Status != "" || out.Note != "") {
-		return out
-	}
-	if start := strings.IndexByte(clean, '{'); start >= 0 {
-		if end := strings.LastIndexByte(clean, '}'); end > start {
-			if json.Unmarshal([]byte(clean[start:end+1]), &out) == nil && (out.Value != "" || out.Status != "" || out.Note != "") {
-				return out
-			}
-		}
-	}
 	if clean == "" {
-		return sheetAIEvalPayload{Status: sheetscore.AICellNotFound}
+		return sheetAIEvalPayload{}, errors.New("AI 返回空响应，无法解析 JSON")
 	}
-	return sheetAIEvalPayload{
-		Value:  truncateSheetResearchText(clean, 140),
-		Status: sheetscore.AICellFound,
+	if strings.HasPrefix(clean, "```") && strings.HasSuffix(clean, "```") {
+		nl := strings.IndexByte(clean, '\n')
+		end := strings.LastIndex(clean, "```")
+		if nl < 0 || end <= nl {
+			return sheetAIEvalPayload{}, errors.New("AI 返回的 JSON 代码块不完整")
+		}
+		clean = strings.TrimSpace(clean[nl+1 : end])
 	}
+	if !strings.HasPrefix(clean, "{") || !strings.HasSuffix(clean, "}") {
+		return sheetAIEvalPayload{}, errors.New("AI 响应不是有效的 JSON 对象")
+	}
+
+	var rawFields map[string]json.RawMessage
+	dec := json.NewDecoder(bytes.NewReader([]byte(clean)))
+	if err := dec.Decode(&rawFields); err != nil || rawFields == nil {
+		return sheetAIEvalPayload{}, errors.New("AI 响应 JSON 格式损坏或被截断")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return sheetAIEvalPayload{}, errors.New("AI 响应包含多余的非 JSON 尾随内容")
+	}
+
+	var out sheetAIEvalPayload
+	if err := json.Unmarshal([]byte(clean), &out); err != nil {
+		return sheetAIEvalPayload{}, fmt.Errorf("AI 响应字段类型无效: %w", err)
+	}
+	status := strings.ToLower(strings.TrimSpace(out.Status))
+	if status != sheetscore.AICellFound && status != sheetscore.AICellNotFound {
+		return sheetAIEvalPayload{}, fmt.Errorf("AI 响应缺少有效的 status 字段（收到 %q）", out.Status)
+	}
+	out.Status = status
+	return out, nil
 }
 
 func isUnverifiedSheetValue(v string) bool {

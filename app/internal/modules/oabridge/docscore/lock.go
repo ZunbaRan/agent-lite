@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -20,14 +22,16 @@ const LocksRelPath = "project/locks.json"
 
 // MarkdownBlock represents a single logical Markdown section or paragraph block.
 type MarkdownBlock struct {
-	Key     string `json:"key"`
-	Index   int    `json:"index"`
-	Title   string `json:"title"`
-	Heading string `json:"heading,omitempty"`
-	Level   int    `json:"level,omitempty"`
-	Locked  bool   `json:"locked"`
-	Raw     string `json:"raw"`
-	Body    string `json:"body"`
+	Key       string `json:"key"`
+	Index     int    `json:"index"`
+	Title     string `json:"title"`
+	Heading   string `json:"heading,omitempty"`
+	Level     int    `json:"level,omitempty"`
+	Locked    bool   `json:"locked"`
+	Raw       string `json:"raw"`
+	Body      string `json:"body"`
+	StartByte int    `json:"-"`
+	EndByte   int    `json:"-"`
 }
 
 func isLockMarkerLine(line string) bool {
@@ -86,28 +90,69 @@ func makeBlockTitle(heading, body string, idx int) string {
 	return fmt.Sprintf("段落 %d", idx+1)
 }
 
-func makeBlockKey(heading string, idx int) string {
-	if h := cleanHeadingText(heading); h != "" {
-		if slug := slugifyASCII(h); slug != "" {
-			return "sec:" + slug
+// normalizeHeadingSlug normalizes heading text while preserving all Unicode letters
+// (including CJK characters) and digits so headings like "2026 计划" and "2026 总结"
+// never collide on an ASCII-only slug.
+func normalizeHeadingSlug(s string) string {
+	cleaned := cleanHeadingText(s)
+	if cleaned == "" {
+		return ""
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(cleaned) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+			lastDash = false
+		case unicode.IsSpace(r) || r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == '：' || r == '·':
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
 		}
-		return "sec:" + strings.ToLower(h)
+	}
+	out := strings.Trim(b.String(), "-")
+	if out != "" {
+		return out
+	}
+	return strings.ToLower(strings.TrimSpace(cleaned))
+}
+
+func makeBlockKey(heading string, idx int) string {
+	if slug := normalizeHeadingSlug(heading); slug != "" {
+		return "sec:" + slug
 	}
 	return fmt.Sprintf("p:%d", idx)
 }
 
+func computeLineByteSpans(norm string) (lines []string, starts []int, ends []int) {
+	lines = strings.Split(norm, "\n")
+	starts = make([]int, len(lines))
+	ends = make([]int, len(lines))
+	off := 0
+	for i, ln := range lines {
+		starts[i] = off
+		ends[i] = off + len(ln)
+		off += len(ln) + 1
+	}
+	return lines, starts, ends
+}
+
 // ParseMarkdownParagraphBlocks splits Markdown into top-level paragraph/heading/code blocks
-// separated by blank lines while preserving fenced code blocks and attaching preceding
-// `<!-- al:lock -->` markers to the block immediately following them.
+// separated by blank lines while preserving fenced code blocks, exact byte spans, and
+// attaching preceding `<!-- al:lock -->` markers to the block immediately following them.
 func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 	norm := normalizeNewlines(markdown)
 	if strings.TrimSpace(norm) == "" {
 		return nil
 	}
-	lines := strings.Split(norm, "\n")
+	lines, lineStarts, lineEnds := computeLineByteSpans(norm)
 	var blocks []MarkdownBlock
 	var buf []string
+	var bufLineIdxs []int
 	pendingLock := false
+	pendingLockLine := -1
 	inFence := false
 	fenceTok := ""
 
@@ -118,8 +163,13 @@ func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 		rawBlock := strings.Join(buf, "\n")
 		locked := pendingLock
 		body := rawBlock
+		startLine := bufLineIdxs[0]
+		endLine := bufLineIdxs[len(bufLineIdxs)-1]
 		if locked {
 			rawBlock = BlockLockMarker + "\n" + rawBlock
+			if pendingLockLine >= 0 && pendingLockLine < startLine {
+				startLine = pendingLockLine
+			}
 		} else {
 			if stripped, ok := stripLeadingLockMarker(rawBlock); ok {
 				locked = true
@@ -141,29 +191,35 @@ func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 		}
 		idx := len(blocks)
 		blocks = append(blocks, MarkdownBlock{
-			Key:     makeBlockKey(heading, idx),
-			Index:   idx,
-			Title:   makeBlockTitle(heading, body, idx),
-			Heading: heading,
-			Level:   level,
-			Locked:  locked,
-			Raw:     rawBlock,
-			Body:    body,
+			Key:       makeBlockKey(heading, idx),
+			Index:     idx,
+			Title:     makeBlockTitle(heading, body, idx),
+			Heading:   heading,
+			Level:     level,
+			Locked:    locked,
+			Raw:       rawBlock,
+			Body:      body,
+			StartByte: lineStarts[startLine],
+			EndByte:   lineEnds[endLine],
 		})
 		buf = nil
+		bufLineIdxs = nil
 		pendingLock = false
+		pendingLockLine = -1
 	}
 
-	for _, line := range lines {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if !inFence && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
 			inFence = true
 			fenceTok = trimmed[:3]
 			buf = append(buf, line)
+			bufLineIdxs = append(bufLineIdxs, i)
 			continue
 		}
 		if inFence {
 			buf = append(buf, line)
+			bufLineIdxs = append(bufLineIdxs, i)
 			if strings.HasPrefix(trimmed, fenceTok) {
 				inFence = false
 				fenceTok = ""
@@ -176,11 +232,13 @@ func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 		}
 		if len(buf) == 0 && isLockMarkerLine(line) {
 			pendingLock = true
+			pendingLockLine = i
 			continue
 		}
 		if len(buf) > 0 && isLockMarkerLine(line) {
 			flush()
 			pendingLock = true
+			pendingLockLine = i
 			continue
 		}
 		// ATX headings are always standalone single-line blocks in Markdown.
@@ -189,10 +247,12 @@ func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 				flush()
 			}
 			buf = append(buf, line)
+			bufLineIdxs = append(bufLineIdxs, i)
 			flush()
 			continue
 		}
 		buf = append(buf, line)
+		bufLineIdxs = append(bufLineIdxs, i)
 	}
 	flush()
 	return blocks
@@ -200,13 +260,14 @@ func ParseMarkdownParagraphBlocks(markdown string) []MarkdownBlock {
 
 // ParseMarkdownSections splits Markdown into heading-anchored sections (or paragraph blocks
 // when the document has no ATX headings). A `<!-- al:lock -->` immediately before or inline on
-// a heading locks the entire section.
+// a heading locks the entire section. Section keys preserve Unicode/CJK headings, include
+// hierarchical parent heading paths, and disambiguate duplicate headings via occurrence index.
 func ParseMarkdownSections(markdown string) []MarkdownBlock {
 	norm := normalizeNewlines(markdown)
 	if strings.TrimSpace(norm) == "" {
 		return nil
 	}
-	lines := strings.Split(norm, "\n")
+	lines, lineStarts, lineEnds := computeLineByteSpans(norm)
 
 	hasHeading := false
 	inFence := false
@@ -236,20 +297,31 @@ func ParseMarkdownSections(markdown string) []MarkdownBlock {
 		return ParseMarkdownParagraphBlocks(markdown)
 	}
 
+	type headingStackEntry struct {
+		level int
+		slug  string
+	}
+	var headingStack []headingStackEntry
+	seenPathCount := map[string]int{}
+
 	var sections []MarkdownBlock
 	var curLines []string
+	var curLineIdxs []int
 	curHeading := ""
 	curLevel := 0
 	curLocked := false
 	pendingLock := false
+	pendingLockLine := -1
 
 	flushSection := func() {
 		// Trim leading/trailing blank lines inside section slice
 		for len(curLines) > 0 && strings.TrimSpace(curLines[0]) == "" {
 			curLines = curLines[1:]
+			curLineIdxs = curLineIdxs[1:]
 		}
 		for len(curLines) > 0 && strings.TrimSpace(curLines[len(curLines)-1]) == "" {
 			curLines = curLines[:len(curLines)-1]
+			curLineIdxs = curLineIdxs[:len(curLineIdxs)-1]
 		}
 		if len(curLines) == 0 {
 			return
@@ -258,17 +330,50 @@ func ParseMarkdownSections(markdown string) []MarkdownBlock {
 		body, hasMarker := stripLeadingLockMarker(raw)
 		locked := curLocked || hasMarker
 		idx := len(sections)
+
+		var secKey string
+		if curHeading != "" {
+			slug := normalizeHeadingSlug(curHeading)
+			for len(headingStack) > 0 && headingStack[len(headingStack)-1].level >= curLevel {
+				headingStack = headingStack[:len(headingStack)-1]
+			}
+			headingStack = append(headingStack, headingStackEntry{level: curLevel, slug: slug})
+			parts := make([]string, len(headingStack))
+			for k, e := range headingStack {
+				parts[k] = e.slug
+			}
+			pathKey := strings.Join(parts, "/")
+			occ := seenPathCount[pathKey]
+			seenPathCount[pathKey] = occ + 1
+			if occ == 0 {
+				secKey = "sec:" + pathKey
+			} else {
+				secKey = fmt.Sprintf("sec:%s@%d", pathKey, occ+1)
+			}
+		} else {
+			occ := seenPathCount["__preamble__"]
+			seenPathCount["__preamble__"] = occ + 1
+			if occ == 0 {
+				secKey = "sec:preamble"
+			} else {
+				secKey = fmt.Sprintf("sec:preamble@%d", occ+1)
+			}
+		}
+
 		sections = append(sections, MarkdownBlock{
-			Key:     makeBlockKey(curHeading, idx),
-			Index:   idx,
-			Title:   makeBlockTitle(curHeading, body, idx),
-			Heading: curHeading,
-			Level:   curLevel,
-			Locked:  locked,
-			Raw:     raw,
-			Body:    body,
+			Key:       secKey,
+			Index:     idx,
+			Title:     makeBlockTitle(curHeading, body, idx),
+			Heading:   curHeading,
+			Level:     curLevel,
+			Locked:    locked,
+			Raw:       raw,
+			Body:      body,
+			StartByte: lineStarts[curLineIdxs[0]],
+			EndByte:   lineEnds[curLineIdxs[len(curLineIdxs)-1]],
 		})
 		curLines = nil
+		curLineIdxs = nil
 		curHeading = ""
 		curLevel = 0
 		curLocked = false
@@ -289,10 +394,12 @@ func ParseMarkdownSections(markdown string) []MarkdownBlock {
 				fenceTok = ""
 			}
 			curLines = append(curLines, line)
+			curLineIdxs = append(curLineIdxs, i)
 			continue
 		}
 		if inFence {
 			curLines = append(curLines, line)
+			curLineIdxs = append(curLineIdxs, i)
 			continue
 		}
 		// Check if this is a lock marker directly preceding a heading.
@@ -306,10 +413,12 @@ func ParseMarkdownSections(markdown string) []MarkdownBlock {
 				if atxHeadingRe.MatchString(strings.TrimLeft(nextCleaned, " \t")) {
 					flushSection()
 					pendingLock = true
+					pendingLockLine = i
 					continue
 				}
 			}
 			curLines = append(curLines, line)
+			curLineIdxs = append(curLineIdxs, i)
 			continue
 		}
 
@@ -321,34 +430,96 @@ func ParseMarkdownSections(markdown string) []MarkdownBlock {
 			curLocked = pendingLock || inlineLock
 			if pendingLock {
 				curLines = append(curLines, BlockLockMarker)
+				curLineIdxs = append(curLineIdxs, pendingLockLine)
 				pendingLock = false
+				pendingLockLine = -1
 			}
 			curLines = append(curLines, line)
+			curLineIdxs = append(curLineIdxs, i)
 			continue
 		}
 
 		if pendingLock {
 			curLines = append(curLines, BlockLockMarker)
+			curLineIdxs = append(curLineIdxs, pendingLockLine)
 			pendingLock = false
+			pendingLockLine = -1
 		}
 		curLines = append(curLines, line)
+		curLineIdxs = append(curLineIdxs, i)
 	}
 	if pendingLock {
 		curLines = append(curLines, BlockLockMarker)
+		curLineIdxs = append(curLineIdxs, pendingLockLine)
 	}
 	flushSection()
 	return sections
 }
 
-// LockedBlocksMap returns a map of locked block keys/titles extracted from Markdown.
+func scopedParagraphKey(sectionKey string, paraOrdinal int) string {
+	prefix := strings.TrimSpace(sectionKey)
+	if prefix == "" {
+		return fmt.Sprintf("p:%d", paraOrdinal)
+	}
+	if !strings.HasPrefix(prefix, "sec:") {
+		prefix = "sec:" + prefix
+	}
+	return prefix + "#p:" + strconv.Itoa(paraOrdinal)
+}
+
+func parseSectionParagraphBlocks(sec MarkdownBlock, normMD string) []MarkdownBlock {
+	src := sec.Raw
+	baseOffset := 0
+	if normMD != "" && sec.StartByte >= 0 && sec.EndByte > sec.StartByte && sec.EndByte <= len(normMD) {
+		src = normMD[sec.StartByte:sec.EndByte]
+		baseOffset = sec.StartByte
+	}
+	blocks := ParseMarkdownParagraphBlocks(src)
+	bodyOrdinal := 0
+	for i := range blocks {
+		if baseOffset > 0 {
+			blocks[i].StartByte += baseOffset
+			blocks[i].EndByte += baseOffset
+		}
+		if blocks[i].Heading != "" {
+			prefix := sec.Key
+			if !strings.HasPrefix(prefix, "sec:") {
+				prefix = "sec:" + prefix
+			}
+			blocks[i].Key = prefix + "#heading"
+		} else {
+			blocks[i].Key = scopedParagraphKey(sec.Key, bodyOrdinal)
+			bodyOrdinal++
+		}
+	}
+	return blocks
+}
+
+func sectionsHaveHeadings(secs []MarkdownBlock) bool {
+	for _, s := range secs {
+		if s.Heading != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// LockedBlocksMap returns a map of locked section and section-qualified paragraph keys
+// extracted from Markdown (e.g. "sec:legal" or "sec:legal#p:0").
 func LockedBlocksMap(markdown string) map[string]bool {
+	norm := normalizeNewlines(markdown)
 	out := map[string]bool{}
-	for _, sec := range ParseMarkdownSections(markdown) {
+	secs := ParseMarkdownSections(norm)
+	hasHeadings := sectionsHaveHeadings(secs)
+	for _, sec := range secs {
 		if sec.Locked {
 			out[sec.Key] = true
 		}
-		for _, p := range ParseMarkdownParagraphBlocks(sec.Body) {
-			if p.Locked {
+		if !hasHeadings {
+			continue
+		}
+		for _, p := range parseSectionParagraphBlocks(sec, norm) {
+			if p.Locked && p.Heading == "" {
 				out[p.Key] = true
 			}
 		}
@@ -404,53 +575,134 @@ func ApplyRewriteRespectingLocksWithMap(original, rewritten string, lockedMeta m
 		return rewritten, 0, nil
 	}
 
-	isMetaLocked := func(b MarkdownBlock) bool {
+	origHasHeadings := sectionsHaveHeadings(origSecs)
+	rewHasHeadings := sectionsHaveHeadings(rewSecs)
+
+	titleCounts := map[string]int{}
+	for _, s := range origSecs {
+		if s.Title != "" {
+			titleCounts[s.Title]++
+		}
+	}
+	isSectionMetaLocked := func(sec MarkdownBlock) bool {
 		if len(lockedMeta) == 0 {
 			return false
 		}
-		return lockedMeta[b.Key] || (b.Title != "" && lockedMeta[b.Title])
+		if lockedMeta[sec.Key] {
+			return true
+		}
+		if sec.Heading != "" && sec.Title != "" && titleCounts[sec.Title] == 1 && lockedMeta[sec.Title] {
+			return true
+		}
+		return false
+	}
+	isParaMetaLocked := func(b MarkdownBlock) bool {
+		if len(lockedMeta) == 0 {
+			return false
+		}
+		return lockedMeta[b.Key]
 	}
 
-	// Build lookup from rewritten sections by normalized heading key.
+	// Short-circuit verbatim if the original document has zero locked sections or paragraphs.
+	hasAnyLock := false
+	for _, sec := range origSecs {
+		if sec.Locked || isSectionMetaLocked(sec) {
+			hasAnyLock = true
+			break
+		}
+		if origHasHeadings {
+			for _, p := range parseSectionParagraphBlocks(sec, origNorm) {
+				if p.Locked || isParaMetaLocked(p) {
+					hasAnyLock = true
+					break
+				}
+			}
+			if hasAnyLock {
+				break
+			}
+		}
+	}
+	if !hasAnyLock {
+		return rewritten, 0, nil
+	}
+
+	// For headingless documents, align paragraphs directly with LCS-based merge so inserting
+	// paragraphs before a locked paragraph never drops or duplicates blocks.
+	if !origHasHeadings && !rewHasHeadings {
+		mergedBody, sc, st := mergeParagraphBlocksRespectingLocks(origSecs, rewSecs, isSectionMetaLocked)
+		if trailingNL && mergedBody != "" && !strings.HasSuffix(mergedBody, "\n") {
+			mergedBody += "\n"
+		}
+		return mergedBody, sc, st
+	}
+
+	// Match sections by exact hierarchical key first, then unique heading fallback.
 	usedRew := make([]bool, len(rewSecs))
-	findRewFor := func(orig MarkdownBlock, ordinal int) int {
+	matchedRew := make([]int, len(origSecs))
+	for i := range matchedRew {
+		matchedRew[i] = -1
+	}
+	for i, orig := range origSecs {
+		for j, rs := range rewSecs {
+			if !usedRew[j] && rs.Key == orig.Key {
+				matchedRew[i] = j
+				usedRew[j] = true
+				break
+			}
+		}
+	}
+	for i, orig := range origSecs {
+		if matchedRew[i] >= 0 {
+			continue
+		}
 		if orig.Heading != "" {
 			for j, rs := range rewSecs {
 				if !usedRew[j] && rs.Heading != "" && strings.EqualFold(rs.Heading, orig.Heading) {
-					return j
+					matchedRew[i] = j
+					usedRew[j] = true
+					break
 				}
 			}
+		} else if i < len(rewSecs) && !usedRew[i] && rewSecs[i].Heading == "" {
+			matchedRew[i] = i
+			usedRew[i] = true
 		}
-		if ordinal < len(rewSecs) && !usedRew[ordinal] {
-			if orig.Heading == "" || rewSecs[ordinal].Heading == "" {
-				return ordinal
-			}
-		}
-		return -1
 	}
 
+	emittedRew := make([]bool, len(rewSecs))
 	outParts := make([]string, 0, max(len(origSecs), len(rewSecs)))
+	emitUnmatchedRewBefore := func(limit int) {
+		for k := 0; k < limit; k++ {
+			if !usedRew[k] && !emittedRew[k] {
+				outParts = append(outParts, rewSecs[k].Raw)
+				emittedRew[k] = true
+			}
+		}
+	}
+
 	for i, osec := range origSecs {
-		secLocked := osec.Locked || isMetaLocked(osec)
-		j := findRewFor(osec, i)
+		secLocked := osec.Locked || isSectionMetaLocked(osec)
+		j := matchedRew[i]
 		if j >= 0 {
-			usedRew[j] = true
+			emitUnmatchedRewBefore(j)
 		}
 		if secLocked {
 			// Byte-identical preservation of the locked section.
 			outParts = append(outParts, osec.Raw)
+			if j >= 0 {
+				emittedRew[j] = true
+			}
 			skippedCount++
 			skippedTitles = append(skippedTitles, osec.Title)
 			continue
 		}
 
-		// Unlocked section: check if any individual paragraph inside this section is locked.
+		subOrig := parseSectionParagraphBlocks(osec, origNorm)
 		if j < 0 {
 			// Unlocked section was intentionally removed in rewrite; check if it had locked sub-paragraphs.
-			subOrig := ParseMarkdownParagraphBlocks(osec.Raw)
 			var preserved []string
 			for _, p := range subOrig {
-				if p.Locked || isMetaLocked(p) {
+				if p.Locked || isParaMetaLocked(p) {
 					preserved = append(preserved, p.Raw)
 					skippedCount++
 					skippedTitles = append(skippedTitles, p.Title)
@@ -462,10 +714,10 @@ func ApplyRewriteRespectingLocksWithMap(original, rewritten string, lockedMeta m
 			continue
 		}
 
-		subOrig := ParseMarkdownParagraphBlocks(osec.Raw)
+		emittedRew[j] = true
 		hasLockedSub := false
 		for _, p := range subOrig {
-			if p.Locked || isMetaLocked(p) {
+			if p.Locked || isParaMetaLocked(p) {
 				hasLockedSub = true
 				break
 			}
@@ -475,16 +727,16 @@ func ApplyRewriteRespectingLocksWithMap(original, rewritten string, lockedMeta m
 			continue
 		}
 
-		subRew := ParseMarkdownParagraphBlocks(rewSecs[j].Raw)
-		mergedSub, subSkipped, subTitles := mergeParagraphBlocksRespectingLocks(subOrig, subRew, isMetaLocked)
+		subRew := parseSectionParagraphBlocks(rewSecs[j], rewNorm)
+		mergedSub, subSkipped, subTitles := mergeParagraphBlocksRespectingLocks(subOrig, subRew, isParaMetaLocked)
 		outParts = append(outParts, mergedSub)
 		skippedCount += subSkipped
 		skippedTitles = append(skippedTitles, subTitles...)
 	}
 
-	// Append any newly added sections from rewritten that weren't matched.
+	// Append any remaining newly added sections from rewritten.
 	for j, rs := range rewSecs {
-		if !usedRew[j] {
+		if !usedRew[j] && !emittedRew[j] {
 			outParts = append(outParts, rs.Raw)
 		}
 	}
@@ -496,56 +748,299 @@ func ApplyRewriteRespectingLocksWithMap(original, rewritten string, lockedMeta m
 	return out, skippedCount, skippedTitles
 }
 
+func normalizedBlockText(b MarkdownBlock) string {
+	txt := strings.TrimSpace(normalizeNewlines(b.Body))
+	if txt == "" {
+		stripped, _ := stripLeadingLockMarker(b.Raw)
+		txt = strings.TrimSpace(stripped)
+	}
+	return txt
+}
+
+func runeBigrams(s string) map[string]int {
+	rs := []rune(strings.ToLower(strings.TrimSpace(s)))
+	if len(rs) == 0 {
+		return nil
+	}
+	if len(rs) == 1 {
+		return map[string]int{string(rs): 1}
+	}
+	m := make(map[string]int, len(rs)-1)
+	for i := 0; i < len(rs)-1; i++ {
+		bg := string(rs[i : i+2])
+		m[bg]++
+	}
+	return m
+}
+
+func blockTextSimilarity(a, b MarkdownBlock) float64 {
+	if (a.Heading != "") != (b.Heading != "") {
+		return 0
+	}
+	if a.Heading != "" && b.Heading != "" {
+		if strings.EqualFold(a.Heading, b.Heading) {
+			return 1.0
+		}
+	}
+	ta := normalizedBlockText(a)
+	tb := normalizedBlockText(b)
+	if ta == "" && tb == "" {
+		return 1.0
+	}
+	if ta == "" || tb == "" {
+		return 0
+	}
+	if ta == tb {
+		return 1.0
+	}
+	ba := runeBigrams(ta)
+	bb := runeBigrams(tb)
+	totalA := 0
+	for _, c := range ba {
+		totalA += c
+	}
+	totalB := 0
+	for _, c := range bb {
+		totalB += c
+	}
+	if totalA == 0 || totalB == 0 {
+		return 0
+	}
+	inter := 0
+	for k, ca := range ba {
+		if cb, ok := bb[k]; ok {
+			if ca < cb {
+				inter += ca
+			} else {
+				inter += cb
+			}
+		}
+	}
+	return float64(2*inter) / float64(totalA+totalB)
+}
+
+type blockAnchor struct {
+	origIdx int
+	rewIdx  int
+}
+
+func alignParagraphBlocksLCS(origBlocks, rewBlocks []MarkdownBlock) []blockAnchor {
+	m := len(origBlocks)
+	n := len(rewBlocks)
+	if m == 0 || n == 0 {
+		return nil
+	}
+	const minSim = 0.25
+	dp := make([][]float64, m+1)
+	for i := range dp {
+		dp[i] = make([]float64, n+1)
+	}
+	scores := make([][]float64, m)
+	for i := 0; i < m; i++ {
+		scores[i] = make([]float64, n)
+		for j := 0; j < n; j++ {
+			sim := blockTextSimilarity(origBlocks[i], rewBlocks[j])
+			if sim >= 0.9999 {
+				scores[i][j] = 2.0 // exact match gets decisive preference
+			} else if sim >= minSim {
+				scores[i][j] = sim
+			}
+		}
+	}
+
+	for i := m - 1; i >= 0; i-- {
+		for j := n - 1; j >= 0; j-- {
+			best := dp[i+1][j]
+			if dp[i][j+1] > best {
+				best = dp[i][j+1]
+			}
+			if scores[i][j] > 0 {
+				cand := scores[i][j] + dp[i+1][j+1]
+				if cand > best {
+					best = cand
+				}
+			}
+			dp[i][j] = best
+		}
+	}
+
+	var anchors []blockAnchor
+	i, j := 0, 0
+	for i < m && j < n {
+		if scores[i][j] > 0 && dp[i][j] <= scores[i][j]+dp[i+1][j+1]+1e-9 && dp[i][j] >= scores[i][j]+dp[i+1][j+1]-1e-9 {
+			anchors = append(anchors, blockAnchor{origIdx: i, rewIdx: j})
+			i++
+			j++
+		} else if dp[i+1][j] >= dp[i][j+1] {
+			i++
+		} else {
+			j++
+		}
+	}
+	return anchors
+}
+
 func mergeParagraphBlocksRespectingLocks(origBlocks, rewBlocks []MarkdownBlock, isMetaLocked func(MarkdownBlock) bool) (string, int, []string) {
+	isLocked := func(b MarkdownBlock) bool {
+		return b.Locked || (isMetaLocked != nil && isMetaLocked(b))
+	}
+
+	anchors := alignParagraphBlocksLCS(origBlocks, rewBlocks)
+	// Sentinel anchor at the end to flush trailing gaps uniformly.
+	anchors = append(anchors, blockAnchor{origIdx: len(origBlocks), rewIdx: len(rewBlocks)})
+
+	var out []string
 	skippedCount := 0
 	var skippedTitles []string
-	usedRew := make([]bool, len(rewBlocks))
-	var out []string
 
-	for i, ob := range origBlocks {
-		locked := ob.Locked || isMetaLocked(ob)
-		matchIdx := -1
-		if i < len(rewBlocks) && !usedRew[i] {
-			matchIdx = i
+	reconcileGap := func(oSlice, rSlice []MarkdownBlock) {
+		hasLocked := false
+		for _, ob := range oSlice {
+			if isLocked(ob) {
+				hasLocked = true
+				break
+			}
 		}
-		if matchIdx >= 0 {
-			usedRew[matchIdx] = true
+		if !hasLocked {
+			for _, rb := range rSlice {
+				out = append(out, rb.Raw)
+			}
+			return
 		}
-		if locked {
-			out = append(out, ob.Raw)
-			skippedCount++
-			skippedTitles = append(skippedTitles, ob.Title)
-			continue
+		// 1-to-1 in-place replacement inside an aligned gap: preserve locked slots and
+		// suppress the corresponding tampered rewrite block.
+		if len(oSlice) == len(rSlice) {
+			for k := range oSlice {
+				if isLocked(oSlice[k]) {
+					out = append(out, oSlice[k].Raw)
+					skippedCount++
+					skippedTitles = append(skippedTitles, oSlice[k].Title)
+				} else {
+					out = append(out, rSlice[k].Raw)
+				}
+			}
+			return
 		}
-		if matchIdx >= 0 {
-			out = append(out, rewBlocks[matchIdx].Raw)
+		// Unequal gap lengths: pair locked blocks with any partial-similarity tampered block
+		// while preserving all genuinely inserted rewrite blocks AND all locked blocks.
+		pairedRewForOrig := make([]int, len(oSlice))
+		for k := range pairedRewForOrig {
+			pairedRewForOrig[k] = -1
+		}
+		pairedOrigForRew := make([]int, len(rSlice))
+		for k := range pairedOrigForRew {
+			pairedOrigForRew[k] = -1
+		}
+		for oi, ob := range oSlice {
+			if !isLocked(ob) {
+				continue
+			}
+			bestJ := -1
+			bestSim := 0.05
+			for rj, rb := range rSlice {
+				if pairedOrigForRew[rj] >= 0 {
+					continue
+				}
+				if sim := blockTextSimilarity(ob, rb); sim > bestSim {
+					bestSim = sim
+					bestJ = rj
+				}
+			}
+			if bestJ >= 0 {
+				pairedRewForOrig[oi] = bestJ
+				pairedOrigForRew[bestJ] = oi
+			}
+		}
+		emittedOrig := make([]bool, len(oSlice))
+		for rj, rb := range rSlice {
+			if oi := pairedOrigForRew[rj]; oi >= 0 {
+				out = append(out, oSlice[oi].Raw)
+				emittedOrig[oi] = true
+				skippedCount++
+				skippedTitles = append(skippedTitles, oSlice[oi].Title)
+			} else {
+				out = append(out, rb.Raw)
+			}
+		}
+		for oi, ob := range oSlice {
+			if isLocked(ob) && !emittedOrig[oi] {
+				out = append(out, ob.Raw)
+				skippedCount++
+				skippedTitles = append(skippedTitles, ob.Title)
+			}
 		}
 	}
-	for j, rb := range rewBlocks {
-		if !usedRew[j] {
-			out = append(out, rb.Raw)
+
+	prevO, prevR := 0, 0
+	for _, anc := range anchors {
+		reconcileGap(origBlocks[prevO:anc.origIdx], rewBlocks[prevR:anc.rewIdx])
+		if anc.origIdx < len(origBlocks) && anc.rewIdx < len(rewBlocks) {
+			ob := origBlocks[anc.origIdx]
+			rb := rewBlocks[anc.rewIdx]
+			if isLocked(ob) {
+				out = append(out, ob.Raw)
+				skippedCount++
+				skippedTitles = append(skippedTitles, ob.Title)
+			} else {
+				out = append(out, rb.Raw)
+			}
 		}
+		prevO = anc.origIdx + 1
+		prevR = anc.rewIdx + 1
 	}
+
 	return strings.Join(out, "\n\n"), skippedCount, skippedTitles
 }
 
-// SnippetOverlapLocked reports whether a target text fragment lies inside a locked block.
+func resolveReplacementByteRange(normMD, fragment string) (start, end int, ok bool) {
+	orig := normalizeNewlines(fragment)
+	if orig == "" {
+		return 0, 0, false
+	}
+	if idx := strings.Index(normMD, orig); idx >= 0 {
+		return idx, idx + len(orig), true
+	}
+	if trimmed := strings.TrimSpace(orig); trimmed != "" {
+		if idx := strings.Index(normMD, trimmed); idx >= 0 {
+			return idx, idx + len(trimmed), true
+		}
+	}
+	return 0, 0, false
+}
+
+func byteRangesIntersect(aStart, aEnd, bStart, bEnd int) bool {
+	return aStart < bEnd && bStart < aEnd
+}
+
+// SnippetOverlapLocked resolves the exact replacement byte range of fragment inside markdown
+// and reports whether that range intersects ANY locked section or locked paragraph block
+// (bidirectional range intersection, handling cross-paragraph spans and duplicate text).
 func SnippetOverlapLocked(markdown, fragment string, lockedMeta map[string]bool) (bool, string) {
-	frag := strings.TrimSpace(normalizeNewlines(fragment))
-	if frag == "" {
+	normMD := normalizeNewlines(markdown)
+	repStart, repEnd, ok := resolveReplacementByteRange(normMD, fragment)
+	if !ok {
 		return false, ""
 	}
-	for _, sec := range ParseMarkdownSections(markdown) {
-		if sec.Locked || lockedMeta[sec.Key] || lockedMeta[sec.Title] {
-			if strings.Contains(sec.Raw, frag) || strings.Contains(sec.Body, frag) {
-				return true, sec.Title
-			}
+	secs := ParseMarkdownSections(normMD)
+	hasHeadings := sectionsHaveHeadings(secs)
+	titleCounts := map[string]int{}
+	for _, s := range secs {
+		if s.Title != "" {
+			titleCounts[s.Title]++
 		}
-		for _, p := range ParseMarkdownParagraphBlocks(sec.Raw) {
-			if p.Locked || lockedMeta[p.Key] || lockedMeta[p.Title] {
-				if strings.Contains(p.Raw, frag) || strings.Contains(p.Body, frag) {
-					return true, p.Title
-				}
+	}
+	for _, sec := range secs {
+		secLocked := sec.Locked || lockedMeta[sec.Key] ||
+			(sec.Heading != "" && sec.Title != "" && titleCounts[sec.Title] == 1 && lockedMeta[sec.Title])
+		if secLocked && byteRangesIntersect(repStart, repEnd, sec.StartByte, sec.EndByte) {
+			return true, sec.Title
+		}
+		if !hasHeadings {
+			continue
+		}
+		for _, p := range parseSectionParagraphBlocks(sec, normMD) {
+			if (p.Locked || lockedMeta[p.Key]) && byteRangesIntersect(repStart, repEnd, p.StartByte, p.EndByte) {
+				return true, p.Title
 			}
 		}
 	}
@@ -692,42 +1187,101 @@ func (h *Host) SetBlockLock(tabID string, blockIndex int, blockKey string, locke
 	return state, wantLocked, nil
 }
 
-// ApplySafeRewrite applies an AI rewrite/polish pass to a tab while guaranteeing that all
-// locked sections and paragraphs remain byte-identical.
+// ApplySafeRewrite applies an AI rewrite/polish pass to an existing tab while guaranteeing
+// that all locked sections and paragraphs remain byte-identical.
 func (h *Host) ApplySafeRewrite(tabID, rewritten, actor string) (DocState, int, []string, error) {
+	return h.applySafeRewriteTab(tabID, "", rewritten, actor, false)
+}
+
+// WriteTabSafe creates a new tab or updates an existing tab while guaranteeing that all
+// locked sections and paragraphs in an existing tab remain byte-identical.
+func (h *Host) WriteTabSafe(tabID, tabTitle, markdown, actor string) (DocState, int, []string, error) {
+	return h.applySafeRewriteTab(tabID, tabTitle, markdown, actor, true)
+}
+
+func (h *Host) applySafeRewriteTab(tabID, tabTitle, rewritten, actor string, createIfMissing bool) (DocState, int, []string, error) {
 	_ = actor
+	rawID := strings.TrimSpace(tabID)
+	if hasPathTraversalToken(rawID) {
+		return DocState{}, 0, nil, fmt.Errorf("invalid tab id %q", tabID)
+	}
+
 	h.mu.Lock()
 	m, err := h.readManifestUnlocked()
 	if err != nil {
 		h.mu.Unlock()
 		return DocState{}, 0, nil, err
 	}
-	if len(m.Tabs) == 0 {
-		h.mu.Unlock()
-		return DocState{}, 0, nil, errors.New("document has no tabs")
-	}
-	tabIdx := 0
-	if tid := strings.TrimSpace(tabID); tid != "" {
-		tabIdx = slices.IndexFunc(m.Tabs, func(t TabEntry) bool { return t.ID == tid })
-		if tabIdx < 0 {
+
+	var cleanID string
+	if rawID == "" {
+		if createIfMissing && strings.TrimSpace(tabTitle) != "" {
+			cleanID = uniqueTabSlug(m.Tabs, tabTitle)
+		} else if len(m.Tabs) > 0 {
+			cleanID = m.Tabs[0].ID
+		} else if createIfMissing {
+			cleanID = "main"
+		} else {
 			h.mu.Unlock()
-			return DocState{}, 0, nil, fmt.Errorf("tab %q not found", tid)
+			return DocState{}, 0, nil, errors.New("document has no tabs")
 		}
+	} else if createIfMissing {
+		cleanID, err = sanitizeOrSlugTabID(rawID)
+		if err != nil {
+			h.mu.Unlock()
+			return DocState{}, 0, nil, err
+		}
+	} else {
+		cleanID = rawID
 	}
-	tab := m.Tabs[tabIdx]
-	pageAbs, _, err := resolveTabFileJailed(h.root, tab.ID, tab.File)
+
+	tabIdx := slices.IndexFunc(m.Tabs, func(t TabEntry) bool { return t.ID == cleanID })
+	if tabIdx < 0 && !createIfMissing {
+		h.mu.Unlock()
+		return DocState{}, 0, nil, fmt.Errorf("tab %q not found", cleanID)
+	}
+
+	declaredFile := "pages/" + cleanID + ".md"
+	if tabIdx >= 0 {
+		declaredFile = m.Tabs[tabIdx].File
+	}
+	pageAbs, _, err := resolveTabFileJailed(h.root, cleanID, declaredFile)
 	if err != nil {
 		h.mu.Unlock()
 		return DocState{}, 0, nil, err
 	}
-	raw, _ := os.ReadFile(pageAbs)
-	curMD := normalizeNewlines(string(raw))
-	tabLocks := h.mergedLockedBlocksUnlocked(tab.ID, curMD)
-	merged, skippedCount, skippedTitles := ApplyRewriteRespectingLocksWithMap(curMD, rewritten, tabLocks)
+
+	normalizedRew := normalizeNewlines(rewritten)
+	merged := normalizedRew
+	var skippedCount int
+	var skippedTitles []string
+	if tabIdx >= 0 {
+		raw, _ := os.ReadFile(pageAbs)
+		curMD := normalizeNewlines(string(raw))
+		tabLocks := h.mergedLockedBlocksUnlocked(cleanID, curMD)
+		merged, skippedCount, skippedTitles = ApplyRewriteRespectingLocksWithMap(curMD, normalizedRew, tabLocks)
+	}
 
 	if err := writeFileAtomic(pageAbs, []byte(merged), 0o644); err != nil {
 		h.mu.Unlock()
 		return DocState{}, 0, nil, err
+	}
+
+	trimmedTitle := strings.TrimSpace(tabTitle)
+	if tabIdx >= 0 {
+		if trimmedTitle != "" {
+			m.Tabs[tabIdx].Title = trimmedTitle
+		}
+		m.Tabs[tabIdx].File = "pages/" + cleanID + ".md"
+	} else {
+		if trimmedTitle == "" {
+			trimmedTitle = cleanID
+		}
+		m.Tabs = append(m.Tabs, TabEntry{
+			ID:    cleanID,
+			Title: trimmedTitle,
+			File:  "pages/" + cleanID + ".md",
+		})
 	}
 	m.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	if err := h.writeManifestUnlocked(m); err != nil {

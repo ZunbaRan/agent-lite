@@ -1620,8 +1620,9 @@
                 }
                 bodyRows.push('<tr>' + tds.join('') + '</tr>');
               }
+              const la = consumeLockAttrs(false);
               htmlBlocks.push(
-                '<div class="doc-block doc-table-wrap" data-md-type="table"' + nextAnchor() + '>' +
+                '<div class="doc-block doc-table-wrap' + lockedClass(la) + '" data-md-type="table"' + la + nextAnchor() + '>' +
                 '<table class="doc-table">' + thead + '<tbody>' + bodyRows.join('') + '</tbody></table>' +
                 '</div>'
               );
@@ -1632,7 +1633,8 @@
           // Horizontal rule
           if (/^(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$/.test(trimmed)) {
             flushPara();
-            htmlBlocks.push('<hr class="doc-block"' + nextAnchor() + ' />');
+            const la = consumeLockAttrs(false);
+            htmlBlocks.push('<hr class="doc-block' + lockedClass(la) + '"' + la + nextAnchor() + ' />');
             continue;
           }
 
@@ -1649,6 +1651,7 @@
                 break;
               }
             }
+            const la = consumeLockAttrs(false);
             const firstMatch = (qLines[0] || '').match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i);
             if (firstMatch) {
               const kind = firstMatch[1].toUpperCase();
@@ -1658,14 +1661,14 @@
                 if (qLines[k].trim()) restLines.push(qLines[k].trim());
               }
               htmlBlocks.push(
-                '<div class="doc-block doc-callout" data-callout="' + escapeHtml(kind) + '"' + nextAnchor() + '>' +
+                '<div class="doc-block doc-callout' + lockedClass(la) + '" data-callout="' + escapeHtml(kind) + '"' + la + nextAnchor() + '>' +
                 '<div class="callout-badge" contenteditable="false">' + escapeHtml(calloutLabel(kind)) + '</div>' +
                 '<div class="callout-body">' + (restLines.map(parseInlineMDToHTML).join('<br />') || '<br />') + '</div>' +
                 '</div>'
               );
             } else {
               htmlBlocks.push(
-                '<blockquote class="doc-block"' + nextAnchor() + '><p>' +
+                '<blockquote class="doc-block' + lockedClass(la) + '"' + la + nextAnchor() + '><p>' +
                 qLines.filter((x) => x !== '').map(parseInlineMDToHTML).join('<br />') +
                 '</p></blockquote>'
               );
@@ -1677,6 +1680,7 @@
           const um = raw.match(/^\s*[-*+]\s+(.*)$/);
           if (um) {
             flushPara();
+            const la = consumeLockAttrs(false);
             const firstTask = um[1].match(/^\[([ xX])\]\s+(.*)$/);
             if (firstTask) {
               const items = [];
@@ -1701,7 +1705,7 @@
                 }
                 break;
               }
-              htmlBlocks.push('<ul class="doc-block doc-checklist"' + nextAnchor() + '>' + items.join('') + '</ul>');
+              htmlBlocks.push('<ul class="doc-block doc-checklist' + lockedClass(la) + '"' + la + nextAnchor() + '>' + items.join('') + '</ul>');
             } else {
               const items = [];
               let curLine = um;
@@ -1717,7 +1721,7 @@
                 }
                 break;
               }
-              htmlBlocks.push('<ul class="doc-block"' + nextAnchor() + '>' + items.join('') + '</ul>');
+              htmlBlocks.push('<ul class="doc-block' + lockedClass(la) + '"' + la + nextAnchor() + '>' + items.join('') + '</ul>');
             }
             continue;
           }
@@ -1726,6 +1730,7 @@
           const om = raw.match(/^\s*\d+[.)]\s+(.*)$/);
           if (om) {
             flushPara();
+            const la = consumeLockAttrs(false);
             const items = [];
             let curLine = om;
             while (true) {
@@ -1740,7 +1745,7 @@
               }
               break;
             }
-            htmlBlocks.push('<ol class="doc-block"' + nextAnchor() + '>' + items.join('') + '</ol>');
+            htmlBlocks.push('<ol class="doc-block' + lockedClass(la) + '"' + la + nextAnchor() + '>' + items.join('') + '</ol>');
             continue;
           }
 

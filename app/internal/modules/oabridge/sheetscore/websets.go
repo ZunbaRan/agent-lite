@@ -2,6 +2,8 @@ package sheetscore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +30,7 @@ const (
 
 	aiColumnMaxWorkers  = 4
 	aiColumnPreviewRows = 3
+	aiColumnMaxCols     = 104 // A..CZ (0..103)
 )
 
 // AIColumnSpec defines one AI Research Column ("Websets") bound to a sheet column.
@@ -83,6 +87,7 @@ type AIColumnRequest struct {
 	ColLetter string `json:"colLetter"`
 	Header    string `json:"header"`
 	Prompt    string `json:"prompt"`
+	Overwrite bool   `json:"overwrite,omitempty"`
 }
 
 // AIColumnRowPreview describes one evaluated row in preview/fill responses.
@@ -112,17 +117,18 @@ type AIColumnPreviewResponse struct {
 
 // AIColumnFillResponse is returned by POST /api/ai-column/fill.
 type AIColumnFillResponse struct {
-	OK            bool                 `json:"ok"`
-	Sheet         string               `json:"sheet"`
-	ColLetter     string               `json:"colLetter"`
-	Header        string               `json:"header"`
-	Revision      int                  `json:"revision"`
-	FilledCount   int                  `json:"filledCount"`
-	NotFoundCount int                  `json:"notFoundCount"`
-	FailedCount   int                  `json:"failedCount"`
-	SkippedLocked int                  `json:"skippedLocked"`
-	Rows          []AIColumnRowPreview `json:"rows"`
-	State         map[string]any       `json:"state,omitempty"`
+	OK              bool                 `json:"ok"`
+	Sheet           string               `json:"sheet"`
+	ColLetter       string               `json:"colLetter"`
+	Header          string               `json:"header"`
+	Revision        int                  `json:"revision"`
+	FilledCount     int                  `json:"filledCount"`
+	NotFoundCount   int                  `json:"notFoundCount"`
+	FailedCount     int                  `json:"failedCount"`
+	SkippedLocked   int                  `json:"skippedLocked"`
+	SkippedConflict int                  `json:"skippedConflict,omitempty"`
+	Rows            []AIColumnRowPreview `json:"rows"`
+	State           map[string]any       `json:"state,omitempty"`
 }
 
 // AIRetryCellRequest is the request payload for POST /api/ai-column/retry.
@@ -314,11 +320,173 @@ func (h *Host) resolveSheetUnlocked(sheetName string) *Sheet {
 	return nil
 }
 
+func (h *Host) reinitSheetIDsUnlocked() {
+	if h.sheetIDs == nil {
+		h.sheetIDs = make(map[string]uint64)
+	}
+	clear(h.sheetIDs)
+	if h.wb == nil {
+		return
+	}
+	for _, sh := range h.wb.Sheets {
+		h.allocateSheetIDUnlocked(sh.Name)
+	}
+}
+
+func (h *Host) allocateSheetIDUnlocked(sheetName string) uint64 {
+	if h.sheetIDs == nil {
+		h.sheetIDs = make(map[string]uint64)
+	}
+	h.nextSheetID++
+	id := h.nextSheetID
+	h.sheetIDs[strings.ToLower(strings.TrimSpace(sheetName))] = id
+	return id
+}
+
+func (h *Host) sheetIDForUnlocked(sheetName string) uint64 {
+	if h.sheetIDs == nil {
+		h.sheetIDs = make(map[string]uint64)
+	}
+	key := strings.ToLower(strings.TrimSpace(sheetName))
+	if id, ok := h.sheetIDs[key]; ok && id > 0 {
+		return id
+	}
+	return h.allocateSheetIDUnlocked(sheetName)
+}
+
+func (h *Host) applySheetMutationsToWebsetsUnlocked(muts []sheetMetaMutation) {
+	if len(muts) == 0 {
+		return
+	}
+	dirty := false
+	for _, m := range muts {
+		switch m.kind {
+		case "add":
+			h.allocateSheetIDUnlocked(m.newName)
+
+		case "rename":
+			oldKey := strings.ToLower(strings.TrimSpace(m.oldName))
+			newKey := strings.ToLower(strings.TrimSpace(m.newName))
+			if id, ok := h.sheetIDs[oldKey]; ok {
+				delete(h.sheetIDs, oldKey)
+				h.sheetIDs[newKey] = id
+			} else {
+				h.allocateSheetIDUnlocked(m.newName)
+			}
+			for i := range h.websets.Columns {
+				if strings.EqualFold(strings.TrimSpace(h.websets.Columns[i].Sheet), m.oldName) {
+					h.websets.Columns[i].Sheet = m.newName
+					dirty = true
+				}
+			}
+			if len(h.websets.Cells) > 0 {
+				nextCells := make(map[string]AICellMeta, len(h.websets.Cells))
+				for k, v := range h.websets.Cells {
+					sn, ref, hasSep := strings.Cut(k, "!")
+					if hasSep && strings.EqualFold(strings.TrimSpace(sn), m.oldName) {
+						nextCells[websetsCellKey(m.newName, ref)] = v
+						dirty = true
+					} else {
+						nextCells[k] = v
+					}
+				}
+				h.websets.Cells = nextCells
+			}
+
+		case "delete":
+			delete(h.sheetIDs, strings.ToLower(strings.TrimSpace(m.oldName)))
+			h.workbookGen++
+			if h.invalidateWebsetsForSheetUnlocked(m.oldName) {
+				dirty = true
+			}
+		}
+	}
+	if dirty {
+		_ = h.persistWebsetsUnlocked()
+	}
+}
+
+func (h *Host) invalidateWebsetsForSheetUnlocked(sheetName string) bool {
+	target := strings.TrimSpace(sheetName)
+	if target == "" {
+		return false
+	}
+	changed := false
+	if len(h.websets.Columns) > 0 {
+		kept := h.websets.Columns[:0]
+		for _, spec := range h.websets.Columns {
+			if strings.EqualFold(strings.TrimSpace(spec.Sheet), target) {
+				changed = true
+				continue
+			}
+			kept = append(kept, spec)
+		}
+		h.websets.Columns = kept
+	}
+	for k := range h.websets.Cells {
+		sn, _, hasSep := strings.Cut(k, "!")
+		if hasSep && strings.EqualFold(strings.TrimSpace(sn), target) {
+			delete(h.websets.Cells, k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (h *Host) isTrackedAIColumnUnlocked(sheetName, colLetter string) bool {
+	for _, spec := range h.websets.Columns {
+		if strings.EqualFold(strings.TrimSpace(spec.Sheet), strings.TrimSpace(sheetName)) &&
+			strings.EqualFold(strings.TrimSpace(spec.ColLetter), strings.TrimSpace(colLetter)) {
+			return true
+		}
+	}
+	return false
+}
+
+func sheetColumnHasAnyContent(sh *Sheet, colIdx int) bool {
+	for coord, cell := range sh.Cells {
+		if coord.Col != colIdx || cell == nil || cell.IsBlank() {
+			continue
+		}
+		if cell.Formula != "" || strings.TrimSpace(cell.EffectiveValue().RawString()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Host) checkAIColumnOccupancyUnlocked(sh *Sheet, colIdx int, colLetter string, overwrite bool) error {
+	if overwrite || h.isTrackedAIColumnUnlocked(sh.Name, colLetter) {
+		return nil
+	}
+	firstRow := -1
+	for coord, cell := range sh.Cells {
+		if coord.Col != colIdx || coord.Row < 1 || cell == nil || cell.IsBlank() {
+			continue
+		}
+		if cell.Formula == "" && strings.TrimSpace(cell.EffectiveValue().RawString()) == "" {
+			continue
+		}
+		key := websetsCellKey(sh.Name, FormatCellRef(coord.Row, coord.Col))
+		if _, isAICell := h.websets.Cells[key]; isAICell {
+			continue
+		}
+		if firstRow < 0 || coord.Row < firstRow {
+			firstRow = coord.Row
+		}
+	}
+	if firstRow >= 0 {
+		ref := FormatCellRef(firstRow, colIdx)
+		return fmt.Errorf("列 %s 已存在非 AI 数据单元格（如 %s），为避免覆盖原有数据已中止；请改选空列或显式开启覆盖（overwrite=true）", colLetter, ref)
+	}
+	return nil
+}
+
 func (h *Host) resolveAIColumnTargetUnlocked(sh *Sheet, colLetter, header string) (int, string, error) {
 	colLetter = strings.ToUpper(strings.TrimSpace(colLetter))
 	if colLetter != "" {
 		idx, ok := ColNameToIndex(colLetter)
-		if !ok || idx < 0 || idx >= 104 {
+		if !ok || idx < 0 || idx >= aiColumnMaxCols {
 			return 0, "", fmt.Errorf("invalid colLetter %q", colLetter)
 		}
 		return idx, ColIndexToName(idx), nil
@@ -327,22 +495,86 @@ func (h *Host) resolveAIColumnTargetUnlocked(sh *Sheet, colLetter, header string
 	if hTrim := strings.TrimSpace(header); hTrim != "" {
 		for _, spec := range h.websets.Columns {
 			if strings.EqualFold(spec.Sheet, sh.Name) && strings.EqualFold(strings.TrimSpace(spec.Header), hTrim) {
-				if idx, ok := ColNameToIndex(spec.ColLetter); ok {
+				if idx, ok := ColNameToIndex(spec.ColLetter); ok && idx >= 0 && idx < aiColumnMaxCols {
 					return idx, ColIndexToName(idx), nil
 				}
 			}
 		}
 	}
-	// Otherwise choose the next empty column after current ValueBounds.
+	// Otherwise choose the next empty column after current ValueBounds, falling back to any free column.
 	_, maxC, hasVal := sh.ValueBounds()
 	nextCol := 0
 	if hasVal {
 		nextCol = maxC + 1
 	}
-	if nextCol >= 104 {
-		nextCol = 103
+	if nextCol < aiColumnMaxCols {
+		return nextCol, ColIndexToName(nextCol), nil
 	}
-	return nextCol, ColIndexToName(nextCol), nil
+	for c := 0; c < aiColumnMaxCols; c++ {
+		cand := ColIndexToName(c)
+		if !sheetColumnHasAnyContent(sh, c) && !h.isTrackedAIColumnUnlocked(sh.Name, cand) {
+			return c, cand, nil
+		}
+	}
+	return 0, "", errors.New("工作表已无空列，请先释放空列或手动指定列")
+}
+
+func hashSheetRowInput(sh *Sheet, rowIdx, targetCol int) string {
+	cols := make([]int, 0, 8)
+	for coord, cell := range sh.Cells {
+		if coord.Row != rowIdx || coord.Col == targetCol || cell == nil || cell.IsBlank() {
+			continue
+		}
+		cols = append(cols, coord.Col)
+	}
+	sort.Ints(cols)
+	h := sha256.New()
+	for _, c := range cols {
+		cell := sh.Cells[CellCoord{Row: rowIdx, Col: c}]
+		_, _ = io.WriteString(h, strconv.Itoa(c))
+		_, _ = io.WriteString(h, "\x1f")
+		_, _ = io.WriteString(h, cell.Formula)
+		_, _ = io.WriteString(h, "\x1f")
+		_, _ = io.WriteString(h, cell.EffectiveValue().RawString())
+		_, _ = io.WriteString(h, "\x1e")
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func hashSheetCellValue(sh *Sheet, rowIdx, colIdx int) string {
+	h := sha256.New()
+	cell := sh.Cells[CellCoord{Row: rowIdx, Col: colIdx}]
+	if cell == nil || cell.IsBlank() {
+		_, _ = io.WriteString(h, "<empty>")
+	} else {
+		_, _ = io.WriteString(h, cell.Formula)
+		_, _ = io.WriteString(h, "\x1f")
+		_, _ = io.WriteString(h, cell.Raw.RawString())
+		_, _ = io.WriteString(h, "\x1f")
+		_, _ = io.WriteString(h, cell.EffectiveValue().RawString())
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (h *Host) upsertAIColumnSpecUnlocked(sheetName, colLetter, header, prompt, now string) {
+	spec := AIColumnSpec{
+		Sheet:     sheetName,
+		ColLetter: colLetter,
+		Header:    header,
+		Prompt:    prompt,
+		CreatedAt: now,
+	}
+	for i := range h.websets.Columns {
+		if strings.EqualFold(h.websets.Columns[i].Sheet, sheetName) &&
+			strings.EqualFold(h.websets.Columns[i].ColLetter, colLetter) {
+			if h.websets.Columns[i].CreatedAt != "" {
+				spec.CreatedAt = h.websets.Columns[i].CreatedAt
+			}
+			h.websets.Columns[i] = spec
+			return
+		}
+	}
+	h.websets.Columns = append(h.websets.Columns, spec)
 }
 
 func collectDataRowInputs(sh *Sheet, targetCol int, colLetter, header, prompt string) []AICellEvalInput {
@@ -508,7 +740,8 @@ func (h *Host) PreviewAIColumn(ctx context.Context, req AIColumnRequest) (AIColu
 }
 
 // FillAIColumn evaluates all unlocked data rows using a bounded worker pool (max 4 concurrent),
-// skips ManualLocked cells, writes results into the workbook, and persists sheet/websets.json.
+// skips ManualLocked and stale/conflicting cells via CAS, writes results into the workbook,
+// and persists sheet/websets.json.
 func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnFillResponse, error) {
 	prompt := strings.TrimSpace(req.Prompt)
 	if prompt == "" {
@@ -526,6 +759,10 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 		h.mu.Unlock()
 		return AIColumnFillResponse{}, err
 	}
+	if err := h.checkAIColumnOccupancyUnlocked(sh, colIdx, colLetter, req.Overwrite); err != nil {
+		h.mu.Unlock()
+		return AIColumnFillResponse{}, err
+	}
 	header := strings.TrimSpace(req.Header)
 	if header == "" {
 		if c0 := sh.Cells[CellCoord{Row: 0, Col: colIdx}]; c0 != nil {
@@ -535,22 +772,42 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 	if header == "" {
 		header = "AI 调研"
 	}
+	sheetName := sh.Name
+	startNow := time.Now().UTC().Format(time.RFC3339)
+
+	// Register AIColumnSpec BEFORE launching concurrent workers so manual edits
+	// landing during the first fill immediately acquire ManualLocked.
+	h.upsertAIColumnSpecUnlocked(sheetName, colLetter, header, prompt, startNow)
+	if err := h.persistWebsetsUnlocked(); err != nil {
+		h.mu.Unlock()
+		return AIColumnFillResponse{}, err
+	}
+
 	allInputs := collectDataRowInputs(sh, colIdx, colLetter, header, prompt)
 	eval := h.evaluatorUnlocked()
-	sheetName := sh.Name
+	startGen := h.workbookGen
+	startSheetID := h.sheetIDForUnlocked(sheetName)
 	lockedKeys := make(map[string]AICellMeta, len(h.websets.Cells))
 	for k, v := range h.websets.Cells {
 		if v.ManualLocked {
 			lockedKeys[k] = v
 		}
 	}
+	rowHashes := make([]string, len(allInputs))
+	destHashes := make([]string, len(allInputs))
+	for i, in := range allInputs {
+		rowHashes[i] = hashSheetRowInput(sh, in.RowIdx, colIdx)
+		destHashes[i] = hashSheetCellValue(sh, in.RowIdx, colIdx)
+	}
 	h.mu.Unlock()
 
 	type rowOutcome struct {
-		input   AICellEvalInput
-		res     AICellEvalResult
-		skipped bool
-		locked  bool
+		input    AICellEvalInput
+		rowHash  string
+		destHash string
+		res      AICellEvalResult
+		skipped  bool
+		locked   bool
 	}
 	outcomes := make([]rowOutcome, len(allInputs))
 
@@ -570,12 +827,20 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 				ref := FormatCellRef(in.RowIdx, colIdx)
 				key := websetsCellKey(sheetName, ref)
 				if _, isLocked := lockedKeys[key]; isLocked {
-					outcomes[idx] = rowOutcome{input: in, skipped: true, locked: true}
+					outcomes[idx] = rowOutcome{
+						input:    in,
+						rowHash:  rowHashes[idx],
+						destHash: destHashes[idx],
+						skipped:  true,
+						locked:   true,
+					}
 					continue
 				}
 				outcomes[idx] = rowOutcome{
-					input: in,
-					res:   runEvalSafe(ctx, eval, in),
+					input:    in,
+					rowHash:  rowHashes[idx],
+					destHash: destHashes[idx],
+					res:      runEvalSafe(ctx, eval, in),
 				}
 			}
 		}()
@@ -591,9 +856,33 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	resp := AIColumnFillResponse{
+		OK:        true,
+		Sheet:     sheetName,
+		ColLetter: colLetter,
+		Header:    header,
+		Rows:      make([]AIColumnRowPreview, 0, len(outcomes)),
+	}
+
 	sh = h.wb.SheetByName(sheetName)
-	if sh == nil {
-		return AIColumnFillResponse{}, fmt.Errorf("sheet %q not found", sheetName)
+	sheetReplaced := h.workbookGen != startGen || sh == nil || h.sheetIDForUnlocked(sh.Name) != startSheetID
+	if sheetReplaced {
+		for _, oc := range outcomes {
+			ref := FormatCellRef(oc.input.RowIdx, colIdx)
+			resp.SkippedConflict++
+			resp.Rows = append(resp.Rows, AIColumnRowPreview{
+				RowIdx:    oc.input.RowIdx,
+				RowNumber: oc.input.RowIdx + 1,
+				CellRef:   ref,
+				Entity:    oc.input.Entity,
+				Status:    AICellIdle,
+				Note:      "工作簿或工作表在调研期间已被替换/删除，已跳过过期写入",
+				Skipped:   true,
+			})
+		}
+		resp.Revision = h.wb.Revision
+		resp.State = h.stateSnapshotUnlocked()
+		return resp, nil
 	}
 
 	// Set header at row 0 (with bold styling if blank).
@@ -609,53 +898,21 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 		cell.Cached = cell.Raw
 	}
 
-	// Upsert AIColumnSpec.
-	spec := AIColumnSpec{
-		Sheet:     sheetName,
-		ColLetter: colLetter,
-		Header:    header,
-		Prompt:    prompt,
-		CreatedAt: now,
-	}
-	updatedSpec := false
-	for i := range h.websets.Columns {
-		if strings.EqualFold(h.websets.Columns[i].Sheet, sheetName) &&
-			strings.EqualFold(h.websets.Columns[i].ColLetter, colLetter) {
-			if h.websets.Columns[i].CreatedAt != "" {
-				spec.CreatedAt = h.websets.Columns[i].CreatedAt
-			}
-			h.websets.Columns[i] = spec
-			updatedSpec = true
-			break
-		}
-	}
-	if !updatedSpec {
-		h.websets.Columns = append(h.websets.Columns, spec)
-	}
-
-	resp := AIColumnFillResponse{
-		OK:        true,
-		Sheet:     sheetName,
-		ColLetter: colLetter,
-		Header:    header,
-		Rows:      make([]AIColumnRowPreview, 0, len(outcomes)),
-	}
+	// Re-ensure AIColumnSpec stays registered.
+	h.upsertAIColumnSpecUnlocked(sheetName, colLetter, header, prompt, now)
 
 	for _, oc := range outcomes {
 		ref := FormatCellRef(oc.input.RowIdx, colIdx)
 		key := websetsCellKey(sheetName, ref)
-		// Re-check manual lock under lock in case a manual edit landed during evaluation.
-		if curMeta, exists := h.websets.Cells[key]; exists && curMeta.ManualLocked {
-			oc.skipped = true
-			oc.locked = true
+		curVal := ""
+		if c := sh.Cells[CellCoord{Row: oc.input.RowIdx, Col: colIdx}]; c != nil {
+			curVal = c.EffectiveValue().RawString()
 		}
-		if oc.skipped {
+		curMeta, hasCurMeta := h.websets.Cells[key]
+
+		// Re-check manual lock under lock in case a manual edit landed during evaluation.
+		if oc.locked || (hasCurMeta && curMeta.ManualLocked) {
 			resp.SkippedLocked++
-			curVal := ""
-			if c := sh.Cells[CellCoord{Row: oc.input.RowIdx, Col: colIdx}]; c != nil {
-				curVal = c.EffectiveValue().RawString()
-			}
-			curMeta := h.websets.Cells[key]
 			resp.Rows = append(resp.Rows, AIColumnRowPreview{
 				RowIdx:       oc.input.RowIdx,
 				RowNumber:    oc.input.RowIdx + 1,
@@ -671,37 +928,116 @@ func (h *Host) FillAIColumn(ctx context.Context, req AIColumnRequest) (AIColumnF
 			continue
 		}
 
+		// CAS check: row inputs and destination cell must still match pre-eval snapshots.
+		if hashSheetRowInput(sh, oc.input.RowIdx, colIdx) != oc.rowHash {
+			resp.SkippedConflict++
+			resp.Rows = append(resp.Rows, AIColumnRowPreview{
+				RowIdx:    oc.input.RowIdx,
+				RowNumber: oc.input.RowIdx + 1,
+				CellRef:   ref,
+				Entity:    oc.input.Entity,
+				Value:     curVal,
+				Status:    curMeta.Status,
+				Source:    curMeta.Source,
+				Note:      "该行输入在调研期间已变更，已跳过过期写入",
+				Skipped:   true,
+			})
+			continue
+		}
+		if hashSheetCellValue(sh, oc.input.RowIdx, colIdx) != oc.destHash {
+			resp.SkippedConflict++
+			resp.Rows = append(resp.Rows, AIColumnRowPreview{
+				RowIdx:    oc.input.RowIdx,
+				RowNumber: oc.input.RowIdx + 1,
+				CellRef:   ref,
+				Entity:    oc.input.Entity,
+				Value:     curVal,
+				Status:    curMeta.Status,
+				Source:    curMeta.Source,
+				Note:      "目标单元格在调研期间已被修改，已跳过过期写入",
+				Skipped:   true,
+			})
+			continue
+		}
+
 		coord := CellCoord{Row: oc.input.RowIdx, Col: colIdx}
 		switch oc.res.Status {
 		case AICellFound:
 			resp.FilledCount++
 			setSheetCellScalar(sh, coord, oc.res.Value)
+			h.websets.Cells[key] = AICellMeta{
+				Status:       AICellFound,
+				Source:       strings.TrimSpace(oc.res.Source),
+				Note:         strings.TrimSpace(oc.res.Note),
+				UpdatedAt:    now,
+				ManualLocked: false,
+			}
+			resp.Rows = append(resp.Rows, AIColumnRowPreview{
+				RowIdx:    oc.input.RowIdx,
+				RowNumber: oc.input.RowIdx + 1,
+				CellRef:   ref,
+				Entity:    oc.input.Entity,
+				Value:     oc.res.Value,
+				Status:    AICellFound,
+				Source:    oc.res.Source,
+				Note:      oc.res.Note,
+			})
+
 		case AICellNotFound:
 			resp.NotFoundCount++
-			if strings.TrimSpace(oc.res.Value) != "" {
-				setSheetCellScalar(sh, coord, oc.res.Value)
+			clearSheetCellScalar(sh, coord)
+			h.websets.Cells[key] = AICellMeta{
+				Status:       AICellNotFound,
+				Source:       strings.TrimSpace(oc.res.Source),
+				Note:         strings.TrimSpace(oc.res.Note),
+				UpdatedAt:    now,
+				ManualLocked: false,
 			}
+			resp.Rows = append(resp.Rows, AIColumnRowPreview{
+				RowIdx:    oc.input.RowIdx,
+				RowNumber: oc.input.RowIdx + 1,
+				CellRef:   ref,
+				Entity:    oc.input.Entity,
+				Value:     "",
+				Status:    AICellNotFound,
+				Source:    oc.res.Source,
+				Note:      oc.res.Note,
+			})
+
 		default:
 			resp.FailedCount++
+			// Preserve prior verified cell value and provenance on failure/cancel.
+			if hasCurMeta && curMeta.Status == AICellFound {
+				resp.Rows = append(resp.Rows, AIColumnRowPreview{
+					RowIdx:    oc.input.RowIdx,
+					RowNumber: oc.input.RowIdx + 1,
+					CellRef:   ref,
+					Entity:    oc.input.Entity,
+					Value:     curVal,
+					Status:    AICellFailed,
+					Source:    curMeta.Source,
+					Note:      oc.res.Note,
+				})
+			} else {
+				h.websets.Cells[key] = AICellMeta{
+					Status:       AICellFailed,
+					Source:       strings.TrimSpace(oc.res.Source),
+					Note:         strings.TrimSpace(oc.res.Note),
+					UpdatedAt:    now,
+					ManualLocked: false,
+				}
+				resp.Rows = append(resp.Rows, AIColumnRowPreview{
+					RowIdx:    oc.input.RowIdx,
+					RowNumber: oc.input.RowIdx + 1,
+					CellRef:   ref,
+					Entity:    oc.input.Entity,
+					Value:     "",
+					Status:    AICellFailed,
+					Source:    oc.res.Source,
+					Note:      oc.res.Note,
+				})
+			}
 		}
-
-		h.websets.Cells[key] = AICellMeta{
-			Status:       oc.res.Status,
-			Source:       strings.TrimSpace(oc.res.Source),
-			Note:         strings.TrimSpace(oc.res.Note),
-			UpdatedAt:    now,
-			ManualLocked: false,
-		}
-		resp.Rows = append(resp.Rows, AIColumnRowPreview{
-			RowIdx:    oc.input.RowIdx,
-			RowNumber: oc.input.RowIdx + 1,
-			CellRef:   ref,
-			Entity:    oc.input.Entity,
-			Value:     oc.res.Value,
-			Status:    oc.res.Status,
-			Source:    oc.res.Source,
-			Note:      oc.res.Note,
-		})
 	}
 
 	h.wb.Recalculate()
@@ -811,6 +1147,10 @@ func (h *Host) RetryAICell(ctx context.Context, req AIRetryCellRequest) (AIRetry
 		}
 	}
 	eval := h.evaluatorUnlocked()
+	startGen := h.workbookGen
+	startSheetID := h.sheetIDForUnlocked(sheetName)
+	rowHash := hashSheetRowInput(sh, rowIdx, colIdx)
+	destHash := hashSheetCellValue(sh, rowIdx, colIdx)
 	h.mu.Unlock()
 
 	res := runEvalSafe(ctx, eval, *targetInput)
@@ -818,23 +1158,102 @@ func (h *Host) RetryAICell(ctx context.Context, req AIRetryCellRequest) (AIRetry
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sh = h.wb.SheetByName(sheetName)
-	if sh == nil {
-		return AIRetryCellResponse{}, fmt.Errorf("sheet %q not found", sheetName)
-	}
-	if curMeta, ok := h.websets.Cells[key]; ok && curMeta.ManualLocked && !req.Force {
-		return AIRetryCellResponse{}, fmt.Errorf("cell %s is manually locked", key)
+
+	skipRetry := func(curVal string, curMeta AICellMeta, conflictNote string) AIRetryCellResponse {
+		return AIRetryCellResponse{
+			OK:       true,
+			Sheet:    sheetName,
+			CellRef:  cellRef,
+			Revision: h.wb.Revision,
+			Row: AIColumnRowPreview{
+				RowIdx:       rowIdx,
+				RowNumber:    rowIdx + 1,
+				CellRef:      cellRef,
+				Entity:       targetInput.Entity,
+				Value:        curVal,
+				Status:       curMeta.Status,
+				Source:       curMeta.Source,
+				Note:         conflictNote,
+				ManualLocked: curMeta.ManualLocked,
+				Skipped:      true,
+			},
+			State: h.stateSnapshotUnlocked(),
+		}
 	}
 
-	if res.Status == AICellFound || (res.Status == AICellNotFound && strings.TrimSpace(res.Value) != "") {
-		setSheetCellScalar(sh, CellCoord{Row: rowIdx, Col: colIdx}, res.Value)
+	sh = h.wb.SheetByName(sheetName)
+	if h.workbookGen != startGen || sh == nil || h.sheetIDForUnlocked(sh.Name) != startSheetID {
+		return skipRetry("", AICellMeta{Status: AICellIdle}, "工作簿或工作表在重查期间已被替换/删除，已跳过过期写入"), nil
 	}
-	h.websets.Cells[key] = AICellMeta{
-		Status:       res.Status,
-		Source:       strings.TrimSpace(res.Source),
-		Note:         strings.TrimSpace(res.Note),
-		UpdatedAt:    now,
-		ManualLocked: false,
+	curVal := ""
+	if c := sh.Cells[CellCoord{Row: rowIdx, Col: colIdx}]; c != nil {
+		curVal = c.EffectiveValue().RawString()
+	}
+	curMeta, hasCurMeta := h.websets.Cells[key]
+	if hasCurMeta && curMeta.ManualLocked && !req.Force {
+		return skipRetry(curVal, curMeta, "目标单元格在重查期间已被手动修改锁定，已跳过过期写入"), nil
+	}
+	if hashSheetRowInput(sh, rowIdx, colIdx) != rowHash {
+		return skipRetry(curVal, curMeta, "该行输入在重查期间已变更，已跳过过期写入"), nil
+	}
+	if hashSheetCellValue(sh, rowIdx, colIdx) != destHash {
+		return skipRetry(curVal, curMeta, "目标单元格在重查期间已被修改，已跳过过期写入"), nil
+	}
+
+	coord := CellCoord{Row: rowIdx, Col: colIdx}
+	rowOut := AIColumnRowPreview{
+		RowIdx:    rowIdx,
+		RowNumber: rowIdx + 1,
+		CellRef:   cellRef,
+		Entity:    targetInput.Entity,
+		Value:     res.Value,
+		Status:    res.Status,
+		Source:    res.Source,
+		Note:      res.Note,
+	}
+
+	switch res.Status {
+	case AICellFound:
+		setSheetCellScalar(sh, coord, res.Value)
+		h.websets.Cells[key] = AICellMeta{
+			Status:       AICellFound,
+			Source:       strings.TrimSpace(res.Source),
+			Note:         strings.TrimSpace(res.Note),
+			UpdatedAt:    now,
+			ManualLocked: false,
+		}
+	case AICellNotFound:
+		clearSheetCellScalar(sh, coord)
+		rowOut.Value = ""
+		h.websets.Cells[key] = AICellMeta{
+			Status:       AICellNotFound,
+			Source:       strings.TrimSpace(res.Source),
+			Note:         strings.TrimSpace(res.Note),
+			UpdatedAt:    now,
+			ManualLocked: false,
+		}
+	default:
+		// Preserve prior verified value & provenance on failed/canceled retry.
+		if hasCurMeta && curMeta.Status == AICellFound {
+			rowOut.Value = curVal
+			rowOut.Source = curMeta.Source
+			return AIRetryCellResponse{
+				OK:       true,
+				Sheet:    sheetName,
+				CellRef:  cellRef,
+				Revision: h.wb.Revision,
+				Row:      rowOut,
+				State:    h.stateSnapshotUnlocked(),
+			}, nil
+		}
+		rowOut.Value = ""
+		h.websets.Cells[key] = AICellMeta{
+			Status:       AICellFailed,
+			Source:       strings.TrimSpace(res.Source),
+			Note:         strings.TrimSpace(res.Note),
+			UpdatedAt:    now,
+			ManualLocked: false,
+		}
 	}
 
 	h.wb.Recalculate()
@@ -853,17 +1272,8 @@ func (h *Host) RetryAICell(ctx context.Context, req AIRetryCellRequest) (AIRetry
 		Sheet:    sheetName,
 		CellRef:  cellRef,
 		Revision: h.wb.Revision,
-		Row: AIColumnRowPreview{
-			RowIdx:    rowIdx,
-			RowNumber: rowIdx + 1,
-			CellRef:   cellRef,
-			Entity:    targetInput.Entity,
-			Value:     res.Value,
-			Status:    res.Status,
-			Source:    res.Source,
-			Note:      res.Note,
-		},
-		State: h.stateSnapshotUnlocked(),
+		Row:      rowOut,
+		State:    h.stateSnapshotUnlocked(),
 	}, nil
 }
 
@@ -876,6 +1286,125 @@ func setSheetCellScalar(sh *Sheet, coord CellCoord, val string) {
 	cell.Formula = ""
 	cell.Raw = StrVal(val)
 	cell.Cached = cell.Raw
+}
+
+func clearSheetCellScalar(sh *Sheet, coord CellCoord) {
+	cell := sh.Cells[coord]
+	if cell == nil {
+		return
+	}
+	cell.Formula = ""
+	cell.Raw = EmptyVal()
+	cell.Cached = EmptyVal()
+	if cell.IsBlank() {
+		delete(sh.Cells, coord)
+	}
+}
+
+type editedCellTarget struct {
+	sheetName string
+	coord     CellCoord
+}
+
+// extractCellWriteTargets extracts all cell coordinates mutated by any supported cell-write
+// edit alias (writeCells, putCells, setCells, setCell, writeCell, putCell; via "kind" or "op").
+func (h *Host) extractCellWriteTargetsUnlocked(ed map[string]any) []editedCellTarget {
+	kind := strings.ToLower(strings.TrimSpace(firstNonEmpty(asString(ed["kind"]), asString(ed["op"]))))
+	switch kind {
+	case "writecells", "putcells", "setcells":
+		sheetName := strings.TrimSpace(asString(ed["sheet"]))
+		topLeft := strings.TrimSpace(firstNonEmpty(asString(ed["topLeft"]), asString(ed["start"]), asString(ed["cell"]), asString(ed["range"])))
+		if qSheet, loc := SplitSheetQualifier(topLeft); qSheet != "" {
+			if sheetName == "" {
+				sheetName = qSheet
+			}
+			topLeft = loc
+		}
+		if colon := strings.IndexByte(topLeft, ':'); colon > 0 {
+			topLeft = topLeft[:colon]
+		}
+		if topLeft == "" {
+			topLeft = "A1"
+		}
+		sh := h.resolveSheetUnlocked(sheetName)
+		if sh == nil {
+			return nil
+		}
+		if cellsMap, hasMap := asMap(ed["cells"]); hasMap && len(cellsMap) > 0 {
+			out := make([]editedCellTarget, 0, len(cellsMap))
+			for ref := range cellsMap {
+				tSh := sh
+				loc := ref
+				if qSheet, l := SplitSheetQualifier(ref); qSheet != "" {
+					if cand := h.wb.SheetByName(qSheet); cand != nil {
+						tSh = cand
+					}
+					loc = l
+				}
+				if r, c, ok := ParseCellRef(loc); ok {
+					out = append(out, editedCellTarget{sheetName: tSh.Name, coord: CellCoord{Row: r, Col: c}})
+				}
+			}
+			return out
+		}
+		r0, c0, ok := ParseCellRef(topLeft)
+		if !ok {
+			return nil
+		}
+		rows2D, rok := as2DAnySlice(ed["rows"])
+		if !rok {
+			for _, alias := range []string{"values", "data", "grid"} {
+				if rows2D, rok = as2DAnySlice(ed[alias]); rok {
+					break
+				}
+			}
+		}
+		if !rok {
+			return nil
+		}
+		out := make([]editedCellTarget, 0, len(rows2D))
+		for dr, row := range rows2D {
+			for dc := range row {
+				out = append(out, editedCellTarget{sheetName: sh.Name, coord: CellCoord{Row: r0 + dr, Col: c0 + dc}})
+			}
+		}
+		return out
+
+	case "setcell", "writecell", "putcell":
+		_, hasFmtField := asMap(firstNonNil(ed["style"], ed["format"]))
+		hasFormula := strings.TrimSpace(firstNonEmpty(asString(ed["formula"]), asString(ed["f"]))) != ""
+		_, hasVal := lookupFirstMapKey(ed, "value", "v", "input", "raw", "text", "content", "val")
+		if hasFmtField && !hasFormula && !hasVal {
+			return nil
+		}
+		sheetName := strings.TrimSpace(asString(ed["sheet"]))
+		cellRef := strings.TrimSpace(firstNonEmpty(asString(ed["cell"]), asString(ed["addr"]), asString(ed["ref"]), asString(ed["a1"])))
+		if qSheet, loc := SplitSheetQualifier(cellRef); qSheet != "" {
+			if sheetName == "" {
+				sheetName = qSheet
+			}
+			cellRef = loc
+		}
+		r, c, ok := ParseCellRef(cellRef)
+		if !ok {
+			if rr, rok := asInt(ed["row"]); rok {
+				if cc, cok := asInt(ed["col"]); cok && rr >= 0 && cc >= 0 {
+					r, c, ok = rr, cc, true
+				}
+			}
+		}
+		if !ok {
+			return nil
+		}
+		sh := h.resolveSheetUnlocked(sheetName)
+		if sh == nil {
+			return nil
+		}
+		return []editedCellTarget{{sheetName: sh.Name, coord: CellCoord{Row: r, Col: c}}}
+
+	default:
+		return nil
+	}
 }
 
 // markManualLocksForEditsUnlocked marks any manually edited cells that belong to a tracked
@@ -900,48 +1429,15 @@ func (h *Host) markManualLocksForEditsUnlocked(edits []map[string]any, actor str
 	now := time.Now().UTC().Format(time.RFC3339)
 	dirty := false
 	for _, ed := range edits {
-		kind := strings.ToLower(strings.TrimSpace(asString(ed["kind"])))
-		if kind != "writecells" && kind != "setcells" && kind != "setcell" {
-			continue
-		}
-		sh := h.resolveSheetUnlocked(asString(ed["sheet"]))
-		if sh == nil {
-			continue
-		}
-		colMap := aiCols[strings.ToLower(sh.Name)]
-		if len(colMap) == 0 {
-			continue
-		}
-		topLeft := firstNonEmpty(asString(ed["topLeft"]), asString(ed["cell"]), asString(ed["ref"]), "A1")
-		r0, c0, ok := ParseCellRef(topLeft)
-		if !ok {
-			continue
-		}
-		if rows, rok := as2DAnySlice(ed["rows"]); rok {
-			for dr, row := range rows {
-				r := r0 + dr
-				if r < 1 {
-					continue
-				}
-				for dc := range row {
-					c := c0 + dc
-					if !colMap[c] {
-						continue
-					}
-					key := websetsCellKey(sh.Name, FormatCellRef(r, c))
-					meta := h.websets.Cells[key]
-					if meta.Status == "" {
-						meta.Status = AICellFound
-					}
-					meta.ManualLocked = true
-					meta.Note = firstNonEmpty(meta.Note, "用户手动修改已锁定")
-					meta.UpdatedAt = now
-					h.websets.Cells[key] = meta
-					dirty = true
-				}
+		for _, target := range h.extractCellWriteTargetsUnlocked(ed) {
+			if target.coord.Row < 1 {
+				continue
 			}
-		} else if r0 >= 1 && colMap[c0] {
-			key := websetsCellKey(sh.Name, FormatCellRef(r0, c0))
+			colMap := aiCols[strings.ToLower(strings.TrimSpace(target.sheetName))]
+			if len(colMap) == 0 || !colMap[target.coord.Col] {
+				continue
+			}
+			key := websetsCellKey(target.sheetName, FormatCellRef(target.coord.Row, target.coord.Col))
 			meta := h.websets.Cells[key]
 			if meta.Status == "" {
 				meta.Status = AICellFound
@@ -958,14 +1454,32 @@ func (h *Host) markManualLocksForEditsUnlocked(edits []map[string]any, actor str
 	}
 }
 
-// buildWorkbookWithSourcesSheetUnlocked clones the workbook and appends a clean `Sources` sheet
-// listing every AI-researched cell's provenance without modifying Sheet 1 or disk workbook.xlsx.
+func allocateUniqueSourcesSheetName(wb *Workbook) string {
+	if wb.SheetByName("Sources") == nil {
+		return "Sources"
+	}
+	if wb.SheetByName("Sources (AI)") == nil {
+		return "Sources (AI)"
+	}
+	for n := 2; ; n++ {
+		cand := fmt.Sprintf("Sources (AI %d)", n)
+		if wb.SheetByName(cand) == nil {
+			return cand
+		}
+	}
+}
+
+// buildWorkbookWithSourcesSheetUnlocked clones the workbook and appends a clean unique `Sources` sheet
+// listing every AI-researched cell's provenance without modifying Sheet 1, any existing user `Sources`
+// sheet, or disk workbook.xlsx.
 func (h *Host) buildWorkbookWithSourcesSheetUnlocked() *Workbook {
 	cp := h.wb.Clone()
 	if len(h.websets.Cells) == 0 {
 		return cp
 	}
-	srcSheet := cp.EnsureSheet("Sources")
+	srcName := allocateUniqueSourcesSheetName(cp)
+	srcSheet := NewSheet(srcName)
+	cp.Sheets = append(cp.Sheets, srcSheet)
 	headers := []string{"Sheet", "Cell", "Column", "Status", "Value", "Source", "Note", "Locked", "UpdatedAt"}
 	for c, hdr := range headers {
 		srcSheet.Cells[CellCoord{Row: 0, Col: c}] = &Cell{
@@ -1046,6 +1560,10 @@ func (h *Host) serveAIColumnAPI(route string, w http.ResponseWriter, r *http.Req
 			writeJSON(http.StatusMethodNotAllowed, map[string]any{"code": "invalid", "message": "POST only."})
 			return true, "", nil
 		}
+		if !v.IsOwner {
+			writeJSON(http.StatusForbidden, map[string]any{"code": "not_granted", "message": "仅文档创建者可使用 AI 调研列。"})
+			return true, "", nil
+		}
 		var req AIColumnRequest
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 		if json.Unmarshal(raw, &req) != nil {
@@ -1063,6 +1581,10 @@ func (h *Host) serveAIColumnAPI(route string, w http.ResponseWriter, r *http.Req
 	case "api/ai-column/fill", "_api/sheet/ai-column/fill":
 		if r.Method != http.MethodPost {
 			writeJSON(http.StatusMethodNotAllowed, map[string]any{"code": "invalid", "message": "POST only."})
+			return true, "", nil
+		}
+		if !v.IsOwner {
+			writeJSON(http.StatusForbidden, map[string]any{"code": "not_granted", "message": "仅文档创建者可使用 AI 调研列。"})
 			return true, "", nil
 		}
 		if !v.CanEdit {
@@ -1086,6 +1608,10 @@ func (h *Host) serveAIColumnAPI(route string, w http.ResponseWriter, r *http.Req
 	case "api/ai-column/retry", "_api/sheet/ai-column/retry":
 		if r.Method != http.MethodPost {
 			writeJSON(http.StatusMethodNotAllowed, map[string]any{"code": "invalid", "message": "POST only."})
+			return true, "", nil
+		}
+		if !v.IsOwner {
+			writeJSON(http.StatusForbidden, map[string]any{"code": "not_granted", "message": "仅文档创建者可使用 AI 调研列。"})
 			return true, "", nil
 		}
 		if !v.CanEdit {

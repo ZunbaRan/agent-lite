@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/user"
+	"slices"
 	"strings"
 	"sync"
 
@@ -184,6 +185,59 @@ func (s *Shell) StartWorkbenchSessionForProject(title, projectID string, workDir
 		rec = *r
 	}
 	return rec
+}
+
+// OpenOrResumeProjectWorkbench jumps to the most recently updated standalone
+// Workbench session anchored or mounted to p.ID, creating a new one only when
+// none exists yet (preventing duplicate workbench tabs on repeated clicks).
+func (s *Shell) OpenOrResumeProjectWorkbench(p memory.ProjectMeta) SessionRecord {
+	slug := memory.SanitizeSlug(p.ID)
+	if slug != "" {
+		var best *SessionRecord
+		for i := range s.sess.records {
+			r := &s.sess.records[i]
+			if r.Kind != "workbench" || isClaudeProjectInternalRelation(r.RelationKind) {
+				continue
+			}
+			if r.AnchorProject == slug || r.Project == slug || slices.Contains(r.MountedProjects, slug) {
+				if best == nil || r.UpdatedAt.After(best.UpdatedAt) {
+					best = r
+				}
+			}
+		}
+		if best != nil {
+			s.switchSession(best.ID)
+			s.consoleSwitchView(cViewChat)
+			return *best
+		}
+	}
+	return s.StartWorkbenchSessionForProject(p.Title, p.ID)
+}
+
+// workbenchOwnerProject resolves the owning project of a Workbench session so
+// the header can show a 1-click "← 回到项目" return pill.
+func (s *Shell) workbenchOwnerProject(rec *SessionRecord) (memory.ProjectMeta, bool) {
+	if s == nil || s.mem == nil || rec == nil {
+		return memory.ProjectMeta{}, false
+	}
+	var candidates []string
+	if rec.AnchorProject != "" {
+		candidates = append(candidates, rec.AnchorProject)
+	}
+	if rec.Project != "" && !slices.Contains(candidates, rec.Project) {
+		candidates = append(candidates, rec.Project)
+	}
+	for _, m := range normalizedMounts(rec) {
+		if m != "" && !slices.Contains(candidates, m) {
+			candidates = append(candidates, m)
+		}
+	}
+	for _, pid := range candidates {
+		if pm, err := s.mem.GetProject(pid); err == nil && pm.ID != "" && !pm.Archived {
+			return pm, true
+		}
+	}
+	return memory.ProjectMeta{}, false
 }
 
 // noteRoutingDecision remembers the turn's project routing decision so the

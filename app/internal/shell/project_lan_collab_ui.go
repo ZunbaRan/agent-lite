@@ -59,11 +59,12 @@ type projectRoomCache struct {
 }
 
 type shellLANCollabRuntime struct {
-	mu           sync.Mutex
+	mu              sync.Mutex
 	lanHost         *serve.Host
 	lanServerID     string
 	sharedByProj    map[string]LANProjectShareStatus
-	taskRunByThread map[string]string // sessionID -> taskRunID
+	taskRunByThread map[string]string // sessionID -> projID\x00taskRunID
+	threadByTaskRun map[string]string // taskRunID -> sessionID
 
 	// UI state (touched on UI thread)
 	modalProjID  string
@@ -566,11 +567,11 @@ func (s *Shell) PromoteLANProjectToTeamServer(ctx context.Context, projectID str
 func (s *Shell) renderProjectOriginBadge(p memory.ProjectMeta, scope string) {
 	accent := s.consoleAccent()
 	if scope == "isolated" {
-		s.consolePill(s.tr("🔒 仅本机隔离", "🔒 Local Vault"), theme.WaitBg, theme.WaitFg)
+		s.consolePill(s.tr("🔒 本机私密", "🔒 Local Private"), theme.WaitBg, theme.WaitFg)
 		return
 	}
 	if share, ok := s.LANProjectShareInfo(p.ID); ok && share.Active {
-		s.consolePill(s.tr("📡 本机局域网共享中", "📡 Sharing on LAN"), theme.OkBg, theme.OkFg)
+		s.consolePill(s.tr("📡 局域网共享中", "📡 Sharing on LAN"), theme.OkBg, theme.OkFg)
 		return
 	}
 	if project.TeamProjectID(p.ID) {
@@ -596,12 +597,17 @@ func (s *Shell) renderProjectOriginBadge(p memory.ProjectMeta, scope string) {
 			if hostLbl == "" {
 				hostLbl = "LAN"
 			}
-			s.consolePill(s.tr("📡 局域网同伴 · ", "📡 LAN Peer · ")+hostLbl, theme.SecContainer, theme.OnSecContainer)
+			s.consolePill(s.tr("📡 局域网协作 · ", "📡 LAN · ")+hostLbl, theme.SecContainer, theme.OnSecContainer)
 			return
 		}
-		s.consolePill(s.tr("☁️ 团队项目 · 云端与本机协同", "☁️ Team Project · Cloud & Local"), accent.Container, accent.OnContainer)
-		s.renderCloudRunnerBadge("cp-top-cloud-" + p.ID)
+		if s.team.ui.connChecked && !s.isCloudReachable() {
+			s.consolePill(s.tr("☁️ 团队 · 离线", "☁️ Team · Offline"), theme.SurfaceContainer, theme.Ink3)
+			return
+		}
+		s.consolePill(s.tr("☁️ 团队", "☁️ Team"), accent.Container, accent.OnContainer)
+		return
 	}
+	s.consolePill(s.tr("💻 个人", "💻 Personal"), theme.SurfaceLow, theme.Ink2)
 }
 
 func (s *Shell) isPrimaryServerTeamProject(projectID string) bool {
@@ -661,15 +667,88 @@ func (s *Shell) renderProjectLANShareButton(p memory.ProjectMeta, scope string) 
 	}
 	rt := lanCollab(s)
 	_, active := s.LANProjectShareInfo(p.ID)
-	lbl := s.tr("📡 局域网共享", "📡 LAN Share")
+	lbl := s.tr("共享", "Share")
 	if active {
-		lbl = s.tr("📡 共享设置", "📡 Sharing")
+		lbl = s.tr("共享中", "Sharing")
 	}
 	s.consoleQuietBtn("cp-lan-share-btn-"+p.ID, lbl, func() {
 		rt.modalProjID = p.ID
 		rt.shareErr = ""
+		if s.isPrimaryServerTeamProject(p.ID) {
+			st := teamProj(s)
+			st.membersOpen = p.ID
+			st.mu.Lock()
+			st.usersAt = time.Time{}
+			st.mu.Unlock()
+		}
 		s.invalidate()
 	})
+}
+
+func (s *Shell) renderTeamProjectShareModal(p memory.ProjectMeta, closeModal func()) {
+	inf, hasInfo := s.teamProjectInfo(p.ID)
+	s.consoleModalDialog(
+		"cp-lan-share-modal",
+		s.tr("项目成员与共享", "Members & Sharing"),
+		s.tr("管理团队项目成员权限、离线副本与协作方式。", "Manage team project members, roles, and offline access."),
+		540,
+		closeModal,
+		func() {
+			if hasInfo {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+					s.consolePill(s.tr("你的身份：", "Role: ")+s.roleLabel(inf.MyRole), theme.SurfaceContainer, theme.Ink2)
+					if o := inf.Origin; o != nil {
+						syncTxt := s.tr("尚未同步", "Not synced yet")
+						if !o.SyncedAt.IsZero() {
+							syncTxt = s.tr("同步于 ", "Synced ") + o.SyncedAt.Local().Format("01-02 15:04")
+						}
+						ui.Text(syncTxt).Style(style.FontSize(11.5), style.TextColor(theme.Ink3))
+						ui.Spacer()
+						pinLbl := s.tr("保留离线副本", "Keep Offline Copy")
+						if o.Pinned {
+							pinLbl = s.tr("已保留离线副本 ✓", "Kept Offline ✓")
+						}
+						pinned := o.Pinned
+						s.consoleQuietBtn("cp-team-pin-btn", pinLbl, func() {
+							if t := s.teamProjects(); t != nil {
+								ctx, cancel := teamCtx(2 * time.Minute)
+								defer cancel()
+								if _, err := t.Pin(ctx, p.ID, !pinned); err != nil {
+									s.viewsSetNotice(s.teamErrText(err))
+								}
+								s.invalidate()
+							}
+						})
+					}
+				})
+				s.collabWriteMode(p)
+				if inf.MyRole.CanManage() {
+					teamProj(s).membersOpen = p.ID
+					s.teamMemberManager(p)
+				} else if len(inf.Members) > 0 {
+					ui.Column().Style(style.Gap(6), style.Padding(6, 0, 0, 0)).Children(func() {
+						ui.Text(fmt.Sprintf(s.tr("项目成员（%d）", "Members (%d)"), len(inf.Members))).
+							Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+						for _, m := range inf.Members {
+							ui.Row().Key("cp-ro-mem-"+m.UID).Style(
+								style.Padding(6, 10), style.Radius(8), style.Background(theme.Paper2), style.Align(style.Center), style.Gap(8),
+							).Children(func() {
+								ui.Text(memberName(m)).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+								ui.Text("@"+m.Handle).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
+								ui.Text(s.roleLabel(m.Role)).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
+							})
+						}
+					})
+				}
+			} else {
+				ui.Text(s.tr("当前离线，连接团队服务器后可管理成员与角色。", "Offline — connect to the team server to manage members and roles.")).
+					Style(style.FontSize(12), style.TextColor(theme.Ink3))
+			}
+			modalFooter(func() {
+				s.consolePrimaryBtn("cp-team-share-close", s.tr("完成", "Done"), closeModal)
+			})
+		},
+	)
 }
 
 func (s *Shell) renderProjectLANShareModal(p memory.ProjectMeta) {
@@ -682,12 +761,16 @@ func (s *Shell) renderProjectLANShareModal(p memory.ProjectMeta) {
 		rt.shareErr = ""
 		s.invalidate()
 	}
+	if s.isPrimaryServerTeamProject(p.ID) {
+		s.renderTeamProjectShareModal(p, closeModal)
+		return
+	}
 	share, active := s.LANProjectShareInfo(p.ID)
 
 	s.consoleModalDialog(
 		"cp-lan-share-modal",
-		s.tr("📡 局域网项目共创与免安装分享", "📡 Ad-Hoc LAN Project Sharing"),
-		s.tr("无需独立部署服务器，直接将当前项目以受限安全沙箱共享给同局域网同伴（仅同步项目文件、共创房间与产物，绝不开放本机终端执行权限）。", "Share this project directly over LAN in restricted project-only mode (no remote shell or guest agent execution on your Mac)."),
+		s.tr("共享此项目", "Share This Project"),
+		s.tr("无需部署服务器，直接将项目共享给同局域网成员（仅同步项目文件与讨论，不开放本机终端执行权限）。", "Share this project over LAN (syncs project files and discussion only; never grants remote shell execution on your Mac)."),
 		540,
 		closeModal,
 		func() {
@@ -721,7 +804,7 @@ func (s *Shell) renderProjectLANShareModal(p memory.ProjectMeta) {
 					s.teamCopyRow("cp-lan-inv-uri", share.InviteLink)
 
 					if share.WebCollabURL != "" {
-						ui.Text(s.tr("2. 免安装浏览器访客入口（零证书报错，打开即共创）：", "2. Zero-Install Browser Guest Portal:")).
+						ui.Text(s.tr("2. 免安装浏览器访客入口（零证书报错，打开即协作）：", "2. Zero-Install Browser Guest Portal:")).
 							Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink))
 						s.teamCopyRow("cp-lan-web-url", share.WebCollabURL)
 					}
@@ -1099,25 +1182,84 @@ func (s *Shell) projectRoomBadgeCount(projID string) int {
 	return active
 }
 
+func (s *Shell) projectHasSavedRoomMessages(projID string) bool {
+	rt := lanCollab(s)
+	rt.mu.Lock()
+	if c := rt.roomCaches[projID]; c != nil && c.loaded {
+		has := len(c.messages) > 0 || len(c.taskRuns) > 0
+		rt.mu.Unlock()
+		return has
+	}
+	rt.mu.Unlock()
+	if project.TeamProjectID(projID) {
+		return false
+	}
+	b := s.loadLocalRoomBoard(projID)
+	return len(b.Messages) > 0 || len(b.TaskRuns) > 0
+}
+
+// projectShouldShowRoomTab reports whether the right pane should show the
+// shared "讨论" tab: hidden on solo personal/private projects unless already
+// shared or carrying saved discussion history.
+func (s *Shell) projectShouldShowRoomTab(p memory.ProjectMeta) bool {
+	if s.projectHasSavedRoomMessages(p.ID) {
+		return true
+	}
+	if viewsExt(s).projectScope(p) == "isolated" {
+		return false
+	}
+	if project.TeamProjectID(p.ID) {
+		return true
+	}
+	if _, active := s.LANProjectShareInfo(p.ID); active {
+		return true
+	}
+	return len(s.projectMembersFor(p)) > 1
+}
+
 func taskRunStatusPill(s *Shell, status string) (string, style.Color, style.Color) {
 	switch status {
 	case project.TaskRunQueued:
-		return s.tr("排队中", "Queued"), theme.Paper3, theme.Ink2
+		return s.tr("等待执行", "Waiting"), theme.Paper3, theme.Ink2
 	case project.TaskRunRunning:
-		return s.tr("并行执行中", "Running"), theme.RunBg, theme.RunFg
-	case project.TaskRunReady, project.TaskRunLanding:
-		return s.tr("待合入", "Ready"), theme.SecContainer, theme.OnSecContainer
-	case project.TaskRunLanded:
-		return s.tr("已合入", "Landed"), theme.OkBg, theme.OkFg
-	case project.TaskRunNeedsRebase:
-		return s.tr("需变基 / 提案", "Needs Rebase"), theme.WaitBg, theme.WaitFg
-	case project.TaskRunNeedsDecision:
-		return s.tr("待拍板", "Needs Decision"), theme.WaitBg, theme.WaitFg
+		return s.tr("进行中", "Running"), theme.RunBg, theme.RunFg
+	case project.TaskRunReady, project.TaskRunLanding, project.TaskRunLanded:
+		return s.tr("已完成", "Done"), theme.OkBg, theme.OkFg
+	case project.TaskRunNeedsRebase, project.TaskRunNeedsDecision:
+		return s.tr("等你决定", "Needs You"), theme.WaitBg, theme.WaitFg
 	case project.TaskRunFailed:
 		return s.tr("失败", "Failed"), theme.ErrBg, theme.ErrFg
 	default:
 		return status, theme.Paper3, theme.Ink3
 	}
+}
+
+func (s *Shell) startRoomTaskRunOnThisMac(ctx context.Context, projID string, tr project.TaskRun) error {
+	if _, err := s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunRunning, s.tr("正在后台执行任务…", "Running in background task…")); err != nil {
+		return err
+	}
+	it, err := s.SpawnProjectThread(ctx, mcpserver.ProjectThreadSpawnRequest{
+		ProjectID: projID,
+		Title:     tr.Title,
+		Prompt:    tr.Prompt,
+		Target:    ProjTargetAuto,
+	})
+	if err != nil {
+		_, _ = s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunFailed, err.Error())
+		return err
+	}
+	s.linkRoomTaskRunThread(projID, tr.ID, it.SessionID)
+	return nil
+}
+
+func (s *Shell) linkedThreadForTaskRun(runID string) string {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return ""
+	}
+	rt := lanCollab(s)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.threadByTaskRun[strings.TrimSpace(runID)]
 }
 
 func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProjectConfig) {
@@ -1138,13 +1280,13 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 	ui.Column().Key("cp-room-tab-"+p.ID).Style(
 		style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 	).Children(func() {
-		// Top strip: room summary + refresh + quick LAN share trigger
+		// Top strip: concise room summary + refresh
 		ui.Row().Style(
 			style.Padding(8, 14), style.Align(style.Center), style.Gap(8),
 			style.Background(theme.Surface), style.NoShrink(true),
 		).Children(func() {
-			ui.Text(s.tr("多人共创房间 · @Agent 自动拆分为并行任务卡", "Multiplayer Room · @Agent spawns parallel Task Runs")).
-				Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1))
+			ui.Text(s.tr("所有成员可见 · 输入 @agent 可交代共享任务", "Visible to all members · @agent starts a shared task")).
+				Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(theme.Ink2), style.Grow(1))
 			s.consoleQuietBtn("cp-room-refresh", s.tr("刷新", "Refresh"), func() {
 				s.markProjectRoomStale(p.ID)
 				s.invalidate()
@@ -1158,7 +1300,7 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 			})
 		}
 
-		// Messages + Inline TaskRun cards feed
+		// Messages + Inline Task cards feed
 		sv := ui.ScrollView().Key("cp-room-sv-"+p.ID).TrackScroll(s.roomScrollFor(p.ID)).Style(
 			style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
 		)
@@ -1169,9 +1311,9 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 						style.Width(style.Fill), style.Padding(20, 16), style.Radius(14), style.Gap(6),
 						style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Line),
 					).Children(func() {
-						ui.Text(s.tr("欢迎来到多人项目共创房间", "Welcome to the Project Co-Creation Room")).
+						ui.Text(s.tr("所有项目成员都能看到这里的讨论", "Shared Project Discussion")).
 							Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-						ui.Text(s.tr("• 多位成员可同时发言讨论、@成员 或引用 @thing:产物ID；\n• 输入 @agent 交代修改任务时，系统会自动签发 30 分钟文件租约并生成并行「Task Run 状态卡」，互不阻塞。", "• Chat live with teammates and reference @thing:<id>;\n• Mention @agent to spawn non-blocking parallel Task Run cards with 30-min file leases.")).
+						ui.Text(s.tr("在这里和成员同步进展，或输入 @agent 交代一项大家都看得到的任务。\n平时你自己的思考和草稿，直接在左侧「项目助手」聊就行（仅你自己可见）。", "Discuss progress with teammates, or mention @agent to assign a shared task.\nUse the left Project Assistant for your own private exploration.")).
 							Style(style.FontSize(12), style.LineHeight(1.5), style.TextColor(theme.Ink3))
 					})
 				}
@@ -1190,33 +1332,14 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 							ui.Text(who).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 							ui.Text(m.Author).Style(style.Font(mono), style.FontSize(11), style.TextColor(accent.Primary))
 							if m.AuthorKind == "agent" {
-								s.consolePill("✦ Agent", accent.Container, accent.OnContainer)
+								s.consolePill("✦ AI", accent.Container, accent.OnContainer)
 							}
 							ui.Spacer()
 							if !m.CreatedAt.IsZero() {
-								ui.Text(m.CreatedAt.Local().Format("15:04:05")).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+								ui.Text(m.CreatedAt.Local().Format("15:04")).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
 							}
 						})
 						ui.Text(m.Body).Style(style.FontSize(12.5), style.LineHeight(1.48), style.TextColor(theme.Ink))
-
-						if len(m.Mentions) > 0 {
-							ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
-								for idx, men := range m.Mentions {
-									men := men
-									pBg, pFg := theme.SurfaceLow, theme.Ink2
-									if men.Kind == "agent" {
-										pBg, pFg = accent.Container, accent.OnContainer
-									} else if men.Kind == "thing" {
-										pBg, pFg = theme.SecContainer, theme.OnSecContainer
-									}
-									ui.Box().Key(fmt.Sprintf("men-%s-%d", m.ID, idx)).Style(
-										style.Padding(2, 8), style.Radius(999), style.Background(pBg),
-									).Children(func() {
-										ui.Text(men.Raw).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(pFg))
-									})
-								}
-							})
-						}
 
 						if m.TaskRunID != "" {
 							if tr, ok := runByID[m.TaskRunID]; ok {
@@ -1228,45 +1351,42 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 			})
 		})
 
-		// Composer at bottom of Co-Creation Room
+		// Clean single-row composer at bottom of 讨论
 		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.Line), style.NoShrink(true))
 		draftKey := "cp:room:in:" + p.ID
-		touchKey := "cp:room:touches:" + p.ID
 		curDraft := rt.roomDrafts[p.ID]
-		curTouches := rt.touchesDraft[p.ID]
 
 		submitMsg := func() {
 			txt := strings.TrimSpace(s.strSig(draftKey, &curDraft).Peek())
 			if txt == "" {
 				return
 			}
-			rawT := strings.TrimSpace(s.strSig(touchKey, &curTouches).Peek())
-			var touches []string
-			for _, part := range strings.Split(rawT, ",") {
-				if clean := strings.TrimSpace(part); clean != "" {
-					touches = append(touches, clean)
-				}
-			}
 			s.setStr(draftKey, &curDraft, "")
 			rt.roomDrafts[p.ID] = ""
-			s.setStr(touchKey, &curTouches, "")
-			rt.touchesDraft[p.ID] = ""
 
-			runPost := func() error {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			runPostAndAutoStart := func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				_, err := s.PostProjectRoomMessage(ctx, p.ID, txt, touches)
-				return err
+				res, err := s.PostProjectRoomMessage(ctx, p.ID, txt, nil)
+				if err != nil {
+					return err
+				}
+				// Auto-start immediately when the current user posts an @agent task
+				// from their own composer (remote/guest tasks never auto-execute!).
+				if res.TaskRun != nil {
+					_ = s.startRoomTaskRunOnThisMac(ctx, p.ID, *res.TaskRun)
+				}
+				return nil
 			}
 			if s.team.inline || !project.TeamProjectID(p.ID) {
-				if err := runPost(); err != nil {
+				if err := runPostAndAutoStart(); err != nil {
 					s.viewsSetNotice(err.Error())
 				}
 				s.invalidate()
 				return
 			}
 			go func() {
-				err := runPost()
+				err := runPostAndAutoStart()
 				s.onMain(func() {
 					if err != nil {
 						s.viewsSetNotice(err.Error())
@@ -1276,57 +1396,46 @@ func (s *Shell) renderClaudeProjectRoomTab(p memory.ProjectMeta, _ ClaudeProject
 			}()
 		}
 
-		ui.Column().Key("cp-room-composer").Style(
-			style.Width(style.Fill), style.Padding(10, 14), style.Gap(6),
+		ui.Row().Key("cp-room-composer").Style(
+			style.Width(style.Fill), style.Padding(10, 14), style.Gap(8), style.Align(style.Center),
 			style.Background(theme.Surface), style.NoShrink(true),
 		).Children(func() {
-			// Quick mention chips (@agent, @thing) + optional touched file globs
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-				insertToken := func(tok string) {
-					cur := s.strSig(draftKey, &curDraft).Peek()
-					if cur != "" && !strings.HasSuffix(cur, " ") {
-						cur += " "
-					}
-					next := cur + tok + " "
-					rt.roomDrafts[p.ID] = next
-					s.setStr(draftKey, &curDraft, next)
-					s.invalidate()
+			s.consoleQuietBtn("cp-rm-ins-agent", "@agent", func() {
+				cur := s.strSig(draftKey, &curDraft).Peek()
+				if cur != "" && !strings.HasSuffix(cur, " ") {
+					cur += " "
 				}
-				s.consoleQuietBtn("cp-rm-ins-agent", "+ @agent 派单", func() { insertToken("@agent") })
-				s.consoleQuietBtn("cp-rm-ins-thing", "+ @thing 引用产物", func() { insertToken("@thing:OVERVIEW.md") })
-				s.bindInput(touchKey, &curTouches, func(v string) { rt.touchesDraft[p.ID] = v }).
-					Placeholder(s.tr("涉及路径租约（可选，如 docs/spec.md）", "Touched paths (optional, e.g. docs/spec.md)")).
-					Key("in-cp-room-touches-"+p.ID).Style(style.Grow(1), style.MinWidth(140), s.consoleInputStyle())
+				next := cur + "@agent "
+				rt.roomDrafts[p.ID] = next
+				s.setStr(draftKey, &curDraft, next)
+				s.invalidate()
 			})
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				s.bindInput(draftKey, &curDraft, func(v string) { rt.roomDrafts[p.ID] = v }).
-					Placeholder(s.tr("在共创房间发言，输入 @agent 自动创建并行任务卡…", "Message the room or @agent to launch a parallel Task Run…")).
-					OnSubmit(submitMsg).Key("in-cp-room-msg-"+p.ID).
-					Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
-				s.consolePrimaryBtn("btn-cp-room-send", s.tr("发送", "Send"), submitMsg)
-			})
+			s.bindInput(draftKey, &curDraft, func(v string) { rt.roomDrafts[p.ID] = v }).
+				Placeholder(s.tr("发给项目成员，或 @agent 交代任务…", "Message members, or @agent to start a task…")).
+				OnSubmit(submitMsg).Key("in-cp-room-msg-"+p.ID).
+				Style(style.Grow(1), style.MinWidth(0), s.consoleInputStyle())
+			s.consolePrimaryBtn("btn-cp-room-send", s.tr("发送", "Send"), submitMsg)
 		})
 	})
 }
 
 func (s *Shell) renderInlineTaskRunCard(projID string, tr project.TaskRun) {
 	lbl, bg, fg := taskRunStatusPill(s, tr.Status)
+	linkedSess := s.linkedThreadForTaskRun(tr.ID)
+	if linkedSess != "" && s.sessionByID(linkedSess) == nil {
+		linkedSess = ""
+	}
 	ui.Column().Key("cp-tr-card-"+tr.ID).Style(
 		style.Width(style.Fill), style.Padding(9, 11), style.Radius(10), style.Gap(5),
 		style.Background(theme.SurfaceLow), style.BorderWidth(1), style.BorderColor(theme.Outline),
 	).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-			s.consolePill("⚡ Task Run", theme.SecContainer, theme.OnSecContainer)
 			s.consolePill(lbl, bg, fg)
-			ui.Text(tr.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1))
+			ui.Text(tr.Title).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
 			if tr.RunnerNode != "" {
 				ui.Text(tr.RunnerNode).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
 			}
 		})
-		if len(tr.Touches) > 0 {
-			ui.Text(s.tr("租约路径：", "Lease touches: ") + strings.Join(tr.Touches, ", ")).
-				Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3))
-		}
 		if len(tr.OverlapWarnings) > 0 {
 			ui.Box().Style(style.Padding(4, 8), style.Radius(6), style.Background(theme.WaitBg)).Children(func() {
 				ui.Text("⚠ " + strings.Join(tr.OverlapWarnings, " · ")).
@@ -1337,53 +1446,43 @@ func (s *Shell) renderInlineTaskRunCard(projID string, tr project.TaskRun) {
 			ui.Text(tr.Summary).Style(style.FontSize(11.5), style.TextColor(theme.Ink2))
 		}
 
-		// Quick lifecycle actions for queued / running / ready runs
-		if tr.Status == project.TaskRunQueued || tr.Status == project.TaskRunRunning || tr.Status == project.TaskRunReady {
+		if tr.Status == project.TaskRunQueued || linkedSess != "" {
 			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				// Remote member or browser guest @agent tasks require 1-click confirmation before running locally
 				if tr.Status == project.TaskRunQueued {
-					s.consoleQuietBtn("cp-tr-start-"+tr.ID, s.tr("转入子线程并行执行", "Run in Sub-Thread"), func() {
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					s.consoleTintedBtn("cp-tr-start-"+tr.ID, s.tr("开始执行", "Start Task"), func() {
+						runStart := func() error {
+							ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 							defer cancel()
-							if _, err := s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunRunning, s.tr("已派发并行子线程执行", "Dispatched to parallel sub-thread")); err != nil {
-								s.onMain(func() { s.viewsSetNotice(err.Error()) })
-								return
+							return s.startRoomTaskRunOnThisMac(ctx, projID, tr)
+						}
+						if s.team.inline || !project.TeamProjectID(projID) {
+							if err := runStart(); err != nil {
+								s.viewsSetNotice(err.Error())
 							}
-							it, err := s.SpawnProjectThread(ctx, mcpserver.ProjectThreadSpawnRequest{
-								ProjectID: projID,
-								Title:     tr.Title,
-								Prompt:    tr.Prompt,
-								Target:    ProjTargetAuto,
+							s.invalidate()
+							return
+						}
+						go func() {
+							err := runStart()
+							s.onMain(func() {
+								if err != nil {
+									s.viewsSetNotice(err.Error())
+								}
+								s.invalidate()
 							})
-							if err != nil {
-								_, _ = s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunFailed, err.Error())
-								s.onMain(func() { s.viewsSetNotice(err.Error()) })
-								return
-							}
-							s.linkRoomTaskRunThread(projID, tr.ID, it.SessionID)
-							s.onMain(func() { s.invalidate() })
 						}()
 					})
 				}
-				s.consoleQuietBtn("cp-tr-land-"+tr.ID, s.tr("✓ 校验租约并合入", "✓ Verify Lease & Land"), func() {
-					runLand := func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-						defer cancel()
-						_, err := s.TransitionProjectTaskRun(ctx, projID, tr.ID, project.TaskRunLanded, s.tr("已通过租约校验并合入项目", "Verified claim epoch & landed"))
-						if err != nil {
-							s.onMain(func() { s.viewsSetNotice(err.Error()) })
-						}
-					}
-					if s.team.inline || !project.TeamProjectID(projID) {
-						runLand()
+				if linkedSess != "" {
+					s.consoleQuietBtn("cp-tr-open-"+tr.ID, s.tr("查看任务 →", "View Task →"), func() {
+						st := cpUI(s)
+						st.rightTab = "tasks"
+						st.openThreadID = linkedSess
+						s.projectTabSetter(projID)("tasks")
 						s.invalidate()
-						return
-					}
-					go func() {
-						runLand()
-						s.onMain(func() { s.invalidate() })
-					}()
-				})
+					})
+				}
 			})
 		}
 	})
@@ -1398,7 +1497,11 @@ func (s *Shell) linkRoomTaskRunThread(projID, taskRunID, sessionID string) {
 	if rt.taskRunByThread == nil {
 		rt.taskRunByThread = map[string]string{}
 	}
+	if rt.threadByTaskRun == nil {
+		rt.threadByTaskRun = map[string]string{}
+	}
 	rt.taskRunByThread[strings.TrimSpace(sessionID)] = strings.TrimSpace(projID) + "\x00" + strings.TrimSpace(taskRunID)
+	rt.threadByTaskRun[strings.TrimSpace(taskRunID)] = strings.TrimSpace(sessionID)
 	rt.mu.Unlock()
 }
 
@@ -1423,7 +1526,7 @@ func (s *Shell) completeLinkedRoomTaskRunAsync(projID, sessionID string, aborted
 	if pid == "" {
 		pid = projID
 	}
-	next := project.TaskRunReady
+	next := project.TaskRunLanded
 	switch {
 	case aborted || failed:
 		next = project.TaskRunFailed
@@ -1432,7 +1535,7 @@ func (s *Shell) completeLinkedRoomTaskRunAsync(projID, sessionID string, aborted
 	}
 	note := strings.TrimSpace(summary)
 	if note == "" {
-		note = s.tr("子线程已完成执行，待校验合入", "Sub-thread finished; ready to land")
+		note = s.tr("任务已完成", "Task completed")
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

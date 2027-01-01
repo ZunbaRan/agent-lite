@@ -359,7 +359,9 @@ func (s *Shell) closeConsolePopovers() {
 	s.console.attachMenuOpen = false
 	iaExt(s).modelPopOpen = false
 	s.closePermPop()
-	cpUI(s).coordModelOpen = false
+	cp := cpUI(s)
+	cp.coordModelOpen = false
+	cp.moreMenuOpen = false
 }
 
 func (s *Shell) closeConsoleOverlays() {
@@ -1020,11 +1022,24 @@ func (s *Shell) ConsoleView() {
 		}
 		if s.console.hubMenuOpen || s.console.addMenuOpen || s.console.wbDetailsOpen ||
 			s.console.feedOpen || s.console.newWBOpen || s.botCreateOpen() || s.botInspectorOpen() || s.console.attachMenuOpen || s.console.reviewConfirmID != 0 ||
-			s.console.renamingSessID != "" || s.console.deleteConfirmKey != "" || iaExt(s).modelPopOpen || iaExt(s).permPopAnchor != "" || cpUI(s).coordModelOpen ||
+			s.console.renamingSessID != "" || s.console.deleteConfirmKey != "" || iaExt(s).modelPopOpen || iaExt(s).permPopAnchor != "" || cpUI(s).coordModelOpen || cpUI(s).moreMenuOpen ||
 			wbE.modelPopOpen || wbE.ctxPickerOpen || wbE.slashPopOpen || wbE.rewindModalOpen || wbE.scriptModalOpen {
 			s.closeConsoleOverlays()
 			s.invalidate()
 			return
+		}
+		if s.console.view == cViewProjectDetail {
+			st := cpUI(s)
+			if st.openThreadID != "" {
+				st.openThreadID = ""
+				s.invalidate()
+				return
+			}
+			if st.openFileKey != "" {
+				st.openFileKey = ""
+				s.invalidate()
+				return
+			}
 		}
 		// Nothing left to close: Esc stops the open chat's turn.
 		if s.console.view == cViewChat {
@@ -2697,6 +2712,22 @@ func (s *Shell) consoleChatCenter(inSig *ui.Signal[string], focusSig *ui.Signal[
 					ui.Text(chatTitle).Tooltip(chatTitle).Style(style.MinWidth(0), style.FontSize(13), style.FontWeight(600), style.TextColor(theme.Ink), style.SingleLine(true))
 					if s.isCloudSession(activeRec) {
 						s.renderCloudRunnerBadge("c-chat-hdr-cloud")
+					}
+					if activeRec != nil && activeRec.ID != mainSessionID {
+						if ownerProj, hasOwner := s.workbenchOwnerProject(activeRec); hasOwner {
+							retLbl := s.tr("← 回到项目", "← Back to Project")
+							ui.Row().Key("c-chat-back-proj-"+ownerProj.ID).Style(
+								style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+								style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(retLbl).Tooltip(fmt.Sprintf(s.tr("回到项目「%s」", "Back to project %q"), ownerProj.Title)).Children(func() {
+								ui.Text(retLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.SingleLine(true))
+							}).OnClick(func() {
+								s.console.activeProjectID = ownerProj.ID
+								s.console.projectDetailTab = ""
+								s.consoleSwitchView(cViewProjectDetail)
+							})
+						}
 					}
 					s.snapshotLineageChip("c-chat-lineage", activeRec)
 					s.RenderUnifiedModelCapsule("chat")

@@ -298,7 +298,7 @@ type threadTargetOption struct{ id, lbl string }
 // them applies given the user's choice.
 func (s *Shell) newThreadTargets(projID, choice string) (opts []threadTargetOption, picked string) {
 	if project.TeamProjectID(projID) && !s.isPrimaryServerTeamProject(projID) {
-		return []threadTargetOption{{ProjTargetLocal, s.tr("💻 本机运行（局域网共创项目）", "💻 This Mac (LAN co-creation)")}}, ProjTargetLocal
+		return []threadTargetOption{{ProjTargetLocal, s.tr("💻 本机运行（局域网共享项目）", "💻 This Mac (LAN shared project)")}}, ProjTargetLocal
 	}
 	local := threadTargetOption{ProjTargetLocal, s.tr("💻 此 Mac", "💻 This Mac")}
 	if veScopeOf(s, projID) == "isolated" {

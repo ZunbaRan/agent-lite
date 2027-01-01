@@ -81,20 +81,21 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 	if !strings.Contains(formTxt, "无需选择本地路径") {
 		t.Fatalf("expected no-local-path-picker note in new project form; got: %s", formTxt)
 	}
-	if !strings.Contains(formTxt, "连接服务器后可创建云端项目") {
+	if !strings.Contains(formTxt, "连接服务器后可创建云端团队项目") {
 		t.Fatalf("offline form does not explain cloud projects; got: %s", formTxt)
+	}
+	for _, fakeTpl := range []string{"项目模板：", "客户交付", "增长与内容"} {
+		if strings.Contains(formTxt, fakeTpl) {
+			t.Fatalf("new project form must not expose fake built-in template %q; got: %s", fakeTpl, formTxt)
+		}
 	}
 	if got := viewsExt(e.s).newProjScope; got != "my" {
 		t.Fatalf("default scope of a new project = %q", got)
 	}
 
-	// Create a 我的项目 (the default) + client-delivery project
+	// Create a 我的项目 (the default) general project -> opens in clean single-frame workspace (任务 | 文件)
 	e.s.setStr("console:newproj:name", &e.s.console.newProjName, "华东银行交付项目")
 	e.s.setStr("console:newproj:desc", &e.s.console.newProjDesc, "私有化部署与验收")
-	if err := ct.Click("客户交付"); err != nil {
-		t.Fatalf("select client-delivery module: %v", err)
-	}
-	settle(ct)
 	if err := ct.Click("创建"); err != nil {
 		t.Fatalf("click create project: %v", err)
 	}
@@ -107,13 +108,13 @@ func TestConsoleProjectsScopeFilterAndCreate(t *testing.T) {
 		t.Fatalf("stored scope: %+v, %v", made, err)
 	}
 	detTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"华东银行交付项目", "客户交付", "交付里程碑推进"} {
+	for _, want := range []string{"华东银行交付项目", "💻 个人", "项目助手", "任务", "文件"} {
 		if !strings.Contains(detTxt, want) {
 			t.Fatalf("created project detail missing %q; got: %s", want, detTxt)
 		}
 	}
-	if strings.Contains(detTxt, "业务槽切换") || strings.Contains(detTxt, "project.businessPanel") {
-		t.Fatalf("normal Project Detail must not expose slot switcher or internal slot IDs; got: %s", detTxt)
+	if strings.Contains(detTxt, "业务槽切换") || strings.Contains(detTxt, "project.businessPanel") || strings.Contains(detTxt, "指挥舱") {
+		t.Fatalf("normal Project Detail must not expose slot switcher, internal slot IDs, or retired top tabs; got: %s", detTxt)
 	}
 }
 
@@ -215,56 +216,45 @@ func TestConsoleProjectDetailTabsDomainSwitchAndBusinessSlots(t *testing.T) {
 		t.Fatalf("general project must not show slot jargon or strict isolation banner; got: %s", gnTxt)
 	}
 
-	// Switch back to Alpha 平台 to verify 会话 / 文件 / 规则 tabs
+	// Switch back to Alpha 平台 to verify 文件 & 项目设置 → 给 AI 的要求 within the single fixed frame
 	e.s.console.activeProjectID = p.ID
 	e.s.invalidate()
 	settle(ct)
 
-	// 3. Tab: 会话
-	if err := ct.Click("会话"); err != nil {
-		t.Fatalf("click collab tab: %v", err)
-	}
-	settle(ct)
-	collabTxt := strings.Join(ct.Texts(), " | ")
-	for _, want := range []string{"已完成接口契约 V1 评审", "去对话推进", "已关联对话与工作台会话"} {
-		if !strings.Contains(collabTxt, want) {
-			t.Fatalf("collab tab missing %q; got: %s", want, collabTxt)
-		}
-	}
-
-	// 4. Files tab: add source + inline preview
+	// 3. Files tab: add source + in-place preview inside right pane
 	if err := ct.Click("文件"); err != nil {
 		t.Fatalf("click files tab: %v", err)
 	}
 	settle(ct)
-	if err := ct.Click("+ 添加源文件"); err != nil {
+	if err := ct.Click("+ 添加资料"); err != nil {
 		t.Fatalf("click add source: %v", err)
 	}
 	settle(ct)
 	ve := viewsExt(e.s)
 	e.s.setStr("console:proj:srcname", &ve.projSrcName, "contract-v1.md")
 	e.s.setStr("console:proj:srcbody", &ve.projSrcBody, "# API Contract\nendpoint: /v1/console")
-	if err := ct.Click("保存源文件"); err != nil {
+	if err := ct.Click("保存资料"); err != nil {
 		t.Fatalf("click save source: %v", err)
 	}
 	settle(ct)
 	filesTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(filesTxt, "contract-v1.md") || !strings.Contains(filesTxt, "endpoint: /v1/console") {
-		t.Fatalf("expected saved source and inline preview; got: %s", filesTxt)
+	if !strings.Contains(filesTxt, "contract-v1.md") || !strings.Contains(filesTxt, "endpoint: /v1/console") || !strings.Contains(filesTxt, "← 文件") {
+		t.Fatalf("expected saved source and in-place right-pane preview; got: %s", filesTxt)
 	}
 
-	// 5. Rules tab: inline edit & save RULES.md
-	if err := ct.Click("规则"); err != nil {
-		t.Fatalf("click rules tab: %v", err)
+	// 4. Project Settings -> 给 AI 的要求 (single source of truth for RULES.md / AGENTS.md)
+	if err := ct.Click("更多操作"); err != nil {
+		t.Fatalf("click more menu: %v", err)
 	}
 	settle(ct)
-	if err := ct.Click("编辑规则"); err != nil {
-		t.Fatalf("click edit rules: %v", err)
+	if err := ct.Click("项目设置"); err != nil {
+		t.Fatalf("click project settings: %v", err)
 	}
 	settle(ct)
-	e.s.setStr("console:proj:rules", &ve.projRulesDraft, "- 所有接口变更必须附带回归测试")
-	if err := ct.Click("保存规则"); err != nil {
-		t.Fatalf("click save rules: %v", err)
+	st := cpUI(e.s)
+	e.s.setStr("cp:set:instr", &st.setInstrDraft, "- 所有接口变更必须附带回归测试")
+	if err := ct.Click("保存要求"); err != nil {
+		t.Fatalf("click save instructions: %v", err)
 	}
 	settle(ct)
 	savedRules := e.s.mem.ReadProjectRules(p.ID)

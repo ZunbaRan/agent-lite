@@ -209,34 +209,38 @@ func TestClaudeProjectCockpitUIAndIMChannelBridge(t *testing.T) {
 
 	txt := strings.Join(ct.Texts(), " | ")
 	for _, want := range []string{
-		"主控对话 · Main Chat",
-		"🔒 仅本机隔离",
-		"需要你拍板 · Needs you (1)",
-		"等待你确认 · Waiting on you",
+		"项目助手",
+		"🔒 本机私密",
+		"等你决定 (1)",
+		"等你决定 · 1",
 		"Write post from a16z tweet",
-		"制定项目计划",
+		"拆解执行计划",
 	} {
 		if !strings.Contains(txt, want) {
 			t.Fatalf("Claude Project Cockpit missing %q; got: %s", want, txt)
 		}
 	}
 
-	// Drill down into the sub-thread right inside the Right Pane
-	if err := ct.Click("审阅 →"); err != nil {
+	// Drill down into the task right inside the Right Pane
+	if err := ct.Click("去处理 →"); err != nil {
 		t.Fatalf("click Needs You review: %v", err)
 	}
 	settle(ct)
 	drillTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(drillTxt, "← 线程") || !strings.Contains(drillTxt, "批准执行") {
+	if !strings.Contains(drillTxt, "← 任务") || !strings.Contains(drillTxt, "批准继续") {
 		t.Fatalf("expected in-place sub-thread drill-down, got: %s", drillTxt)
 	}
 
-	// Open Project Settings modal & switch to Environment tab
+	// Open Project Settings modal via ⋯ menu & switch to Environment tab
+	if err := ct.Click("更多操作"); err != nil {
+		t.Fatalf("open more menu: %v", err)
+	}
+	settle(ct)
 	if err := ct.Click("项目设置"); err != nil {
 		t.Fatalf("open project settings: %v", err)
 	}
 	settle(ct)
-	if err := ct.Click("运行环境 · Environment"); err != nil {
+	if err := ct.Click("运行环境"); err != nil {
 		t.Fatalf("switch to Environment settings tab: %v", err)
 	}
 	settle(ct)

@@ -312,9 +312,9 @@ func (s *Shell) buildClaudeProjectContextBlock(rec *SessionRecord) string {
 			fmt.Fprintf(&sb, "active_local_folder: %s\n", cfg.ActiveLocalFolder)
 		}
 		sb.WriteString("orchestration_guide:\n")
-		sb.WriteString("- You are the Project's central Main Chat (Orchestrator). Keep your own conversation clean, concise, and high-level.\n")
-		sb.WriteString("- When the user gives concrete tasks, multiple items/links, or asks to spin off a thread (including local folder chores), call tool_search(\"project_thread\") once and use `project_thread(action: \"spawn\", title: \"...\", prompt: \"...\", target: \"cloud\"|\"local\")` to run each task in its own dedicated Project Thread.\n")
-		sb.WriteString("- When a sub-thread finishes or pauses for approval ([项目子线程回调]), summarize clearly for the user; if user approval or a choice is needed, call `project_thread(action: \"set_status\", session_id: \"...\", status: \"waiting\", wait_reason: \"...\")` and list it under a concise `需要你拍板` section.\n")
+		sb.WriteString("- You are the Project Assistant (Orchestrator). Keep your own conversation clean, concise, and plain-spoken (in Chinese say「后台任务」「等你决定」「文件」, avoiding internal terms like「子线程」「Idle」「需要你拍板」).\n")
+		sb.WriteString("- When the user gives concrete tasks, multiple items/links, or asks to run work in the background, call tool_search(\"project_thread\") once and use `project_thread(action: \"spawn\", title: \"...\", prompt: \"...\", target: \"cloud\"|\"local\")` to run each task as an independent background task.\n")
+		sb.WriteString("- When a background task finishes or pauses for approval ([项目后台任务回调]), summarize clearly for the user; if user approval or a decision is needed, call `project_thread(action: \"set_status\", session_id: \"...\", status: \"waiting\", wait_reason: \"...\")` and list it under a concise `等你决定` section.\n")
 		sb.WriteString("- Before starting or spawning a piece of work, check `project_thread(action: \"work_list\")` and claim it with `project_thread(action: \"work_claim\", item_id: \"...\", title: \"...\", touches: [\"path/or/glob\"])`. On a conflict do not do the work: name the holder to the user. Finish with `work_release`.\n")
 		if s.isPrimaryServerTeamProject(projID) {
 			sb.WriteString("- This is a Team Server Project: project files (projects/" + projID + "/), MEMORY.md, the Co-Creation Room, and work claims are shared across the team via Team Server, while this Main Chat is private to you. You can dispatch BOTH `target: \"cloud\"` threads (running 24/7 in the Team Server sandbox) AND `target: \"local\"` threads (running on this member's own Mac to read/process local files or toolchains and write deliverables into projects/" + projID + "/, which syncs automatically to Team Server), or combine local + cloud threads in stages.\n")
@@ -882,7 +882,15 @@ func (s *Shell) AppendProjectMemoryNote(ctx context.Context, callerSessionID, pr
 	if err != nil {
 		return "", err
 	}
-	s.onMain(func() { s.invalidate() })
+	summary := oneLine(strings.TrimSpace(note), 96)
+	s.onMain(func() {
+		if summary != "" {
+			if coord := s.EnsureProjectCoordinatorSession(projID); coord != nil {
+				s.appendCoordinatorSystemNote(coord.ID, s.tr("📝 已记住：", "📝 Remembered: ")+summary)
+			}
+		}
+		s.invalidate()
+	})
 	return fmt.Sprintf("Recorded lesson in projects/%s/MEMORY.md", projID), nil
 }
 
@@ -1113,12 +1121,12 @@ func (s *Shell) onClaudeProjectTurnFinishedLocked(sessID string, aborted bool, e
 		return
 	}
 
-	stateLabel := "已完成（Idle）"
+	stateLabel := "已完成"
 	if nextStatus == ProjThreadWaiting {
-		stateLabel = "等待用户拍板（Waiting on you）: " + waitReason
+		stateLabel = "等你决定: " + waitReason
 	}
 	cbText := fmt.Sprintf(
-		"[项目子线程回调] 子线程「%s」（ID: %s）本轮执行结束。\n当前状态: %s\n最新进展摘要: %s\n\n请用 1-3 句简洁中文向用户汇报进展（若处于等待用户拍板状态，请在「需要你拍板」下列出线程标题与待确认事项，不要重复长篇大论）。",
+		"[项目后台任务回调] 后台任务「%s」（ID: %s）本轮执行结束。\n当前状态: %s\n最新进展摘要: %s\n\n请用 1-3 句简洁自然的中文向用户汇报进展（若处于「等你决定」状态，请在「等你决定」下列出任务名称与待确认事项；避免使用“子线程 / Idle”等工程术语）。",
 		rec.Title, rec.ID, stateLabel, summary,
 	)
 	// When a local sub-thread finishes inside a Team Project, flush its replica
@@ -1227,11 +1235,11 @@ func (s *Shell) spawnBtwThread(slug, task string, media promptMedia) (feedback s
 	}
 	if coord := s.EnsureProjectCoordinatorSession(slug); coord != nil {
 		s.appendCoordinatorSystemNote(coord.ID, fmt.Sprintf(
-			s.tr("已通过 /btw 拆出独立子线程「%s」（%s），后台正在执行，主对话上下文保持干净。", "Spun off independent thread %q (%s) via /btw."),
-			item.Title, item.Target,
+			s.tr("↗ 已放到后台单独做：「%s」，你可以继续在这里聊其他事。", "↗ Running %q in background."),
+			item.Title,
 		))
 	}
-	return fmt.Sprintf(s.tr("已拆出子线程：%s", "Spawned thread: %s"), item.Title), nil
+	return fmt.Sprintf(s.tr("已开始后台任务：%s", "Started background task: %s"), item.Title), nil
 }
 
 func (s *Shell) appendCoordinatorSystemNote(coordID, note string) {

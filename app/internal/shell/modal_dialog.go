@@ -349,6 +349,7 @@ func (s *Shell) closeCreationModals() {
 		*f = false
 	}
 	// What an open form was editing goes with it.
+	cpUI(s).deleteArmed = false
 	viewsExt(s).rulesEditOptSlug = ""
 	autoViewExt(s).editingID = ""
 	feedUI(s).editingSourceID = ""
@@ -365,7 +366,7 @@ func (s *Shell) creationModalFlags() []*bool {
 	biz, legal := bizExt(s), legalUI(s)
 	return []*bool{
 		// Project Cockpit
-		&cp.newThreadOpen, &cp.schedNewOpen, &cp.localDirOpen,
+		&cp.newThreadOpen, &cp.schedNewOpen, &cp.localDirOpen, &cp.settingsOpen,
 		// Projects, Project Detail, Files, Tasks, Rules, Calendar
 		&s.console.newProjOpen, &ve.inviteOpen, &ve.projAddSrcOpen, &ve.fsUploadOpen,
 		&ve.taskAddOpen, &ve.addRuleOpen, &ve.calAddOpen,

@@ -123,11 +123,11 @@ func TestCockpitBtwMode(t *testing.T) {
 		settle(c.ct)
 	}
 
-	click("/btw")
+	click("后台单独做")
 	if !st.coordBtwMode[c.slug] || !st.coordFocusSig.Peek() {
 		t.Fatalf("the chip must turn the mode on (%v) and focus the composer (%v)", st.coordBtwMode[c.slug], st.coordFocusSig.Peek())
 	}
-	if !c.ct.HasText("↗ 拆子线程 · /btw ×") || !c.ct.HasText("派发子线程") {
+	if !c.ct.HasText("↗ 后台单独做 ×") || !c.ct.HasText("开始任务") {
 		t.Fatalf("the mode doesn't show: %v", c.ct.Texts())
 	}
 
@@ -137,7 +137,7 @@ func TestCockpitBtwMode(t *testing.T) {
 	if st.coordBtwMode[c.slug] {
 		t.Fatal("Escape kept the mode on")
 	}
-	click("/btw")
+	click("后台单独做")
 	c.ct.Type("x")
 	c.ct.Key(0, ui.KeyBackspace)
 	settle(c.ct)
@@ -151,7 +151,7 @@ func TestCockpitBtwMode(t *testing.T) {
 	}
 
 	// Enter spins the text off, once, whatever the Coordinator is doing.
-	click("/btw")
+	click("后台单独做")
 	c.ct.Type("整理竞品清单")
 	c.ct.Key(0, ui.KeyEnter)
 	settle(c.ct)
@@ -191,7 +191,7 @@ func TestCockpitBtwErrorKeepsTheDraft(t *testing.T) {
 	pending, _ := c.s.pendingAttachments(c.coordID)
 	pending[0].Data = "not base64!"
 	settle(c.ct)
-	if err := c.ct.Click("/btw"); err != nil {
+	if err := c.ct.Click("后台单独做"); err != nil {
 		t.Fatal(err)
 	}
 	settle(c.ct)
@@ -244,7 +244,7 @@ func TestCockpitComposerDeliversAttachments(t *testing.T) {
 	c.received(t, c.coordID, "来自按钮")
 	settle(c.ct)
 
-	if err := c.ct.Click("/btw"); err != nil { // focuses the composer
+	if err := c.ct.Click("后台单独做"); err != nil { // focuses the composer
 		t.Fatal(err)
 	}
 	settle(c.ct)
@@ -388,15 +388,15 @@ func TestCockpitComposerKeepsFocusOverRebuilds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.rightTab, st.openThreadID = "threads", th.SessionID
+	st.rightTab, st.openThreadID = "tasks", th.SessionID
 	c.s.invalidate()
 	settle(c.ct)
 	for _, x := range []struct {
 		field string
 		draft func() string
 	}{
-		{"在此子线程回复（例如 approve / 修改建议）…", func() string { return st.subDrafts[th.SessionID] }},
-		{"向项目主控提问或交代任务（支持一次发多条链接拆多线程、/btw 顺手派单、/fork 分叉）…", func() string { return st.coordDrafts[c.slug] }},
+		{"在此任务中补充说明（或输入 approve 批准）…", func() string { return st.subDrafts[th.SessionID] }},
+		{"想推进什么？直接说就行…", func() string { return st.coordDrafts[c.slug] }},
 	} {
 		if err := c.ct.Click(x.field); err != nil {
 			t.Fatal(err)

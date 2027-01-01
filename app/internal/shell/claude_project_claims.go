@@ -321,13 +321,19 @@ func (s *Shell) workHolderSelf(projID string) string {
 	return localWorkHolder()
 }
 
-// renderWorkClaimsCard draws the claim board in the Threads tab. A project
-// without items shows it only when it is a Team Project.
+// renderWorkClaimsCard draws active division-of-labor claims in the Tasks tab.
+// When no items are claimed (and there is no sync error), it stays hidden so
+// the Tasks pane never displays an empty engineering claim board.
 func (s *Shell) renderWorkClaimsCard(p memory.ProjectMeta) {
 	const shown = 6
-	team := project.TeamProjectID(p.ID)
 	items, err := s.workItemsFor(p.ID)
-	if len(items) == 0 && !team && err == nil {
+	var active []project.WorkItem
+	for _, w := range items {
+		if w.Status != project.WorkDone {
+			active = append(active, w)
+		}
+	}
+	if len(active) == 0 {
 		return
 	}
 	me, now := s.workHolderSelf(p.ID), time.Now()
@@ -336,22 +342,18 @@ func (s *Shell) renderWorkClaimsCard(p memory.ProjectMeta) {
 		style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Outline),
 	).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
-			ui.Text(s.tr("任务认领板 · Work Claims", "Work Claims")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
+			ui.Text(s.tr("正在分工处理的事项", "Active Team Work")).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink))
 			ui.Spacer()
-			if len(items) > 0 {
-				ui.Text(fmt.Sprint(len(items))).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
+			if len(active) > 0 {
+				ui.Text(fmt.Sprint(len(active))).Style(style.Font(mono), style.FontSize(10.5), style.TextColor(theme.Ink3))
 			}
 		})
 		if err != nil {
 			ui.Text(s.teamErrText(err)).Style(style.FontSize(11.5), style.TextColor(theme.WaitFg))
 		}
-		if len(items) == 0 && err == nil {
-			ui.Text(s.tr("还没有认领的任务。成员的主控与子线程开工前会在这里认领，避免重复劳动。", "Nothing is claimed yet. Threads claim work here before they start, so nobody does it twice.")).
-				Style(style.FontSize(11.5), style.LineHeight(1.45), style.TextColor(theme.Ink3))
-		}
-		for i, w := range items {
+		for i, w := range active {
 			if i == shown {
-				ui.Text(fmt.Sprintf(s.tr("还有 %d 项", "%d more"), len(items)-shown)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
+				ui.Text(fmt.Sprintf(s.tr("还有 %d 项", "%d more"), len(active)-shown)).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 				break
 			}
 			s.renderWorkClaimRow(p.ID, w, me, now)

@@ -297,9 +297,17 @@ func TestConsoleProjectDeleteArchiveAndScopeSync(t *testing.T) {
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
 
-	// Open inline Delete/Archive bar and permanently delete p1
-	if err := ct.Click("删除 / 归档"); err != nil {
-		t.Fatalf("click 删除 / 归档: %v", err)
+	// Open Project Settings -> two-step permanently delete p1
+	if err := ct.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("项目设置"); err != nil {
+		t.Fatalf("click 项目设置: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("永久删除项目"); err != nil {
+		t.Fatalf("click 永久删除项目: %v", err)
 	}
 	settle(ct)
 	if err := ct.Click("确认永久删除"); err != nil {
@@ -314,12 +322,12 @@ func TestConsoleProjectDeleteArchiveAndScopeSync(t *testing.T) {
 		t.Fatalf("expected project %q purged from memory store", p1.ID)
 	}
 
-	// Open p2 and archive it
+	// Open p2 and archive it from ⋯ menu
 	e.s.console.activeProjectID = p2.ID
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
-	if err := ct.Click("删除 / 归档"); err != nil {
-		t.Fatalf("click 删除 / 归档 on p2: %v", err)
+	if err := ct.Click("更多操作"); err != nil {
+		t.Fatalf("click 更多操作 on p2: %v", err)
 	}
 	settle(ct)
 	if err := ct.Click("归档项目"); err != nil {
@@ -616,14 +624,14 @@ func TestSideTaskStopButtonForkErrorAndQuickWins(t *testing.T) {
 		t.Fatalf("expected localized 个人 badge for personal calendar event, got: %s", calTxt)
 	}
 
-	pEmpty, _ := e.s.mem.CreateProjectSpace("proj-empty-notes", "空轨迹项目", "general", "")
+	pEmpty, _ := e.s.mem.CreateProjectSpace("t-emptynotes", "共享讨论测试项目", "general", "")
 	e.s.console.activeProjectID = pEmpty.ID
 	e.s.console.projectDetailTab = "collab"
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
 	collabTxt := strings.Join(ct.Texts(), " | ")
-	if !strings.Contains(collabTxt, "暂无项目协作轨迹记录。") || strings.Contains(collabTxt, "has no timeline notes yet") {
-		t.Fatalf("expected localized ZH empty collab timeline, got: %s", collabTxt)
+	if !strings.Contains(collabTxt, "所有项目成员都能看到这里的讨论") || strings.Contains(collabTxt, "has no timeline notes yet") {
+		t.Fatalf("expected localized ZH empty shared discussion pane, got: %s", collabTxt)
 	}
 
 	// 4. Empty np-create shows notice toast instead of silent no-op.

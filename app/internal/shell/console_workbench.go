@@ -1641,16 +1641,15 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 				).Children(func() {
 					monoGlyph := "WB"
 					rootLbl := s.tr("工作台", "workbench")
-					if rec != nil {
-						if mounts := normalizedMounts(rec); len(mounts) > 0 && s.mem != nil {
-							if p, err := s.mem.GetProject(mounts[0]); err == nil && strings.TrimSpace(p.Title) != "" {
-								rootLbl = p.Title
-								rs := []rune(strings.TrimSpace(p.Title))
-								if len(rs) > 0 {
-									monoGlyph = strings.ToUpper(string(rs[0]))
-								}
-							}
-						} else if customDir := s.bizWorkbenchDir(rec.ID); customDir != "" {
+					ownerProj, hasOwnerProj := s.workbenchOwnerProject(rec)
+					if hasOwnerProj && strings.TrimSpace(ownerProj.Title) != "" {
+						rootLbl = ownerProj.Title
+						rs := []rune(strings.TrimSpace(ownerProj.Title))
+						if len(rs) > 0 {
+							monoGlyph = strings.ToUpper(string(rs[0]))
+						}
+					} else if rec != nil {
+						if customDir := s.bizWorkbenchDir(rec.ID); customDir != "" {
 							base := filepath.Base(customDir)
 							if base != "" {
 								rootLbl = base
@@ -1658,6 +1657,20 @@ func (s *Shell) consoleWorkbenchCenter(inSig *ui.Signal[string], focusSig *ui.Si
 						}
 					}
 					ui.Row().Style(style.Gap(7), style.Align(style.Center), style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip)).Children(func() {
+						if hasOwnerProj {
+							retLbl := s.tr("← 回到项目", "← Back to Project")
+							ui.Row().Key("wb-back-proj-"+ownerProj.ID).Style(
+								style.Height(24), style.Padding(0, 9), style.Radius(999), style.Align(style.Center),
+								style.Background(theme.SurfaceLow), style.Hover(style.Background(theme.SurfaceHigh)),
+								style.Cursor(style.CursorPointer), style.NoShrink(true),
+							).Role(ui.RoleButton).Label(retLbl).Tooltip(fmt.Sprintf(s.tr("回到项目「%s」", "Back to project %q"), ownerProj.Title)).Children(func() {
+								ui.Text(retLbl).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(accent.Primary), style.SingleLine(true))
+							}).OnClick(func() {
+								s.console.activeProjectID = ownerProj.ID
+								s.console.projectDetailTab = ""
+								s.consoleSwitchView(cViewProjectDetail)
+							})
+						}
 						ui.Box().Style(style.Width(18), style.Height(18), style.Radius(6), style.Background(accent.Container), style.NoShrink(true)).Children(func() {
 							ui.Text(monoGlyph).Style(style.FontSize(9), style.FontWeight(600), style.TextColor(accent.OnContainer), style.Margin(style.AutoMargin))
 						})

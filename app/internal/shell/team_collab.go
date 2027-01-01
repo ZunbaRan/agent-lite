@@ -298,7 +298,7 @@ func (s *Shell) openShareForm(rec SessionRecord, projectID string) {
 	s.setStr(collabKeyFrom, &cu.shareFrom, "")
 	s.setStr(collabKeyTo, &cu.shareTo, "")
 	s.console.activeProjectID = projectID
-	s.console.projectDetailTab = "collab"
+	s.console.projectDetailTab = "tasks"
 	s.consoleSwitchView(cViewProjectDetail)
 }
 

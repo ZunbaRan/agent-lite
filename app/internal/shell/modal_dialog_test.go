@@ -79,7 +79,7 @@ func TestModalCockpitNewThread(t *testing.T) {
 	e.s.consoleSwitchView(cViewProjectDetail)
 	settle(ct)
 	st := cpUI(e.s)
-	const trigger, anchor, title = "+ 新线程", "暂无活跃子线程", "派发新项目子线程"
+	const trigger, anchor, title = "+ 新任务", "还没有后台任务", "新建后台任务"
 
 	// Esc
 	modalOpen(t, ct, trigger, anchor, title)
@@ -115,19 +115,19 @@ func TestModalCockpitNewThread(t *testing.T) {
 	if !st.newThreadOpen || st.newThreadTarget != ProjTargetLocal {
 		t.Fatalf("picking the target: open=%v target=%q", st.newThreadOpen, st.newThreadTarget)
 	}
-	// 立即派发 without a task keeps it open; with one it starts the thread.
-	modalClick(t, ct, "立即派发")
+	// 开始任务 without a task keeps it open; with one it starts the thread.
+	modalClick(t, ct, "开始任务")
 	if !st.newThreadOpen || len(e.s.GetClaudeProjectConfig(p.ID).Threads) != 0 {
 		t.Fatal("an empty task was sent")
 	}
 	e.s.setStr("cp:newth:title", &st.newThreadTitle, "整理发布说明")
 	e.s.setStr("cp:newth:prompt", &st.newThreadPrompt, "把本周改动整理成发布说明")
-	modalClick(t, ct, "立即派发")
+	modalClick(t, ct, "开始任务")
 	if st.newThreadOpen || ct.HasText(title) {
-		t.Fatal("立即派发 left the dialog open")
+		t.Fatal("开始任务 left the dialog open")
 	}
 	if th := e.s.GetClaudeProjectConfig(p.ID).Threads; len(th) != 1 {
-		t.Fatalf("立即派发 started %d threads", len(th))
+		t.Fatalf("开始任务 started %d threads", len(th))
 	}
 }
 
@@ -139,11 +139,11 @@ func TestModalCockpitNewSchedule(t *testing.T) {
 	e.s.console.projectDetailTab = "cockpit"
 	e.s.consoleSwitchView(cViewProjectDetail)
 	st := cpUI(e.s)
-	st.rightTab = "scheduled"
+	st.rightTab = "tasks"
 	e.s.invalidate()
 	settle(ct)
 	const trigger, title = "+ 新建定时任务", "新建项目定时任务"
-	anchor := "项目定时任务（0）"
+	anchor := "⏱ 定时自动任务 · 0"
 
 	modalOpen(t, ct, trigger, anchor, title)
 	modalEsc(ct)

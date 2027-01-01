@@ -98,6 +98,7 @@ type ClaudeProjectConfig struct {
 	Environment          ClaudeProjectEnv             `json:"environment"`
 	Threads              map[string]ClaudeThreadState `json:"threads,omitempty"`
 	PinnedArtifacts      []string                     `json:"pinned_artifacts,omitempty"`
+	BoardEnabled         bool                         `json:"board_enabled,omitempty"`
 	BoundChannels        []string                     `json:"bound_channels,omitempty"` // e.g. "feishu:oc_xxx", "telegram:12345", "feishu:*", "telegram:*"
 	ContinueOnReset      bool                         `json:"continue_on_reset"`
 	MigratedFrom         string                       `json:"migrated_from,omitempty"` // the local project this Team Project was published from

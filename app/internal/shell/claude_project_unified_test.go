@@ -168,15 +168,15 @@ func TestTeamProjectSupportsHybridCloudAndLocalThreads(t *testing.T) {
 		}
 	}
 	check("cockpit",
-		[]string{"☁️ 团队项目 · 云端与本机协同", "Cloud", "我的主控 · My Lead", "任务认领板 · Work Claims", "☁️ 云端环境", "💻 此 Mac"},
-		[]string{"☁️ 服务端环境（团队项目固定）"})
+		[]string{"☁️ 团队", "项目助手", "仅你自己可见", "讨论", "☁️ 云端环境", "💻 此 Mac"},
+		[]string{"☁️ 服务端环境（团队项目固定）", "指挥舱", "任务认领板"})
 
 	cpUI(e.s).newThreadOpen = false
 	cpUI(e.s).settingsTab = "environment"
 	e.s.openClaudeProjectSettings(p)
 	settle(ct)
 	check("environment settings",
-		[]string{"团队项目支持云端沙箱与本机线程混合派发", "你的电脑 · Your computer", "免询问受信本地目录", "环境变量与密钥"},
+		[]string{"团队项目支持云端沙箱与本机混合执行任务", "你的电脑", "免询问受信本地目录", "环境变量与密钥"},
 		[]string{"团队项目 100% 运行于服务端环境"})
 }
 

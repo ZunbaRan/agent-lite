@@ -837,7 +837,7 @@ func (s *Shell) teamJoinProject(id string) {
 		return
 	}
 	s.console.activeProjectID = inf.ID
-	s.console.projectDetailTab = "business"
+	s.console.projectDetailTab = ""
 	s.consoleSwitchView(cViewProjectDetail)
 	s.viewsSetNotice(s.tr("已加入团队项目：", "Joined team project: ") + inf.Title)
 }

@@ -88,11 +88,11 @@ func (s *Shell) mediaAsFiles(sessID string, media promptMedia) (promptMedia, err
 // Project cockpit goes to, or "" when the cockpit is not in view.
 func (s *Shell) cockpitComposerSession() string {
 	pid := s.console.activeProjectID
-	if s.console.view != cViewProjectDetail || pid == "" || s.console.projectDetailTab != "" && s.console.projectDetailTab != "cockpit" {
+	if s.console.view != cViewProjectDetail || pid == "" {
 		return ""
 	}
 	st := cpUI(s)
-	if st.rightTab == "threads" && st.openThreadID != "" && st.subFocusSig.Peek() {
+	if (st.rightTab == "tasks" || st.rightTab == "threads") && st.openThreadID != "" && st.subFocusSig.Peek() {
 		return st.openThreadID
 	}
 	if rec := s.EnsureProjectCoordinatorSession(pid); rec != nil {
@@ -253,7 +253,7 @@ func (s *Shell) coordinatorModelChip(model, think string) {
 	ui.Row().Key("cp-model-chip").Style(
 		style.Height(22), style.Padding(0, 9), style.Radius(999), style.Gap(4), style.Align(style.Center), style.MinWidth(0),
 		style.Background(bg), style.Hover(style.Background(theme.SurfaceHigh)), style.Cursor(style.CursorPointer),
-	).Role(ui.RoleButton).Label(lbl).Tooltip(s.tr("切换主控的模型与思考深度", "Switch the Coordinator's model & thinking")).Children(func() {
+	).Role(ui.RoleButton).Label(lbl).Tooltip(s.tr("切换项目助手的模型与思考深度", "Switch model & thinking")).Children(func() {
 		ui.Text(lbl).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(fg), style.MinWidth(0), style.SingleLine(true))
 		ui.Icon(lucide.ChevronDown()).Style(style.FontSize(11), style.TextColor(fg), style.NoShrink(true))
 	}).OnClick(func() {
@@ -280,7 +280,7 @@ func (s *Shell) coordinatorModelPopover(projectID, model, think string) {
 	head := func(text string) {
 		ui.Text(text).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(theme.Ink3))
 	}
-	ui.Column().Key("cp-model-pop").Role(ui.RoleGroup).Label(s.tr("主控模型与思考深度", "Coordinator model & thinking")).Style(
+	ui.Column().Key("cp-model-pop").Role(ui.RoleGroup).Label(s.tr("项目助手模型与思考深度", "Assistant model & thinking")).Style(
 		style.Position(style.Absolute), style.Top(40), style.Left(18), style.Width(320), style.MaxHeight(380), style.ZIndex(40),
 		style.Padding(12), style.Gap(8), style.Radius(16), style.Overflow(style.Scroll),
 		style.Background(theme.SurfaceContainer), style.Shadow(theme.PopShadow),

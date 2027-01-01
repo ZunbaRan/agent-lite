@@ -778,7 +778,7 @@ func (s *Shell) consoleProjectsView() {
 						s.bindInput("console:newproj:desc", &s.console.newProjDesc, nil).
 							Placeholder(s.tr("一句话目标说明（可选）", "Short summary (optional)")).
 							Key("np-desc-in").Style(style.Width(style.Fill), s.consoleInputStyle())
-						// Scope selector: 本地项目 / 云端项目 / 本机机密隔离
+						// Scope selector: aligned cleanly with the project list filter bar
 						hasServer := teamOn || s.hasConfiguredTeamServer()
 						scopes := []string{"my", "isolated"}
 						if hasServer {
@@ -789,17 +789,17 @@ func (s *Shell) consoleProjectsView() {
 						}
 						ui.Column().Style(style.Gap(5)).Children(func() {
 							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-								ui.Text(s.tr("运行环境：", "Environment:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+								ui.Text(s.tr("项目归属：", "Scope:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
 								for _, id := range scopes {
 									id := id
 									lbl := s.bucketLabel(id)
 									switch id {
 									case "my":
-										lbl = s.tr("💻 本地项目", "💻 Local Project")
+										lbl = s.tr("💻 我的项目", "💻 My Project")
 									case "team":
-										lbl = s.tr("☁️ 云端项目", "☁️ Cloud Project")
+										lbl = s.tr("☁️ 团队项目", "☁️ Team Project")
 									case "isolated":
-										lbl = s.tr("🔒 本机机密隔离", "🔒 Local Vault")
+										lbl = s.tr("🔒 仅本机隔离", "🔒 Local Private")
 									}
 									active := ve.newProjScope == id
 									bg, fg := theme.Paper2, theme.Ink2
@@ -817,47 +817,56 @@ func (s *Shell) consoleProjectsView() {
 									})
 								}
 							})
-							hintTxt := s.tr("创建后不可互转：本地项目始终在本机运行，云端项目始终在团队服务器运行。",
-								"Immutable after creation: Local projects stay on this Mac; Cloud projects run on the server.")
+							hintTxt := s.tr("我的项目默认在本机运行（可随时开启局域网共享）；团队项目保存在团队服务器。",
+								"My Projects live on this Mac (and can be shared over LAN); Team Projects live on your Team Server.")
 							if !hasServer {
-								hintTxt = s.tr("连接服务器后可创建云端项目（创建后本地与云端不可互转）。",
-									"Connect a server in Settings to create Cloud projects.")
+								hintTxt = s.tr("连接服务器后可创建云端团队项目。",
+									"Connect a server in Settings to create cloud Team Projects.")
 							}
 							ui.Text(hintTxt).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 						})
-						// Project Type Selector (fixed at creation; includes custom Project Templates & Module categories)
-						ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
-							ui.Text(s.tr("项目模板：", "Template:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+						// Show category selector ONLY when vertical modules register categories (e.g. 法律案件)
+						modCats := s.moduleRegistry().ActiveProjectCategories()
+						if len(modCats) > 0 {
 							type typeOpt struct{ id, name string }
-							effMods := s.effectiveDomainModules()
-							opts := make([]typeOpt, 0, len(effMods)+4)
-							for _, dm := range effMods {
-								if dm.ID != "general" && !ve.isDomainEnabled(dm.ID) {
-									continue
-								}
-								opts = append(opts, typeOpt{dm.ID, dm.Name})
-							}
-							for _, mc := range s.moduleRegistry().ActiveProjectCategories() {
+							opts := make([]typeOpt, 0, len(modCats)+1)
+							opts = append(opts, typeOpt{"general", s.tr("通用项目", "General")})
+							for _, mc := range modCats {
 								opts = append(opts, typeOpt{mc.ID, mc.Label})
 							}
-							for _, dm := range opts {
-								dm := dm
-								active := s.console.newProjKind == dm.id
-								bg, fg := theme.Paper2, theme.Ink2
-								if active {
-									bg, fg = accent.Container, accent.OnContainer
+							validKind := false
+							for _, o := range opts {
+								if s.console.newProjKind == o.id {
+									validKind = true
+									break
 								}
-								ui.Box().Key("npk-"+dm.id).Style(
-									style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
-									style.Cursor(style.CursorPointer),
-								).Role(ui.RoleButton).Label(dm.name).Children(func() {
-									ui.Text(dm.name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
-								}).OnClick(func() {
-									s.console.newProjKind = dm.id
-									s.invalidate()
-								})
 							}
-						})
+							if !validKind {
+								s.console.newProjKind = "general"
+							}
+							ui.Row().Style(style.Gap(6), style.Align(style.Center), style.Wrap(true)).Children(func() {
+								ui.Text(s.tr("项目类型：", "Category:")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
+								for _, dm := range opts {
+									dm := dm
+									active := s.console.newProjKind == dm.id
+									bg, fg := theme.Paper2, theme.Ink2
+									if active {
+										bg, fg = accent.Container, accent.OnContainer
+									}
+									ui.Box().Key("npk-"+dm.id).Style(
+										style.Padding(4, 10), style.Radius(mgBtnRadius), style.Background(bg),
+										style.Cursor(style.CursorPointer),
+									).Role(ui.RoleButton).Label(dm.name).Children(func() {
+										ui.Text(dm.name).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+									}).OnClick(func() {
+										s.console.newProjKind = dm.id
+										s.invalidate()
+									})
+								}
+							})
+						} else {
+							s.console.newProjKind = "general"
+						}
 						modalFooter(func() {
 							s.consoleQuietBtn("np-cancel", s.tr("取消", "Cancel"), closeNewProj)
 							s.consolePrimaryBtn("np-create", s.tr("创建", "Create"), func() {
@@ -900,11 +909,7 @@ func (s *Shell) consoleProjectsView() {
 								s.setStr("console:newproj:name", &s.console.newProjName, "")
 								s.setStr("console:newproj:desc", &s.console.newProjDesc, "")
 								s.console.newProjOpen = false
-								tab := "business"
-								if s.console.newProjKind == "" || s.console.newProjKind == "general" {
-									tab = "cockpit"
-								}
-								openProject(meta.ID, tab)
+								openProject(meta.ID, "")
 							})
 						})
 					})
@@ -980,7 +985,7 @@ func (s *Shell) consoleProjectsView() {
 									if s.isPrimaryServerTeamProject(p.ID) {
 										s.renderCloudRunnerBadge("pcard-cloud-" + p.ID)
 									}
-									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), p.SourceCount)).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
+									ui.Text(fmt.Sprintf(s.tr("%d 文件", "%d files"), s.projectTotalFileCount(p))).Style(style.FontSize(lk.Type.Caption), style.TextColor(theme.Ink3), style.NoShrink(true))
 								})
 
 								// Row 2: Dedicated project title
@@ -1008,15 +1013,15 @@ func (s *Shell) consoleProjectsView() {
 											}
 										}
 										if wCnt > 0 {
-											s.consolePill(fmt.Sprintf(s.tr("● %d 待拍板", "● %d waiting"), wCnt), theme.WaitBg, theme.WaitFg)
+											s.consolePill(fmt.Sprintf(s.tr("● %d 等你决定", "● %d needs you"), wCnt), theme.WaitBg, theme.WaitFg)
 										} else if rCnt > 0 {
-											s.consolePill(fmt.Sprintf(s.tr("◌ %d 运行中", "◌ %d working"), rCnt), theme.RunBg, theme.RunFg)
+											s.consolePill(fmt.Sprintf(s.tr("◌ %d 进行中", "◌ %d running"), rCnt), theme.RunBg, theme.RunFg)
 										}
 									}
 									ui.Spacer()
 									s.consoleAvatarStack(members)
 								})
-							}).OnClick(func() { openProject(p.ID, "cockpit") })
+							}).OnClick(func() { openProject(p.ID, "") })
 						},
 					})
 				}
@@ -1135,235 +1140,9 @@ func (s *Shell) consoleProjectDetailIn(projectID string, rc moduleRenderCtx) {
 		return
 	}
 	dm := ve.projectDomain(p)
-	sc := ve.projectScope(p)
-	members := s.projectMembersFor(p)
-	isTeam := s.isTeamProject(p.ID)
-	projGlyph, projLabel, projSeed := s.resolveProjectIdentity(p)
-	if sc == "isolated" {
-		projGlyph = "密"
-	}
-
-	openProjectChat := func() {
-		s.startSideChat(p.Title, p.ID)
-		s.consoleSwitchView(cViewChat)
-	}
-
-	projSub := s.bucketLabel(ve.projectBucket(p))
-	if projLabel != "" && (dm.ID != "general" || projLabel != dm.Badge) {
-		projSub = fmt.Sprintf("%s · %s", projSub, projLabel)
-	}
-	cardF := s.currentSurfaceFragment()
-	inCard := s.currentSurfaceHost() == HostFloatingCard
-	curTab := s.cardLocalField("proj:tab:"+p.ID, s.console.projectDetailTab)
-	setTab := s.projectTabSetter(p.ID)
-	// leaveRemoved leaves a project that was just archived or deleted.
-	leaveRemoved := func() {
-		ve.projDeleteConfirmID = ""
-		if cardF != nil {
-			cardF.setField("card:proj_id", "")
-			if s.console.activeProjectID == p.ID {
-				s.console.activeProjectID = ""
-			}
-			s.invalidate()
-			return
-		}
-		s.console.activeProjectID = ""
-		s.consoleSwitchView(cViewProjects)
-	}
-	if (curTab == "" || curTab == "cockpit") && !inCard {
-		s.consoleClaudeProjectCockpit(p, dm, rc)
-		return
-	}
-	s.consolePage("c-proj-detail", p.Title,
-		projSub,
-		func() {
-			if !inCard { // it moves the Board
-				s.consoleQuietBtn("pd-back-proj", s.tr("← 返回项目列表", "← Projects"), func() {
-					ve.projDeleteConfirmID = ""
-					s.consoleSwitchView(cViewProjects)
-				})
-			}
-			s.consoleQuietBtn("pd-proj-set", s.tr("项目设置", "Settings"), func() {
-				s.openClaudeProjectSettings(p)
-			})
-			s.consoleQuietBtn("pd-delete", s.tr("删除 / 归档", "Delete / Archive"), func() {
-				if ve.projDeleteConfirmID == p.ID {
-					ve.projDeleteConfirmID = ""
-				} else {
-					ve.projDeleteConfirmID = p.ID
-				}
-				s.invalidate()
-			})
-			s.consoleQuietBtn("pd-chat", s.tr("进入项目对话", "Project Chat"), openProjectChat)
-			s.consolePrimaryBtn("pd-wb", s.tr("在工作台打开", "Open in Workbench"), func() {
-				// Anchored to the project before the backend starts; falls back to
-				// a plain workbench with the project mounted when that is not possible.
-				s.StartWorkbenchSessionForProject(p.Title, p.ID)
-			})
-		},
-		func() {
-			// Inline Delete / Archive Project confirmation bar
-			if ve.projDeleteConfirmID == p.ID {
-				s.consoleCard("pd-del-confirm", func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-							ui.Text(fmt.Sprintf(s.tr("管理项目「%s」", "Manage project %q"), p.Title)).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
-							ui.Text(s.tr("「归档」会保留资料但移出活跃列表；「永久删除」会彻底清除项目资料、业务台账并从关联会话卸载。", "Archive hides the project while keeping files; Permanent Delete purges project files, business records, and detaches it from sessions.")).Style(style.FontSize(12), style.TextColor(theme.Ink2))
-						})
-						s.consoleQuietBtn("pd-del-cancel", s.tr("取消", "Cancel"), func() {
-							ve.projDeleteConfirmID = ""
-							s.invalidate()
-						})
-						s.consoleTintedBtn("pd-archive-ok", s.tr("归档项目", "Archive"), func() {
-							if s.mem == nil {
-								return
-							}
-							if err := s.mem.ArchiveProjectSpace(p.ID); err != nil {
-								s.viewsSetNotice(s.tr("归档失败：", "Archive failed: ") + s.teamErrText(err))
-								return
-							}
-							s.UnmountProjectFromAllSessions(p.ID)
-							leaveRemoved()
-							s.viewsSetNotice(s.tr("已归档项目：", "Archived project: ") + p.Title)
-						})
-						ui.Row().Key("pd-del-ok").Style(
-							style.Height(30), style.Padding(0, 14), style.Radius(999), style.Align(style.Center),
-							style.Background(theme.ErrBg), style.Cursor(style.CursorPointer), style.NoShrink(true),
-						).Role(ui.RoleButton).Label(s.tr("确认永久删除", "Confirm Delete")).Children(func() {
-							ui.Text(s.tr("确认永久删除", "Confirm Delete")).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.ErrFg), style.SingleLine(true))
-						}).OnClick(func() {
-							if s.mem == nil {
-								return
-							}
-							if _, err := s.mem.PurgeProject(p.ID, s.sessDB); err != nil {
-								s.viewsSetNotice(s.tr("删除失败：", "Delete failed: ") + s.teamErrText(err))
-								return
-							}
-							s.UnmountProjectFromAllSessions(p.ID)
-							_ = s.bizDeleteProject(p.ID)
-							delete(ve.projectScopes, p.ID)
-							delete(ve.projectDomainOverride, p.ID)
-							delete(ve.projectMembers, p.ID)
-							leaveRemoved()
-							s.viewsSetNotice(s.tr("已永久删除项目：", "Deleted project: ") + p.Title)
-						})
-					})
-				})
-			}
-
-			// Project Meta Strip: Scope Badge + Type Badge + Member Stack + Invite
-			// (Project type is fixed at creation — no post-hoc business slot switching.)
-			s.consoleCard("pd-meta-strip", func() {
-				lk := curLook()
-				ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
-					s.consoleMonogramGlyph(projGlyph, projSeed)
-					scBg, scFg := lk.Accent.Container.Over(lk.Tile), lk.Accent.OnContainer
-					if sc == "isolated" {
-						scBg, scFg = theme.WaitBg, theme.WaitFg
-					} else if sc == "personal" {
-						scBg, scFg = theme.SurfaceContainer, theme.Ink2
-					}
-					s.consolePill(s.bucketLabel(ve.projectBucket(p)), scBg, scFg)
-					if projLabel != "" && (dm.ID != "general" || projLabel != dm.Badge) {
-						s.consolePill(projLabel, theme.SurfaceContainer, theme.Ink2)
-					}
-					s.consoleAvatarStack(members)
-					s.teamMetaControls(p, sc)
-					ui.Spacer()
-					s.consoleQuietBtn("pd-invite-btn", s.tr("+ 邀请成员", "+ Invite"), func() {
-						if isTeam {
-							// Members of a Team Project are the server's users:
-							// the owner picks them in the member manager.
-							tp := teamProj(s)
-							if inf, ok := s.teamProjectInfo(p.ID); !ok || !inf.MyRole.CanManage() {
-								s.viewsSetNotice(s.tr("仅项目所有者可以管理成员", "Only an owner can manage members"))
-								return
-							}
-							if tp.membersOpen == p.ID {
-								tp.membersOpen = ""
-							} else {
-								tp.membersOpen = p.ID
-							}
-							s.invalidate()
-							return
-						}
-						ve.inviteOpen = true
-						s.invalidate()
-					})
-				})
-				s.teamMemberManager(p)
-				if ve.inviteOpen && !isTeam {
-					addMember := func() {
-						name := strings.TrimSpace(s.strSig("console:proj:invite", &ve.inviteDraft).Peek())
-						if name == "" {
-							return
-						}
-						cur := append([]string(nil), ve.membersFor(p)...)
-						if !slices.Contains(cur, name) {
-							cur = append(cur, name)
-							ve.projectMembers[p.ID] = cur
-							_ = s.bizSetProjectMembers(p.ID, cur)
-						}
-						s.setStr("console:proj:invite", &ve.inviteDraft, "")
-						ve.inviteOpen = false
-						s.viewsSetNotice(fmt.Sprintf(s.tr("已邀请 %s 加入项目「%s」协作空间", "Invited %s to %s"), name, p.Title))
-					}
-					closeInvite := func() {
-						ve.inviteOpen = false
-						s.invalidate()
-					}
-					s.consoleModalDialog("pd-invite-form", s.tr("邀请成员协作", "Invite a Member"),
-						fmt.Sprintf(s.tr("加入项目「%s」的协作空间。", "Joins the collaboration space of %s."), p.Title),
-						440, closeInvite, func() {
-							s.bindInput("console:proj:invite", &ve.inviteDraft, nil).
-								Placeholder(s.tr("输入成员姓名或局域网 Agent 名称，回车邀请…", "Member or peer Agent name…")).
-								OnSubmit(addMember).Key("pd-invite-in").Style(style.Width(style.Fill), s.consoleInputStyle())
-							modalFooter(func() {
-								s.consoleQuietBtn("pd-invite-cancel", s.tr("取消", "Cancel"), closeInvite)
-								s.consolePrimaryBtn("pd-invite-ok", s.tr("确认邀请", "Send Invite"), addMember)
-							})
-						})
-				}
-			})
-
-			// Inline 5-Tab Segmented Control (Cockpit + Overview + Threads + Files + Rules)
-			pdTabIDs := []string{"cockpit", "business", "collab", "files", "rules"}
-			pdTabLabels := []string{
-				s.tr("指挥舱", "Cockpit"),
-				s.tr("概览", "Overview"),
-				s.tr("会话", "Threads"),
-				s.tr("文件", "Files"),
-				s.tr("规则", "Rules"),
-			}
-			pdTabIdx := 1
-			if inCard { // the Cockpit is a Board page
-				pdTabIDs, pdTabLabels, pdTabIdx = pdTabIDs[1:], pdTabLabels[1:], 0
-			}
-			for i, id := range pdTabIDs {
-				if curTab == id {
-					pdTabIdx = i
-					break
-				}
-			}
-			ui.Row().Style(style.AlignSelf(style.Start)).Children(func() {
-				s.consoleSegmented("pd-tabs", pdTabLabels, pdTabIdx, func(i int) { setTab(pdTabIDs[i]) })
-			})
-
-			switch curTab {
-			case "collab":
-				s.consoleProjectCollabTab(p, openProjectChat)
-			case "files":
-				s.consoleProjectFilesTab(p)
-			case "rules":
-				s.consoleProjectRulesTab(p)
-			default:
-				s.consoleRenderBusinessSlot(p, dm, rc)
-			}
-			if cpUI(s).settingsOpen {
-				s.renderClaudeProjectSettingsModal(p, s.GetClaudeProjectConfig(p.ID))
-			}
-		},
-	)
+	// Unified "One Project, One Fixed Frame": all Board and torn-out card entries
+	// render through the single fixed-frame project workspace (no legacy page jump).
+	s.consoleClaudeProjectCockpit(p, dm, rc)
 }
 
 func (s *Shell) consoleProjectCollabTab(p memory.ProjectMeta, openProjectChat func()) {

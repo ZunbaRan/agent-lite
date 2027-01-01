@@ -1065,7 +1065,7 @@ func (s *Shell) collectExploreResults(q string, tab int) []exploreActionItem {
 						s.hideExplore()
 						if inConsole {
 							s.console.activeProjectID = p.ID
-							s.console.projectDetailTab = "business"
+							s.console.projectDetailTab = ""
 							s.consoleSwitchView(cViewProjectDetail)
 							return
 						}
@@ -1711,7 +1711,7 @@ func (s *Shell) collectExploreCategoryBrowse(tab int) []exploreActionItem {
 						s.hideExplore()
 						if inConsole {
 							s.console.activeProjectID = p.ID
-							s.console.projectDetailTab = "business"
+							s.console.projectDetailTab = ""
 							s.consoleSwitchView(cViewProjectDetail)
 							return
 						}

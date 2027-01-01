@@ -508,7 +508,10 @@ func (s *Shell) annotationSidebar(l *artifactLightbox) {
 							if i < len(d.marks) {
 								d.marks[i].Comment = v.Peek()
 							}
-						}).Key("pin-note-"+a.ID).Label(fmt.Sprintf("Pin #%d instruction", a.Number)).Style(fieldStyle(), style.Width(style.Fill))
+						}).Key("pin-note-"+a.ID).Style(fieldStyle(), style.Width(style.Fill))
+						if a.Kind == "pin" {
+							note.Label(fmt.Sprintf("Pin #%d instruction", a.Number))
+						}
 						// Clicking into this mark's sidebar note transfers it to
 						// the batch editor rather than discarding the drawing.
 						note.OnPressInside(func() {

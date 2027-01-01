@@ -1577,11 +1577,12 @@ func (s *Shell) renderLiveInlineWidgetBox(sessID string, p agent.MessagePart) {
 				style.Width(style.Fill), style.Padding(5, 12), style.Gap(6), style.Align(style.Center),
 				style.Background(theme.SurfaceLow), style.BorderWidth(1, 0, 0, 0), style.BorderColor(lk.Divider),
 			).Children(func() {
-				lbl := s.tr("已限制内联高度 (640 DIP)", "Inline height capped (640 DIP)")
-				if inst.ratchetLockedSig.Get() {
-					lbl = s.tr("已自动锁定自适应高度", "Auto-locked dynamic height")
-				}
-				ui.Text(lbl).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
+				ui.Text(func() string {
+					if inst.ratchetLockedSig.Get() {
+						return s.tr("已自动锁定自适应高度", "Auto-locked dynamic height")
+					}
+					return s.tr("已限制内联高度 (640 DIP)", "Inline height capped (640 DIP)")
+				}).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.Grow(1))
 				s.consoleGhostBtn("alw-ovf-exp", s.tr("展开完整视图 ↗", "Open full view ↗"), func() {
 					s.expandInlineWidget(sessID, p, inst)
 				})

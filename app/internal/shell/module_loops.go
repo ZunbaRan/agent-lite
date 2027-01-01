@@ -103,6 +103,7 @@ type loopsShellState struct {
 	addObjectiveDraft      string
 	addSchedulePreset      string
 	addSemanticChoice      string // "" => scope-coupled DefaultSemanticMode; "on" / "off" => explicit user choice
+	addConfirmScopeGate    bool
 	addScopeAll            bool
 	addSelectedProjs     map[string]bool
 	archiveMenuInsightID   string

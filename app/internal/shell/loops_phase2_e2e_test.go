@@ -830,6 +830,21 @@ func TestLoopsScopeCoupledDefaultsAndSemanticHardOff(t *testing.T) {
 		t.Fatalf("expected all-project default semantic mode OFF caption; got: %v", ct.Texts())
 	}
 
+	// Verify inline scope-consent question appears when typing a free-form goal on untouched All Projects (>1 projects)
+	e.s.setStr("loops:add:prompt", &st.addPromptDraft, "审查 pricing 与营销稿合规性")
+	if err := ct.Click("自动生成并体检"); err != nil {
+		t.Fatalf("click 自动生成并体检: %v", err)
+	}
+	settle(ct)
+	if !ct.HasText("选择项目并启用 AI（推荐）") {
+		t.Fatalf("expected inline scope-consent question before creating untouched all-project loop; got: %v", ct.Texts())
+	}
+	// Also verify "pricing" does NOT misroute to engineering code pack ("ci" word-boundary fix)
+	pricingDraft, _ := loop.SynthesizeCustomLoopFromPrompt("Check pricing consistency across sales sheets")
+	if pricingDraft.PackID == "loop-pack-code" {
+		t.Fatalf("pricing prompt falsely matched 'ci' into loop-pack-code!")
+	}
+
 	// Mutate controls + type draft -> Cancel -> Reopen: controls reset cleanly, typed prompt draft preserved!
 	_ = ct.Click("仅手动")
 	_ = ct.Click("✨ 按需 AI 语义审查（仅变更文件调用 Flash）")

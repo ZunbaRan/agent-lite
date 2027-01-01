@@ -1946,6 +1946,7 @@ func (s *Shell) openAddLoopModalForSurface(preselectProjectID, surfaceKey string
 	st.addManualMode = false
 	st.addSchedulePreset = "workday_morning"
 	st.addSemanticChoice = ""
+	st.addConfirmScopeGate = false
 	st.addIconDraft = "🔄"
 	st.addDomainDraft = ""
 	st.addPackIDDraft = ""
@@ -2029,6 +2030,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			ui.Text("巡检范围：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
 			s.renderProjectTabPill("add-scope-all", fmt.Sprintf("全部可访问项目 (%d)", nonVaultCount), 0, false, st.addScopeAll, func() {
 				st.addScopeAll = true
+				st.addConfirmScopeGate = false
 				// Reset narrow-scope AI consent when widening to open-ended "all projects"
 				if st.addSemanticChoice == loop.SemanticModeOn {
 					st.addSemanticChoice = ""
@@ -2037,6 +2039,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			})
 			s.renderProjectTabPill("add-scope-pick", "指定项目组合", 0, false, !st.addScopeAll, func() {
 				st.addScopeAll = false
+				st.addConfirmScopeGate = false
 				s.bumpLoopsRevOnUI()
 			})
 		})
@@ -2054,6 +2057,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					}
 					s.renderProjectTabPill("pick-p-"+p.ID, lbl, 0, false, on, func() {
 						st.addSelectedProjs[p.ID] = !on
+						st.addConfirmScopeGate = false
 						// Adding an isolated vault project resets implicit/prior AI egress consent back to default off
 						if !on && p.Isolated && st.addSemanticChoice == loop.SemanticModeOn {
 							st.addSemanticChoice = ""
@@ -2064,34 +2068,38 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			})
 		}
 
-		// 2. Schedule frequency selector & Scope-Coupled On-Demand AI Semantic Extraction toggle
+		// 2. Schedule frequency selector
 		s.renderSchedulePresetSelector("add-sched", st.addSchedulePreset, func(picked string) {
 			st.addSchedulePreset = picked
 			s.bumpLoopsRevOnUI()
 		})
 
-		semOn := effectiveSemanticMode() == loop.SemanticModeOn
-		ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
-				ui.Text("语义模式：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
-				s.renderProjectTabPill("add-sem-on", "✨ 按需 AI 语义审查（仅变更文件调用 Flash）", 0, false, semOn, func() {
-					st.addSemanticChoice = loop.SemanticModeOn
-					s.touchLoopsUI()
+		renderSemanticRow := func(keyPrefix string) {
+			semOn := effectiveSemanticMode() == loop.SemanticModeOn
+			ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+					ui.Text("语义模式：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+					s.renderProjectTabPill(keyPrefix+"-sem-on", "✨ 按需 AI 语义审查（仅变更文件调用 Flash）", 0, false, semOn, func() {
+						st.addSemanticChoice = loop.SemanticModeOn
+						st.addConfirmScopeGate = false
+						s.touchLoopsUI()
+					})
+					s.renderProjectTabPill(keyPrefix+"-sem-off", "仅确定性规则（0 Token）", 0, false, !semOn, func() {
+						st.addSemanticChoice = loop.SemanticModeOff
+						st.addConfirmScopeGate = false
+						s.touchLoopsUI()
+					})
 				})
-				s.renderProjectTabPill("add-sem-off", "仅确定性规则（0 Token）", 0, false, !semOn, func() {
-					st.addSemanticChoice = loop.SemanticModeOff
-					s.touchLoopsUI()
-				})
+				semHint := "默认跨全部项目仅运行本地确定性规则（0 Token）；指定具体非金库项目后自动开启 AI 语义审查，也可手动切换。"
+				if semOn {
+					semHint = "将对所选项目文档脱敏密钥后调用 Flash 模型（每轮最多 6 份，未改文档命中本地缓存 0 Token）。"
+				}
+				ui.Text(semHint).Style(style.FontSize(11), style.TextColor(theme.Ink3))
 			})
-			semHint := "默认跨全部项目仅运行本地确定性规则（0 Token）；指定具体非金库项目后自动开启 AI 语义审查，也可手动切换。"
-			if semOn {
-				semHint = "将对所选项目文档脱敏密钥后调用 Flash 模型（每轮最多 6 份，未改文档命中本地缓存 0 Token）。"
-			}
-			ui.Text(semHint).Style(style.FontSize(11), style.TextColor(theme.Ink3))
-		})
+		}
 
 		if !st.addManualMode {
-			generateNow := func() {
+			commitPromptLoop := func(modeOverride string) {
 				prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
 				if prompt == "" {
 					s.loopsToast("请输入一句话巡检目标描述")
@@ -2106,7 +2114,11 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				if st.addSchedulePreset != "" {
 					draft.SchedulePreset = st.addSchedulePreset
 				}
-				draft.SemanticMode = effectiveSemanticMode()
+				if modeOverride != "" {
+					draft.SemanticMode = modeOverride
+				} else {
+					draft.SemanticMode = effectiveSemanticMode()
+				}
 				var specs []loop.MetricSpec
 				for _, d := range mdefs {
 					specs = append(specs, loop.MetricSpec{Def: d})
@@ -2117,6 +2129,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					return
 				}
 				st.addPromptDraft = ""
+				st.addConfirmScopeGate = false
 				s.setStr("loops:add:prompt", &st.addPromptDraft, "")
 				st.addModalOpen = false
 				nav.navigate(created.ID, "")
@@ -2129,12 +2142,62 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				})
 			}
 
+			generateNow := func() {
+				prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
+				if prompt == "" {
+					s.loopsToast("请输入一句话巡检目标描述")
+					return
+				}
+				if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
+					s.loopsToast("请至少勾选一个巡检项目")
+					return
+				}
+				if st.addScopeAll && nonVaultCount > 1 && st.addSemanticChoice == "" {
+					st.addConfirmScopeGate = true
+					s.touchLoopsUI()
+					return
+				}
+				commitPromptLoop("")
+			}
+
 			modalFieldLabel("一句话巡检目标（自动匹配行业指标、抽取器与 RUBRIC 规则）")
 			s.bindArea("loops:add:prompt", &st.addPromptDraft, nil).Lines(2, 4).
 				Placeholder("例如：检查所选项目合同有没有漏写违约赔偿上限，并预警 30 天内到期续签协议…").
 				Key("loops-add-prompt-in").Style(modalAreaStyle())
 
-			modalFieldLabel("或直接选用预置泛业务巡检包（默认本地确定性规则 · 0 Token）")
+			renderSemanticRow("add")
+
+			if st.addConfirmScopeGate && st.addScopeAll && nonVaultCount > 1 && st.addSemanticChoice == "" {
+				iris := theme.Seed(theme.SeedIris)
+				ui.Column().Key("add-scope-gate-bar").Style(
+					style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(8),
+					style.Background(iris.Container.Alpha(0.55)),
+					style.BorderWidth(1), style.BorderColor(iris.Primary.Alpha(0.45)),
+				).Children(func() {
+					ui.Text("一句话自由目标通常需要开启 AI 读取所选文件内容才能精准核查：").Style(
+						style.FontSize(12), style.FontWeight(600), style.TextColor(iris.OnContainer),
+					)
+					ui.Row().Style(style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+						s.loopsPrimaryBtn("gate-pick-proj", "选择项目并启用 AI（推荐）", func() {
+							st.addScopeAll = false
+							st.addConfirmScopeGate = false
+							s.bumpLoopsRevOnUI()
+						})
+						s.consoleQuietBtn("gate-all-local", "全部项目，仅本地规则", func() {
+							st.addSemanticChoice = loop.SemanticModeOff
+							st.addConfirmScopeGate = false
+							commitPromptLoop(loop.SemanticModeOff)
+						})
+						s.consoleQuietBtn("gate-all-ai", "全部项目并启用 AI", func() {
+							st.addSemanticChoice = loop.SemanticModeOn
+							st.addConfirmScopeGate = false
+							commitPromptLoop(loop.SemanticModeOn)
+						})
+					})
+				})
+			}
+
+			modalFieldLabel("或直接选用预置泛业务巡检包（仅本地规则 · 0 Token）")
 			ui.ScrollView().Key("modal-pk-sv").Style(style.Width(style.Fill), style.MaxHeight(packMaxH)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for _, pk := range s.AvailableLoopPacks() {
@@ -2251,6 +2314,8 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			s.bindInput("loops:add:title", &st.addTitleDraft, nil).Placeholder("输入简明巡检标题").Key("l-man-title").Style(style.Width(style.Fill), s.consoleInputStyle())
 			modalFieldLabel("巡检目标与核查口径")
 			s.bindArea("loops:add:obj", &st.addObjectiveDraft, nil).Lines(3, 6).Placeholder("输入详细巡检目标、核查范围与风险关注点").Key("l-man-obj").Style(modalAreaStyle())
+
+			renderSemanticRow("l-man")
 
 			modalFooter(func() {
 				s.consoleQuietBtn("l-man-back", "← 返回一句话生成", func() {

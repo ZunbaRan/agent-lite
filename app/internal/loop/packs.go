@@ -395,9 +395,51 @@ func SynthesizeCustomLoopFromPrompt(prompt string) (Loop, []modules.LoopMetricDe
 
 func containsAny(haystack string, needles ...string) bool {
 	for _, n := range needles {
+		if isPureASCIIWord(n) {
+			if containsASCIIWord(haystack, n) {
+				return true
+			}
+			continue
+		}
 		if strings.Contains(haystack, n) {
 			return true
 		}
+	}
+	return false
+}
+
+func isPureASCIIWord(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func containsASCIIWord(haystack, word string) bool {
+	start := 0
+	for start <= len(haystack)-len(word) {
+		idx := strings.Index(haystack[start:], word)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(word)
+		leftOK := pos == 0 || !isASCIIAlnum(haystack[pos-1])
+		rightOK := end == len(haystack) || !isASCIIAlnum(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
 	}
 	return false
 }

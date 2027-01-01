@@ -482,6 +482,12 @@ func (s *Store) ClaimLoopCandidate(id, fromState, toState string) (bool, error) 
 // CompleteLoopCandidatePromotion atomically marks candID promoted, marks sibling pending candidates on
 // the same targetKey stale, marks its ChangeItem applied, and recomputes ChangeSet + InsightResolved.
 func (s *Store) CompleteLoopCandidatePromotion(candID, decidedBy string, at time.Time) error {
+	return s.CompleteLoopCandidatePromotionWithHash(candID, decidedBy, "", at)
+}
+
+// CompleteLoopCandidatePromotionWithHash atomically completes candidate promotion while optionally
+// updating result_hash (e.g. when Studio Sheets re-serializes workbook.xlsx on promotion).
+func (s *Store) CompleteLoopCandidatePromotionWithHash(candID, decidedBy, finalResultHash string, at time.Time) error {
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
@@ -495,8 +501,11 @@ func (s *Store) CompleteLoopCandidatePromotion(candID, decidedBy string, at time
 			}
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE loop_candidates SET state=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?`,
-			CandidateStatePromoted, decidedBy, atUnix, atUnix, candID); err != nil {
+		if strings.TrimSpace(finalResultHash) != "" {
+			resultHash = strings.TrimSpace(finalResultHash)
+		}
+		if _, err := tx.Exec(`UPDATE loop_candidates SET state=?, result_hash=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?`,
+			CandidateStatePromoted, resultHash, decidedBy, atUnix, atUnix, candID); err != nil {
 			return err
 		}
 		if targetKey != "" && resultHash != "" {

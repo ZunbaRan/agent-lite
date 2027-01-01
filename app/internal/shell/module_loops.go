@@ -101,8 +101,9 @@ type loopsShellState struct {
 	addSemanticOn        bool
 	addScopeAll          bool
 	addSelectedProjs     map[string]bool
-	archiveMenuInsightID string
-	expandedCandDiff     map[string]bool
+	archiveMenuInsightID   string
+	expandedCandDiff       map[string]bool
+	recentPromotedByTarget map[string]loop.LoopCandidate
 
 	editingSolID        string
 	editingSolSurface   string
@@ -111,8 +112,9 @@ type loopsShellState struct {
 	editSolSpecDraft    string
 	editSolFileDraft    string
 
-	rubricDrafts map[string]string
-	metricModal  bool
+	rubricDrafts       map[string]string
+	metricModal        bool
+	metricModalSurface string
 	mNameDraft   string
 	mUnitDraft   string
 	mSourceKind  string
@@ -180,10 +182,11 @@ func (s *Shell) loopsState() *loopsShellState {
 			addSchedulePreset: "workday_morning",
 			addSemanticOn:     true,
 			addIconDraft:      "🔄",
-			addScopeAll:       true,
-			addSelectedProjs:  map[string]bool{},
-			expandedCandDiff:  map[string]bool{},
-			rubricDrafts:      map[string]string{},
+			addScopeAll:            true,
+			addSelectedProjs:       map[string]bool{},
+			expandedCandDiff:       map[string]bool{},
+			recentPromotedByTarget: map[string]loop.LoopCandidate{},
+			rubricDrafts:           map[string]string{},
 			mSourceKind:       "table_rows",
 			mOp:               "count",
 			copilotOpen:       true,
@@ -277,12 +280,32 @@ func (s *Shell) buildLoopsSnapshot() *loopsViewSnapshot {
 	return snap
 }
 
+func sameLoopProjects(a, b []loop.ProjectRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID || a[i].Title != b[i].Title || a[i].Dir != b[i].Dir ||
+			a[i].Kind != b[i].Kind || a[i].Isolated != b[i].Isolated || a[i].ProposeOnSave != b[i].ProposeOnSave {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Shell) getLoopsSnapshot() *loopsViewSnapshot {
 	st := s.loopsState()
 	if cur := st.snap.Load(); cur != nil {
-		return cur
+		if sameLoopProjects(cur.projects, s.collectAccessibleLoopProjects()) {
+			return cur
+		}
 	}
 	built := s.buildLoopsSnapshot()
+	if st.filterProjectID != "" {
+		if _, exists := built.projByID[st.filterProjectID]; !exists {
+			st.filterProjectID = ""
+		}
+	}
 	st.snap.Store(built)
 	return built
 }
@@ -1228,11 +1251,11 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 	s.bumpLoopsRevOnUI()
 	switch {
 	case submittedProposal:
-		s.consoleToast(s.tr("已作为项目提案提交审核", "Submitted as project proposal"))
+		s.loopsToast(s.tr("已作为项目提案提交审核", "Submitted as project proposal"))
 	case wrotePrivateNote:
-		s.consoleToast(s.tr("当前为只读权限，修订草稿已保存至你的个人私密笔记", "Saved revision to your private project notes"))
+		s.loopsToast(s.tr("当前为只读权限，修订草稿已保存至你的个人私密笔记", "Saved revision to your private project notes"))
 	default:
-		s.consoleToast(s.tr("已采纳修订并写入项目文件", "Revision applied to project"))
+		s.loopsToast(s.tr("已采纳修订并写入项目文件", "Revision applied to project"))
 	}
 	return nil
 }
@@ -1268,7 +1291,7 @@ func (s *Shell) CopySolutionActionPack(solutionID string) error {
 		}
 	}
 	s.bumpLoopsRevOnUI()
-	s.consoleToast(s.tr("已复制最新行动执行包到剪贴板", "Copied action brief to clipboard"))
+	s.loopsToast(s.tr("已复制最新行动执行包到剪贴板", "Copied action brief to clipboard"))
 	return nil
 }
 
@@ -1304,7 +1327,7 @@ func (s *Shell) HandoffSolutionToThread(solutionID string) error {
 			})
 			if serr != nil {
 				s.copyText(prompt)
-				s.consoleToast("创建项目会话失败（" + serr.Error() + "），已将方案复制到剪贴板")
+				s.loopsToast("创建项目会话失败（" + serr.Error() + "），已将方案复制到剪贴板")
 				return serr
 			}
 			if sol.LatestChangeSet == nil || (sol.LatestChangeSet.Status != loop.ChangeSetApplied && sol.LatestChangeSet.Status != loop.ChangeSetProposed) {
@@ -1319,14 +1342,14 @@ func (s *Shell) HandoffSolutionToThread(solutionID string) error {
 			cpUI(s).openThreadID = th.SessionID
 			s.consoleSwitchView(cViewProjectDetail)
 			s.bumpLoopsRevOnUI()
-			s.consoleToast(s.tr("已转入项目任务线程执行", "Handed off to project thread"))
+			s.loopsToast(s.tr("已转入项目任务线程执行", "Handed off to project thread"))
 			return nil
 		}
 	}
 
 	s.copyText(prompt)
 	s.consoleSwitchView(cViewChat)
-	s.consoleToast(s.tr("已复制方案上下文并切至对话工作区", "Copied plan context to chat"))
+	s.loopsToast(s.tr("已复制方案上下文并切至对话工作区", "Copied plan context to chat"))
 	return nil
 }
 
@@ -1380,11 +1403,23 @@ func (s *Shell) StartLoopsScheduler() {
 
 	go func() {
 		ticker := time.NewTicker(60 * time.Second)
+		propTicker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
+		defer propTicker.Stop()
 		for {
 			select {
 			case <-stopCh:
 				return
+			case <-propTicker.C:
+				if !s.isLoopsEnabled() {
+					continue
+				}
+				st.mu.Lock()
+				svc := st.svc
+				st.mu.Unlock()
+				if svc != nil && len(svc.Store().ProjectsWithPendingProposals()) > 0 {
+					s.KickAllPendingLoopProposals(false)
+				}
 			case <-ticker.C:
 				if !s.isLoopsEnabled() {
 					continue

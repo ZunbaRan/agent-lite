@@ -508,3 +508,172 @@ func TestProposalStatusWriteBackAndRekeyProject(t *testing.T) {
 		t.Fatalf("expected LatestChangeSet=%s (rev 2), got %s (rev %d)", cs2.ID, latest.ID, latest.Rev)
 	}
 }
+
+func TestCUARegressions_SemanticOffRetainsActiveAndXLSXDeterminism(t *testing.T) {
+	dir := t.TempDir()
+	projDir := filepath.Join(dir, "proj-cua")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promoPath := filepath.Join(projDir, "promo_copy.md")
+	if err := os.WriteFile(promoPath, []byte("# 宣传稿\n\n面向政企客户，我们提供全行业第一、国家级最高水准的零故障永久保底云底座。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenStore(filepath.Join(dir, "loops.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	svc := NewService(store, func() []ProjectRef {
+		return []ProjectRef{{ID: "proj-cua", Title: "政企宣发", Dir: projDir}}
+	})
+	svc.SetLLM(func(ctx context.Context, tier, system, prompt string, maxTokens int) (string, int, error) {
+		return `{"findings":[{"severity":"high","title":"首屏文案含绝对化广告禁用词","why":"违反广告合规要求","quote":"面向政企客户，我们提供全行业第一、国家级最高水准的零故障永久保底云底座。","exact_original":"面向政企客户，我们提供全行业第一、国家级最高水准的零故障永久保底云底座。","exact_replacement":"面向政企客户，我们提供高可用多活容灾云底座。","conservative_action":"法务人工复核"}]}`, 612, nil
+	})
+
+	l, err := store.CreateLoop(Loop{
+		Title:        "宣传文案合规巡检",
+		Domain:       "marketing",
+		Objective:    "审查对外宣传文案是否含有绝对化广告禁用词",
+		SemanticMode: SemanticModeOn,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Baseline run discovers the AI semantic finding.
+	rec1, err := svc.RunLoop(context.Background(), l.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec1.TokensUsed != 612 || !strings.Contains(rec1.Summary, "AI 语义：1 份模型核查 / 0 份命中缓存") {
+		t.Fatalf("unexpected baseline semantic summary: %+v", rec1)
+	}
+	act1, _ := store.ListInsights(l.ID, InsightActive)
+	if len(act1) != 1 || act1[0].RuleID != "ai-semantic-finding" {
+		t.Fatalf("expected 1 active semantic finding, got %+v", act1)
+	}
+	origID := act1[0].ID
+
+	// 2. P1-A: Turn OFF SemanticMode while keeping offending text unchanged -> MUST remain active (never falsely resolved!).
+	_, err = store.UpdateLoopMeta(l.ID, func(cur *Loop) error {
+		cur.SemanticMode = SemanticModeOff
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunLoop(context.Background(), l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	actOff, _ := store.ListInsights(l.ID, InsightActive)
+	resOff, _ := store.ListInsights(l.ID, InsightResolved)
+	if len(actOff) != 1 || actOff[0].ID != origID || len(resOff) != 0 {
+		t.Fatalf("P1-A regression: turning AI off falsely resolved unaddressed semantic finding! active=%+v resolved=%+v", actOff, resOff)
+	}
+
+	// 3. Turn SemanticMode back ON -> hits 0-Token cache and reports 0 brand-new churn!
+	_, _ = store.UpdateLoopMeta(l.ID, func(cur *Loop) error {
+		cur.SemanticMode = SemanticModeOn
+		return nil
+	})
+	rec3, err := svc.RunLoop(context.Background(), l.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec3.TokensUsed != 0 || rec3.NewInsights != 0 || !strings.Contains(rec3.Summary, "0 份模型核查 / 1 份命中缓存") {
+		t.Fatalf("expected 0-token cache hit & 0 new insights on re-enable, got %+v", rec3)
+	}
+
+	// 4. Turn SemanticMode OFF again, then actually fix promo_copy.md -> now legitimately resolves!
+	_, _ = store.UpdateLoopMeta(l.ID, func(cur *Loop) error {
+		cur.SemanticMode = SemanticModeOff
+		return nil
+	})
+	if err := os.WriteFile(promoPath, []byte("# 宣传稿\n\n面向政企客户，我们提供高可用多活容灾云底座。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunLoop(context.Background(), l.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	actFixed, _ := store.ListInsights(l.ID, InsightActive)
+	resFixed, _ := store.ListInsights(l.ID, InsightResolved)
+	if len(actFixed) != 0 || len(resFixed) != 1 || resFixed[0].ID != origID {
+		t.Fatalf("expected semantic finding to resolve once offending text was actually fixed; active=%+v resolved=%+v", actFixed, resFixed)
+	}
+
+	// 5. P1-B: Verify PatchXLSXBytes preserves original docProps/core.xml authorship/timestamps & is 100% byte-deterministic!
+	wb := sheetscore.NewWorkbook("商务报价表")
+	wb.Sheets[0].Name = "费率明细"
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 0, Col: 0}] = &sheetscore.Cell{Raw: sheetscore.StrVal("企业级框架违约金日费率"), Cached: sheetscore.StrVal("企业级框架违约金日费率")}
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 0, Col: 1}] = &sheetscore.Cell{Raw: sheetscore.StrVal("0.04 %"), Cached: sheetscore.StrVal("0.04 %")}
+	baseXLSX, err := sheetscore.WriteXLSXBytes(wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customCore := []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>招标费率原件</dc:title><dc:creator>集团法务部</dc:creator><dcterms:created xsi:type="dcterms:W3CDTF">2026-06-01T08:00:00Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">2026-06-01T08:00:00Z</dcterms:modified></cp:coreProperties>`)
+	baseWithCustomCore, err := preserveOriginalXLSXCoreProps(
+		buildSingleEntryZipForTest("docProps/core.xml", customCore),
+		baseXLSX,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	edits := []StructuredEdit{{
+		Op:             "write_cell",
+		Sheet:          "费率明细",
+		Cell:           "B1",
+		ExpectOriginal: "0.04 %",
+		Replacement:    "0.10 %",
+	}}
+	p1, err := PatchXLSXBytes(baseWithCustomCore, edits)
+	if err != nil {
+		t.Fatalf("PatchXLSXBytes #1: %v", err)
+	}
+	time.Sleep(1100 * time.Millisecond) // Cross 1-second RFC3339 boundary!
+	p2, err := PatchXLSXBytes(baseWithCustomCore, edits)
+	if err != nil {
+		t.Fatalf("PatchXLSXBytes #2: %v", err)
+	}
+	if HashBytes(p1) != HashBytes(p2) {
+		t.Fatalf("P1-B regression: PatchXLSXBytes is non-deterministic across 1s boundary (%s != %s)", HashBytes(p1), HashBytes(p2))
+	}
+	if !strings.Contains(string(readZipMemberForTest(t, p1, "docProps/core.xml")), "集团法务部") ||
+		!strings.Contains(string(readZipMemberForTest(t, p1, "docProps/core.xml")), "2026-06-01T08:00:00Z") {
+		t.Fatalf("P1-B regression: original docProps/core.xml metadata was overwritten: %s", readZipMemberForTest(t, p1, "docProps/core.xml"))
+	}
+}
+
+func buildSingleEntryZipForTest(name string, data []byte) []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create(name)
+	_, _ = w.Write(data)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func readZipMemberForTest(t *testing.T, raw []byte, name string) []byte {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if f.Name == name {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rc.Close()
+			var b bytes.Buffer
+			_, _ = b.ReadFrom(rc)
+			return b.Bytes()
+		}
+	}
+	t.Fatalf("zip member %q not found", name)
+	return nil
+}

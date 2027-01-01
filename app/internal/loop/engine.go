@@ -339,8 +339,8 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	facts, _ := svc.store.listScopedFactsForSnapshot(l, snap)
 
 	rawCandidates := discoverGroundedInsights(l, snap, facts, started)
-	semCandidates, semRetainDocs, semTokens := svc.runSemanticPass(ctx, l, snap, semCfg, started)
-	tokensUsed += semTokens
+	semCandidates, semRetainDocs, semStats := svc.runSemanticPass(ctx, l, snap, semCfg, started)
+	tokensUsed += semStats.TokensUsed
 	rawCandidates = append(rawCandidates, semCandidates...)
 
 	var detVerified []Insight
@@ -423,7 +423,8 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		brandNew = append(brandNew, next)
 	}
 
-	// Combine active list (preserving insights whose source project is temporarily offline or deferred in semantic retry!)
+	// Combine active list (preserving insights whose source project is temporarily offline,
+	// deferred in semantic retry, or un-rechecked because SemanticMode is currently off!)
 	var finalActive []Insight
 	for _, ex := range existingActive {
 		if upd, ok := stillPresent[ex.DedupeKey]; ok {
@@ -432,7 +433,9 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 			upd.CreatedAt = ex.CreatedAt
 			upd.Solutions = ex.Solutions
 			finalActive = append(finalActive, upd)
-		} else if insightHasOfflineProject(ex, snap.OfflineProjectIDs) || insightInRetainedSemanticDocs(ex, semRetainDocs) {
+		} else if insightHasOfflineProject(ex, snap.OfflineProjectIDs) ||
+			insightInRetainedSemanticDocs(ex, semRetainDocs) ||
+			(!semCfg.Enabled && ex.RuleID == "ai-semantic-finding" && !dismissedKeys[ex.DedupeKey] && !isSuppressedByRubric(l, ex) && semanticInsightEvidenceStillPresent(ex, snap)) {
 			stillPresent[ex.DedupeKey] = ex
 			finalActive = append(finalActive, ex)
 		}
@@ -455,6 +458,9 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	finished := svc.nowFn()
 	summary := fmt.Sprintf("扫描 %d 个项目 / %d 份文件，发现 %d 项新建议（当前待处理 %d 项）",
 		len(snap.Projects), len(snap.Files), len(brandNew), len(finalActive))
+	if semCfg.Enabled && semStats.EligibleDocs > 0 {
+		summary += fmt.Sprintf(" · AI 语义：%d 份模型核查 / %d 份命中缓存", semStats.LLMCalls, semStats.CacheHits)
+	}
 	if len(queuedOverflow) > 0 {
 		summary += fmt.Sprintf("，另有 %d 项候选排队待展示", len(queuedOverflow))
 	}

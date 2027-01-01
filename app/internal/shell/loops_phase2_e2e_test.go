@@ -10,6 +10,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"agentlite/internal/artifact"
 	"agentlite/internal/artifact/formats"
@@ -547,5 +550,238 @@ func TestLoopsPhase2_TeamProposalApprovalAndRejectionWriteBackE2E(t *testing.T) 
 	insResolved, _ := vSvc.Store().GetInsight(ins.ID)
 	if cs2Done.Status != loop.ChangeSetApplied || insResolved.Status != loop.InsightResolved {
 		t.Fatalf("expected ChangeSetApplied & InsightResolved after owner approval, got cs=%s ins=%s", cs2Done.Status, insResolved.Status)
+	}
+}
+
+func TestLoopsCUARegressions_DeleteSnapshotXLSXSingleCandidateAndFloatingCardModals(t *testing.T) {
+	defer theme.SetSkin(theme.SkinPaper)
+	e, ct := newConsoleViewsTestEnv(t)
+	artSvc, err := artifact.Open(filepath.Join(t.TempDir(), "art-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer artSvc.Close()
+	e.s.SetArtifactService(artSvc)
+	t.Cleanup(func() { e.s.CloseModules() })
+
+	pStd, err := e.s.mem.CreateProjectSpace("aa-std-cua", "集团基准费率库", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pBiz, err := e.s.mem.CreateProjectSpace("bb-biz-cua", "项目投标执行库", "general", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pStdDir := filepath.Join(e.s.mem.Root(), "projects", pStd.ID)
+	pBizDir := filepath.Join(e.s.mem.Root(), "projects", pBiz.ID)
+	if err := os.WriteFile(filepath.Join(pStdDir, "std_rate.md"), []byte("# 集团标准\n\n企业级框架违约金日费率：0.10 %\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Standalone .xlsx file + Studio Sheets workspace
+	wb := sheetscore.NewWorkbook("投标报价单")
+	wb.Sheets[0].Name = "费率明细"
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 0, Col: 0}] = &sheetscore.Cell{Raw: sheetscore.StrVal("参数项"), Cached: sheetscore.StrVal("参数项")}
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 0, Col: 1}] = &sheetscore.Cell{Raw: sheetscore.StrVal("当前值"), Cached: sheetscore.StrVal("当前值")}
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 1, Col: 0}] = &sheetscore.Cell{Raw: sheetscore.StrVal("企业级框架违约金日费率"), Cached: sheetscore.StrVal("企业级框架违约金日费率")}
+	wb.Sheets[0].Cells[sheetscore.CellCoord{Row: 1, Col: 1}] = &sheetscore.Cell{Raw: sheetscore.StrVal("0.04 %"), Cached: sheetscore.StrVal("0.04 %")}
+	xlsxPath := filepath.Join(pBizDir, "tender_rates.xlsx")
+	if err := sheetscore.WriteXLSXFile(xlsxPath, wb); err != nil {
+		t.Fatal(err)
+	}
+
+	studioSheetsRoot := filepath.Join(pBizDir, "rates-sheets")
+	if err := sheetscore.Scaffold(studioSheetsRoot, "政企云费率测算"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.s.ArtifactStudioServer().AgentSheetUpdate(studioSheetsRoot, map[string]any{
+		"edits": []any{map[string]any{
+			"kind":    "writeCells",
+			"sheet":   "Sheet1",
+			"topLeft": "A1",
+			"values": [][]any{
+				{"参数项", "当前值"},
+				{"企业级框架违约金日费率", "0.03 %"},
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := e.s.LoopsService()
+	created, err := svc.Store().CreateLoop(loop.Loop{
+		Title:          "费率口径闭环巡检",
+		Icon:           "⚖️",
+		Domain:         "legal",
+		Objective:      "核查跨项目费率冲突",
+		SchedulePreset: "manual",
+		SemanticMode:   loop.SemanticModeOff,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunLoop(context.Background(), created.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	e.s.bumpLoopsRevOnUI()
+
+	insights, err := svc.Store().ListInsights(created.ID, loop.InsightActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var xlsxIns, studioIns *loop.Insight
+	for i := range insights {
+		for _, ev := range insights[i].Evidence {
+			if strings.Contains(ev.Path, "tender_rates.xlsx") {
+				xlsxIns = &insights[i]
+			}
+			if strings.Contains(filepath.ToSlash(ev.Path), "rates-sheets/workbook.xlsx") {
+				studioIns = &insights[i]
+			}
+		}
+	}
+	if xlsxIns == nil || studioIns == nil {
+		t.Fatalf("expected both standalone xlsx & studio sheets conflict insights; got %+v", insights)
+	}
+
+	// 2. P1-B: Stage .xlsx candidate -> wait >1s -> ApplyOrProposeChangeSet -> MUST promote v2 directly (zero stale v2 + v3 duplicate)!
+	csXLSX, err := svc.StartSolution(xlsxIns.Solutions[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.StageChangeSetCandidates(csXLSX)
+	candBefore, err := svc.Store().GetLoopCandidateByItem(csXLSX.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if err := e.s.ApplyOrProposeChangeSet(csXLSX.ID); err != nil {
+		t.Fatalf("ApplyOrProposeChangeSet(.xlsx): %v", err)
+	}
+	candAfter, _ := svc.Store().GetLoopCandidate(candBefore.ID)
+	if candAfter.State != loop.CandidateStatePromoted || candAfter.RevisionID != candBefore.RevisionID {
+		t.Fatalf("P1-B regression: staged candidate revision was replaced instead of promoted directly! before=%+v after=%+v", candBefore, candAfter)
+	}
+	allCands, _ := e.s.artifactSvc.ListCandidates(candBefore.ArtifactID, "")
+	if len(allCands) != 1 || allCands[0].Status != "promoted" {
+		t.Fatalf("P1-B regression: expected exactly 1 promoted candidate revision (v2), got %+v", allCands)
+	}
+	versions, _ := e.s.artifactSvc.Versions(candBefore.ArtifactID)
+	if len(versions) != 2 {
+		t.Fatalf("P1-B regression: expected exactly 2 versions (v1, v2), got %d (%+v)", len(versions), versions)
+	}
+
+	// 3. P2-6 & Studio Back Nav: Open Studio Sheets from Loops -> Promote -> verify result_hash matches disk & Console Back returns to Loops!
+	e.s.loopsState().setActiveIDs(created.ID, studioIns.ID)
+	e.s.openModuleBoardPage(loopsModuleID, loopsPageID)
+	settle(ct)
+
+	csStudio, err := svc.StartSolution(studioIns.Solutions[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.OpenChangeItemInPreviewOrStudio(csStudio, csStudio.Items[0]); err != nil {
+		t.Fatalf("OpenChangeItemInPreviewOrStudio: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("采纳并晋升"); err != nil {
+		t.Fatalf("click 采纳并晋升 in Studio: %v", err)
+	}
+	settle(ct)
+
+	// Verify Studio post-promotion banner offers direct "返回 Loops ↗" AND result_hash matches final workbook.xlsx!
+	if !ct.HasText("返回 Loops ↗") {
+		t.Fatalf("expected post-promotion '返回 Loops ↗' banner in Studio; got: %v", ct.Texts())
+	}
+	studioCand, err := svc.Store().GetLoopCandidateByItem(csStudio.Items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskWB, _ := os.ReadFile(filepath.Join(studioSheetsRoot, "workbook.xlsx"))
+	if studioCand.ResultHash != loop.HashBytes(diskWB) {
+		t.Fatalf("P2-6 regression: Studio Sheets result_hash (%s) != final workbook.xlsx hash (%s)", studioCand.ResultHash, loop.HashBytes(diskWB))
+	}
+	// Verify Console Back pops straight back to Loops (NOT Chat)!
+	e.s.leaveConsoleBack()
+	settle(ct)
+	if e.s.console.view != cViewModulePage || e.s.console.activeModuleID != loopsModuleID {
+		t.Fatalf("expected leaveConsoleBack from Studio to return to Loops, got view=%s mod=%s", e.s.console.view, e.s.console.activeModuleID)
+	}
+
+	// 4. P2-1 & P2-2 & Card Titlebar: Tear out 400x640 Loops floating card -> verify no "Loops › Loops", metric modal opens on card (not Board), and create modal keeps submit button!
+	sid := "module:" + loopsModuleID + "/" + loopsPageID
+	if _, err := e.s.TearOutSurface(sid); err != nil {
+		t.Fatalf("TearOutSurface(loops): %v", err)
+	}
+	f := e.s.frags.byID(SurfaceFragmentID(sid))
+	if f == nil {
+		t.Fatal("missing torn-out Loops fragment")
+	}
+	card := ui.NewTester(f.view, 400, 640)
+	settle(card)
+	settle(ct)
+
+	// Verify card path has only 1 "Loops" crumb (no duplicate "Loops › Loops")
+	if len(f.cardPath()) != 1 || f.cardPath()[0].title != "Loops" {
+		t.Fatalf("expected single 'Loops' breadcrumb on torn-out card, got %+v", f.cardPath())
+	}
+
+	// Navigate to Loop detail on card and click "+ 添加指标" -> MUST appear on card, NEVER on main Board!
+	e.s.newLoopsNav(spatialScope{s: e.s, f: f, compact: true}, false).navigate(created.ID, "")
+	e.s.touchLoopsUI()
+	settle(card)
+	if err := card.Click("+ 添加指标"); err != nil {
+		t.Fatalf("click + 添加指标 on floating card: %v", err)
+	}
+	settle(card)
+	settle(ct)
+	if !card.HasText("新增确定性业务指标") {
+		t.Fatalf("P2-1 regression: metric modal did not open on floating card! card texts: %v", card.Texts())
+	}
+	if ct.HasText("新增确定性业务指标") {
+		t.Fatalf("P2-1 regression: metric modal leaked onto main Console Board!")
+	}
+	_ = card.Click("取消")
+	settle(card)
+
+	// Open "+ 新建" on 400x640 card and expand "指定项目组合" -> submit button stays mounted in modal ScrollView!
+	if err := card.Click("+ 新建"); err != nil {
+		t.Fatalf("click + 新建 on floating card: %v", err)
+	}
+	settle(card)
+	if err := card.Click("指定项目组合"); err != nil {
+		t.Fatalf("click 指定项目组合 on floating card: %v", err)
+	}
+	settle(card)
+	if !card.HasText("自动生成并体检") {
+		t.Fatalf("P2-2 regression: create modal missing submit action on 400x640 card")
+	}
+	_ = card.Click("取消")
+	settle(card)
+	_ = e.s.DockSurfaceToBoard(sid)
+	settle(ct)
+
+	// 5. P1-C: Delete Loop via UI -> deleted card MUST disappear immediately without stale snapshot; delete project -> project count updates immediately!
+	e.s.loopsState().setActiveIDs(created.ID, "")
+	e.s.openModuleBoardPage(loopsModuleID, loopsPageID)
+	settle(ct)
+	if err := ct.Click("删除"); err != nil {
+		t.Fatalf("click 删除: %v", err)
+	}
+	settle(ct)
+	if err := ct.Click("确认删除"); err != nil {
+		t.Fatalf("click 确认删除: %v", err)
+	}
+	settle(ct)
+	if ct.HasText("费率口径闭环巡检") {
+		t.Fatalf("P1-C regression: deleted Loop card lingered in UI after DeleteLoop! texts=%v", ct.Texts())
+	}
+
+	// Remove pBiz directory/project from memory store and verify Loops zero-state immediately reflects 1 project instead of stale 2!
+	_, _ = e.s.mem.PurgeProject(pBiz.ID, e.s.sessDB)
+	e.s.invalidate()
+	settle(ct)
+	if !strings.Contains(strings.Join(ct.Texts(), " "), "可访问的 1 个项目") {
+		t.Fatalf("P1-C regression: Loops project count stayed stale after project deletion! texts=%v", ct.Texts())
 	}
 }

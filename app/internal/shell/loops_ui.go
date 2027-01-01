@@ -155,7 +155,7 @@ func (s *Shell) renderLoopsPageBody(sc spatialScope, lk theme.Look) {
 	if st.editingSolID != "" && (st.editingSolSurface == "" || st.editingSolSurface == surfKey) {
 		s.renderEditSolutionModal(svc, st)
 	}
-	if st.metricModal && activeLoopID != "" && surfKey == "board" {
+	if st.metricModal && activeLoopID != "" && (st.metricModalSurface == "" || st.metricModalSurface == surfKey) {
 		s.renderAddMetricModal(svc, st, activeLoopID)
 	}
 }
@@ -401,7 +401,7 @@ func (s *Shell) renderLoopsOverviewList(
 			style.Padding(pad, pad, 36, pad), style.Gap(14),
 		).Children(func() {
 			if len(overviews) == 0 {
-				s.renderLoopsZeroStateCatalog(svc, st, snap.nonVaultProjects, accent, compact)
+				s.renderLoopsZeroStateCatalog(svc, st, nav, snap.nonVaultProjects, accent, compact)
 				return
 			}
 			for _, ov := range overviews {
@@ -412,7 +412,7 @@ func (s *Shell) renderLoopsOverviewList(
 	})
 }
 
-func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, _ *loopsShellState, projects []loop.ProjectRef, accent theme.SeedPalette, compact bool) {
+func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, _ *loopsShellState, nav loopsNav, projects []loop.ProjectRef, accent theme.SeedPalette, compact bool) {
 	ui.Column().Key("loops-zero").Style(
 		style.Width(style.Fill), style.Padding(18), style.Gap(14), style.Radius(16),
 		style.Background(theme.SurfaceContainer), style.BorderWidth(1), style.BorderColor(theme.Line),
@@ -461,7 +461,7 @@ func (s *Shell) renderLoopsZeroStateCatalog(svc *loop.Service, _ *loopsShellStat
 
 		ui.Row().Style(style.Justify(style.End)).Children(func() {
 			s.consoleQuietBtn("lp-zero-custom", s.tr("+ 自定义巡检目标…", "+ Custom Loop…"), func() {
-				s.openAddLoopModal("")
+				s.openAddLoopModalForSurface("", nav.surfaceKey())
 			})
 		})
 	})
@@ -638,17 +638,41 @@ func (s *Shell) renderLoopMetricPill(m loop.MetricSpec, runCount int, compact bo
 		deltaText = m.LatestRes.FormattedDelta
 		provText = m.LatestRes.ProvenanceLabel()
 	}
-	stAttrs := style.Of(
-		style.Grow(1), style.Padding(10, 12), style.Radius(12), style.Gap(4),
-		style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Line),
-	)
 	if compact {
-		stAttrs = style.Of(stAttrs, style.Width(style.Fill))
-	} else {
-		stAttrs = style.Of(stAttrs, style.MinWidth(210))
+		ui.Column().Key("lm-pill-"+m.ID).Style(
+			style.Width(style.Fill), style.Padding(7, 10), style.Radius(10), style.Gap(2),
+			style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Line),
+		).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
+				ui.Text(m.Def.Name).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.Grow(1), style.SingleLine(true))
+				ui.Text(valText).Style(style.Font(mono), style.FontSize(14), style.FontWeight(700), style.TextColor(theme.Ink), style.NoShrink(true))
+				if deltaText != "" {
+					good := (m.Def.Direction == "down" && strings.HasPrefix(deltaText, "-")) ||
+						(m.Def.Direction == "up" && strings.HasPrefix(deltaText, "+"))
+					dFg := theme.WaitFg
+					if good {
+						dFg = theme.Seed(theme.SeedMoss).Primary
+					}
+					ui.Text(deltaText).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(dFg), style.NoShrink(true))
+				} else if m.LatestRes != nil {
+					baseLbl := "基线"
+					if runCount > 1 {
+						baseLbl = "持平"
+					}
+					ui.Text(baseLbl).Style(style.FontSize(10.5), style.TextColor(theme.Ink3), style.NoShrink(true))
+				}
+			})
+			if provText != "" {
+				ui.Text(provText).Style(style.FontSize(10), style.TextColor(theme.Ink3), style.SingleLine(true))
+			}
+		})
+		return
 	}
 
-	ui.Column().Key("lm-pill-"+m.ID).Style(stAttrs).Children(func() {
+	ui.Column().Key("lm-pill-"+m.ID).Style(
+		style.Grow(1), style.MinWidth(210), style.Padding(10, 12), style.Radius(12), style.Gap(4),
+		style.Background(theme.Surface), style.BorderWidth(1), style.BorderColor(theme.Line),
+	).Children(func() {
 		ui.Text(m.Def.Name).Style(style.FontSize(11.5), style.TextColor(theme.Ink2), style.SingleLine(true))
 		ui.Row().Style(style.Align(style.Baseline), style.Gap(8)).Children(func() {
 			ui.Text(valText).Style(style.Font(mono), style.FontSize(17), style.FontWeight(700), style.TextColor(theme.Ink))
@@ -741,6 +765,7 @@ func (s *Shell) renderSingleLoopDetailView(
 
 				s.consoleQuietBtn("ld-add-metric", s.tr("+ 添加指标", "+ Add Metric"), func() {
 					st.metricModal = true
+					st.metricModalSurface = nav.surfaceKey()
 					s.touchLoopsUI()
 				})
 
@@ -768,7 +793,9 @@ func (s *Shell) renderSingleLoopDetailView(
 							return
 						}
 						st.deleteLoopArmedID = ""
+						delete(st.rubricDrafts, l.ID)
 						nav.navigate("", "")
+						s.bumpLoopsRevOnUI()
 						s.loopsToast("已删除巡检 Loop")
 					})
 					s.consoleQuietBtn("ld-del-cancel-"+l.ID, "取消", func() {
@@ -833,6 +860,13 @@ func (s *Shell) renderSingleLoopDetailView(
 					fine("暂无巡检运行记录。")
 				}
 				for _, r := range runs {
+					tokLbl := "0 Token"
+					tokBg, tokFg := theme.SurfaceContainer, theme.Ink2
+					if r.TokensUsed > 0 {
+						iris := theme.Seed(theme.SeedIris)
+						tokLbl = fmt.Sprintf("%d Token", r.TokensUsed)
+						tokBg, tokFg = iris.Container, iris.OnContainer
+					}
 					ui.Row().Key("lrun-"+r.ID).Style(
 						style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(10),
 						style.Align(style.Center), style.Background(theme.SurfaceLowest),
@@ -843,6 +877,9 @@ func (s *Shell) renderSingleLoopDetailView(
 							ui.Text(bTxt).Style(style.FontSize(11), style.FontWeight(600), style.TextColor(bFg), style.SingleLine(true))
 						})
 						ui.Text(firstNonEmptyLoopStr(r.GateReason, r.Summary)).Style(style.FontSize(12.5), style.TextColor(theme.Ink), style.Grow(1))
+						ui.Box().Style(style.Padding(2, 8), style.Radius(999), style.Background(tokBg), style.NoShrink(true)).Children(func() {
+							ui.Text(tokLbl).Style(style.Font(mono), style.FontSize(10.5), style.FontWeight(600), style.TextColor(tokFg), style.SingleLine(true))
+						})
 						ui.Text(r.StartedAt.Local().Format("01-02 15:04")).Style(style.Font(mono), style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
 					})
 				}
@@ -1393,6 +1430,7 @@ func (s *Shell) renderSolutionOptionCard(svc *loop.Service, st *loopsShellState,
 							})
 						}
 					} else if cs.Status == loop.ChangeSetProposed {
+						s.KickAllPendingLoopProposals(false)
 						s.consoleQuietBtn("cs-prop-sync-"+cs.ID, "刷新审批状态", func() {
 							s.KickAllPendingLoopProposals(true)
 							s.loopsToast("已向团队项目同步最新提案审批结果")
@@ -1929,7 +1967,14 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 		return pids
 	}
 
-	s.consoleModalDialog("loops-add-modal", "新建业务巡检 Loop", "设定长期巡检目标，本机自动跨所选项目测算确定性指标并生成 A/B 改进方案。", 560, closeFn, func() {
+	modalSub := "设定长期巡检目标，本机自动跨所选项目测算确定性指标并生成 A/B 改进方案。"
+	packMaxH := float32(132)
+	if nav.sc.compact {
+		modalSub = ""
+		packMaxH = 96
+	}
+
+	s.consoleModalDialog("loops-add-modal", "新建业务巡检 Loop", modalSub, 560, closeFn, func() {
 		// 1. Scope selector
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			ui.Text("巡检范围：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
@@ -2029,7 +2074,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				Key("loops-add-prompt-in").Style(modalAreaStyle())
 
 			modalFieldLabel("或直接选用预置泛业务巡检包")
-			ui.ScrollView().Key("modal-pk-sv").Style(style.Width(style.Fill), style.MaxHeight(132)).Children(func() {
+			ui.ScrollView().Key("modal-pk-sv").Style(style.Width(style.Fill), style.MaxHeight(packMaxH)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 					for _, pk := range s.AvailableLoopPacks() {
 						pk := pk
@@ -2193,6 +2238,7 @@ func (s *Shell) renderEditSolutionModal(svc *loop.Service, st *loopsShellState) 
 func (s *Shell) renderAddMetricModal(svc *loop.Service, st *loopsShellState, loopID string) {
 	closeFn := func() {
 		st.metricModal = false
+		st.metricModalSurface = ""
 		s.touchLoopsUI()
 	}
 	s.consoleModalDialog("loops-add-metric", "新增确定性业务指标", "所有指标均通过本机类型化查询确定性测算，禁止大模型主观打分。", 500, closeFn, func() {
@@ -2263,6 +2309,7 @@ func (s *Shell) renderAddMetricModal(svc *loop.Service, st *loopsShellState, loo
 				}
 				_, _ = svc.Store().UpsertMetricSpec(loopID, loop.MetricSpec{Def: def})
 				st.metricModal = false
+				st.metricModalSurface = ""
 				s.runLoopFromUI(svc, loopID, func(loop.RunRecord, error) {
 					s.loopsToast("已冻结新指标并完成基线测算")
 				})

@@ -159,6 +159,13 @@ const semanticSystemPrompt = `你是 Agent Lite 本机 Loops 模组的严谨业�
 }
 若无明确命中项，返回 {"findings":[]}。宁缺毋滥，任何无法逐字引用原文的推断一律不报。`
 
+type SemanticRunStats struct {
+	TokensUsed   int
+	LLMCalls     int
+	CacheHits    int
+	EligibleDocs int
+}
+
 // runSemanticPass executes incremental per-file Flash semantic extraction on changed or
 // retry-due documents, enforcing 0-Token SQLite cache hits on unchanged files, secret
 // redaction prior to inference, and hardware verbatim-quote + SpanHash verification in Go.
@@ -168,15 +175,17 @@ func (svc *Service) runSemanticPass(
 	snap WorkspaceSnapshot,
 	cfg SemanticConfig,
 	now time.Time,
-) (insights []Insight, retainDocKeys map[string]bool, tokensUsed int) {
+) (insights []Insight, retainDocKeys map[string]bool, stats SemanticRunStats) {
 	retainDocKeys = map[string]bool{}
 	if !cfg.Enabled {
-		return nil, retainDocKeys, 0
+		return nil, retainDocKeys, stats
 	}
 
 	llm := svc.getLLM()
 	nowUnix := now.Unix()
 	callsMade := 0
+	tokensUsed := 0
+	cacheHits := 0
 	providerHalted := llm == nil
 
 	// Sort files deterministically so changed files are processed predictably.
@@ -196,13 +205,17 @@ func (svc *Service) runSemanticPass(
 		if found {
 			switch cached.Status {
 			case "ok":
+				cacheHits++
 				for _, rf := range cached.Findings {
 					if ins, ok := buildVerifiedSemanticInsight(l, sf, snap, cfg, rf, now); ok {
 						insights = append(insights, ins)
 					}
 				}
 				continue
-			case "empty", "failed":
+			case "empty":
+				cacheHits++
+				continue
+			case "failed":
 				continue
 			case "pending":
 				if cached.NextRetryAt > nowUnix {
@@ -286,7 +299,43 @@ func (svc *Service) runSemanticPass(
 			status, verifiedRaw, max(0, toks), cached.Attempts+1, 0, "", nowUnix)
 	}
 
-	return insights, retainDocKeys, tokensUsed
+	return insights, retainDocKeys, SemanticRunStats{
+		TokensUsed:   tokensUsed,
+		LLMCalls:     callsMade,
+		CacheHits:    cacheHits,
+		EligibleDocs: len(files),
+	}
+}
+
+// semanticInsightEvidenceStillPresent checks whether an unresolved AI semantic finding's
+// cited verbatim excerpt still exists in the live scanned document when SemanticMode is off,
+// so disabling AI semantic review never falsely resolves unaddressed business risks while
+// still allowing resolution once the user edits away the offending quote.
+func semanticInsightEvidenceStillPresent(ins Insight, snap WorkspaceSnapshot) bool {
+	if ins.RuleID != "ai-semantic-finding" || len(ins.Evidence) == 0 {
+		return false
+	}
+	filesByKey := make(map[string]ScannedFile, len(snap.Files))
+	for _, f := range snap.Files {
+		filesByKey[f.ProjectID+"::"+f.RelPath] = f
+	}
+	for _, ev := range ins.Evidence {
+		if snap.OfflineProjectIDs[ev.ProjectID] {
+			continue
+		}
+		sf, ok := filesByKey[ev.ProjectID+"::"+ev.Path]
+		if !ok {
+			return false
+		}
+		if !sf.Readable {
+			continue
+		}
+		needle := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(ev.Excerpt), "…"))
+		if needle == "" || !strings.Contains(sf.Content, needle) {
+			return false
+		}
+	}
+	return true
 }
 
 func buildSemanticUserPrompt(cfg SemanticConfig, excerpt string) string {

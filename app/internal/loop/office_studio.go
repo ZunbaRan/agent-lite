@@ -502,10 +502,78 @@ func PatchXLSXBytes(raw []byte, edits []StructuredEdit) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	out, err = preserveOriginalXLSXCoreProps(raw, out)
+	if err != nil {
+		return nil, err
+	}
 	if _, verr := formats.ParseXLSX(out); verr != nil {
 		return nil, fmt.Errorf("xlsx postcondition verification failed: %w", verr)
 	}
 	return out, nil
+}
+
+// preserveOriginalXLSXCoreProps copies docProps/core.xml verbatim from raw (when present)
+// or replaces dynamic timestamps with a deterministic epoch so PatchXLSXBytes never
+// overwrites original workbook authorship/timestamps and produces byte-identical archives
+// across candidate preview and promotion.
+func preserveOriginalXLSXCoreProps(origZip, generatedZip []byte) ([]byte, error) {
+	var origCore []byte
+	if origZR, err := zip.NewReader(bytes.NewReader(origZip), int64(len(origZip))); err == nil {
+		for _, f := range origZR.File {
+			if strings.EqualFold(f.Name, "docProps/core.xml") {
+				if rc, oerr := f.Open(); oerr == nil {
+					b, rerr := io.ReadAll(io.LimitReader(rc, 256<<10))
+					_ = rc.Close()
+					if rerr == nil && len(b) > 0 {
+						origCore = b
+					}
+				}
+				break
+			}
+		}
+	}
+	if len(origCore) == 0 {
+		origCore = []byte(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ` +
+			`xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" ` +
+			`xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
+			`<dc:title></dc:title><dc:creator></dc:creator>` +
+			`<dcterms:created xsi:type="dcterms:W3CDTF">2000-01-01T00:00:00Z</dcterms:created>` +
+			`<dcterms:modified xsi:type="dcterms:W3CDTF">2000-01-01T00:00:00Z</dcterms:modified>` +
+			`</cp:coreProperties>`)
+	}
+
+	genZR, err := zip.NewReader(bytes.NewReader(generatedZip), int64(len(generatedZip)))
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range genZR.File {
+		w, cerr := zw.Create(f.Name)
+		if cerr != nil {
+			return nil, cerr
+		}
+		if strings.EqualFold(f.Name, "docProps/core.xml") {
+			if _, werr := w.Write(origCore); werr != nil {
+				return nil, werr
+			}
+			continue
+		}
+		rc, oerr := f.Open()
+		if oerr != nil {
+			return nil, oerr
+		}
+		_, cerr = io.Copy(w, rc)
+		_ = rc.Close()
+		if cerr != nil {
+			return nil, cerr
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func xlsxValueMatches(cell *sheetscore.Cell, rawStr, expect string) bool {

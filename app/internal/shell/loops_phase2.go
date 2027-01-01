@@ -322,6 +322,21 @@ func (s *Shell) StageChangeSetCandidates(cs loop.ChangeSet) {
 			if s.artifactSvc == nil {
 				continue
 			}
+			art, aerr := s.ensureArtifactForWorkingPath(rt.absFile, it.ProjectID, liveBytes)
+			if aerr != nil {
+				continue
+			}
+			// Fast pre-patch idempotency: if a pending candidate already exists against this exact
+			// base file hash, head revision, and edit specification, never mint a duplicate candidate revision!
+			if prev, gerr := svc.Store().GetLoopCandidateByItem(it.ID); gerr == nil &&
+				prev.ArtifactID == art.ID && prev.RevisionID != "" &&
+				prev.BaseHash == liveHash && prev.EditsJSON == it.EditOpsJSON &&
+				prev.State == loop.CandidateStatePending {
+				if it.ProposedContent == "" || prev.ResultHash == loop.HashString(it.ProposedContent) {
+					continue
+				}
+			}
+
 			ext := strings.ToLower(filepath.Ext(rt.absFile))
 			var candBytes []byte
 			switch ext {
@@ -350,11 +365,7 @@ func (s *Shell) StageChangeSetCandidates(cs loop.ChangeSet) {
 				candBytes = []byte(it.ProposedContent)
 			}
 
-			art, aerr := s.ensureArtifactForWorkingPath(rt.absFile, it.ProjectID, liveBytes)
-			if aerr != nil {
-				continue
-			}
-			// Idempotency: if already staged against art.HeadRevisionID with identical result hash, keep it.
+			// Post-patch idempotency check by deterministic content hash.
 			resHash := loop.HashBytes(candBytes)
 			if prev, gerr := svc.Store().GetLoopCandidateByItem(it.ID); gerr == nil &&
 				prev.ArtifactID == art.ID && prev.RevisionID != "" && prev.ResultHash == resHash && prev.State == loop.CandidateStatePending {
@@ -370,6 +381,7 @@ func (s *Shell) StageChangeSetCandidates(cs loop.ChangeSet) {
 			if serr != nil {
 				continue
 			}
+			delete(s.loopsState().recentPromotedByTarget, canonicalTargetKey(rt.absFile))
 			_, _ = svc.Store().UpsertLoopCandidate(loop.LoopCandidate{
 				LoopID:       cs.LoopID,
 				LoopTitle:    l.Title,
@@ -474,6 +486,7 @@ func (s *Shell) PromoteLoopCandidate(candID string) error {
 		s.bumpLoopsRevOnUI()
 	}
 
+	finalResultHash := ""
 	switch cand.Surface {
 	case loop.CandidateSurfaceStudioDocs:
 		if !s.isArtifactStudioEnabled() {
@@ -525,6 +538,9 @@ func (s *Shell) PromoteLoopCandidate(candID string) error {
 			revertState(loop.CandidateStateStale)
 			return err
 		}
+		if wbRaw, rerr := os.ReadFile(filepath.Join(cand.TargetKey, "workbook.xlsx")); rerr == nil && len(wbRaw) > 0 {
+			finalResultHash = loop.HashBytes(wbRaw)
+		}
 
 	case loop.CandidateSurfaceArtifact:
 		if s.artifactSvc == nil || cand.ArtifactID == "" || cand.RevisionID == "" {
@@ -566,7 +582,7 @@ func (s *Shell) PromoteLoopCandidate(candID string) error {
 					_ = svc.Store().MarkLoopCandidateState(cand.ID, loop.CandidateStatePromoted, "@proposal")
 					s.KickLoopProposalSync(cand.ProjectID)
 					s.bumpLoopsRevOnUI()
-					s.consoleToast(s.tr("只读成员已提交项目修订提案 #"+propErr.Proposal.ID, "Submitted as project proposal"))
+					s.loopsToast(s.tr("只读成员已提交项目修订提案 #"+propErr.Proposal.ID, "Submitted as project proposal"))
 					return nil
 				}
 			case errors.As(werr, &confErr) && confErr.ProposalID != "":
@@ -574,7 +590,7 @@ func (s *Shell) PromoteLoopCandidate(candID string) error {
 				_ = svc.Store().MarkLoopCandidateState(cand.ID, loop.CandidateStatePromoted, "@proposal")
 				s.KickLoopProposalSync(cand.ProjectID)
 				s.bumpLoopsRevOnUI()
-				s.consoleToast(s.tr("存在并发改动，已转为项目提案 #"+confErr.ProposalID, "Saved as conflict proposal"))
+				s.loopsToast(s.tr("存在并发改动，已转为项目提案 #"+confErr.ProposalID, "Saved as conflict proposal"))
 				return nil
 			case werr != nil:
 				revertState(loop.CandidateStateStale)
@@ -594,11 +610,18 @@ func (s *Shell) PromoteLoopCandidate(candID string) error {
 		s.reloadOpenArtifactViewers(cand.ArtifactID)
 	}
 
-	if err := svc.Store().CompleteLoopCandidatePromotion(cand.ID, "@user", time.Now()); err != nil {
+	if err := svc.Store().CompleteLoopCandidatePromotionWithHash(cand.ID, "@user", finalResultHash, time.Now()); err != nil {
 		return err
 	}
+	if tKey := canonicalTargetKey(cand.TargetKey); tKey != "" {
+		st := s.loopsState()
+		if st.recentPromotedByTarget == nil {
+			st.recentPromotedByTarget = map[string]loop.LoopCandidate{}
+		}
+		st.recentPromotedByTarget[tKey] = cand
+	}
 	s.bumpLoopsRevOnUI()
-	s.consoleToast(s.tr("已采纳并晋升 Loops 候选修订", "Promoted Loops candidate revision"))
+	s.loopsToast(s.tr("已采纳并晋升 Loops 候选修订", "Promoted Loops candidate revision"))
 	return nil
 }
 
@@ -744,7 +767,7 @@ func (s *Shell) RejectLoopCandidate(candID string) error {
 		return err
 	}
 	s.bumpLoopsRevOnUI()
-	s.consoleToast(s.tr("已驳回该候选修订（原 Loop 建议仍保留在待办中）", "Rejected candidate revision"))
+	s.loopsToast(s.tr("已驳回该候选修订（原 Loop 建议仍保留在待办中）", "Rejected candidate revision"))
 	return nil
 }
 
@@ -783,12 +806,15 @@ func (s *Shell) reloadOpenArtifactViewers(artifactID string) {
 	}
 	s.onMain(func() {
 		c := s.artifacts()
+		activeSess := s.activeSessID()
 		if c.board != nil && c.board.doc != nil && c.board.doc.meta.ID == artifactID {
-			_ = c.Open(OpenArtifactIntent{ArtifactID: artifactID, Host: HostBoard, Origin: "reload"})
+			_ = c.Open(OpenArtifactIntent{SessionID: activeSess, ArtifactID: artifactID, Host: HostBoard, Origin: "reload"})
 		}
+		reloadedFloating := false
 		for k, d := range c.docs {
-			if k.id == artifactID && d != nil && d.host != nil && d.host.where == HostFloatingCard {
-				_ = c.Open(OpenArtifactIntent{SessionID: k.session, ArtifactID: artifactID, Host: HostFloatingCard, Origin: "reload"})
+			if k.id == artifactID && d != nil && d.host != nil && d.host.where == HostFloatingCard && !reloadedFloating {
+				reloadedFloating = true
+				_ = c.Open(OpenArtifactIntent{SessionID: activeSess, ArtifactID: artifactID, Host: HostFloatingCard, Origin: "reload"})
 			}
 		}
 		s.invalidate()
@@ -888,6 +914,7 @@ func (s *Shell) renderArtifactViewerCandidateBanners(h *artifactHost) {
 	}
 	cands := s.pendingLoopCandidatesForTarget(wp)
 	if len(cands) == 0 {
+		s.renderRecentPromotedLoopBanner("av-lp-done-"+h.doc.meta.ID, wp)
 		return
 	}
 	blockReason := ""
@@ -903,10 +930,50 @@ func (s *Shell) renderStudioCandidateBanners(res oabridge.OpenResult, compact bo
 	}
 	cands := s.pendingLoopCandidatesForTarget(res.Root)
 	if len(cands) == 0 {
+		if recent, ok := s.loopsState().recentPromotedByTarget[canonicalTargetKey(res.Root)]; ok && recent.ID != "" {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(6, 10), style.NoShrink(true)).Children(func() {
+				s.renderRecentPromotedLoopBanner("st-lp-done-"+res.ID, res.Root)
+			})
+		}
 		return
 	}
 	ui.Column().Style(style.Width(style.Fill), style.Padding(6, 10), style.NoShrink(true)).Children(func() {
 		s.renderLoopCandidateBannerList("st-lc-"+res.ID, cands, compact, "")
+	})
+}
+
+func (s *Shell) renderRecentPromotedLoopBanner(keyPrefix, rawTarget string) {
+	tKey := canonicalTargetKey(rawTarget)
+	if tKey == "" {
+		return
+	}
+	st := s.loopsState()
+	recent, ok := st.recentPromotedByTarget[tKey]
+	if !ok || recent.ID == "" {
+		return
+	}
+	moss := theme.Seed(theme.SeedMoss)
+	ui.Row().Key(keyPrefix+"-bar").Style(
+		style.Width(style.Fill), style.Padding(7, 12), style.Radius(10), style.Gap(8),
+		style.Align(style.Center), style.Wrap(true), style.NoShrink(true),
+		style.Background(moss.Container.Alpha(0.5)),
+		style.BorderWidth(1), style.BorderColor(moss.Primary.Alpha(0.4)),
+	).Children(func() {
+		ui.Text("✓ 已采纳并晋升 Loops 候选修订：" + firstNonEmptyLoopStr(recent.InsightTitle, recent.Summary)).Style(
+			style.FontSize(12), style.FontWeight(600), style.TextColor(moss.OnContainer), style.Grow(1), style.MinWidth(140),
+		)
+		s.consoleQuietBtn(keyPrefix+"-back-loops", "返回 Loops ↗", func() {
+			delete(st.recentPromotedByTarget, tKey)
+			st.setActiveIDs(recent.LoopID, recent.InsightID)
+			s.openModuleBoardPage(loopsModuleID, loopsPageID)
+			s.invalidate()
+		})
+		s.consoleQuietBtn(keyPrefix+"-dismiss", "关闭", func() {
+			delete(st.recentPromotedByTarget, tKey)
+			s.touchLoopsUI()
+			s.invalidateRight()
+			s.invalidate()
+		})
 	})
 }
 
@@ -954,9 +1021,9 @@ func (s *Shell) renderLoopCandidateBannerList(prefix string, cands []loop.LoopCa
 									s.bumpLoopsRevOnUI()
 									s.invalidateRight()
 									s.invalidate()
-									s.consoleToast("已基于最新文件内容重新生成候选修订")
+									s.loopsToast("已基于最新文件内容重新生成候选修订")
 								} else {
-									s.consoleToast(serr.Error())
+									s.loopsToast(serr.Error())
 								}
 							}
 						})
@@ -985,7 +1052,7 @@ func (s *Shell) renderLoopCandidateBannerList(prefix string, cands []loop.LoopCa
 						if blockReason == "" {
 							s.loopsPrimaryBtn(prefix+"-prom-"+cand.ID, "采纳并晋升", func() {
 								if err := s.PromoteLoopCandidate(cand.ID); err != nil {
-									s.consoleToast(err.Error())
+									s.loopsToast(err.Error())
 								}
 								s.invalidateRight()
 								s.invalidate()
@@ -993,7 +1060,7 @@ func (s *Shell) renderLoopCandidateBannerList(prefix string, cands []loop.LoopCa
 						}
 						s.consoleQuietBtn(prefix+"-rej-"+cand.ID, "驳回", func() {
 							if err := s.RejectLoopCandidate(cand.ID); err != nil {
-								s.consoleToast(err.Error())
+								s.loopsToast(err.Error())
 							}
 							s.invalidateRight()
 							s.invalidate()
@@ -1103,7 +1170,7 @@ func (s *Shell) KickAllPendingLoopProposals(force bool) {
 	}
 	rec := s.loopReconciler()
 	rec.mu.Lock()
-	if !force && time.Since(rec.lastSweepAt) < 20*time.Second {
+	if !force && time.Since(rec.lastSweepAt) < 3*time.Second {
 		rec.mu.Unlock()
 		return
 	}
@@ -1232,9 +1299,9 @@ func (s *Shell) notifyLoopProposalWriteBack(svc *loop.Service, touchedCSIDs []st
 		st.revSig.Set(st.revSig.Peek() + 1)
 		switch {
 		case resolvedCnt > 0:
-			s.consoleToast(s.tr("团队提案已审批通过，对应 Loop 建议已自动流转为「已解决」", "Proposal approved; Loop insight marked resolved"))
+			s.loopsToast(s.tr("团队提案已审批通过，对应 Loop 建议已自动流转为「已解决」", "Proposal approved; Loop insight marked resolved"))
 		case rejectedCnt > 0:
-			s.consoleToast(s.tr("团队提案已被驳回，可在 Loops 建议详情中修订草稿并重新提交", "Proposal rejected; revise and re-propose in Loops"))
+			s.loopsToast(s.tr("团队提案已被驳回，可在 Loops 建议详情中修订草稿并重新提交", "Proposal rejected; revise and re-propose in Loops"))
 		}
 		s.invalidate()
 	})

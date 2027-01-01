@@ -20,10 +20,22 @@ func (s *Shell) openModuleBoardPage(moduleID, pageID string) {
 		return
 	}
 	s.ensureConsoleState()
+	ia := iaExt(s)
+	if !ia.navRestoring && s.console.view != "" {
+		if s.console.view != cViewModulePage || s.console.activeModuleID != moduleID || s.console.activeModulePageID != pageID {
+			s.pushConsoleNavFrame(s.currentConsoleNavFrame())
+		}
+	}
 	s.console.activeModuleID = moduleID
 	s.console.activeModulePageID = pageID
 	s.console.open = true
+	wasRestoring := ia.navRestoring
+	ia.navRestoring = true
 	s.consoleSwitchView(cViewModulePage)
+	ia.navRestoring = wasRestoring
+	if moduleID == loopsModuleID {
+		s.reloadLoopsDataOnUI()
+	}
 }
 
 func (s *Shell) readexModuleWithShell() AgentLiteModule {

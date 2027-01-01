@@ -224,6 +224,28 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 	if windowLayer && s.panel != nil {
 		inset, scrimR = float32(cardPad), 16
 	}
+	scrimPad := float32(20)
+	bodyMaxH := float32(modalBodyMaxH)
+	if c := safeCurrentUIContext(); c != nil {
+		if h := c.Size().Peek().Height; h > 0 {
+			availH := h
+			isCard := s.currentSurfaceHost() == HostFloatingCard
+			if isCard && s.panel != nil {
+				availH -= float32(2 * cardPad)
+			}
+			if isCard {
+				availH -= 46 // floating card chrome titlebar
+				scrimPad = 10
+			}
+			headReserve := float32(70)
+			if e.subtitle != "" {
+				headReserve = 104
+			}
+			if capH := availH - 2*scrimPad - headReserve; capH < bodyMaxH {
+				bodyMaxH = max(140, capH)
+			}
+		}
+	}
 	closeIt := func() {
 		if e.onClose != nil {
 			e.onClose()
@@ -232,7 +254,7 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 	live := s.panel != nil // entrances only with windows: tests see the dialog at once
 	scrim := ui.Box().Key(e.key+"-scrim").Style(
 		style.Position(style.Absolute), style.Top(inset), style.Left(inset), style.Right(inset), style.Bottom(inset),
-		style.Radius(scrimR), style.ZIndex(modalScrimZ), style.Background(style.RGBA(15, 18, 24, 0.36)), style.Padding(20),
+		style.Radius(scrimR), style.ZIndex(modalScrimZ), style.Background(style.RGBA(15, 18, 24, 0.36)), style.Padding(scrimPad),
 		style.Align(style.Center), style.Justify(style.Center),
 	)
 	if entering && live {
@@ -270,7 +292,7 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 				}).OnClick(closeIt)
 			})
 			ui.ScrollView().Key(e.key+"-sv").TrackScroll(s.consoleScrollState("modal:"+e.key)).Style(
-				style.Width(style.Fill), style.Shrink(1), style.MinHeight(0), style.MaxHeight(modalBodyMaxH),
+				style.Width(style.Fill), style.Shrink(1), style.MinHeight(0), style.MaxHeight(bodyMaxH),
 			).Children(func() {
 				ui.Column().Key(e.key+"-body").Style(
 					style.Width(style.Fill), style.Padding(4, modalPad, 18, modalPad), style.Gap(12),

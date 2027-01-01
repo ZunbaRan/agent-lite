@@ -27,6 +27,7 @@ type RunDigestHook func(l Loop, run RunRecord, metrics []MetricSpec, newInsights
 type Service struct {
 	store      *Store
 	projectsFn ProjectProvider
+	llmMu      sync.RWMutex
 	llmFn      LLMFunc
 	digestFn   RunDigestHook
 	nowFn      func() time.Time
@@ -44,8 +45,17 @@ func NewService(store *Store, projectsFn ProjectProvider) *Service {
 	}
 }
 
-func (svc *Service) Store() *Store                  { return svc.store }
-func (svc *Service) SetLLM(fn LLMFunc)              { svc.llmFn = fn }
+func (svc *Service) Store() *Store { return svc.store }
+func (svc *Service) SetLLM(fn LLMFunc) {
+	svc.llmMu.Lock()
+	svc.llmFn = fn
+	svc.llmMu.Unlock()
+}
+func (svc *Service) getLLM() LLMFunc {
+	svc.llmMu.RLock()
+	defer svc.llmMu.RUnlock()
+	return svc.llmFn
+}
 func (svc *Service) SetDigestHook(fn RunDigestHook) { svc.digestFn = fn }
 func (svc *Service) SetClock(fn func() time.Time)   { svc.nowFn = fn }
 
@@ -178,7 +188,13 @@ func (svc *Service) RunDueLoops(ctx context.Context) []RunRecord {
 		if l.NextRunAt != nil && l.NextRunAt.After(now) {
 			continue
 		}
-		rec, err := svc.RunLoop(ctx, l.ID, false)
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		loopCtx, cancel := context.WithTimeout(baseCtx, 45*time.Second)
+		rec, err := svc.RunLoop(loopCtx, l.ID, false)
+		cancel()
 		if err != nil {
 			errRec := RunRecord{
 				ID:         "run_" + strings.ReplaceAll(uuid.NewString()[:12], "-", ""),
@@ -217,6 +233,11 @@ func computeLoopConfigHash(l Loop, specs []MetricSpec) string {
 		sb.Write(b)
 		sb.WriteByte('\n')
 	}
+	if semCfg := EffectiveSemanticConfig(l); semCfg.Enabled {
+		sb.WriteString("sem:")
+		sb.WriteString(semCfg.PromptHash)
+		sb.WriteByte('\n')
+	}
 	return HashString(sb.String())
 }
 
@@ -245,6 +266,8 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	runID := "run_" + strings.ReplaceAll(uuid.NewString()[:12], "-", "")
 	specs, _ := svc.store.ListMetricSpecs(l.ID)
 	cfgHash := computeLoopConfigHash(l, specs)
+	semCfg := EffectiveSemanticConfig(l)
+	dueSemantic := semCfg.Enabled && svc.store.HasDueSemantic(l.ID, started)
 	accessible := svc.AccessibleProjects()
 
 	// Check time-based metrics against LastEvaluatedAt (NOT LastRunAt) so gate_closed skips never starve deadlines!
@@ -255,7 +278,7 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	timeSensitiveDue := hasTimeWindowMetric(specs) && (evalBase == nil || started.Sub(*evalBase) >= 6*time.Hour)
 
 	// Fast 0-Token Stat Pre-Gate (<2ms for 300 unchanged files: zero file opens, zero regex passes!).
-	if !manual && l.RunCount > 0 && !timeSensitiveDue {
+	if !manual && l.RunCount > 0 && !timeSensitiveDue && !dueSemantic {
 		statEntries, missingRoots := QuickStatProjects(l, accessible)
 		if missingRoots == 0 && svc.quickStatUnchanged(l.ID, cfgHash, statEntries) {
 			rec := RunRecord{
@@ -284,7 +307,7 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	if err != nil {
 		return RunRecord{}, err
 	}
-	if !manual && l.RunCount > 0 && changedSources == 0 && !timeSensitiveDue {
+	if !manual && l.RunCount > 0 && changedSources == 0 && !timeSensitiveDue && !dueSemantic {
 		rec := RunRecord{
 			ID:         runID,
 			LoopID:     l.ID,
@@ -301,7 +324,7 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	}
 
 	// Phase 0.5 & Phase 1: Incremental Fact Register + Deterministic SQLite Metric Evaluation.
-	tokensUsed, err := svc.store.RefreshFactRegister(ctx, l, snap, svc.llmFn)
+	tokensUsed, err := svc.store.RefreshFactRegister(ctx, l, snap, nil)
 	if err != nil {
 		return RunRecord{}, err
 	}
@@ -310,13 +333,18 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		return RunRecord{}, err
 	}
 
-	// Phase 2: Lead Discovery -> Hardware Go Evidence Verification -> Anti-Nag & Rubric Filtering.
+	// Phase 2: Lead Discovery -> Optional On-Demand Flash Semantic Pass -> Hardware Go Evidence Verification -> Anti-Nag & Rubric Filtering.
 	dismissedKeys := svc.loadDismissedKeys(l.ID)
 	existingActive, _ := svc.store.ListInsights(l.ID, InsightActive)
 	facts, _ := svc.store.listScopedFactsForSnapshot(l, snap)
 
 	rawCandidates := discoverGroundedInsights(l, snap, facts, started)
-	var verifiedCandidates []Insight
+	semCandidates, semRetainDocs, semTokens := svc.runSemanticPass(ctx, l, snap, semCfg, started)
+	tokensUsed += semTokens
+	rawCandidates = append(rawCandidates, semCandidates...)
+
+	var detVerified []Insight
+	var semVerified []Insight
 	filteredByRubric := 0
 
 	for _, cand := range rawCandidates {
@@ -330,13 +358,21 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 		if !VerifyInsightEvidence(cand, snap) {
 			continue
 		}
-		verifiedCandidates = append(verifiedCandidates, cand)
+		if cand.RuleID == "ai-semantic-finding" {
+			semVerified = append(semVerified, cand)
+		} else {
+			detVerified = append(detVerified, cand)
+		}
 	}
 
-	sortInsightsByPriority(verifiedCandidates)
+	sortInsightsByPriority(detVerified)
+	sortInsightsByPriority(semVerified)
+
 	maxNew := MaxIncrementalInsights
+	semCap := 1
 	if runKind == "baseline" {
 		maxNew = MaxBaselineInsights
+		semCap = 4
 	}
 
 	stillPresent := map[string]Insight{}
@@ -346,18 +382,48 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 	for _, ex := range existingActive {
 		existingMap[ex.DedupeKey] = ex
 	}
-	for _, cand := range verifiedCandidates {
+
+	// Deterministic findings take first claim so LLM semantic findings never crowd out deterministic alerts;
+	// if semantic findings exist, reserve up to 1 slot (incremental) / 2 slots (baseline) when needed, queueing overflow.
+	detBudget := maxNew
+	if len(semVerified) > 0 && len(detVerified) >= maxNew {
+		reserve := 1
+		if runKind == "baseline" && len(semVerified) >= 2 {
+			reserve = 2
+		}
+		detBudget = max(1, maxNew-reserve)
+	}
+	for _, cand := range detVerified {
 		if _, exists := existingMap[cand.DedupeKey]; exists {
 			stillPresent[cand.DedupeKey] = cand
-		} else if len(brandNew) < maxNew {
+		} else if len(brandNew) < detBudget {
 			brandNew = append(brandNew, cand)
 		} else {
 			cand.Status = InsightQueued
 			queuedOverflow = append(queuedOverflow, cand)
 		}
 	}
+	semAdded := 0
+	for _, cand := range semVerified {
+		if _, exists := existingMap[cand.DedupeKey]; exists {
+			stillPresent[cand.DedupeKey] = cand
+		} else if len(brandNew) < maxNew && semAdded < max(semCap, maxNew-len(brandNew)) {
+			brandNew = append(brandNew, cand)
+			semAdded++
+		} else {
+			cand.Status = InsightQueued
+			queuedOverflow = append(queuedOverflow, cand)
+		}
+	}
+	// If deterministic overflowed earlier because we reserved room, backfill any unused slot from queuedOverflow!
+	for len(brandNew) < maxNew && len(queuedOverflow) > 0 {
+		next := queuedOverflow[0]
+		queuedOverflow = queuedOverflow[1:]
+		next.Status = InsightActive
+		brandNew = append(brandNew, next)
+	}
 
-	// Combine active list (preserving insights whose source project is temporarily offline!)
+	// Combine active list (preserving insights whose source project is temporarily offline or deferred in semantic retry!)
 	var finalActive []Insight
 	for _, ex := range existingActive {
 		if upd, ok := stillPresent[ex.DedupeKey]; ok {
@@ -366,7 +432,7 @@ func (svc *Service) RunLoop(ctx context.Context, loopID string, manual bool) (Ru
 			upd.CreatedAt = ex.CreatedAt
 			upd.Solutions = ex.Solutions
 			finalActive = append(finalActive, upd)
-		} else if insightHasOfflineProject(ex, snap.OfflineProjectIDs) {
+		} else if insightHasOfflineProject(ex, snap.OfflineProjectIDs) || insightInRetainedSemanticDocs(ex, semRetainDocs) {
 			stillPresent[ex.DedupeKey] = ex
 			finalActive = append(finalActive, ex)
 		}
@@ -434,6 +500,18 @@ func insightHasOfflineProject(ins Insight, offline map[string]bool) bool {
 	return false
 }
 
+func insightInRetainedSemanticDocs(ins Insight, retained map[string]bool) bool {
+	if ins.RuleID != "ai-semantic-finding" || len(retained) == 0 {
+		return false
+	}
+	for _, ev := range ins.Evidence {
+		if retained[ev.ProjectID+"::"+ev.Path] {
+			return true
+		}
+	}
+	return false
+}
+
 // EnsureSolutions builds A/B Solutions lazily if an insight was imported or lacked solutions,
 // using insert-only persistence so concurrent or human-edited solutions are never overwritten.
 func (svc *Service) EnsureSolutions(insightID string) (Insight, error) {
@@ -488,9 +566,11 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 	csStatus := ChangeSetInReview
 
 	var items []ChangeItem
-	if sol.TargetProjectID != "" && sol.TargetPath != "" && sol.DraftContent != "" {
+	if sol.TargetProjectID != "" && sol.TargetPath != "" && (sol.DraftContent != "" || sol.EditOpsJSON != "") {
 		liveContent := ""
 		liveHash := ""
+		var liveSF ScannedFile
+		hasLiveSF := false
 		projTitle := sol.TargetProjectID
 		for _, p := range snap.Projects {
 			if p.ID == sol.TargetProjectID {
@@ -502,11 +582,12 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 			if f.ProjectID == sol.TargetProjectID && f.RelPath == sol.TargetPath {
 				liveContent = f.Content
 				liveHash = f.ContentHash
+				liveSF = f
+				hasLiveSF = true
 				break
 			}
 		}
 
-		// Anchor 3-way merge to sol.BaseContent (if recorded when draft was created)!
 		origBase := sol.BaseContent
 		origBaseHash := sol.BaseHash
 		if origBase == "" && origBaseHash == "" {
@@ -514,11 +595,26 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 			origBaseHash = liveHash
 		}
 
+		isBinaryOffice := sol.DeliverableKind == DeliverOfficePatch ||
+			(hasLiveSF && (liveSF.Ext == ".docx" || liveSF.Ext == ".xlsx"))
+		isStudioSheets := hasLiveSF && liveSF.StudioKind == "sheets"
+
 		proposedForLive := sol.DraftContent
 		itemState := "staged"
-		diffText := BuildUnifiedDiffPreview(sol.TargetPath, liveContent, proposedForLive)
+		diffLabel := sol.TargetPath
+		if isBinaryOffice || isStudioSheets {
+			diffLabel = sol.TargetPath + " (结构化文本投影对比)"
+		}
+		diffText := BuildUnifiedDiffPreview(diffLabel, liveContent, proposedForLive)
 
-		if liveContent != "" && origBase != "" && liveContent != origBase {
+		if isBinaryOffice || isStudioSheets {
+			// Never run 3-way line merge on binary .docx/.xlsx archives!
+			if origBaseHash != "" && liveHash != "" && liveHash != origBaseHash {
+				itemState = "conflict"
+				csStatus = ChangeSetStale
+				diffText = "--- a/" + diffLabel + "\n+++ b/" + diffLabel + "\n@@ 文件已变更 @@\n! 目标 Office / Studio 表格文件在草稿生成后已被修改，请点击重新生成最新候选修订。\n"
+			}
+		} else if liveContent != "" && origBase != "" && liveContent != origBase {
 			mergedNow, clean := project.Merge3Text(origBase, liveContent, sol.DraftContent)
 			if clean {
 				proposedForLive = mergedNow
@@ -530,8 +626,15 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 			}
 		}
 
-		kind := DeliverProposalDiff
-		if strings.HasSuffix(sol.TargetPath, "doc.json") || strings.HasSuffix(sol.TargetPath, "sheet.json") || strings.HasSuffix(sol.TargetPath, "deck.json") {
+		kind := sol.DeliverableKind
+		if kind == "" || kind == DeliverCopyPack {
+			kind = DeliverProposalDiff
+		}
+		if hasLiveSF && (liveSF.StudioKind == "docs" || liveSF.StudioKind == "sheets") {
+			kind = DeliverStudioPatch
+		} else if isBinaryOffice {
+			kind = DeliverOfficePatch
+		} else if strings.HasSuffix(sol.TargetPath, "doc.json") || strings.HasSuffix(sol.TargetPath, "sheet.json") || strings.HasSuffix(sol.TargetPath, "deck.json") {
 			kind = DeliverStudioPatch
 		}
 		items = append(items, ChangeItem{
@@ -543,6 +646,7 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 			BaseHash:        liveHash,
 			BaseContent:     liveContent,
 			ProposedContent: proposedForLive,
+			EditOpsJSON:     sol.EditOpsJSON,
 			DiffPreview:     diffText,
 			CopyPackMD:      copyMD,
 			State:           itemState,
@@ -569,6 +673,20 @@ func (svc *Service) StartSolution(solutionID string) (ChangeSet, error) {
 		Items:      items,
 	}
 	return svc.store.SaveChangeSet(cs)
+}
+
+// ReproposeChangeSet creates a new rev+1 ChangeSet re-anchored on live files for a
+// previously rejected, withdrawn, or partially applied ChangeSet without erasing
+// the historical rejected decision record.
+func (svc *Service) ReproposeChangeSet(csID string) (ChangeSet, error) {
+	prev, err := svc.store.GetChangeSet(csID)
+	if err != nil {
+		return ChangeSet{}, err
+	}
+	if prev.Status == ChangeSetProposed {
+		return ChangeSet{}, fmt.Errorf("当前已有待审批提案，请等待审批结果或先撤回原提案")
+	}
+	return svc.StartSolution(prev.SolutionID)
 }
 
 // BuildActionPackForSolution dynamically renders a fresh copyable Markdown action pack
@@ -1121,6 +1239,8 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 		baseHashB := baseHash
 		targetB := targetPath
 		pidB := targetPID
+		kindA := DeliverProposalDiff
+		opsJSONA := ""
 		if len(ins.Evidence) >= 2 {
 			ev1, ev2 := ins.Evidence[0], ins.Evidence[1]
 			pidB = ev2.ProjectID
@@ -1129,41 +1249,89 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 				baseTextB = sfB.Content
 				baseHashB = sfB.ContentHash
 				draftA = replaceConflictingFigureInDoc(sfB.Content, ev2.LineStart, ev2.RowKey, ev1.RowKey)
+				var hitUnit *ProjectedUnit
+				for i := range sfB.Units {
+					if sfB.Units[i].LineNum == ev2.LineStart {
+						hitUnit = &sfB.Units[i]
+						break
+					}
+				}
+				if sfB.StudioKind == "docs" || sfB.StudioKind == "sheets" || sfB.Ext == ".docx" || sfB.Ext == ".xlsx" {
+					kindA, opsJSONA = buildStructuredSolutionPayload(sfB, hitUnit, ev2.RowKey, ev1.RowKey, ins.Title)
+				}
 			}
 		}
 		solA := Solution{
 			InsightID: ins.ID, Label: "A", Recommended: true,
 			Title:           "统一对齐两处文档数值口径（生成修订提案 Diff）",
 			Summary:         "直接将偏差行的数值更新为主规范口径，消除跨项目对外报价或 SLA 参数打架。",
-			SpecMD:          "### 方案 A（推荐）：原地统一现行数值口径\n1. 将目标文档冲突行原数值直接替换为核准口径数值；\n2. 通过三路合并保留文档其余并发修改，并附简短修订说明。",
+			SpecMD:          "### 方案 A（推荐）：原地统一现行数值口径\n1. 将目标文档冲突行原数值直接替换为核准口径数值；\n2. 通过三路合并或结构化候选修订保留文档其余修改。",
 			ValueHypothesis: "消除该组跨文档数值冲突（重跑后冲突归零）",
 			Scope:           scopeA, Risk: "Low",
-			DeliverableKind: DeliverProposalDiff,
+			DeliverableKind: kindA,
 			TargetProjectID: pidB, TargetPath: targetB,
-			BaseHash: baseHashB, BaseContent: baseTextB, DraftContent: draftA,
+			BaseHash: baseHashB, BaseContent: baseTextB, DraftContent: draftA, EditOpsJSON: opsJSONA,
 		}
 
 		draftB := baseText
-		if draftB != "" {
+		kindB := DeliverProposalDiff
+		if sf0, ok := filesByKey[targetPID+"::"+targetPath]; ok && (sf0.Ext == ".docx" || sf0.Ext == ".xlsx" || sf0.StudioKind == "sheets") {
+			kindB = DeliverCopyPack
+			draftB = ""
+		} else if draftB != "" {
 			draftB = "> ⚠️ **排他适用说明**：本文档仅适用于历史存量批次，新签业务请以最新标准手册为准。\n\n" + draftB
 		}
 		solB := Solution{
 			InsightID: ins.ID, Label: "B", Recommended: false,
-			Title:           "保留双轨数值，在旧文档顶部补充适用范围排他说明",
-			Summary:         "不改动历史数值，仅在文档首部插入存量/增量适用边界批注，适合新老客群分档计费场景。",
-			SpecMD:          "### 方案 B（备选）：标注新老客群适用边界\n1. 维持原文档数字不变；\n2. 在文档顶部增加排他适用提示，防止销售或客服误用。",
+			Title:           "保留双轨数值，补充存量/增量适用范围排他说明",
+			Summary:         "不改动历史数值，仅标注存量/增量适用边界批注，适合新老客群分档计费场景。",
+			SpecMD:          "### 方案 B（备选）：标注新老客群适用边界\n1. 维持原文档数字不变；\n2. 增加排他适用提示，防止销售或客服误用。",
 			ValueHypothesis: "明确新老口径边界，零历史数据改动风险",
 			Scope:           "Small", Risk: "Low",
-			DeliverableKind: DeliverProposalDiff,
+			DeliverableKind: kindB,
 			TargetProjectID: targetPID, TargetPath: targetPath,
 			BaseHash: baseHash, BaseContent: baseText, DraftContent: draftB,
 		}
 		return []Solution{solA, solB}
 
 	case "legal-missing-liability-cap":
+		const capClause = "## 违约责任限制条款（新增修订）\n双方确认，除因故意或重大过失造成的人身损害及保密义务违约外，任一方在本合同项下承担的累计赔偿责任总额不超过本合同已实际支付款项总额的 100%，且互不承担间接损失或预期利益损失。"
 		draftA := baseText
+		kindA := DeliverProposalDiff
+		opsJSONA := ""
 		if draftA != "" {
-			draftA = strings.TrimRight(draftA, "\n") + "\n\n## 违约责任限制条款（新增修订）\n双方确认，除因故意或重大过失造成的人身损害及保密义务违约外，任一方在本合同项下承担的累计赔偿责任总额不超过本合同已实际支付款项总额的 100%，且互不承担间接损失或预期利益损失。\n"
+			draftA = strings.TrimRight(draftA, "\n") + "\n\n" + capClause + "\n"
+		}
+		if sf0, ok := filesByKey[targetPID+"::"+targetPath]; ok {
+			if sf0.Ext == ".docx" {
+				kindA = DeliverOfficePatch
+				b, _ := json.Marshal([]StructuredEdit{{
+					Op:          "append_paragraph",
+					Replacement: capClause,
+					Rationale:   ins.Title,
+				}})
+				opsJSONA = string(b)
+			} else if sf0.StudioKind == "docs" {
+				kindA = DeliverStudioPatch
+				lastLine := ""
+				for i := len(sf0.Lines) - 1; i >= 0; i-- {
+					if strings.TrimSpace(sf0.Lines[i]) != "" {
+						lastLine = strings.TrimSpace(sf0.Lines[i])
+						break
+					}
+				}
+				if lastLine != "" {
+					b, _ := json.Marshal([]StructuredEdit{{
+						Op:             "replace",
+						TabID:          sf0.StudioTab,
+						Locator:        "tab:" + sf0.StudioTab,
+						ExpectOriginal: lastLine,
+						Replacement:    lastLine + "\n\n" + capClause,
+						Rationale:      ins.Title,
+					}})
+					opsJSONA = string(b)
+				}
+			}
 		}
 		solA := Solution{
 			InsightID: ins.ID, Label: "A", Recommended: true,
@@ -1172,9 +1340,9 @@ func buildContrastingSolutions(ins Insight, snap WorkspaceSnapshot) []Solution {
 			SpecMD:          "### 方案 A（推荐）：增补双边对等赔偿上限条款\n- 设定累计赔偿上限为已付款项总额 100%；\n- 明确排除间接损失与预期利润损失。",
 			ValueHypothesis: "消除缺少赔偿责任上限的合同敞口（-1 份）",
 			Scope:           "Small", Risk: "Low",
-			DeliverableKind: DeliverProposalDiff,
+			DeliverableKind: kindA,
 			TargetProjectID: targetPID, TargetPath: targetPath,
-			BaseHash: baseHash, BaseContent: baseText, DraftContent: draftA,
+			BaseHash: baseHash, BaseContent: baseText, DraftContent: draftA, EditOpsJSON: opsJSONA,
 		}
 
 		solB := Solution{
@@ -1514,13 +1682,13 @@ func (svc *Service) commitFullRun(
 				}
 				if _, err := tx.Exec(`INSERT INTO solutions(
 					id,insight_id,label,title,recommended,summary,spec_md,value_hypothesis,
-					scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,copy_pack_md,rev,origin,created_at,updated_at
-				) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'agent',?,?)
+					scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,edit_ops_json,copy_pack_md,rev,origin,created_at,updated_at
+				) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,'agent',?,?)
 				ON CONFLICT(insight_id,label) DO NOTHING`,
 					sol.ID, persistedID, sol.Label, sol.Title, boolInt(sol.Recommended), sol.Summary, sol.SpecMD,
 					sol.ValueHypothesis, sol.Scope, sol.Risk, sol.DeliverableKind,
 					sol.TargetProjectID, sol.TargetPath, sol.BaseHash, sol.BaseContent,
-					sol.DraftContent, sol.CopyPackMD, nowUnix, nowUnix,
+					sol.DraftContent, sol.EditOpsJSON, sol.CopyPackMD, nowUnix, nowUnix,
 				); err != nil {
 					return err
 				}

@@ -9,11 +9,29 @@ import (
 
 var (
 	ErrRevisionConflict = errors.New("artifact: revision or working file changed")
+	ErrCandidateStale   = errors.New("artifact: candidate base revision is stale")
 	ErrTooLarge         = errors.New("artifact: size limit exceeded")
 	ErrInvalid          = errors.New("artifact: invalid input")
 	ErrNotFound         = errors.New("artifact: not found")
 	ErrCorrupt          = errors.New("artifact: blob digest mismatch")
 )
+
+const (
+	CandidatePending  = "pending"
+	CandidatePromoted = "promoted"
+	CandidateRejected = "rejected"
+	CandidateStale    = "stale"
+)
+
+type CandidateRecord struct {
+	RevisionID     string
+	ArtifactID     string
+	BaseRevisionID string
+	Status         string
+	Revision       Revision
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
 
 const (
 	Working          = "working"

@@ -138,6 +138,7 @@ func (s *Shell) ArtifactStudioServer() *oabridge.Server {
 	skin := theme.Skin()
 	srv := oabridge.NewServer(s.ModelBroker(), "", s.handleStudioWakeEvent)
 	srv.SetHostSkin(skin)
+	srv.SetSuggestionDecisionHook(s.handleStudioSuggestionDecided)
 	mcpserver.RegisterStudioServerEnabledFunc(srv, s.isArtifactStudioEnabled)
 	st.srv = srv
 	st.lastSkin = skin
@@ -849,6 +850,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 				back = func() { s.openStudioProject(sc, "") }
 			}
 			s.compactItemHeader("studio-compact-hd", s.tr("← 列表", "← List"), res.Title, back, nil, studioSurfaceID(res))
+			s.renderStudioCandidateBanners(res, true)
 			s.renderStudioLiveView(win, slot, res, true, "")
 			return
 		}
@@ -1031,6 +1033,7 @@ func (s *Shell) renderStudioSurface(win *mygo.Window, slot string, res oabridge.
 			})
 		})
 
+		s.renderStudioCandidateBanners(res, false)
 		s.renderStudioLiveView(win, slot, res, false, "")
 	})
 }
@@ -1496,6 +1499,10 @@ func (s *Shell) renderArtifactStudioBoardPage() {
 								ui.Text(item.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink))
 								if lanInfo.Enabled {
 									s.consolePill(s.tr("内网评审中", "LAN Shared"), theme.OkBg, theme.OkFg)
+								}
+								if pendingCands := s.pendingLoopCandidatesForTarget(item.Root); len(pendingCands) > 0 {
+									teal := theme.Seed(theme.SeedTeal)
+									s.consolePill(fmt.Sprintf("🔄 %d 项 Loops 待审修订", len(pendingCands)), teal.Container, teal.OnContainer)
 								}
 							})
 

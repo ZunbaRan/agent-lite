@@ -64,15 +64,32 @@ const (
 const (
 	DeliverProposalDiff  = "proposal_diff"
 	DeliverStudioPatch   = "studio_patch"
+	DeliverOfficePatch   = "office_patch"
 	DeliverCopyPack      = "copy_pack"
 	DeliverThreadHandoff = "thread_handoff"
 
-	ChangeSetDrafting  = "drafting"
-	ChangeSetInReview  = "in_review"
-	ChangeSetApplied   = "applied"
-	ChangeSetProposed  = "proposed"
-	ChangeSetHandedOff = "handed_off"
-	ChangeSetStale     = "stale"
+	ChangeSetDrafting         = "drafting"
+	ChangeSetInReview         = "in_review"
+	ChangeSetApplied          = "applied"
+	ChangeSetPartiallyApplied = "partially_applied"
+	ChangeSetProposed         = "proposed"
+	ChangeSetRejected         = "proposal_rejected"
+	ChangeSetWithdrawn        = "proposal_withdrawn"
+	ChangeSetHandedOff        = "handed_off"
+	ChangeSetStale            = "stale"
+
+	SemanticModeOff = "off"
+	SemanticModeOn  = "on"
+
+	CandidateSurfaceArtifact     = "artifact"
+	CandidateSurfaceStudioDocs   = "studio_docs"
+	CandidateSurfaceStudioSheets = "studio_sheets"
+
+	CandidateStatePending   = "pending"
+	CandidateStatePromoting = "promoting"
+	CandidateStatePromoted  = "promoted"
+	CandidateStateRejected  = "rejected"
+	CandidateStateStale     = "stale"
 )
 
 // Taste signal classification reasons.
@@ -122,6 +139,7 @@ type Loop struct {
 	HealthReason    string     `json:"health_reason"`
 	RubricMD        string     `json:"rubric_md,omitempty"`
 	MustReport      []string   `json:"must_report,omitempty"`
+	SemanticMode    string     `json:"semantic_mode,omitempty"` // "off" | "on"
 	Status          string     `json:"status"`
 	Starred         bool       `json:"starred,omitempty"`
 	FilteredCount   int        `json:"filtered_count,omitempty"`
@@ -299,6 +317,7 @@ type Solution struct {
 	BaseHash        string       `json:"base_hash,omitempty"`
 	BaseContent     string       `json:"base_content,omitempty"`
 	DraftContent    string       `json:"draft_content,omitempty"`
+	EditOpsJSON     string       `json:"edit_ops_json,omitempty"`
 	CopyPackMD      string       `json:"copy_pack_md,omitempty"`
 	Rev             int          `json:"rev"`
 	Origin          string       `json:"origin,omitempty"` // "agent" | "human"
@@ -325,23 +344,135 @@ type ChangeSet struct {
 
 // ChangeItem is one concrete staged deliverable inside a ChangeSet.
 type ChangeItem struct {
-	ID                  string `json:"id"`
-	ChangeSetID         string `json:"changeset_id"`
-	Rev                 int    `json:"rev"`
-	Kind                string `json:"kind"` // "proposal_diff" | "studio_patch" | "copy_pack" | "thread_handoff"
-	Title               string `json:"title"`
-	ProjectID           string `json:"project_id,omitempty"`
-	ProjectTitle        string `json:"project_title,omitempty"`
-	TargetPath          string `json:"target_path,omitempty"`
-	BaseHash            string `json:"base_hash,omitempty"`
-	BaseContent         string `json:"base_content,omitempty"`
-	ProposedContent     string `json:"proposed_content,omitempty"`
-	DiffPreview         string `json:"diff_preview,omitempty"`
-	CandidateArtifactID string `json:"candidate_artifact_id,omitempty"`
-	CandidateRevID      string `json:"candidate_rev_id,omitempty"`
-	CopyPackMD          string `json:"copy_pack_md,omitempty"`
-	ProposalID          string `json:"proposal_id,omitempty"`
-	State               string `json:"state"` // "staged" | "applied" | "proposed" | "copied" | "conflict"
+	ID                  string     `json:"id"`
+	ChangeSetID         string     `json:"changeset_id"`
+	Rev                 int        `json:"rev"`
+	Kind                string     `json:"kind"` // "proposal_diff" | "studio_patch" | "office_patch" | "copy_pack" | "thread_handoff"
+	Title               string     `json:"title"`
+	ProjectID           string     `json:"project_id,omitempty"`
+	ProjectTitle        string     `json:"project_title,omitempty"`
+	TargetPath          string     `json:"target_path,omitempty"`
+	BaseHash            string     `json:"base_hash,omitempty"`
+	BaseContent         string     `json:"base_content,omitempty"`
+	ProposedContent     string     `json:"proposed_content,omitempty"`
+	EditOpsJSON         string     `json:"edit_ops_json,omitempty"`
+	DiffPreview         string     `json:"diff_preview,omitempty"`
+	CandidateArtifactID string     `json:"candidate_artifact_id,omitempty"`
+	CandidateRevID      string     `json:"candidate_rev_id,omitempty"`
+	CopyPackMD          string     `json:"copy_pack_md,omitempty"`
+	ProposalID          string     `json:"proposal_id,omitempty"`
+	State               string     `json:"state"` // "staged" | "applied" | "proposed" | "rejected" | "withdrawn" | "saved_private" | "copied" | "conflict"
+	DecidedBy           string     `json:"decided_by,omitempty"`
+	DecidedAt           *time.Time `json:"decided_at,omitempty"`
+}
+
+// StructuredEdit describes a typed replacement or append inside an Office (.docx/.xlsx)
+// or Artifacts Studio (Docs tab / Sheets cell) document without corrupting binary containers.
+type StructuredEdit struct {
+	Op             string `json:"op"`                        // "replace" | "append_paragraph" | "write_cell"
+	Locator        string `json:"locator,omitempty"`         // e.g. "Sheet1!C4", "docx_para:5", "tab:main"
+	Sheet          string `json:"sheet,omitempty"`           // for .xlsx / Studio Sheets
+	Cell           string `json:"cell,omitempty"`            // A1 notation for .xlsx / Studio Sheets
+	TabID          string `json:"tab_id,omitempty"`          // for Studio Docs
+	ExpectOriginal string `json:"expect_original,omitempty"` // verbatim expected text/value before applying
+	Replacement    string `json:"replacement"`               // replacement text or cell value
+	Rationale      string `json:"rationale,omitempty"`
+}
+
+// LoopCandidate links a staged ChangeItem to a live ArtifactViewer (.docx/.xlsx/.md)
+// or Artifacts Studio (Docs/Sheets) surface so users can preview and promote in-editor.
+type LoopCandidate struct {
+	ID           string     `json:"id"`
+	LoopID       string     `json:"loop_id"`
+	LoopTitle    string     `json:"loop_title,omitempty"`
+	InsightID    string     `json:"insight_id"`
+	InsightTitle string     `json:"insight_title,omitempty"`
+	ChangeSetID  string     `json:"changeset_id"`
+	ItemID       string     `json:"item_id"`
+	Surface      string     `json:"surface"`    // "artifact" | "studio_docs" | "studio_sheets"
+	TargetKey    string     `json:"target_key"` // canonical file path or Studio root dir
+	ProjectID    string     `json:"project_id,omitempty"`
+	TargetPath   string     `json:"target_path,omitempty"`
+	ArtifactID   string     `json:"artifact_id,omitempty"`
+	RevisionID   string     `json:"revision_id,omitempty"`
+	SuggestionID string     `json:"suggestion_id,omitempty"`
+	BaseHash     string     `json:"base_hash"`
+	BaseRevision int        `json:"base_revision,omitempty"`
+	ResultHash   string     `json:"result_hash,omitempty"`
+	Summary      string     `json:"summary,omitempty"`
+	DiffPreview  string     `json:"diff_preview,omitempty"`
+	EditsJSON    string     `json:"edits_json,omitempty"`
+	State        string     `json:"state"` // "pending" | "promoting" | "promoted" | "rejected" | "stale"
+	DecidedBy    string     `json:"decided_by,omitempty"`
+	DecidedAt    *time.Time `json:"decided_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+// ProposalDecision carries a Team/LAN project proposal approval, rejection, or withdrawal outcome.
+type ProposalDecision struct {
+	ProposalID string
+	Status     string // "applied" | "rejected" | "withdrawn" | "pending"
+	DecidedBy  string
+	DecidedAt  time.Time
+}
+
+// DeriveChangeSetStatus deterministically computes a ChangeSet's aggregate status from its items.
+func DeriveChangeSetStatus(items []ChangeItem) string {
+	var fileItems []ChangeItem
+	for _, it := range items {
+		if it.Kind == DeliverCopyPack || it.Kind == DeliverThreadHandoff {
+			continue
+		}
+		if it.TargetPath == "" && it.EditOpsJSON == "" && it.ProposedContent == "" {
+			continue
+		}
+		fileItems = append(fileItems, it)
+	}
+	if len(fileItems) == 0 {
+		for _, it := range items {
+			if it.State == "applied" {
+				return ChangeSetApplied
+			}
+		}
+		return ChangeSetInReview
+	}
+	hasProposed, hasConflict, hasStaged := false, false, false
+	appliedCnt, rejectedCnt, withdrawnCnt := 0, 0, 0
+	for _, it := range fileItems {
+		switch it.State {
+		case "proposed", "submitting":
+			hasProposed = true
+		case "conflict":
+			hasConflict = true
+		case "applied":
+			appliedCnt++
+		case "rejected":
+			rejectedCnt++
+		case "withdrawn":
+			withdrawnCnt++
+		default:
+			hasStaged = true
+		}
+	}
+	switch {
+	case hasProposed:
+		return ChangeSetProposed
+	case hasConflict:
+		return ChangeSetStale
+	case hasStaged:
+		return ChangeSetInReview
+	case appliedCnt == len(fileItems):
+		return ChangeSetApplied
+	case appliedCnt > 0 && (rejectedCnt > 0 || withdrawnCnt > 0):
+		return ChangeSetPartiallyApplied
+	case rejectedCnt > 0:
+		return ChangeSetRejected
+	case withdrawnCnt == len(fileItems):
+		return ChangeSetWithdrawn
+	default:
+		return ChangeSetInReview
+	}
 }
 
 // RunRecord tracks one scheduled or manual Loop inspection run.
@@ -437,6 +568,8 @@ func RuleDisplayName(ruleID string) string {
 		return "应收账款超期未结清"
 	case "code-debt-marker":
 		return "工程风险标记遗留"
+	case "ai-semantic-finding":
+		return "AI 语义审查发现"
 	default:
 		return ruleID
 	}

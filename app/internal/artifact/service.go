@@ -135,7 +135,9 @@ func (s *Service) ReadContent(id string, revisionID ...string) ([]byte, error) {
 }
 
 func (s *Service) Versions(id string) ([]Revision, error) {
-	return collect(s.store.db, scanRevision, "SELECT "+revisionCols+" FROM revisions WHERE artifact=? ORDER BY number DESC", id)
+	return collect(s.store.db, scanRevision,
+		"SELECT "+revisionCols+" FROM revisions WHERE artifact=? AND id NOT IN (SELECT revision FROM candidates WHERE artifact=? AND status!='promoted') ORDER BY number DESC",
+		id, id)
 }
 
 func insertRevision(tx *sql.Tx, r Revision) error {
@@ -269,10 +271,14 @@ func (s *Service) update(in UpdateInput, importing bool) (Artifact, error) {
 		if e != nil {
 			return e
 		}
+		var maxNum int
+		if e = tx.QueryRow("SELECT COALESCE(MAX(number), 0) FROM revisions WHERE artifact=?", a.ID).Scan(&maxNum); e != nil {
+			return e
+		}
 		a.HeadRevisionID = uuid.NewString()
 		a.State = Working
 		a.UpdatedAt = now()
-		next = Revision{ID: a.HeadRevisionID, ArtifactID: a.ID, ParentID: previous.ID, Number: previous.Number + 1, BlobHash: h,
+		next = Revision{ID: a.HeadRevisionID, ArtifactID: a.ID, ParentID: previous.ID, Number: maxNum + 1, BlobHash: h,
 			Size: int64(len(in.Content)), Author: in.Author, Note: in.Note, CreatedAt: a.UpdatedAt, State: a.State}
 		if e = insertRevision(tx, next); e != nil {
 			return e
@@ -286,6 +292,7 @@ func (s *Service) update(in UpdateInput, importing bool) (Artifact, error) {
 		} else if n != 1 {
 			return ErrRevisionConflict
 		}
+		_, _ = tx.Exec("UPDATE candidates SET status='stale', updated=? WHERE artifact=? AND status='pending' AND base!=?", a.UpdatedAt.UnixNano(), a.ID, next.ID)
 		if e = s.migrate(tx, previous, next); e != nil {
 			return e
 		}

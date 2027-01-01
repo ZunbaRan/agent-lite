@@ -884,6 +884,12 @@ func (s *Shell) renderSingleLoopDetailView(
 								ui.Text(strings.ToUpper(ins.Priority)).Style(style.Font(mono), style.FontSize(10), style.FontWeight(700), style.TextColor(pFg))
 							})
 							ui.Text(catLabel).Style(style.FontSize(11), style.TextColor(theme.Ink3), style.NoShrink(true))
+							if ins.RuleID == "ai-semantic-finding" {
+								iris := theme.Seed(theme.SeedIris)
+								ui.Box().Style(style.Padding(1, 7), style.Radius(6), style.Background(iris.Container), style.NoShrink(true)).Children(func() {
+									ui.Text("✨ AI 语义 · 原文已核验").Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(iris.OnContainer))
+								})
+							}
 							ui.Text(ins.Title).Style(style.FontSize(13.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
 							if ins.Status != loop.InsightActive {
 								s.consoleQuietBtn("ld-reopen-"+ins.ID, "恢复待办", func() {
@@ -974,7 +980,59 @@ func (s *Shell) renderLoopRubricEditor(svc *loop.Service, st *loopsShellState, l
 		st.rubricDrafts[l.ID] = draft
 		s.setStr(key, &draft, draft)
 	}
+	semCfg := loop.EffectiveSemanticConfig(l)
+	iris := theme.Seed(theme.SeedIris)
+
 	ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+		ui.Row().Key("rubric-sem-bar-"+l.ID).Style(
+			style.Width(style.Fill), style.Padding(10, 12), style.Radius(10), style.Gap(10),
+			style.Align(style.Center), style.Wrap(true),
+			style.Background(theme.SurfaceLowest), style.BorderWidth(1), style.BorderColor(theme.Line),
+		).Children(func() {
+			statusText := "✨ 按需 AI 语义审查：未开启（当前仅执行 0-Token 本地确定性规则）"
+			toggleLbl := "开启 AI 语义审查"
+			nextMode := loop.SemanticModeOn
+			if semCfg.Enabled {
+				statusText = "✨ 按需 AI 语义审查：已开启（仅对增量变更文件调用 Flash 模型，经 Go 原文哈希硬校验后入库）"
+				toggleLbl = "关闭 AI 语义审查"
+				nextMode = loop.SemanticModeOff
+			}
+			ui.Column().Style(style.Grow(1), style.MinWidth(220), style.Gap(2)).Children(func() {
+				fg := theme.Ink
+				if semCfg.Enabled {
+					fg = iris.OnContainer
+				}
+				ui.Text(statusText).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(fg))
+				ui.Text("提示：可在下方 RUBRIC.md 中添加「- 语义：审查对外宣传稿是否含有绝对化违禁词」定义自由业务核查口径。").Style(
+					style.FontSize(11), style.TextColor(theme.Ink3),
+				)
+			})
+			s.consoleQuietBtn("rubric-sem-toggle-"+l.ID, toggleLbl, func() {
+				_, _ = svc.Store().UpdateLoopMeta(l.ID, func(cur *loop.Loop) error {
+					cur.SemanticMode = nextMode
+					return nil
+				})
+				s.bumpLoopsRevOnUI()
+				if nextMode == loop.SemanticModeOn {
+					s.loopsToast("已开启按需 AI 语义审查，点击立即巡检即可对变更文档执行核查")
+				} else {
+					s.loopsToast("已关闭 AI 语义审查，恢复纯确定性 0-Token 模式")
+				}
+			})
+			if semCfg.Enabled {
+				s.consoleQuietBtn("rubric-sem-clear-"+l.ID, "重扫语义缓存", func() {
+					_ = svc.Store().ClearSemanticCache(l.ID)
+					s.runLoopFromUI(svc, l.ID, func(rec loop.RunRecord, rerr error) {
+						if rerr != nil {
+							s.loopsToast(rerr.Error())
+						} else {
+							s.loopsToast("已完成全量语义重扫：" + rec.Summary)
+						}
+					})
+				})
+			}
+		})
+
 		if len(l.MustReport) > 0 {
 			var labels []string
 			for _, mr := range l.MustReport {
@@ -1062,6 +1120,12 @@ func (s *Shell) renderLoopInsightDetailView(
 				ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(theme.SurfaceContainer), style.NoShrink(true)).Children(func() {
 					ui.Text(catLabel).Style(style.FontSize(11), style.TextColor(theme.Ink2))
 				})
+				if ins.RuleID == "ai-semantic-finding" {
+					iris := theme.Seed(theme.SeedIris)
+					ui.Box().Style(style.Padding(2, 8), style.Radius(6), style.Background(iris.Container), style.NoShrink(true)).Children(func() {
+						ui.Text("✨ AI 语义 · 原文已核验").Style(style.FontSize(11), style.FontWeight(600), style.TextColor(iris.OnContainer))
+					})
+				}
 				ui.Box().Style(style.Grow(1))
 
 				likeLbl := "赞同"
@@ -1276,10 +1340,12 @@ func (s *Shell) renderSolutionOptionCard(svc *loop.Service, st *loopsShellState,
 				_ = s.HandoffSolutionToThread(sol.ID)
 			})
 			startFn := func() {
-				if _, err := svc.StartSolution(sol.ID); err != nil {
+				cs, err := svc.StartSolution(sol.ID)
+				if err != nil {
 					s.loopsToast(err.Error())
 				} else {
-					s.loopsToast("已生成待审变更预览，核对无误后可点击确认")
+					s.StageChangeSetCandidates(cs)
+					s.loopsToast("已生成待审变更与候选修订，可在下方或直接进入编辑器预览晋升")
 				}
 				s.bumpLoopsRevOnUI()
 			}
@@ -1310,7 +1376,7 @@ func (s *Shell) renderSolutionOptionCard(svc *loop.Service, st *loopsShellState,
 					if cs.Status == loop.ChangeSetInReview || cs.Status == loop.ChangeSetStale {
 						hasFileDiff := false
 						for _, it := range cs.Items {
-							if it.ProposedContent != "" && it.TargetPath != "" {
+							if (it.ProposedContent != "" || it.EditOpsJSON != "") && it.TargetPath != "" {
 								hasFileDiff = true
 								break
 							}
@@ -1326,15 +1392,77 @@ func (s *Shell) renderSolutionOptionCard(svc *loop.Service, st *loopsShellState,
 								}
 							})
 						}
+					} else if cs.Status == loop.ChangeSetProposed {
+						s.consoleQuietBtn("cs-prop-sync-"+cs.ID, "刷新审批状态", func() {
+							s.KickAllPendingLoopProposals(true)
+							s.loopsToast("已向团队项目同步最新提案审批结果")
+						})
+					} else if cs.Status == loop.ChangeSetRejected || cs.Status == loop.ChangeSetWithdrawn || cs.Status == loop.ChangeSetPartiallyApplied {
+						s.loopsPrimaryBtn("cs-repropose-"+cs.ID, "基于最新版重新生成提案", func() {
+							nextCS, err := svc.ReproposeChangeSet(cs.ID)
+							if err != nil {
+								s.loopsToast(err.Error())
+								return
+							}
+							s.StageChangeSetCandidates(nextCS)
+							s.bumpLoopsRevOnUI()
+							s.loopsToast("已基于最新文件内容生成新一版待审变更，可修改后重新提交提案")
+						})
 					}
 				})
+
+				if cs.Status == loop.ChangeSetRejected || cs.Status == loop.ChangeSetWithdrawn || cs.Status == loop.ChangeSetPartiallyApplied {
+					bannerMsg := "该修订提案已被团队管理员驳回。你可以点击上方「编辑方案」微调草稿后，重新生成并提交新一轮提案，或归档此建议。"
+					if cs.Status == loop.ChangeSetWithdrawn {
+						bannerMsg = "该修订提案已被撤回。如需继续推进，可基于最新版重新生成并提交提案。"
+					} else if cs.Status == loop.ChangeSetPartiallyApplied {
+						bannerMsg = "该变更集中部分文件提案已合入，另有部分提案被驳回。可针对未合入项重新生成提案。"
+					}
+					ui.Box().Key("cs-rej-banner-"+cs.ID).Style(
+						style.Width(style.Fill), style.Padding(8, 10), style.Radius(8),
+						style.Background(theme.ErrBg.Alpha(0.45)),
+					).Children(func() {
+						ui.Text(bannerMsg).Style(style.FontSize(11.5), style.TextColor(theme.ErrFg))
+					})
+				}
 
 				for _, it := range cs.Items {
 					it := it
 					ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 						ui.Text(friendlyDocPath(it.Title)).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(theme.Ink2), style.Grow(1))
+						if it.TargetPath != "" && (it.ProposedContent != "" || it.EditOpsJSON != "") {
+							openEditorLbl := "在预览器中审阅候选 ↗"
+							if it.Kind == loop.DeliverStudioPatch || strings.Contains(filepath.ToSlash(it.TargetPath), "project/pages/") || strings.HasSuffix(strings.ToLower(it.TargetPath), "workbook.xlsx") {
+								openEditorLbl = "在 Studio 中审阅候选 ↗"
+							}
+							s.consoleQuietBtn("cs-open-ed-"+it.ID, openEditorLbl, func() {
+								if err := s.OpenChangeItemInPreviewOrStudio(*cs, it); err != nil {
+									s.loopsToast(err.Error())
+								}
+							})
+						}
 						if it.ProposalID != "" {
-							ui.Text("提案单号：#" + it.ProposalID).Style(style.Font(mono), style.FontSize(11), style.TextColor(accent.Primary))
+							propBadge := "提案 #" + it.ProposalID + " · 待审批"
+							propColor := accent.Primary
+							decMeta := ""
+							if it.DecidedBy != "" {
+								decMeta = " · " + it.DecidedBy
+							}
+							if it.DecidedAt != nil && !it.DecidedAt.IsZero() {
+								decMeta += " · " + it.DecidedAt.Local().Format("01-02 15:04")
+							}
+							switch it.State {
+							case "applied":
+								propBadge = "✓ 提案 #" + it.ProposalID + " 已合入" + decMeta
+								propColor = theme.OkFg
+							case "rejected":
+								propBadge = "✕ 提案 #" + it.ProposalID + " 被驳回" + decMeta
+								propColor = theme.ErrFg
+							case "withdrawn":
+								propBadge = "↩ 提案 #" + it.ProposalID + " 已撤回" + decMeta
+								propColor = theme.WaitFg
+							}
+							ui.Text(propBadge).Style(style.Font(mono), style.FontSize(11), style.FontWeight(600), style.TextColor(propColor))
 							if it.ProjectID != "" {
 								s.consoleQuietBtn("cs-prop-jump-"+it.ID, "查看项目提案 ↗", func() {
 									s.console.activeProjectID = it.ProjectID
@@ -1536,18 +1664,24 @@ func (s *Shell) executeLoopsCopilotInstruction(svc *loop.Service, st *loopsShell
 			}
 			updated, rerr := svc.Store().ReviseSolution(targetSol.ID, "", targetSol.Summary+"（已按副驾指令微调）", newSpec, newDraft, "", "human")
 			if rerr == nil {
-				_, _ = svc.StartSolution(updated.ID)
+				if cs, serr := svc.StartSolution(updated.ID); serr == nil {
+					s.StageChangeSetCandidates(cs)
+				}
 				return fmt.Sprintf("已将你的修改要求写入【方案 %s】（升级至 v%d），并刷新了下方待审变更预览。", updated.Label, updated.Rev)
 			}
 		}
 	}
 
-	// 4. Re-run current Loop
+	// 4. Re-run current Loop (via runLoopFromUI so LLM semantic passes never freeze the UI thread!)
 	if targetLoopID != "" && (strings.Contains(text, "巡检") || strings.Contains(text, "重跑")) && !isExplicitCreate {
-		rec, err := svc.RunLoop(s.loopBgCtx(), targetLoopID, true)
-		if err == nil {
-			return "已完成巡检：" + rec.Summary
-		}
+		s.runLoopFromUI(svc, targetLoopID, func(rec loop.RunRecord, rerr error) {
+			if rerr != nil {
+				s.loopsToast(rerr.Error())
+			} else {
+				s.loopsToast("已完成巡检：" + rec.Summary)
+			}
+		})
+		return "已启动巡检，正在核查增量变更文档与指标…"
 	}
 
 	// 5. Create a new cross-project Loop from natural-language sentence
@@ -1560,9 +1694,15 @@ func (s *Shell) executeLoopsCopilotInstruction(svc *loop.Service, st *loopsShell
 	if err != nil {
 		return "执行失败：" + err.Error()
 	}
-	_, _ = svc.RunLoop(s.loopBgCtx(), created.ID, true)
 	nav.navigate(created.ID, "")
-	return fmt.Sprintf("已为你创建跨项目巡检「%s %s」并完成首轮基线体检。", created.Icon, created.Title)
+	s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
+		if rerr != nil {
+			s.loopsToast(rerr.Error())
+		} else {
+			s.loopsToast(rec.Summary)
+		}
+	})
+	return fmt.Sprintf("已为你创建跨项目巡检「%s %s」（按需 AI 语义审查已开启）并启动首轮基线体检。", created.Icon, created.Title)
 }
 
 func (s *Shell) loopBgCtx() (ctx interface {
@@ -1822,10 +1962,22 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			})
 		}
 
-		// 2. Schedule frequency selector (shared across 1-sentence & manual modes!)
+		// 2. Schedule frequency selector & On-Demand AI Semantic Extraction toggle
 		s.renderSchedulePresetSelector("add-sched", st.addSchedulePreset, func(picked string) {
 			st.addSchedulePreset = picked
 			s.bumpLoopsRevOnUI()
+		})
+
+		ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Wrap(true)).Children(func() {
+			ui.Text("语义模式：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
+			s.renderProjectTabPill("add-sem-on", "✨ 按需 AI 语义审查（仅变更文件调用 Flash）", 0, false, st.addSemanticOn, func() {
+				st.addSemanticOn = true
+				s.touchLoopsUI()
+			})
+			s.renderProjectTabPill("add-sem-off", "仅确定性规则（0 Token）", 0, false, !st.addSemanticOn, func() {
+				st.addSemanticOn = false
+				s.touchLoopsUI()
+			})
 		})
 
 		if !st.addManualMode {
@@ -1843,6 +1995,11 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				draft.ProjectIDs = selectedProjectIDs()
 				if st.addSchedulePreset != "" {
 					draft.SchedulePreset = st.addSchedulePreset
+				}
+				if st.addSemanticOn {
+					draft.SemanticMode = loop.SemanticModeOn
+				} else {
+					draft.SemanticMode = loop.SemanticModeOff
 				}
 				var specs []loop.MetricSpec
 				for _, d := range mdefs {
@@ -1867,36 +2024,40 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 			}
 
 			modalFieldLabel("一句话巡检目标（自动匹配行业指标、抽取器与 RUBRIC 规则）")
-			s.bindArea("loops:add:prompt", &st.addPromptDraft, nil).Lines(3, 5).
+			s.bindArea("loops:add:prompt", &st.addPromptDraft, nil).Lines(2, 4).
 				Placeholder("例如：每天早间检查所有项目合同有没有漏写违约赔偿上限，并预警 30 天内到期续签协议…").
 				Key("loops-add-prompt-in").Style(modalAreaStyle())
 
 			modalFieldLabel("或直接选用预置泛业务巡检包")
-			for _, pk := range s.AvailableLoopPacks() {
-				pk := pk
-				if len(pk.Spec.Templates) == 0 {
-					continue
-				}
-				tpl := pk.Spec.Templates[0]
-				ui.Row().Key("modal-pk-"+pk.ID).Style(
-					style.Width(style.Fill), style.Padding(8, 10), style.Radius(10), style.Gap(8),
-					style.Align(style.Center), style.Background(theme.Surface),
-				).Children(func() {
-					ui.Text(tpl.Icon + " " + tpl.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
-					s.consoleQuietBtn("modal-pk-use-"+pk.ID, "添加", func() {
-						if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
-							s.loopsToast("请至少勾选一个巡检项目")
-							return
+			ui.ScrollView().Key("modal-pk-sv").Style(style.Width(style.Fill), style.MaxHeight(132)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+					for _, pk := range s.AvailableLoopPacks() {
+						pk := pk
+						if len(pk.Spec.Templates) == 0 {
+							continue
 						}
-						st.addModalOpen = false
-						tplCopy := tpl
-						if st.addSchedulePreset != "" {
-							tplCopy.DefaultSchedule = st.addSchedulePreset
-						}
-						s.instantiatePackTemplate(svc, pk, tplCopy, selectedProjectIDs())
-					})
+						tpl := pk.Spec.Templates[0]
+						ui.Row().Key("modal-pk-"+pk.ID).Style(
+							style.Width(style.Fill), style.Padding(6, 10), style.Radius(10), style.Gap(8),
+							style.Align(style.Center), style.Background(theme.Surface),
+						).Children(func() {
+							ui.Text(tpl.Icon + " " + tpl.Title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(theme.Ink), style.Grow(1), style.SingleLine(true))
+							s.consoleQuietBtn("modal-pk-use-"+pk.ID, "添加", func() {
+								if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
+									s.loopsToast("请至少勾选一个巡检项目")
+									return
+								}
+								st.addModalOpen = false
+								tplCopy := tpl
+								if st.addSchedulePreset != "" {
+									tplCopy.DefaultSchedule = st.addSchedulePreset
+								}
+								s.instantiatePackTemplate(svc, pk, tplCopy, selectedProjectIDs())
+							})
+						})
+					}
 				})
-			}
+			})
 
 			modalFooter(func() {
 				s.consoleQuietBtn("add-loop-manual", "手动填写字段", func() {
@@ -1942,6 +2103,10 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 				if len(mustRep) == 0 {
 					mustRep = synth.MustReport
 				}
+				semMode := loop.SemanticModeOff
+				if st.addSemanticOn {
+					semMode = loop.SemanticModeOn
+				}
 				created, err := svc.Store().CreateLoop(loop.Loop{
 					Title:          title,
 					Icon:           firstNonEmptyLoopStr(st.addIconDraft, synth.Icon),
@@ -1949,6 +2114,7 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					Objective:      obj,
 					RubricMD:       rubric,
 					MustReport:     mustRep,
+					SemanticMode:   semMode,
 					ProjectIDs:     selectedProjectIDs(),
 					SchedulePreset: st.addSchedulePreset,
 				}, specs)
@@ -2011,7 +2177,9 @@ func (s *Shell) renderEditSolutionModal(svc *loop.Service, st *loopsShellState) 
 				}
 				sol, err := svc.Store().ReviseSolution(st.editingSolID, t, sum, sp, fl, "", "human")
 				if err == nil && sol.LatestChangeSet != nil {
-					_, _ = svc.StartSolution(sol.ID)
+					if cs, serr := svc.StartSolution(sol.ID); serr == nil {
+						s.StageChangeSetCandidates(cs)
+					}
 				}
 				st.editingSolID = ""
 				st.editingSolSurface = ""
@@ -2173,6 +2341,12 @@ func formatChangeSetStatusLabel(status string) string {
 		return "状态：已提交提案"
 	case loop.ChangeSetApplied:
 		return "状态：已采纳落盘"
+	case loop.ChangeSetPartiallyApplied:
+		return "状态：部分提案已合入"
+	case loop.ChangeSetRejected:
+		return "状态：提案已被驳回"
+	case loop.ChangeSetWithdrawn:
+		return "状态：提案已撤回"
 	case loop.ChangeSetHandedOff:
 		return "状态：已转交执行"
 	case loop.ChangeSetStale:

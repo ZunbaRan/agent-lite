@@ -70,6 +70,7 @@ func (s *Shell) renderArtifactViewer(h *artifactHost) {
 			s.artifactTitle(h)
 		}
 		s.artifactUtilityStrip(h, modes, review)
+		s.renderArtifactViewerCandidateBanners(h)
 		if !docked {
 			s.artifactPreviewIssues(h, false)
 		}

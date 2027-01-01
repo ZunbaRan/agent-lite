@@ -328,6 +328,12 @@ const RedactedSecret = "[REDACTED_SECRET]"
 // survives redaction of the BEGIN line alone.
 var pemPrivateKeyBlock = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)`)
 
+// RedactSecrets replaces each credential-looking span (and whole PEM private
+// key blocks) with RedactedSecret.
+func RedactSecrets(text string) string {
+	return redactSecrets(text)
+}
+
 // redactSecrets replaces each secretPattern match (and whole PEM private key
 // blocks) with RedactedSecret.
 func redactSecrets(text string) string {

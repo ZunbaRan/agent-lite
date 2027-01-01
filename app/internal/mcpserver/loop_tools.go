@@ -28,18 +28,20 @@ func (s *Server) SetLoopController(ctrl LoopController) {
 
 func (s *Server) addLoopTools() {
 	type loopManageIn struct {
-		Operation       string   `json:"operation" jsonschema:"Operation: list_packs | list_loops | get_loop | get_insight | create_loop | run_loop | revise_solution | update_rubric | start_solution."`
-		LoopID          string   `json:"loop_id,omitempty" jsonschema:"Target Loop ID."`
-		InsightID       string   `json:"insight_id,omitempty" jsonschema:"Target Insight ID."`
-		SolutionID      string   `json:"solution_id,omitempty" jsonschema:"Target Solution ID (Option A or B)."`
-		Prompt          string   `json:"prompt,omitempty" jsonschema:"One-sentence natural language objective for create_loop, or revision summary."`
-		Title           string   `json:"title,omitempty" jsonschema:"Optional Loop or Solution title."`
-		Summary         string   `json:"summary,omitempty" jsonschema:"Updated Solution summary for revise_solution."`
-		SpecMD          string   `json:"spec_md,omitempty" jsonschema:"Updated Markdown specification for revise_solution."`
-		DraftContent    string   `json:"draft_content,omitempty" jsonschema:"Updated target file draft content for revise_solution."`
-		RubricMD        string   `json:"rubric_md,omitempty" jsonschema:"Updated RUBRIC.md content or rule line to append for update_rubric."`
-		RubricMode      string   `json:"rubric_mode,omitempty" jsonschema:"Rubric update mode: 'append' (default) appends a rule line; 'replace' replaces full RUBRIC.md."`
-		ProjectIDs      []string `json:"project_ids,omitempty" jsonschema:"Project IDs monitored by create_loop (omit or empty for all non-vault accessible projects)."`
+		Operation    string   `json:"operation" jsonschema:"Operation: list_packs | list_loops | get_loop | get_insight | create_loop | run_loop | revise_solution | update_rubric | set_semantic_mode | start_solution | repropose."`
+		LoopID       string   `json:"loop_id,omitempty" jsonschema:"Target Loop ID."`
+		InsightID    string   `json:"insight_id,omitempty" jsonschema:"Target Insight ID."`
+		SolutionID   string   `json:"solution_id,omitempty" jsonschema:"Target Solution ID (Option A or B)."`
+		ChangeSetID  string   `json:"changeset_id,omitempty" jsonschema:"Target ChangeSet ID for repropose."`
+		Prompt       string   `json:"prompt,omitempty" jsonschema:"One-sentence natural language objective for create_loop, or revision summary."`
+		Title        string   `json:"title,omitempty" jsonschema:"Optional Loop or Solution title."`
+		Summary      string   `json:"summary,omitempty" jsonschema:"Updated Solution summary for revise_solution."`
+		SpecMD       string   `json:"spec_md,omitempty" jsonschema:"Updated Markdown specification for revise_solution."`
+		DraftContent string   `json:"draft_content,omitempty" jsonschema:"Updated target file draft content for revise_solution."`
+		RubricMD     string   `json:"rubric_md,omitempty" jsonschema:"Updated RUBRIC.md content or rule line to append for update_rubric."`
+		RubricMode   string   `json:"rubric_mode,omitempty" jsonschema:"Rubric update mode: 'append' (default) appends a rule line; 'replace' replaces full RUBRIC.md."`
+		SemanticMode string   `json:"semantic_mode,omitempty" jsonschema:"On-demand Flash semantic extraction mode: 'on' or 'off'."`
+		ProjectIDs   []string `json:"project_ids,omitempty" jsonschema:"Project IDs monitored by create_loop (omit or empty for all non-vault accessible projects)."`
 	}
 
 	addStudio(s, "loop_manage",
@@ -69,6 +71,7 @@ func (s *Server) addLoopTools() {
 				"loop_id":       strings.TrimSpace(in.LoopID),
 				"insight_id":    strings.TrimSpace(in.InsightID),
 				"solution_id":   strings.TrimSpace(in.SolutionID),
+				"changeset_id":  strings.TrimSpace(in.ChangeSetID),
 				"prompt":        strings.TrimSpace(in.Prompt),
 				"title":         strings.TrimSpace(in.Title),
 				"summary":       strings.TrimSpace(in.Summary),
@@ -76,6 +79,7 @@ func (s *Server) addLoopTools() {
 				"draft_content": in.DraftContent,
 				"rubric_md":     in.RubricMD,
 				"rubric_mode":   strings.ToLower(strings.TrimSpace(in.RubricMode)),
+				"semantic_mode": strings.ToLower(strings.TrimSpace(in.SemanticMode)),
 				"project_ids":   in.ProjectIDs,
 			}
 			out, err := s.loopCtrl.ManageLoopTool(ctx, op, args, bg)

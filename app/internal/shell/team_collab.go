@@ -792,10 +792,15 @@ func (s *Shell) collabDecide(pid, id, decision string) {
 		return
 	}
 	cu := &teamProj(s).cu
+	var decidedProp project.Proposal
 	s.collabRun("decide", func(ctx context.Context) error {
-		_, err := t.All().DecideProposal(ctx, pid, id, decision)
+		var err error
+		decidedProp, err = t.All().DecideProposal(ctx, pid, id, decision)
 		return err
 	}, func(err error) {
+		if decidedProp.ID != "" {
+			s.ObserveLoopProposalDecision(pid, decidedProp)
+		}
 		s.collabStale(pid)
 		var ce *project.ConflictError
 		switch {

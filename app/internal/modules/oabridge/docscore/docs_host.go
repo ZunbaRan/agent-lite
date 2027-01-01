@@ -863,12 +863,14 @@ func (h *Host) DecideSuggestion(id string, accept bool, actor string) (DocState,
 		h.mu.Unlock()
 		return DocState{}, err
 	}
+	decidedSug := sugs[idx]
 	state, err := h.readStateUnlocked()
 	h.mu.Unlock()
 	if err != nil {
 		return DocState{}, err
 	}
 	h.broadcast("doc", state)
+	h.broadcast("suggestion_decided", decidedSug)
 	return state, nil
 }
 

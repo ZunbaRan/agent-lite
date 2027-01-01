@@ -181,9 +181,10 @@ type Server struct {
 	downloads   string
 	hostSkin    string
 	agentName   string
-	mentionRe   *regexp.Regexp
-	onWake      func(WakeEvent)
-	loopbackSrv *http.Server
+	mentionRe           *regexp.Regexp
+	onWake              func(WakeEvent)
+	onSuggestionDecided func(root string, sug docscore.Suggestion)
+	loopbackSrv         *http.Server
 	loopbackLn  net.Listener
 	lanSrv      *http.Server
 	lanLn       net.Listener
@@ -203,6 +204,18 @@ type Server struct {
 
 	stopWatch chan struct{}
 	watchOnce sync.Once
+}
+
+// SetSuggestionDecisionHook registers an optional host callback invoked whenever
+// a Studio Docs Track-Changes suggestion is accepted or rejected (either from the
+// web editor UI or via AgentDocDecideSuggestion).
+func (s *Server) SetSuggestionDecisionHook(fn func(root string, sug docscore.Suggestion)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onSuggestionDecided = fn
+	s.mu.Unlock()
 }
 
 func compileAgentMentionRe(name string) *regexp.Regexp {
@@ -619,6 +632,17 @@ func (s *Server) Open(req OpenRequest) (OpenResult, error) {
 	switch artType {
 	case TypeDocs:
 		dh, derr := docscore.NewHost(absRoot, func(ev string, payload any) {
+			if ev == "suggestion_decided" {
+				s.mu.RLock()
+				hook := s.onSuggestionDecided
+				s.mu.RUnlock()
+				if hook != nil {
+					if sug, ok := payload.(docscore.Suggestion); ok {
+						hook(absRoot, sug)
+					}
+				}
+				return
+			}
 			s.emit(art, ev, payload, "")
 		})
 		if derr != nil {

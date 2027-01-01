@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -43,24 +44,27 @@ type loopsCopilotMsg struct {
 // loopsViewSnapshot is an immutable, pre-hydrated in-memory ViewModel snapshot
 // so 120Hz MyGo render frames, spatial cards, and project tabs execute 0 SQLite queries.
 type loopsViewSnapshot struct {
-	projects         []loop.ProjectRef
-	nonVaultProjects []loop.ProjectRef
-	projByID         map[string]loop.ProjectRef
-	overviews        []loop.LoopOverview
-	overviewsByLoop  map[string]loop.LoopOverview
-	loopsByID        map[string]loop.Loop
-	insightsByLoop   map[string]map[string][]loop.Insight
-	insightsByID     map[string]loop.Insight
-	runsByLoop       map[string][]loop.RunRecord
-	factsByLoop      map[string][]loop.Fact
-	projHasExplicit  map[string]bool
-	projActiveCnt    map[string]int
+	projects           []loop.ProjectRef
+	nonVaultProjects   []loop.ProjectRef
+	projByID           map[string]loop.ProjectRef
+	overviews          []loop.LoopOverview
+	overviewsByLoop    map[string]loop.LoopOverview
+	loopsByID          map[string]loop.Loop
+	insightsByLoop     map[string]map[string][]loop.Insight
+	insightsByID       map[string]loop.Insight
+	runsByLoop         map[string][]loop.RunRecord
+	factsByLoop        map[string][]loop.Fact
+	projHasExplicit    map[string]bool
+	projActiveCnt      map[string]int
+	candidatesByTarget map[string][]loop.LoopCandidate
+	candidatesByItem   map[string]loop.LoopCandidate
 }
 
 type loopsShellState struct {
 	mu          sync.Mutex
 	svc         *loop.Service
 	store       *loop.Store
+	reconciler  *loopProposalReconciler
 	stopCh      chan struct{}
 	tickerStart bool
 	closed      bool
@@ -94,9 +98,11 @@ type loopsShellState struct {
 	addMustReportDraft   []string
 	addObjectiveDraft    string
 	addSchedulePreset    string
+	addSemanticOn        bool
 	addScopeAll          bool
 	addSelectedProjs     map[string]bool
 	archiveMenuInsightID string
+	expandedCandDiff     map[string]bool
 
 	editingSolID        string
 	editingSolSurface   string
@@ -172,9 +178,11 @@ func (s *Shell) loopsState() *loopsShellState {
 			taskFilter:        loop.InsightActive,
 			insightSubTab:     "solutions",
 			addSchedulePreset: "workday_morning",
+			addSemanticOn:     true,
 			addIconDraft:      "🔄",
 			addScopeAll:       true,
 			addSelectedProjs:  map[string]bool{},
+			expandedCandDiff:  map[string]bool{},
 			rubricDrafts:      map[string]string{},
 			mSourceKind:       "table_rows",
 			mOp:               "count",
@@ -188,15 +196,17 @@ func (s *Shell) loopsState() *loopsShellState {
 // buildLoopsSnapshot hydrates the complete ViewModel off the UI render path.
 func (s *Shell) buildLoopsSnapshot() *loopsViewSnapshot {
 	snap := &loopsViewSnapshot{
-		projByID:        map[string]loop.ProjectRef{},
-		overviewsByLoop: map[string]loop.LoopOverview{},
-		loopsByID:       map[string]loop.Loop{},
-		insightsByLoop:  map[string]map[string][]loop.Insight{},
-		insightsByID:    map[string]loop.Insight{},
-		runsByLoop:      map[string][]loop.RunRecord{},
-		factsByLoop:     map[string][]loop.Fact{},
-		projHasExplicit: map[string]bool{},
-		projActiveCnt:   map[string]int{},
+		projByID:           map[string]loop.ProjectRef{},
+		overviewsByLoop:    map[string]loop.LoopOverview{},
+		loopsByID:          map[string]loop.Loop{},
+		insightsByLoop:     map[string]map[string][]loop.Insight{},
+		insightsByID:       map[string]loop.Insight{},
+		runsByLoop:         map[string][]loop.RunRecord{},
+		factsByLoop:        map[string][]loop.Fact{},
+		projHasExplicit:    map[string]bool{},
+		projActiveCnt:      map[string]int{},
+		candidatesByTarget: map[string][]loop.LoopCandidate{},
+		candidatesByItem:   map[string]loop.LoopCandidate{},
 	}
 	svc := s.LoopsService()
 	if svc == nil {
@@ -252,6 +262,17 @@ func (s *Shell) buildLoopsSnapshot() *loopsViewSnapshot {
 			}
 		}
 		snap.factsByLoop[lid] = lFacts
+	}
+	if activeCands, cerr := svc.Store().ListActiveLoopCandidates(); cerr == nil {
+		for _, c := range activeCands {
+			if c.TargetKey != "" {
+				key := canonicalTargetKey(c.TargetKey)
+				snap.candidatesByTarget[key] = append(snap.candidatesByTarget[key], c)
+			}
+			if c.ItemID != "" {
+				snap.candidatesByItem[c.ItemID] = c
+			}
+		}
 	}
 	return snap
 }
@@ -412,6 +433,7 @@ func (s *Shell) LoopsService() *loop.Service {
 	svc := loop.NewService(store, func() []loop.ProjectRef {
 		return s.collectAccessibleLoopProjects()
 	})
+	svc.SetLLM(s.loopsLLMFunc)
 	svc.SetDigestHook(func(l loop.Loop, run loop.RunRecord, metrics []loop.MetricSpec, newInsights []loop.Insight) {
 		s.publishLoopDigestToFeed(l, run, metrics, newInsights)
 	})
@@ -817,6 +839,9 @@ func (s *Shell) ManageLoopTool(ctx context.Context, op string, args map[string]a
 			}
 			draft.ProjectIDs = pids
 		}
+		if sm := str("semantic_mode"); sm == loop.SemanticModeOn || sm == loop.SemanticModeOff {
+			draft.SemanticMode = sm
+		}
 		var specs []loop.MetricSpec
 		for _, d := range mdefs {
 			specs = append(specs, loop.MetricSpec{Def: d})
@@ -842,7 +867,9 @@ func (s *Shell) ManageLoopTool(ctx context.Context, op string, args map[string]a
 			return nil, err
 		}
 		if sol.LatestChangeSet != nil {
-			_, _ = svc.StartSolution(sol.ID)
+			if cs, cerr := svc.StartSolution(sol.ID); cerr == nil {
+				s.StageChangeSetCandidates(cs)
+			}
 		}
 		s.bumpLoopsRevFromBG()
 		return svc.Store().GetSolution(sid)
@@ -882,8 +909,32 @@ func (s *Shell) ManageLoopTool(ctx context.Context, op string, args map[string]a
 		}
 		return updated, err
 
+	case "set_semantic_mode":
+		lid := firstNonEmptyLoopStr(str("loop_id"), curLoopID)
+		sm := str("semantic_mode")
+		if sm != loop.SemanticModeOn && sm != loop.SemanticModeOff {
+			return nil, errors.New("semantic_mode must be 'on' or 'off'")
+		}
+		updated, err := svc.Store().UpdateLoopMeta(lid, func(l *loop.Loop) error {
+			l.SemanticMode = sm
+			return nil
+		})
+		s.bumpLoopsRevFromBG()
+		return updated, err
+
 	case "start_solution":
 		cs, err := svc.StartSolution(str("solution_id"))
+		if err == nil {
+			s.StageChangeSetCandidates(cs)
+		}
+		s.bumpLoopsRevFromBG()
+		return cs, err
+
+	case "repropose":
+		cs, err := svc.ReproposeChangeSet(str("changeset_id"))
+		if err == nil {
+			s.StageChangeSetCandidates(cs)
+		}
 		s.bumpLoopsRevFromBG()
 		return cs, err
 
@@ -964,6 +1015,10 @@ func (s *Shell) resolveMountedTarget(projectID, targetPath string) (mountRoot, a
 }
 
 func writeAtomicRegularFile(absTarget string, data []byte) error {
+	perm := os.FileMode(0o644)
+	if st, err := os.Lstat(absTarget); err == nil && st.Mode().IsRegular() {
+		perm = st.Mode().Perm()
+	}
 	dir := filepath.Dir(absTarget)
 	tmp, err := os.CreateTemp(dir, ".loops-write-*")
 	if err != nil {
@@ -976,7 +1031,7 @@ func writeAtomicRegularFile(absTarget string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return err
@@ -1008,18 +1063,92 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 	if err != nil {
 		return err
 	}
+	if cs.Status == loop.ChangeSetApplied || cs.Status == loop.ChangeSetProposed {
+		return nil
+	}
+	s.StageChangeSetCandidates(cs)
 
-	appliedStatus := loop.ChangeSetApplied
 	wrotePrivateNote := false
+	submittedProposal := false
 
 	for i := range cs.Items {
 		it := &cs.Items[i]
-		if it.ProjectID == "" || it.TargetPath == "" || it.ProposedContent == "" {
-			it.State = "applied"
+		if it.State == "applied" || it.State == "proposed" {
+			continue
+		}
+		if it.Kind == loop.DeliverCopyPack || it.Kind == loop.DeliverThreadHandoff {
+			continue
+		}
+		if it.ProjectID == "" || it.TargetPath == "" {
+			return errors.New("待审变更缺少目标项目或文件路径")
+		}
+
+		ext := strings.ToLower(filepath.Ext(it.TargetPath))
+		isBinaryOrStudio := it.Kind == loop.DeliverOfficePatch || it.Kind == loop.DeliverStudioPatch || ext == ".docx" || ext == ".xlsx"
+		if cand, cerr := svc.Store().GetLoopCandidateByItem(it.ID); cerr == nil && (isBinaryOrStudio || cand.Surface != "") {
+			if cand.State == loop.CandidateStatePending {
+				if perr := s.PromoteLoopCandidate(cand.ID); perr != nil {
+					return perr
+				}
+				if refreshed, rerr := svc.Store().GetChangeSet(cs.ID); rerr == nil {
+					for _, rit := range refreshed.Items {
+						if rit.ID == it.ID && rit.State == "proposed" {
+							submittedProposal = true
+						}
+					}
+				}
+				continue
+			}
+		}
+		if isBinaryOrStudio && it.EditOpsJSON != "" {
+			rt, rterr := s.resolveLoopItemDiskPath(it.ProjectID, it.TargetPath)
+			if rterr != nil {
+				return rterr
+			}
+			rawLive, rerr := os.ReadFile(rt.absFile)
+			if rerr != nil {
+				return rerr
+			}
+			var ops []loop.StructuredEdit
+			if err := json.Unmarshal([]byte(it.EditOpsJSON), &ops); err != nil || len(ops) == 0 {
+				return errors.New("结构化修订指令为空")
+			}
+			var patched []byte
+			switch ext {
+			case ".docx":
+				patched, rerr = loop.PatchDOCXBytes(rawLive, ops)
+			case ".xlsx":
+				patched, rerr = loop.PatchXLSXBytes(rawLive, ops)
+			default:
+				rerr = errors.New("不支持的二进制产物格式")
+			}
+			if rerr != nil {
+				return rerr
+			}
+			if rt.isMounted {
+				if err := writeAtomicRegularFile(rt.absFile, patched); err != nil {
+					return err
+				}
+			} else {
+				ctxR, cancelR := teamCtx(10 * time.Second)
+				_, expHash, _ := s.projectStore().ReadFile(ctxR, it.ProjectID, it.TargetPath)
+				cancelR()
+				ctxW, cancelW := teamCtx(10 * time.Second)
+				_, werr := s.projectStore().PutFile(ctxW, it.ProjectID, it.TargetPath, patched, expHash)
+				cancelW()
+				if werr != nil {
+					return werr
+				}
+			}
+			_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "applied", "", "", "")
 			continue
 		}
 
-		// Path A: External mounted folder (`mounted_<N>/<rel>`)
+		if it.ProposedContent == "" {
+			return errors.New("修订内容为空，拒绝覆盖目标文件")
+		}
+
+		// Path A: External mounted folder (`mounted_<N>/...`)
 		_, absMounted, isMounted, merr := s.resolveMountedTarget(it.ProjectID, it.TargetPath)
 		if isMounted {
 			if merr != nil {
@@ -1041,7 +1170,7 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 			if err := writeAtomicRegularFile(absMounted, []byte(merged)); err != nil {
 				return err
 			}
-			it.State = "applied"
+			_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "applied", "", "", "")
 			continue
 		}
 
@@ -1073,35 +1202,32 @@ func (s *Shell) ApplyOrProposeChangeSet(csID string) error {
 		cancelW()
 
 		var propErr *project.ProposedError
-		if errors.As(werr, &propErr) {
+		var confErr *project.ConflictError
+		switch {
+		case errors.As(werr, &propErr):
 			if propErr.PrivatePath != "" && propErr.Proposal.ID == "" {
 				wrotePrivateNote = true
-				it.State = "applied"
+				_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "saved_private", "", "", "")
 				continue
 			}
-			it.State = "proposed"
-			it.ProposalID = propErr.Proposal.ID
-			appliedStatus = loop.ChangeSetProposed
+			submittedProposal = true
+			_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "proposed", propErr.Proposal.ID, "", "")
+			s.KickLoopProposalSync(it.ProjectID)
 			continue
-		}
-		if werr != nil {
+		case errors.As(werr, &confErr) && confErr.ProposalID != "":
+			submittedProposal = true
+			_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "proposed", confErr.ProposalID, "", "")
+			s.KickLoopProposalSync(it.ProjectID)
+			continue
+		case werr != nil:
 			return werr
 		}
-		it.State = "applied"
+		_, _ = svc.Store().UpdateChangeItemOutcome(it.ID, "applied", "", "", "")
 	}
 
-	cs.Status = appliedStatus
-	if _, err := svc.Store().SaveChangeSet(cs); err != nil {
-		return err
-	}
-	if appliedStatus == loop.ChangeSetApplied && !wrotePrivateNote {
-		// Mark InsightResolved (NOT DismissInsight!) so resolved counter increments
-		// and future regressions are never permanently suppressed (L-08)!
-		_ = svc.Store().ResolveInsight(cs.InsightID)
-	}
 	s.bumpLoopsRevOnUI()
 	switch {
-	case appliedStatus == loop.ChangeSetProposed:
+	case submittedProposal:
 		s.consoleToast(s.tr("已作为项目提案提交审核", "Submitted as project proposal"))
 	case wrotePrivateNote:
 		s.consoleToast(s.tr("当前为只读权限，修订草稿已保存至你的个人私密笔记", "Saved revision to your private project notes"))
@@ -1267,12 +1393,13 @@ func (s *Shell) StartLoopsScheduler() {
 				if svc == nil {
 					continue
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 				recs := svc.RunDueLoops(ctx)
 				cancel()
 				if len(recs) > 0 {
 					s.bumpLoopsRevFromBG()
 				}
+				s.KickAllPendingLoopProposals(false)
 			}
 		}
 	}()

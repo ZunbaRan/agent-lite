@@ -442,6 +442,9 @@ func (b *ControlBridge) CreateProposal(ctx context.Context, projectID string, p 
 
 func (b *ControlBridge) DecideProposal(ctx context.Context, projectID, proposalID, decision string) (project.Proposal, error) {
 	out, err := b.teamDevice().DecideProposal(ctx, projectID, proposalID, decision)
+	if out.ID != "" {
+		b.s.ObserveLoopProposalDecision(projectID, out)
+	}
 	b.collabChanged(projectID)
 	return out, err
 }

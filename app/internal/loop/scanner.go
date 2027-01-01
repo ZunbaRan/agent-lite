@@ -20,20 +20,24 @@ import (
 
 // ScannedFile represents one readable (or unreadable-flagged) file discovered across accessible projects.
 type ScannedFile struct {
-	SourceKey    string
-	ProjectID    string
-	ProjectTitle string
-	Isolated     bool
-	RelPath      string
-	AbsPath      string
-	Ext          string
-	Content      string
-	Lines        []string
-	ContentHash  string
-	ModTime      time.Time
-	FileSize     int64
-	Readable     bool
-	StudioKind   string // "" | "docs" | "sheets" | "slides"
+	SourceKey     string
+	ProjectID     string
+	ProjectTitle  string
+	Isolated      bool
+	RelPath       string
+	AbsPath       string
+	Ext           string
+	Content       string
+	Lines         []string
+	ContentHash   string
+	ModTime       time.Time
+	FileSize      int64
+	Readable      bool
+	StudioKind    string // "" | "docs" | "sheets" | "slides"
+	StudioRoot    string
+	StudioTab     string
+	Units         []ProjectedUnit
+	ProjectedRows []ScannedRow
 }
 
 // ScannedRow represents one normalized structured record parsed from CSV, Markdown tables, Studio sheets, or JSON arrays.
@@ -151,7 +155,7 @@ func quickStatRoot(out *[]QuickStatEntry, proj ProjectRef, rootDir, prefix strin
 			return nil
 		}
 		rel = prefix + filepath.ToSlash(rel)
-		if isIgnoredInternalRel(rel) {
+		if isIgnoredInternalRel(rel) || isIgnoredStudioArtifactFile(rel) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))
@@ -222,7 +226,7 @@ func ScanProjects(l Loop, accessible []ProjectRef, now time.Time) WorkspaceSnaps
 			continue
 		}
 		snap.Rows = append(snap.Rows, parseRowsFromFile(f)...)
-		if (f.Ext == ".md" || f.Ext == ".txt" || f.StudioKind == "docs") && !isMetaBoilerplateFile(f.RelPath) {
+		if (f.Ext == ".md" || f.Ext == ".txt" || f.Ext == ".docx" || f.Ext == ".xlsx" || f.StudioKind == "docs" || f.StudioKind == "sheets") && !isMetaBoilerplateFile(f.RelPath) {
 			figures = append(figures, extractNamedFigures(f)...)
 		}
 	}
@@ -277,7 +281,7 @@ func isIgnoredInternalRel(rel string) bool {
 
 func isMetaBoilerplateFile(rel string) bool {
 	base := strings.ToUpper(filepath.Base(rel))
-	return base == "OVERVIEW.MD" || base == "AGENTS.MD" || base == "CLAUDE.MD" || base == "RUBRIC.MD"
+	return base == "OVERVIEW.MD" || base == "AGENTS.MD" || base == "CLAUDE.MD" || base == "RUBRIC.MD" || base == "SKILL.MD"
 }
 
 func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix string) bool {
@@ -304,7 +308,7 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 			return nil
 		}
 		rel = prefix + filepath.ToSlash(rel)
-		if isIgnoredInternalRel(rel) {
+		if isIgnoredInternalRel(rel) || isIgnoredStudioArtifactFile(rel) {
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))
@@ -316,9 +320,17 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 		if !valid {
 			return nil
 		}
-		// Oversized documents (> 2 MB) are recorded as unreadable rather than
+		var studioRoot, studioTab string
+		if sk, sr, stTab := classifyStudioMember(canonRoot, realPath, rel); sk != "" {
+			studioKind, studioRoot, studioTab = sk, sr, stTab
+		}
+		maxBytes := int64(maxScanFileBytes)
+		if ext == ".docx" || ext == ".xlsx" {
+			maxBytes = maxOfficeScanFileBytes
+		}
+		// Oversized documents (> cap) are recorded as unreadable rather than
 		// silently dropped so legal/compliance provenance denominators stay truthful.
-		if fi.Size() > maxScanFileBytes {
+		if fi.Size() > maxBytes {
 			snap.Files = append(snap.Files, ScannedFile{
 				SourceKey:    proj.ID + "::" + rel,
 				ProjectID:    proj.ID,
@@ -332,6 +344,8 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 				FileSize:     fi.Size(),
 				Readable:     false,
 				StudioKind:   studioKind,
+				StudioRoot:   studioRoot,
+				StudioTab:    studioTab,
 			})
 			return nil
 		}
@@ -340,12 +354,12 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 		if err != nil {
 			return nil
 		}
-		raw, err := io.ReadAll(io.LimitReader(fh, maxScanFileBytes+1))
+		raw, err := io.ReadAll(io.LimitReader(fh, maxBytes+1))
 		_ = fh.Close()
 		if err != nil {
 			return nil
 		}
-		if int64(len(raw)) > maxScanFileBytes {
+		if int64(len(raw)) > maxBytes {
 			snap.Files = append(snap.Files, ScannedFile{
 				SourceKey:    proj.ID + "::" + rel,
 				ProjectID:    proj.ID,
@@ -359,38 +373,58 @@ func scanProjectRoot(snap *WorkspaceSnapshot, proj ProjectRef, rootDir, prefix s
 				FileSize:     int64(len(raw)),
 				Readable:     false,
 				StudioKind:   studioKind,
+				StudioRoot:   studioRoot,
+				StudioTab:    studioTab,
 			})
 			return nil
 		}
 
 		h := HashBytes(raw)
-		trimmedRaw := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) // Strip UTF-8 BOM
-		readable := utf8.Valid(trimmedRaw) && !bytes.Contains(trimmedRaw, []byte{0})
-		if (ext == ".pdf" || ext == ".docx" || ext == ".xlsx") && studioKind == "" {
-			readable = false
-		}
 		var content string
 		var lines []string
-		if readable {
-			content = strings.ReplaceAll(string(trimmedRaw), "\r\n", "\n")
-			content = strings.ReplaceAll(content, "\r", "\n")
-			lines = strings.Split(content, "\n")
+		var units []ProjectedUnit
+		var projRows []ScannedRow
+		var readable bool
+
+		if ext == ".docx" || ext == ".xlsx" {
+			if projOut, ok := projectOfficeBytes(proj, rel, ext, h, raw); ok {
+				readable = true
+				content = projOut.Content
+				lines = projOut.Lines
+				units = projOut.Units
+				projRows = projOut.Rows
+			}
+		} else if ext == ".pdf" && studioKind == "" {
+			readable = false
+		} else {
+			trimmedRaw := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) // Strip UTF-8 BOM
+			readable = utf8.Valid(trimmedRaw) && !bytes.Contains(trimmedRaw, []byte{0})
+			if readable {
+				content = strings.ReplaceAll(string(trimmedRaw), "\r\n", "\n")
+				content = strings.ReplaceAll(content, "\r", "\n")
+				lines = strings.Split(content, "\n")
+			}
 		}
+
 		snap.Files = append(snap.Files, ScannedFile{
-			SourceKey:    proj.ID + "::" + rel,
-			ProjectID:    proj.ID,
-			ProjectTitle: proj.Title,
-			Isolated:     proj.Isolated,
-			RelPath:      rel,
-			AbsPath:      realPath,
-			Ext:          ext,
-			Content:      content,
-			Lines:        lines,
-			ContentHash:  h,
-			ModTime:      fi.ModTime().UTC(),
-			FileSize:     fi.Size(),
-			Readable:     readable,
-			StudioKind:   studioKind,
+			SourceKey:     proj.ID + "::" + rel,
+			ProjectID:     proj.ID,
+			ProjectTitle:  proj.Title,
+			Isolated:      proj.Isolated,
+			RelPath:       rel,
+			AbsPath:       realPath,
+			Ext:           ext,
+			Content:       content,
+			Lines:         lines,
+			ContentHash:   h,
+			ModTime:       fi.ModTime().UTC(),
+			FileSize:      fi.Size(),
+			Readable:      readable,
+			StudioKind:    studioKind,
+			StudioRoot:    studioRoot,
+			StudioTab:     studioTab,
+			Units:         units,
+			ProjectedRows: projRows,
 		})
 		return nil
 	})
@@ -432,6 +466,9 @@ func canonicalCol(raw string) string {
 }
 
 func parseRowsFromFile(f ScannedFile) []ScannedRow {
+	if len(f.ProjectedRows) > 0 {
+		return f.ProjectedRows
+	}
 	if f.StudioKind == "sheets" {
 		return parseStudioSheetRows(f)
 	}
@@ -696,6 +733,8 @@ var genericFigureStopwords = map[string]bool{
 	"付款周期": true, "结算周期": true, "账期": true, "通知期": true, "质保期": true, "有效期": true, "保存期限": true,
 }
 
+var leadingClauseOrdinalRE = regexp.MustCompile(`^(?:第[一二三四五六七八九十百零0-9]+[条章节款项]\s*|[0-9]+(?:\.[0-9]+)*[、.)\s]+|[（(][一二三四五六七八九十0-9]+[)）]\s*)`)
+
 func extractNamedFigures(f ScannedFile) []NamedFigure {
 	var out []NamedFigure
 	for idx, line := range f.Lines {
@@ -709,6 +748,10 @@ func extractNamedFigures(f ScannedFile) []NamedFigure {
 				continue
 			}
 			rawKey := strings.TrimSpace(strings.Trim(m[1], "*#-|> "))
+			if idxBrk := strings.Index(rawKey, "] "); idxBrk >= 0 && strings.HasPrefix(rawKey, "[") {
+				rawKey = strings.TrimSpace(rawKey[idxBrk+2:])
+			}
+			rawKey = strings.TrimSpace(leadingClauseOrdinalRE.ReplaceAllString(rawKey, ""))
 			normKey := strings.ToLower(strings.Join(strings.Fields(rawKey), ""))
 			if len([]rune(normKey)) < 3 || genericFigureStopwords[normKey] {
 				continue

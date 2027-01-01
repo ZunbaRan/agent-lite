@@ -348,6 +348,7 @@ func (s *Shell) teamProjectHooks() project.TeamHooks {
 		Changed: func(id string) {
 			s.collabStale(id)
 			s.workStale(id)
+			s.KickLoopProposalSync(id)
 			st := teamProj(s)
 			st.mu.Lock()
 			st.availAt = time.Time{}
@@ -413,6 +414,7 @@ func (s *Shell) teamRekeyStores(oldID, newID string) {
 			_, _, _ = s.data.Todos.Delete(ids)
 		}
 	}
+	s.rekeyLoopsProject(oldID, newID)
 }
 
 // teamRekeyUI moves the UI thread's references to a published project:

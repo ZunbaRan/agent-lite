@@ -64,7 +64,19 @@ func (s *Service) StageCandidate(in CandidateInput) (Revision, error) {
 			State:      Working,
 			CreatedAt:  t,
 		}
-		return insertRevision(tx, cand)
+		if e = insertRevision(tx, cand); e != nil {
+			return e
+		}
+		candStatus := CandidatePending
+		if baseID != a.HeadRevisionID {
+			candStatus = CandidateStale
+		}
+		ts := t.UnixNano()
+		_, e = tx.Exec(
+			"INSERT INTO candidates(revision,artifact,base,status,created,updated) VALUES(?,?,?,?,?,?)",
+			cand.ID, a.ID, baseID, candStatus, ts, ts,
+		)
+		return e
 	})
 	if err != nil {
 		return Revision{}, err
@@ -72,11 +84,79 @@ func (s *Service) StageCandidate(in CandidateInput) (Revision, error) {
 	return cand, nil
 }
 
+// ListCandidates returns staged candidates for artifactID (optionally filtered by status).
+func (s *Service) ListCandidates(artifactID, status string) ([]CandidateRecord, error) {
+	if artifactID == "" {
+		return nil, ErrInvalid
+	}
+	q := `SELECT c.revision,c.artifact,c.base,c.status,c.created,c.updated,
+		r.id,r.artifact,coalesce(r.parent,''),r.number,r.hash,r.size,r.author,r.note,r.state,r.created
+		FROM candidates c JOIN revisions r ON r.artifact=c.artifact AND r.id=c.revision
+		WHERE c.artifact=?`
+	args := []any{artifactID}
+	if status != "" {
+		q += " AND c.status=?"
+		args = append(args, status)
+	}
+	q += " ORDER BY r.number DESC"
+	return collect(s.store.db, func(row scanner) (CandidateRecord, error) {
+		var rec CandidateRecord
+		var cCreated, cUpdated, rCreated int64
+		err := row.Scan(
+			&rec.RevisionID, &rec.ArtifactID, &rec.BaseRevisionID, &rec.Status, &cCreated, &cUpdated,
+			&rec.Revision.ID, &rec.Revision.ArtifactID, &rec.Revision.ParentID, &rec.Revision.Number,
+			&rec.Revision.BlobHash, &rec.Revision.Size, &rec.Revision.Author, &rec.Revision.Note, &rec.Revision.State, &rCreated,
+		)
+		if err != nil {
+			return CandidateRecord{}, found(err)
+		}
+		rec.CreatedAt = instant(cCreated)
+		rec.UpdatedAt = instant(cUpdated)
+		rec.Revision.CreatedAt = instant(rCreated)
+		return rec, nil
+	}, q, args...)
+}
+
+// RejectCandidate marks an unpromoted candidate revision as rejected without touching head or disk.
+func (s *Service) RejectCandidate(artifactID, candidateRevisionID string) error {
+	if artifactID == "" || candidateRevisionID == "" {
+		return ErrInvalid
+	}
+	return s.store.write(func(tx *sql.Tx) error {
+		var curStatus string
+		err := tx.QueryRow("SELECT status FROM candidates WHERE artifact=? AND revision=?", artifactID, candidateRevisionID).Scan(&curStatus)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if curStatus == CandidatePromoted {
+			return ErrInvalid
+		}
+		_, err = tx.Exec("UPDATE candidates SET status=?, updated=? WHERE artifact=? AND revision=?",
+			CandidateRejected, now().UnixNano(), artifactID, candidateRevisionID)
+		return err
+	})
+}
+
 // PromoteCandidate atomically advances an artifact's HeadRevisionID (and its
 // WorkingPath file on disk, if bound) to an existing staged candidate revision,
 // rejecting with ErrRevisionConflict if the artifact's live head moved past
-// expectedHeadID.
+// expectedHeadID, or ErrCandidateStale if the candidate's ParentID does not
+// match expectedHeadID.
 func (s *Service) PromoteCandidate(artifactID, candidateRevisionID, expectedHeadID string) (Artifact, error) {
+	return s.promoteOrAdoptCandidate(artifactID, candidateRevisionID, expectedHeadID, false)
+}
+
+// AdoptCandidate advances HeadRevisionID to candidateRevisionID when an external
+// governed writer (such as project.Store.PutFile for Team replicas) has already
+// written the candidate's exact bytes to WorkingPath.
+func (s *Service) AdoptCandidate(artifactID, candidateRevisionID, expectedHeadID string) (Artifact, error) {
+	return s.promoteOrAdoptCandidate(artifactID, candidateRevisionID, expectedHeadID, true)
+}
+
+func (s *Service) promoteOrAdoptCandidate(artifactID, candidateRevisionID, expectedHeadID string, alreadyOnDisk bool) (Artifact, error) {
 	if artifactID == "" || candidateRevisionID == "" || expectedHeadID == "" {
 		return Artifact{}, ErrInvalid
 	}
@@ -103,14 +183,28 @@ func (s *Service) PromoteCandidate(artifactID, candidateRevisionID, expectedHead
 		if e != nil {
 			return e
 		}
+		if cand.ParentID != "" && cand.ParentID != expectedHeadID {
+			return ErrCandidateStale
+		}
+		var candStatus string
+		if scErr := tx.QueryRow("SELECT status FROM candidates WHERE artifact=? AND revision=?", a.ID, cand.ID).Scan(&candStatus); scErr == nil {
+			if candStatus == CandidateRejected {
+				return ErrInvalid
+			}
+		}
 		candBytes, e = s.Blobs.Read(cand.BlobHash)
 		if e != nil {
 			return e
 		}
 		if a.WorkingPath != "" {
-			mode, e = checkWorking(a.WorkingPath, previous)
-			if e != nil {
-				return e
+			if alreadyOnDisk {
+				if mode, e = checkWorking(a.WorkingPath, cand); e != nil {
+					return e
+				}
+			} else {
+				if mode, e = checkWorking(a.WorkingPath, previous); e != nil {
+					return e
+				}
 			}
 		}
 		a.HeadRevisionID = cand.ID
@@ -128,10 +222,15 @@ func (s *Service) PromoteCandidate(artifactID, candidateRevisionID, expectedHead
 		} else if n != 1 {
 			return ErrRevisionConflict
 		}
+		ts := a.UpdatedAt.UnixNano()
+		_, _ = tx.Exec("UPDATE candidates SET status=?, updated=? WHERE artifact=? AND revision=?",
+			CandidatePromoted, ts, a.ID, cand.ID)
+		_, _ = tx.Exec("UPDATE candidates SET status=?, updated=? WHERE artifact=? AND status=? AND base!=?",
+			CandidateStale, ts, a.ID, CandidatePending, cand.ID)
 		if e = s.migrate(tx, previous, cand); e != nil {
 			return e
 		}
-		if a.WorkingPath == "" {
+		if a.WorkingPath == "" || alreadyOnDisk {
 			return nil
 		}
 		tmp, e := stage(a.WorkingPath, candBytes, mode)

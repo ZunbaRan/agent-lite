@@ -314,6 +314,10 @@ func SynthesizeCustomLoopFromPrompt(prompt string) (Loop, []modules.LoopMetricDe
 				if len([]rune(clean)) >= 4 && len([]rune(clean)) <= 26 {
 					title = clean
 				}
+				semMode := SemanticModeOff
+				if clean != "" {
+					semMode = SemanticModeOn
+				}
 				return Loop{
 					PackID:         p.ID,
 					TemplateID:     tpl.ID,
@@ -325,6 +329,7 @@ func SynthesizeCustomLoopFromPrompt(prompt string) (Loop, []modules.LoopMetricDe
 					SchedulePreset: tpl.DefaultSchedule,
 					RubricMD:       tpl.RubricMarkdown,
 					MustReport:     p.Spec.MustReport,
+					SemanticMode:   semMode,
 					Status:         StatusActive,
 				}, p.Spec.Metrics
 			}
@@ -350,6 +355,10 @@ func SynthesizeCustomLoopFromPrompt(prompt string) (Loop, []modules.LoopMetricDe
 			title = "跨项目业务一致性巡检"
 			clean = "持续巡检所有可访问项目中的核心文档、表格与交付物，识别口径冲突与超期未更新事项。"
 		}
+		semMode := SemanticModeOff
+		if strings.TrimSpace(prompt) != "" {
+			semMode = SemanticModeOn
+		}
 		return Loop{
 				PackID:         "custom",
 				Title:          title,
@@ -358,6 +367,7 @@ func SynthesizeCustomLoopFromPrompt(prompt string) (Loop, []modules.LoopMetricDe
 				Objective:      clean,
 				SchedulePreset: "workday_morning",
 				RubricMD:       "# 自定义巡检准则\n- 所有发现必须附带准确的项目文件名、行号或表格行引用。\n- 为每项问题提供激进根治（A）与稳妥最小改动（B）两套对比方案。",
+				SemanticMode:   semMode,
 				Status:         StatusActive,
 			}, []modules.LoopMetricDefSpec{
 				{

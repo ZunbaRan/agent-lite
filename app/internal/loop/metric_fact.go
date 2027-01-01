@@ -52,7 +52,7 @@ func isContractDocument(f ScannedFile) bool {
 		return false
 	}
 	switch f.Ext {
-	case ".csv", ".tsv", ".json", ".yaml", ".yml", ".go", ".ts", ".tsx", ".js":
+	case ".xlsx", ".csv", ".tsv", ".json", ".yaml", ".yml", ".go", ".ts", ".tsx", ".js":
 		return false
 	}
 	if contractFilenameRE.MatchString(f.RelPath) {
@@ -79,7 +79,7 @@ func isCommitmentDocument(f ScannedFile) bool {
 	if isMetaBoilerplateFile(f.RelPath) {
 		return false
 	}
-	if f.Ext != ".md" && f.Ext != ".txt" && f.StudioKind != "docs" {
+	if f.Ext != ".md" && f.Ext != ".txt" && f.Ext != ".docx" && f.StudioKind != "docs" {
 		return false
 	}
 	if meetingDocHintRE.MatchString(f.RelPath) {

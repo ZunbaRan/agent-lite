@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,8 +18,10 @@ import (
 
 // Store manages the local single-writer SQLite database (<DataDir>/loops/loops.db).
 type Store struct {
-	db   *sql.DB
-	path string
+	db              *sql.DB
+	path            string
+	propCountMu     sync.RWMutex
+	propCountByProj map[string]int
 }
 
 // OpenStore opens or creates loops.db in WAL mode with IMMEDIATE write locking.
@@ -65,6 +68,7 @@ func OpenStore(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	_ = os.Chmod(abs, 0o600)
+	s.refreshPendingProposalCounts()
 	return s, nil
 }
 
@@ -72,14 +76,22 @@ func applyLoopsMigrations(tx *sql.Tx) error {
 	alterStmts := []string{
 		`ALTER TABLE loops ADD COLUMN queued_count INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE loops ADD COLUMN last_evaluated_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE loops ADD COLUMN semantic_mode TEXT NOT NULL DEFAULT 'off'`,
 		`ALTER TABLE cursors ADD COLUMN file_size INTEGER NOT NULL DEFAULT -1`,
 		`ALTER TABLE solutions ADD COLUMN base_hash TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE solutions ADD COLUMN base_content TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE solutions ADD COLUMN edit_ops_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE change_items ADD COLUMN edit_ops_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE change_items ADD COLUMN decided_by TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE change_items ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0`,
 	}
 	for _, stmt := range alterStmts {
 		if _, err := tx.Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return err
 		}
+	}
+	if _, err := tx.Exec(loopsPhase2Tables); err != nil {
+		return err
 	}
 	return nil
 }
@@ -122,6 +134,7 @@ CREATE TABLE IF NOT EXISTS loops (
 	health_reason     TEXT NOT NULL DEFAULT '',
 	rubric_md         TEXT NOT NULL DEFAULT '',
 	must_report_json  TEXT NOT NULL DEFAULT '[]',
+	semantic_mode     TEXT NOT NULL DEFAULT 'off',
 	status            TEXT NOT NULL DEFAULT 'active',
 	starred           INTEGER NOT NULL DEFAULT 0,
 	filtered_count    INTEGER NOT NULL DEFAULT 0,
@@ -284,6 +297,7 @@ CREATE TABLE IF NOT EXISTS solutions (
 	base_hash         TEXT NOT NULL DEFAULT '',
 	base_content      TEXT NOT NULL DEFAULT '',
 	draft_content     TEXT NOT NULL DEFAULT '',
+	edit_ops_json     TEXT NOT NULL DEFAULT '',
 	copy_pack_md      TEXT NOT NULL DEFAULT '',
 	rev               INTEGER NOT NULL DEFAULT 1,
 	origin            TEXT NOT NULL DEFAULT 'agent',
@@ -320,12 +334,15 @@ CREATE TABLE IF NOT EXISTS change_items (
 	base_hash             TEXT NOT NULL DEFAULT '',
 	base_content          TEXT NOT NULL DEFAULT '',
 	proposed_content      TEXT NOT NULL DEFAULT '',
+	edit_ops_json         TEXT NOT NULL DEFAULT '',
 	diff_preview          TEXT NOT NULL DEFAULT '',
 	candidate_artifact_id TEXT NOT NULL DEFAULT '',
 	candidate_rev_id      TEXT NOT NULL DEFAULT '',
 	copy_pack_md          TEXT NOT NULL DEFAULT '',
 	proposal_id           TEXT NOT NULL DEFAULT '',
-	state                 TEXT NOT NULL DEFAULT 'staged'
+	state                 TEXT NOT NULL DEFAULT 'staged',
+	decided_by            TEXT NOT NULL DEFAULT '',
+	decided_at            INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_change_items_cs ON change_items(changeset_id);
 
@@ -435,6 +452,9 @@ func (s *Store) CreateLoop(in Loop, metrics []MetricSpec) (Loop, error) {
 	if in.Status == "" {
 		in.Status = StatusActive
 	}
+	if in.SemanticMode == "" {
+		in.SemanticMode = SemanticModeOff
+	}
 	in.CreatedAt, in.UpdatedAt = now, now
 	in.NextRunAt = ComputeNextRunAt(in.SchedulePreset, in.IntervalSec, now)
 
@@ -445,13 +465,13 @@ func (s *Store) CreateLoop(in Loop, metrics []MetricSpec) (Loop, error) {
 		_, err := tx.Exec(`INSERT INTO loops(
 			id,pack_id,template_id,pack_version,title,icon,domain,objective,
 			project_ids_json,schedule_preset,interval_sec,health,health_reason,
-			rubric_md,must_report_json,status,starred,filtered_count,queued_count,run_count,
+			rubric_md,must_report_json,semantic_mode,status,starred,filtered_count,queued_count,run_count,
 			last_run_at,last_evaluated_at,next_run_at,created_at,updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.ID, in.PackID, in.TemplateID, in.PackVersion, strings.TrimSpace(in.Title),
 			in.Icon, in.Domain, strings.TrimSpace(in.Objective),
 			string(pidsJSON), in.SchedulePreset, in.IntervalSec, in.Health, in.HealthReason,
-			in.RubricMD, string(mustJSON), in.Status, boolInt(in.Starred), 0, 0, 0,
+			in.RubricMD, string(mustJSON), in.SemanticMode, in.Status, boolInt(in.Starred), 0, 0, 0,
 			0, 0, toUnix(in.NextRunAt), now.Unix(), now.Unix(),
 		)
 		if err != nil {
@@ -483,7 +503,7 @@ func scanLoopRow(scan func(dest ...any) error) (Loop, error) {
 	err := scan(
 		&l.ID, &l.PackID, &l.TemplateID, &l.PackVersion, &l.Title, &l.Icon, &l.Domain, &l.Objective,
 		&pidsRaw, &l.SchedulePreset, &l.IntervalSec, &l.Health, &l.HealthReason,
-		&l.RubricMD, &mustRaw, &l.Status, &starred, &l.FilteredCount, &l.QueuedCount, &l.RunCount,
+		&l.RubricMD, &mustRaw, &l.SemanticMode, &l.Status, &starred, &l.FilteredCount, &l.QueuedCount, &l.RunCount,
 		&lastRun, &lastEval, &nextRun, &created, &updated,
 	)
 	if err != nil {
@@ -500,12 +520,15 @@ func scanLoopRow(scan func(dest ...any) error) (Loop, error) {
 	l.NextRunAt = fromUnix(nextRun)
 	l.CreatedAt = time.Unix(created, 0).UTC()
 	l.UpdatedAt = time.Unix(updated, 0).UTC()
+	if l.SemanticMode == "" {
+		l.SemanticMode = SemanticModeOff
+	}
 	return l, nil
 }
 
 const loopSelectCols = `id,pack_id,template_id,pack_version,title,icon,domain,objective,
 	project_ids_json,schedule_preset,interval_sec,health,health_reason,
-	rubric_md,must_report_json,status,starred,filtered_count,queued_count,run_count,
+	rubric_md,must_report_json,semantic_mode,status,starred,filtered_count,queued_count,run_count,
 	last_run_at,last_evaluated_at,next_run_at,created_at,updated_at`
 
 func (s *Store) GetLoop(id string) (Loop, error) {
@@ -548,15 +571,18 @@ func (s *Store) UpdateLoopMeta(id string, fn func(*Loop) error) (Loop, error) {
 		if cur.SchedulePreset != prevPreset || cur.IntervalSec != prevInterval {
 			cur.NextRunAt = ComputeNextRunAt(cur.SchedulePreset, cur.IntervalSec, now)
 		}
+		if cur.SemanticMode == "" {
+			cur.SemanticMode = SemanticModeOff
+		}
 		pidsJSON, _ := json.Marshal(cur.ProjectIDs)
 		mustJSON, _ := json.Marshal(cur.MustReport)
 		_, err = tx.Exec(`UPDATE loops SET
 			title=?, icon=?, objective=?, project_ids_json=?, schedule_preset=?,
-			interval_sec=?, health=?, health_reason=?, rubric_md=?, must_report_json=?,
+			interval_sec=?, health=?, health_reason=?, rubric_md=?, must_report_json=?, semantic_mode=?,
 			status=?, starred=?, filtered_count=?, queued_count=?, next_run_at=?, updated_at=?
 			WHERE id=?`,
 			cur.Title, cur.Icon, cur.Objective, string(pidsJSON), cur.SchedulePreset,
-			cur.IntervalSec, cur.Health, cur.HealthReason, cur.RubricMD, string(mustJSON),
+			cur.IntervalSec, cur.Health, cur.HealthReason, cur.RubricMD, string(mustJSON), cur.SemanticMode,
 			cur.Status, boolInt(cur.Starred), cur.FilteredCount, cur.QueuedCount, toUnix(cur.NextRunAt), cur.UpdatedAt.Unix(), cur.ID,
 		)
 		updated = cur
@@ -782,10 +808,10 @@ func (s *Store) listInsightEvidence(insightID string) ([]Evidence, error) {
 }
 
 const solutionSelectCols = `id,insight_id,label,title,recommended,summary,spec_md,value_hypothesis,
-	scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,copy_pack_md,rev,origin,created_at,updated_at`
+	scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,edit_ops_json,copy_pack_md,rev,origin,created_at,updated_at`
 
 const solutionListCols = `id,insight_id,label,title,recommended,summary,spec_md,value_hypothesis,
-	scope,risk,deliverable_kind,target_project_id,target_path,base_hash,'' AS base_content,draft_content,copy_pack_md,rev,origin,created_at,updated_at`
+	scope,risk,deliverable_kind,target_project_id,target_path,base_hash,'' AS base_content,draft_content,edit_ops_json,copy_pack_md,rev,origin,created_at,updated_at`
 
 func scanSolutionRow(scan func(dest ...any) error) (Solution, error) {
 	var sol Solution
@@ -795,7 +821,7 @@ func scanSolutionRow(scan func(dest ...any) error) (Solution, error) {
 		&sol.ID, &sol.InsightID, &sol.Label, &sol.Title, &rec, &sol.Summary, &sol.SpecMD,
 		&sol.ValueHypothesis, &sol.Scope, &sol.Risk, &sol.DeliverableKind,
 		&sol.TargetProjectID, &sol.TargetPath, &sol.BaseHash, &sol.BaseContent,
-		&sol.DraftContent, &sol.CopyPackMD, &sol.Rev, &sol.Origin, &created, &updated,
+		&sol.DraftContent, &sol.EditOpsJSON, &sol.CopyPackMD, &sol.Rev, &sol.Origin, &created, &updated,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -859,8 +885,8 @@ func (s *Store) saveSolutionsInternal(insightID string, sols []Solution, overwri
 			}
 			q := `INSERT INTO solutions(
 				id,insight_id,label,title,recommended,summary,spec_md,value_hypothesis,
-				scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,copy_pack_md,rev,origin,created_at,updated_at
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+				scope,risk,deliverable_kind,target_project_id,target_path,base_hash,base_content,draft_content,edit_ops_json,copy_pack_md,rev,origin,created_at,updated_at
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 			if overwrite {
 				q += ` ON CONFLICT(insight_id,label) DO UPDATE SET
 					title=excluded.title, recommended=excluded.recommended, summary=excluded.summary,
@@ -869,7 +895,7 @@ func (s *Store) saveSolutionsInternal(insightID string, sols []Solution, overwri
 					target_project_id=excluded.target_project_id, target_path=excluded.target_path,
 					base_hash=CASE WHEN excluded.base_hash != '' THEN excluded.base_hash ELSE solutions.base_hash END,
 					base_content=CASE WHEN excluded.base_content != '' THEN excluded.base_content ELSE solutions.base_content END,
-					draft_content=excluded.draft_content, copy_pack_md=excluded.copy_pack_md,
+					draft_content=excluded.draft_content, edit_ops_json=excluded.edit_ops_json, copy_pack_md=excluded.copy_pack_md,
 					rev=solutions.rev+1, origin=excluded.origin, updated_at=excluded.updated_at`
 			} else {
 				q += ` ON CONFLICT(insight_id,label) DO NOTHING`
@@ -878,7 +904,7 @@ func (s *Store) saveSolutionsInternal(insightID string, sols []Solution, overwri
 				sol.ID, insightID, sol.Label, sol.Title, boolInt(sol.Recommended), sol.Summary, sol.SpecMD,
 				sol.ValueHypothesis, sol.Scope, sol.Risk, sol.DeliverableKind,
 				sol.TargetProjectID, sol.TargetPath, sol.BaseHash, sol.BaseContent,
-				sol.DraftContent, sol.CopyPackMD, sol.Rev, sol.Origin, now, now,
+				sol.DraftContent, sol.EditOpsJSON, sol.CopyPackMD, sol.Rev, sol.Origin, now, now,
 			)
 			if err != nil {
 				return err
@@ -953,19 +979,23 @@ func (s *Store) ToggleInsightLike(insightID string) (bool, error) {
 	return next, err
 }
 
-// ResolveInsight marks an insight as resolved after a verified ChangeSet apply
-// without poisoning taste_signals (so future regressions are still caught).
+// ResolveInsight marks an active/queued insight as resolved after a verified ChangeSet apply
+// without overwriting dismissed/snoozed user choices (P0-8) and without poisoning taste_signals.
 func (s *Store) ResolveInsight(insightID string) error {
 	now := time.Now().UTC().Unix()
 	return s.write(func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE insights SET status=?, updated_at=? WHERE id=?", InsightResolved, now, insightID)
-		if err != nil {
+		var curStatus string
+		if err := tx.QueryRow("SELECT status FROM insights WHERE id=?", insightID).Scan(&curStatus); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
+		if curStatus != InsightActive && curStatus != InsightQueued {
+			return nil
 		}
-		return nil
+		_, err := tx.Exec("UPDATE insights SET status=?, updated_at=? WHERE id=? AND status IN ('active','queued')", InsightResolved, now, insightID)
+		return err
 	})
 }
 
@@ -1171,14 +1201,18 @@ func (s *Store) SaveChangeSet(cs ChangeSet) (ChangeSet, error) {
 			if it.State == "" {
 				it.State = "staged"
 			}
+			var decUnix int64
+			if it.DecidedAt != nil && !it.DecidedAt.IsZero() {
+				decUnix = it.DecidedAt.UTC().Unix()
+			}
 			_, err := tx.Exec(`INSERT INTO change_items(
 				id,changeset_id,rev,kind,title,project_id,project_title,target_path,
-				base_hash,base_content,proposed_content,diff_preview,
-				candidate_artifact_id,candidate_rev_id,copy_pack_md,proposal_id,state
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				base_hash,base_content,proposed_content,edit_ops_json,diff_preview,
+				candidate_artifact_id,candidate_rev_id,copy_pack_md,proposal_id,state,decided_by,decided_at
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				it.ID, cs.ID, it.Rev, it.Kind, it.Title, it.ProjectID, it.ProjectTitle, it.TargetPath,
-				it.BaseHash, it.BaseContent, it.ProposedContent, it.DiffPreview,
-				it.CandidateArtifactID, it.CandidateRevID, it.CopyPackMD, it.ProposalID, it.State,
+				it.BaseHash, it.BaseContent, it.ProposedContent, it.EditOpsJSON, it.DiffPreview,
+				it.CandidateArtifactID, it.CandidateRevID, it.CopyPackMD, it.ProposalID, it.State, it.DecidedBy, decUnix,
 			)
 			if err != nil {
 				return err
@@ -1186,6 +1220,9 @@ func (s *Store) SaveChangeSet(cs ChangeSet) (ChangeSet, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		s.refreshPendingProposalCounts()
+	}
 	return cs, err
 }
 
@@ -1210,7 +1247,7 @@ func (s *Store) GetChangeSet(csID string) (ChangeSet, error) {
 
 func (s *Store) LatestChangeSet(solutionID string) (ChangeSet, error) {
 	var id string
-	err := s.db.QueryRow("SELECT id FROM changesets WHERE solution_id=? ORDER BY updated_at DESC, rev DESC LIMIT 1", solutionID).Scan(&id)
+	err := s.db.QueryRow("SELECT id FROM changesets WHERE solution_id=? ORDER BY rev DESC, created_at DESC LIMIT 1", solutionID).Scan(&id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChangeSet{}, ErrNotFound
@@ -1222,8 +1259,8 @@ func (s *Store) LatestChangeSet(solutionID string) (ChangeSet, error) {
 
 func (s *Store) listChangeItems(csID string) ([]ChangeItem, error) {
 	rows, err := s.db.Query(`SELECT id,changeset_id,rev,kind,title,project_id,project_title,target_path,
-		base_hash,base_content,proposed_content,diff_preview,
-		candidate_artifact_id,candidate_rev_id,copy_pack_md,proposal_id,state
+		base_hash,base_content,proposed_content,edit_ops_json,diff_preview,
+		candidate_artifact_id,candidate_rev_id,copy_pack_md,proposal_id,state,decided_by,decided_at
 		FROM change_items WHERE changeset_id=? ORDER BY id ASC`, csID)
 	if err != nil {
 		return nil, err
@@ -1232,13 +1269,15 @@ func (s *Store) listChangeItems(csID string) ([]ChangeItem, error) {
 	var items []ChangeItem
 	for rows.Next() {
 		var it ChangeItem
+		var decUnix int64
 		if err := rows.Scan(
 			&it.ID, &it.ChangeSetID, &it.Rev, &it.Kind, &it.Title, &it.ProjectID, &it.ProjectTitle, &it.TargetPath,
-			&it.BaseHash, &it.BaseContent, &it.ProposedContent, &it.DiffPreview,
-			&it.CandidateArtifactID, &it.CandidateRevID, &it.CopyPackMD, &it.ProposalID, &it.State,
+			&it.BaseHash, &it.BaseContent, &it.ProposedContent, &it.EditOpsJSON, &it.DiffPreview,
+			&it.CandidateArtifactID, &it.CandidateRevID, &it.CopyPackMD, &it.ProposalID, &it.State, &it.DecidedBy, &decUnix,
 		); err != nil {
 			return nil, err
 		}
+		it.DecidedAt = fromUnix(decUnix)
 		items = append(items, it)
 	}
 	return items, rows.Err()

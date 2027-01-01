@@ -71,9 +71,6 @@ func (s *Shell) isCloudReachable() bool {
 	if s == nil {
 		return false
 	}
-	if s.isCloudLinkUp() {
-		return true
-	}
 	u := &s.team.ui
 	if u.loaded && !u.conn.Connected {
 		return false
@@ -81,7 +78,7 @@ func (s *Shell) isCloudReachable() bool {
 	if u.connChecked {
 		return u.conn.Connected && u.conn.Reachable
 	}
-	return false
+	return s.isCloudLinkUp()
 }
 
 // isCloudProbePending reports whether the initial fast reachability probe is still running.
@@ -89,14 +86,17 @@ func (s *Shell) isCloudProbePending() bool {
 	if s == nil {
 		return false
 	}
-	if s.isCloudLinkUp() {
-		return false
-	}
 	u := &s.team.ui
 	if u.loaded && !u.conn.Connected {
 		return false
 	}
-	return !u.connChecked || u.fastProbing
+	if u.connChecked {
+		return u.fastProbing
+	}
+	if s.isCloudLinkUp() {
+		return false
+	}
+	return true
 }
 
 // ensureCloudReachabilityProbe triggers an immediate non-blocking <=1.5s probe
@@ -227,7 +227,7 @@ func (s *Shell) checkCloudSendAllowed(isCloud bool) (bool, string) {
 	if !isCloud || s == nil {
 		return true, ""
 	}
-	if s.isCloudLinkUp() {
+	if !(s.team.ui.connChecked && !s.team.ui.conn.Reachable) && s.isCloudLinkUp() {
 		return true, ""
 	}
 	dev, dir := s.teamCore()

@@ -731,6 +731,34 @@ func (s *Server) AgentDocSuggest(root, tabID, anchorQuote, original, replacement
 	return sug, nil
 }
 
+// AgentDocDecideSuggestion accepts or rejects a Studio Docs Track-Changes suggestion card
+// and broadcasts live updates + Agent trajectory to all connected WebViews.
+func (s *Server) AgentDocDecideSuggestion(root, suggestionID string, accept bool, actor string) (docscore.DocState, error) {
+	art, err := s.ensureOpenForAction(root)
+	if err != nil {
+		return docscore.DocState{}, err
+	}
+	if art.Doc == nil {
+		return docscore.DocState{}, fmt.Errorf("%s is not a docs artifact", root)
+	}
+	state, err := art.Doc.DecideSuggestion(suggestionID, accept, actor)
+	if err != nil {
+		return docscore.DocState{}, err
+	}
+	art.MarkAgentDiskTouch()
+	nextListing, _ := art.Proj.List()
+	art.mu.Lock()
+	art.lastFiles = nextListing
+	art.mu.Unlock()
+
+	verb := "采纳并晋升了 Loops 修订建议"
+	if !accept {
+		verb = "驳回了 Loops 修订建议"
+	}
+	art.EmitAgentTrajectory("doc_decide_suggestion", "suggestion:"+suggestionID, art.Title, verb, "done")
+	return state, nil
+}
+
 // AgentDocExport exports a `docs` artifact (or specific tab) to `.docx`, `.md`, or `.html`, writing to `outFile` or `<root>/exports/<name>`.
 func (s *Server) AgentDocExport(root, format, tabID, outFile string) (string, error) {
 	art, err := s.ensureOpenForAction(root)

@@ -133,4 +133,13 @@ CREATE TABLE IF NOT EXISTS cursors(
 CREATE TABLE IF NOT EXISTS annotations(
  artifact TEXT, revision TEXT, body BLOB NOT NULL, PRIMARY KEY(artifact,revision),
  FOREIGN KEY(artifact,revision) REFERENCES revisions(artifact,id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS candidates(
+ revision TEXT PRIMARY KEY,
+ artifact TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+ base TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN ('pending','promoted','rejected','stale')),
+ created INTEGER NOT NULL,
+ updated INTEGER NOT NULL,
+ FOREIGN KEY(artifact,revision) REFERENCES revisions(artifact,id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS candidates_by_artifact ON candidates(artifact,status);
 `

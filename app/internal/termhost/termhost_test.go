@@ -162,9 +162,9 @@ func TestExecWindowsConPTY(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows ConPTY test")
 	}
+	dir := t.TempDir()
 	h := New(Options{ForceFallback: true, Cols: 120, Rows: 30})
 	t.Cleanup(h.CloseAll)
-	dir := t.TempDir()
 	s, err := h.Ensure("win", dir)
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)

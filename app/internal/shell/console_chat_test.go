@@ -361,7 +361,7 @@ func TestConsoleSubrailSearchUnreadModalAndDeleteSideChat(t *testing.T) {
 	}
 
 	// Unified topbar collapse button hides subrail.
-	if err := ct.Click("展开 / 收起会话栏 (⌘B)"); err != nil {
+	if err := ct.Click(e.s.tr("展开 / 收起会话栏 (⌘B)", "Toggle Sidebar (⌘B)")); err != nil {
 		t.Fatalf("click subrail collapse button: %v", err)
 	}
 	settle(ct)

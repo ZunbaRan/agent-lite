@@ -43,6 +43,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.closeAllSessionRuntimes)
 	return &env{s: s, fake: fake, data: data, now: &now}
 }
 

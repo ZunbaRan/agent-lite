@@ -35,14 +35,19 @@ func Kill(p *os.Process) error {
 	if p == nil {
 		return os.ErrProcessDone
 	}
-	// Windows delivers no signal 0, but a process waited for says so first.
-	if errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone) {
+	// Windows delivers no signal 0, and a process whose handle was released by
+	// Wait reports os.ErrProcessDone or syscall.EINVAL before touching any PID.
+	if err := p.Signal(syscall.Signal(0)); errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL) {
 		return os.ErrProcessDone
 	}
 	if KillPID(p.Pid) == nil {
 		return nil
 	}
-	return p.Kill()
+	if err := p.Kill(); errors.Is(err, syscall.EINVAL) {
+		return os.ErrProcessDone
+	} else {
+		return err
+	}
 }
 
 // KillPID ends the process pid and its descendants with taskkill. The caller

@@ -219,7 +219,7 @@ func (s *Shell) petalList() []petal {
 	list = append(list, petal{
 		id:    "explore",
 		label: s.tr("探索", "Explore"),
-		sub:   "⌘K",
+		sub:   cmdKey("K"),
 		tone:  seedTone(theme.SeedIris),
 		run:   s.openExplore,
 	})

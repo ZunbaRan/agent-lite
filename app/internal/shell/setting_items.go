@@ -632,10 +632,10 @@ func (s *Shell) renderSettingItem(itemID string, host SurfaceHost) bool {
 			ui.Text(s.tr("在任意桌面应用中均可随时呼出 Agent Lite 或直达检索与设置。", "Summon Agent Lite, Search, or Settings from any desktop app.")).Style(style.FontSize(lk.Type.Meta), style.TextColor(theme.Ink3))
 
 			hotkeys := []struct{ k, label, keys string }{
-				{"hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), "⌥ Space"},
-				{"hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), "⌥⇧ Space"},
-				{"hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), "⌘ K"},
-				{"hk-set", s.tr("打开设置", "Open Settings"), "⌘ ,"},
+				{"hk-lite", s.tr("呼出轻浮窗", "Toggle Lite Bar"), platformText("⌥ Space")},
+				{"hk-panel", s.tr("呼出侧边对话卡", "Toggle Side Panel"), platformText("⌥⇧ Space")},
+				{"hk-cmdk", s.tr("全局检索（设置 / 对话 / 应用）", "Global Search"), platformText("⌘ K")},
+				{"hk-set", s.tr("打开设置", "Open Settings"), platformText("⌘ ,")},
 			}
 			s.consoleList("hk-list", len(hotkeys), func(i int) {
 				hk := hotkeys[i]

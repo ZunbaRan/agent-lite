@@ -70,12 +70,16 @@ func easingOvershoots(e ui.Easing) bool {
 }
 
 // reduceMotion reports whether macOS / desktop Reduce Motion is active on a live window.
-// Safe to call outside a ui.View in headless unit tests (returns false when s.panel == nil).
+// Safe to call outside a ui.View (e.g. headless unit tests or synchronous reactive flushes).
 func (s *Shell) reduceMotion() bool {
 	if s == nil || s.panel == nil {
 		return false
 	}
-	return ui.Current().Preferences().ReduceMotion
+	c := safeCurrentUIContext()
+	if c == nil {
+		return false
+	}
+	return c.Preferences().ReduceMotion
 }
 
 // radixPopoverMotion returns Alma's asymmetric presence.radix popover choreography:

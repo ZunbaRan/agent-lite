@@ -497,6 +497,7 @@ func (s *Shell) instantiatePackTemplate(svc *loop.Service, pk loop.PackCatalogEn
 		s.loopsToast(err.Error())
 		return
 	}
+	s.reloadLoopsDataOnUI()
 	s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
 		if rerr != nil {
 			s.loopsToast(rerr.Error())
@@ -1752,6 +1753,7 @@ func (s *Shell) executeLoopsCopilotInstruction(svc *loop.Service, st *loopsShell
 	if err != nil {
 		return "执行失败：" + err.Error()
 	}
+	s.reloadLoopsDataOnUI()
 	nav.navigate(created.ID, "")
 	s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
 		if rerr != nil {
@@ -2024,7 +2026,124 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 		packMaxH = 96
 	}
 
-	s.consoleModalDialog("loops-add-modal", "新建业务巡检 Loop", modalSub, 560, closeFn, func() {
+	commitPromptLoop := func(modeOverride string) {
+		prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
+		if prompt == "" {
+			s.loopsToast("请输入一句话巡检目标描述")
+			return
+		}
+		if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
+			s.loopsToast("请至少勾选一个巡检项目")
+			return
+		}
+		draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(prompt)
+		draft.ProjectIDs = selectedProjectIDs()
+		if st.addSchedulePreset != "" {
+			draft.SchedulePreset = st.addSchedulePreset
+		}
+		if modeOverride != "" {
+			draft.SemanticMode = modeOverride
+		} else {
+			draft.SemanticMode = effectiveSemanticMode()
+		}
+		var specs []loop.MetricSpec
+		for _, d := range mdefs {
+			specs = append(specs, loop.MetricSpec{Def: d})
+		}
+		created, err := svc.Store().CreateLoop(draft, specs)
+		if err != nil {
+			s.loopsToast(err.Error())
+			return
+		}
+		st.addPromptDraft = ""
+		st.addConfirmScopeGate = false
+		s.setStr("loops:add:prompt", &st.addPromptDraft, "")
+		st.addModalOpen = false
+		s.reloadLoopsDataOnUI()
+		nav.navigate(created.ID, "")
+		s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
+			if rerr != nil {
+				s.loopsToast(rerr.Error())
+			} else {
+				s.loopsToast(rec.Summary)
+			}
+		})
+	}
+
+	generateNow := func() {
+		prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
+		if prompt == "" {
+			s.loopsToast("请输入一句话巡检目标描述")
+			return
+		}
+		if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
+			s.loopsToast("请至少勾选一个巡检项目")
+			return
+		}
+		if st.addScopeAll && nonVaultCount > 1 && st.addSemanticChoice == "" {
+			st.addConfirmScopeGate = true
+			s.touchLoopsUI()
+			return
+		}
+		commitPromptLoop("")
+	}
+
+	saveManual := func() {
+		title := strings.TrimSpace(s.strSig("loops:add:title", &st.addTitleDraft).Peek())
+		obj := strings.TrimSpace(s.strSig("loops:add:obj", &st.addObjectiveDraft).Peek())
+		if title == "" || obj == "" {
+			s.loopsToast("请填写标题与巡检目标")
+			return
+		}
+		if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
+			s.loopsToast("请至少勾选一个巡检项目")
+			return
+		}
+		synth, mdefs := loop.SynthesizeCustomLoopFromPrompt(title + " " + obj)
+		if len(st.addMetricsDraft) > 0 {
+			mdefs = st.addMetricsDraft
+		}
+		var specs []loop.MetricSpec
+		for _, d := range mdefs {
+			specs = append(specs, loop.MetricSpec{Def: d})
+		}
+		domain := firstNonEmptyLoopStr(st.addDomainDraft, synth.Domain)
+		rubric := firstNonEmptyLoopStr(st.addRubricDraft, synth.RubricMD)
+		mustRep := st.addMustReportDraft
+		if len(mustRep) == 0 {
+			mustRep = synth.MustReport
+		}
+		created, err := svc.Store().CreateLoop(loop.Loop{
+			PackID:         firstNonEmptyLoopStr(st.addPackIDDraft, synth.PackID),
+			TemplateID:     firstNonEmptyLoopStr(st.addTemplateIDDraft, synth.TemplateID),
+			PackVersion:    firstNonEmptyLoopStr(st.addPackVerDraft, synth.PackVersion),
+			Title:          title,
+			Icon:           firstNonEmptyLoopStr(st.addIconDraft, synth.Icon),
+			Domain:         domain,
+			Objective:      obj,
+			RubricMD:       rubric,
+			MustReport:     mustRep,
+			SemanticMode:   effectiveSemanticMode(),
+			ProjectIDs:     selectedProjectIDs(),
+			SchedulePreset: st.addSchedulePreset,
+		}, specs)
+		if err != nil {
+			s.loopsToast(err.Error())
+			return
+		}
+		st.addPromptDraft = ""
+		s.setStr("loops:add:prompt", &st.addPromptDraft, "")
+		st.addModalOpen = false
+		s.reloadLoopsDataOnUI()
+		nav.navigate(created.ID, "")
+		s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
+			if rerr == nil {
+				s.loopsToast(rec.Summary)
+			}
+		})
+	}
+
+	s.consoleModalDialogWithFooter("loops-add-modal", "新建业务巡检 Loop", modalSub, 560, closeFn, func() {
 		// 1. Scope selector
 		ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
 			ui.Text("巡检范围：").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(theme.Ink2))
@@ -2099,67 +2218,6 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 		}
 
 		if !st.addManualMode {
-			commitPromptLoop := func(modeOverride string) {
-				prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
-				if prompt == "" {
-					s.loopsToast("请输入一句话巡检目标描述")
-					return
-				}
-				if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
-					s.loopsToast("请至少勾选一个巡检项目")
-					return
-				}
-				draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(prompt)
-				draft.ProjectIDs = selectedProjectIDs()
-				if st.addSchedulePreset != "" {
-					draft.SchedulePreset = st.addSchedulePreset
-				}
-				if modeOverride != "" {
-					draft.SemanticMode = modeOverride
-				} else {
-					draft.SemanticMode = effectiveSemanticMode()
-				}
-				var specs []loop.MetricSpec
-				for _, d := range mdefs {
-					specs = append(specs, loop.MetricSpec{Def: d})
-				}
-				created, err := svc.Store().CreateLoop(draft, specs)
-				if err != nil {
-					s.loopsToast(err.Error())
-					return
-				}
-				st.addPromptDraft = ""
-				st.addConfirmScopeGate = false
-				s.setStr("loops:add:prompt", &st.addPromptDraft, "")
-				st.addModalOpen = false
-				nav.navigate(created.ID, "")
-				s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
-					if rerr != nil {
-						s.loopsToast(rerr.Error())
-					} else {
-						s.loopsToast(rec.Summary)
-					}
-				})
-			}
-
-			generateNow := func() {
-				prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
-				if prompt == "" {
-					s.loopsToast("请输入一句话巡检目标描述")
-					return
-				}
-				if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
-					s.loopsToast("请至少勾选一个巡检项目")
-					return
-				}
-				if st.addScopeAll && nonVaultCount > 1 && st.addSemanticChoice == "" {
-					st.addConfirmScopeGate = true
-					s.touchLoopsUI()
-					return
-				}
-				commitPromptLoop("")
-			}
-
 			modalFieldLabel("一句话巡检目标（自动匹配行业指标、抽取器与 RUBRIC 规则）")
 			s.bindArea("loops:add:prompt", &st.addPromptDraft, nil).Lines(2, 4).
 				Placeholder("例如：检查所选项目合同有没有漏写违约赔偿上限，并预警 30 天内到期续签协议…").
@@ -2229,102 +2287,46 @@ func (s *Shell) renderAddLoopModal(svc *loop.Service, st *loopsShellState, snap 
 					}
 				})
 			})
-
-			modalFooter(func() {
-				s.consoleQuietBtn("add-loop-manual", "手动填写字段", func() {
-					// Preserve synthesized pack Domain, Icon, Rubric, MustReport, and Metrics when switching to manual mode (L-32)!
-					prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
-					if prompt != "" {
-						draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(prompt)
-						st.addTitleDraft = draft.Title
-						st.addIconDraft = draft.Icon
-						st.addDomainDraft = draft.Domain
-						st.addPackIDDraft = draft.PackID
-						st.addTemplateIDDraft = draft.TemplateID
-						st.addPackVerDraft = draft.PackVersion
-						st.addRubricDraft = draft.RubricMD
-						st.addMustReportDraft = draft.MustReport
-						st.addMetricsDraft = mdefs
-						st.addObjectiveDraft = draft.Objective
-						s.setStr("loops:add:title", &st.addTitleDraft, draft.Title)
-						s.setStr("loops:add:obj", &st.addObjectiveDraft, draft.Objective)
-					}
-					st.addManualMode = true
-					s.bumpLoopsRevOnUI()
-				})
-				s.consoleQuietBtn("add-loop-cancel", "取消", closeFn)
-				s.loopsPrimaryBtn("add-loop-gen", "自动生成并体检", generateNow)
-			})
 		} else {
-			saveManual := func() {
-				title := strings.TrimSpace(s.strSig("loops:add:title", &st.addTitleDraft).Peek())
-				obj := strings.TrimSpace(s.strSig("loops:add:obj", &st.addObjectiveDraft).Peek())
-				if title == "" || obj == "" {
-					s.loopsToast("请填写标题与巡检目标")
-					return
-				}
-				if !st.addScopeAll && len(selectedProjectIDs()) == 0 {
-					s.loopsToast("请至少勾选一个巡检项目")
-					return
-				}
-				synth, mdefs := loop.SynthesizeCustomLoopFromPrompt(title + " " + obj)
-				if len(st.addMetricsDraft) > 0 {
-					mdefs = st.addMetricsDraft
-				}
-				var specs []loop.MetricSpec
-				for _, d := range mdefs {
-					specs = append(specs, loop.MetricSpec{Def: d})
-				}
-				domain := firstNonEmptyLoopStr(st.addDomainDraft, synth.Domain)
-				rubric := firstNonEmptyLoopStr(st.addRubricDraft, synth.RubricMD)
-				mustRep := st.addMustReportDraft
-				if len(mustRep) == 0 {
-					mustRep = synth.MustReport
-				}
-				created, err := svc.Store().CreateLoop(loop.Loop{
-					PackID:         firstNonEmptyLoopStr(st.addPackIDDraft, synth.PackID),
-					TemplateID:     firstNonEmptyLoopStr(st.addTemplateIDDraft, synth.TemplateID),
-					PackVersion:    firstNonEmptyLoopStr(st.addPackVerDraft, synth.PackVersion),
-					Title:          title,
-					Icon:           firstNonEmptyLoopStr(st.addIconDraft, synth.Icon),
-					Domain:         domain,
-					Objective:      obj,
-					RubricMD:       rubric,
-					MustReport:     mustRep,
-					SemanticMode:   effectiveSemanticMode(),
-					ProjectIDs:     selectedProjectIDs(),
-					SchedulePreset: st.addSchedulePreset,
-				}, specs)
-				if err != nil {
-					s.loopsToast(err.Error())
-					return
-				}
-				st.addPromptDraft = ""
-				s.setStr("loops:add:prompt", &st.addPromptDraft, "")
-				st.addModalOpen = false
-				nav.navigate(created.ID, "")
-				s.runLoopFromUI(svc, created.ID, func(rec loop.RunRecord, rerr error) {
-					if rerr == nil {
-						s.loopsToast(rec.Summary)
-					}
-				})
-			}
-
 			modalFieldLabel("巡检标题")
 			s.bindInput("loops:add:title", &st.addTitleDraft, nil).Placeholder("输入简明巡检标题").Key("l-man-title").Style(style.Width(style.Fill), s.consoleInputStyle())
 			modalFieldLabel("巡检目标与核查口径")
 			s.bindArea("loops:add:obj", &st.addObjectiveDraft, nil).Lines(3, 6).Placeholder("输入详细巡检目标、核查范围与风险关注点").Key("l-man-obj").Style(modalAreaStyle())
 
 			renderSemanticRow("l-man")
-
-			modalFooter(func() {
-				s.consoleQuietBtn("l-man-back", "← 返回一句话生成", func() {
-					st.addManualMode = false
-					s.bumpLoopsRevOnUI()
-				})
-				s.consoleQuietBtn("l-man-cancel", "取消", closeFn)
-				s.loopsPrimaryBtn("l-man-create", "创建并体检", saveManual)
+		}
+	}, func() {
+		if !st.addManualMode {
+			s.consoleQuietBtn("add-loop-manual", "手动填写字段", func() {
+				// Preserve synthesized pack Domain, Icon, Rubric, MustReport, and Metrics when switching to manual mode (L-32)!
+				prompt := strings.TrimSpace(s.strSig("loops:add:prompt", &st.addPromptDraft).Peek())
+				if prompt != "" {
+					draft, mdefs := loop.SynthesizeCustomLoopFromPrompt(prompt)
+					st.addTitleDraft = draft.Title
+					st.addIconDraft = draft.Icon
+					st.addDomainDraft = draft.Domain
+					st.addPackIDDraft = draft.PackID
+					st.addTemplateIDDraft = draft.TemplateID
+					st.addPackVerDraft = draft.PackVersion
+					st.addRubricDraft = draft.RubricMD
+					st.addMustReportDraft = draft.MustReport
+					st.addMetricsDraft = mdefs
+					st.addObjectiveDraft = draft.Objective
+					s.setStr("loops:add:title", &st.addTitleDraft, draft.Title)
+					s.setStr("loops:add:obj", &st.addObjectiveDraft, draft.Objective)
+				}
+				st.addManualMode = true
+				s.bumpLoopsRevOnUI()
 			})
+			s.consoleQuietBtn("add-loop-cancel", "取消", closeFn)
+			s.loopsPrimaryBtn("add-loop-gen", "自动生成并体检", generateNow)
+		} else {
+			s.consoleQuietBtn("l-man-back", "← 返回一句话生成", func() {
+				st.addManualMode = false
+				s.bumpLoopsRevOnUI()
+			})
+			s.consoleQuietBtn("l-man-cancel", "取消", closeFn)
+			s.loopsPrimaryBtn("l-man-create", "创建并体检", saveManual)
 		}
 	})
 }

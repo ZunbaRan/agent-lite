@@ -47,6 +47,7 @@ type modalEntry struct {
 	width                float32
 	onClose              func()
 	body                 func()
+	footer               func()
 }
 
 // modalQueue is the dialogs asked for in the build under way and not drawn
@@ -103,7 +104,11 @@ func modalHostStyle() style.Attr { return style.Position(style.Relative) }
 // Alma settings kit (radius-6 buttons, 1px-bordered fields). The nearest
 // host draws it (consoleModalRoot).
 func (s *Shell) consoleModalDialog(key, title, subtitle string, width float32, onClose func(), body func()) {
-	e := modalEntry{s: s, key: key, title: title, subtitle: subtitle, width: width, onClose: onClose, body: body}
+	s.consoleModalDialogWithFooter(key, title, subtitle, width, onClose, body, nil)
+}
+
+func (s *Shell) consoleModalDialogWithFooter(key, title, subtitle string, width float32, onClose func(), body func(), footer func()) {
+	e := modalEntry{s: s, key: key, title: title, subtitle: subtitle, width: width, onClose: onClose, body: body, footer: footer}
 	if modalHostDepth == 0 {
 		s.renderModalWindowLayer(e)
 		return
@@ -226,6 +231,9 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 	}
 	scrimPad := float32(20)
 	bodyMaxH := float32(modalBodyMaxH)
+	if e.footer != nil {
+		bodyMaxH -= 62
+	}
 	if c := safeCurrentUIContext(); c != nil {
 		if h := c.Size().Peek().Height; h > 0 {
 			availH := h
@@ -241,8 +249,11 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 			if e.subtitle != "" {
 				headReserve = 104
 			}
+			if e.footer != nil {
+				headReserve += 62
+			}
 			if capH := availH - 2*scrimPad - headReserve; capH < bodyMaxH {
-				bodyMaxH = max(140, capH)
+				bodyMaxH = max(120, capH)
 			}
 		}
 	}
@@ -294,12 +305,27 @@ func (s *Shell) renderModalDialog(e modalEntry, entering, windowLayer bool) {
 			ui.ScrollView().Key(e.key+"-sv").TrackScroll(s.consoleScrollState("modal:"+e.key)).Style(
 				style.Width(style.Fill), style.Shrink(1), style.MinHeight(0), style.MaxHeight(bodyMaxH),
 			).Children(func() {
+				bottomPad := float32(18)
+				if e.footer != nil {
+					bottomPad = 12
+				}
 				ui.Column().Key(e.key+"-body").Style(
-					style.Width(style.Fill), style.Padding(4, modalPad, 18, modalPad), style.Gap(12),
+					style.Width(style.Fill), style.Padding(4, modalPad, bottomPad, modalPad), style.Gap(12),
 				).Children(func() {
 					sgOutsideGroup(func() { withContainerDepth(1, e.body) })
 				})
 			})
+			if e.footer != nil {
+				ui.Row().Key(e.key+"-pinned-foot").Style(
+					style.Width(style.Fill), style.NoShrink(true),
+					style.Padding(10, modalPad, 14, modalPad),
+					style.Gap(sgInlineX), style.Align(style.Center), style.Justify(style.End),
+					style.BorderWidth(1, 0, 0, 0), style.BorderColor(theme.Line),
+					style.Background(theme.SurfaceLowest),
+				).Children(func() {
+					sgOutsideGroup(func() { withContainerDepth(1, e.footer) })
+				})
+			}
 		})
 	})
 }
